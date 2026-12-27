@@ -30,6 +30,21 @@ export const CLIENT_STORAGE_AUTH_SESSION_KEYS = ['ApplicationStore'] as const
  */
 export const CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS = ['flow:locale', 'flow.theme'] as const
 
+export const legacyDrafts = 'flow:legacy-draft-revisions'
+
+// Identify an uncopied revision without storing another copy of the text.
+export function draftRevision(draft: { updatedAt?: string }) {
+  const text = ClientStorage.stringify(draft)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  return `${draft.updatedAt ?? ''}:${text.length}:${hash}`
+}
+
+export function unchangedDraft(key: string, draft: { updatedAt?: string } | undefined, revisions = ClientStorage.get<Record<string, string>>(legacyDrafts)) {
+  return draft && revisions?.[key] === draftRevision(draft)
+}
+
+const codingQueuePrefix = 'flow:coding-sessions:queue:'
 const EPHEMERAL_PREFIX = 'ephemeral_'
 
 function encodeValue(_key: string, value: unknown): unknown {
@@ -244,14 +259,37 @@ export class ClientStorage {
     return this.removeAllWithCondition((key) => !key.startsWith('p_'), mechanism)
   }
 
+  private static codingQueueOwner(key: string): string | undefined {
+    try {
+      const scope = JSON.parse(key.slice(codingQueuePrefix.length, key.lastIndexOf(':')))
+      if (Array.isArray(scope) && scope.length === 2 && scope.every(part => typeof part === 'string' && part)) return scope[1]
+    } catch { /* Legacy queues have no owner. */ }
+  }
+  static clearCodingQueues(viewerId: string) {
+    for (const key of this.getKeys()) if (key.startsWith(codingQueuePrefix) && this.codingQueueOwner(key) === viewerId) this.remove(key)
+  }
   /**
    * Logout cleanup: drop prefs/drafts while keeping parity auth shell keys.
    * User-scoped `p_{userId}_*` keys are also cleared (they are non-auth prefs).
    */
-  static clearAllNonAuthData(): void {
+  static clearAllNonAuthData(viewerId?: string, issueDraftOwnerPrefix?: string): void {
     const keepLocal = new Set<string>([...CLIENT_STORAGE_AUTH_LOCAL_KEYS, ...CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS])
     const keepSession = new Set<string>(CLIENT_STORAGE_AUTH_SESSION_KEYS)
-    this.removeAllWithCondition((key) => !keepLocal.has(key), 'local')
+    this.removeAllWithCondition(key => {
+      if (key.startsWith(codingQueuePrefix)) return !viewerId || (this.codingQueueOwner(key) ?? viewerId) === viewerId
+      if (issueDraftOwnerPrefix && key.startsWith('flow:issue-draft:') && !key.startsWith(issueDraftOwnerPrefix)) return false
+      if (key === 'flow:title-recovery-order' || key.startsWith('flow:title-recovery:')) return false
+      if (/^flow:(issue-draft:[^:]+:(?!workspace:)|composer-draft:owner:[^:]+:(?!workspace-id:))/.test(key)) return false
+      if (key === 'flow:legacy-draft-owner' || (/^flow:(issue-draft:|composer-draft:owner:)/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false
+      if (key === legacyDrafts || key.startsWith('flow:legacy-draft-backup:')) return false
+      if (key.startsWith('flow:create-issue-draft:') || key.startsWith('flow:composer-draft:')) {
+        const draft = this.get<{ resourceId?: string; userId?: string; updatedAt?: string }>(key)
+        if (key.startsWith('flow:create-issue-draft:') || (draft?.resourceId && !draft.userId)) {
+          return !!(viewerId || this.getString('flow:legacy-draft-owner')) && !unchangedDraft(key, draft)
+        }
+      }
+      return !keepLocal.has(key)
+    }, 'local')
     this.removeAllWithCondition((key) => !keepSession.has(key), 'session')
   }
 

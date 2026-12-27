@@ -118,7 +118,7 @@ func TestDocumentSaveDirectoryEpoch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		memberDirectories.Store(key, cachedMemberDirectory{directory: memberDirectory{epoch: epoch}, loadedAt: time.Now()})
+		memberDirectories.Store(key, &cachedMemberDirectory{directory: memberDirectory{epoch: epoch}, loadedAt: time.Now()})
 		if w := d.save(t.Context(), sign, `{"title":"SQL directory"}`); w.Code != http.StatusOK {
 			t.Errorf("save answered %d, want 200", w.Code)
 		}

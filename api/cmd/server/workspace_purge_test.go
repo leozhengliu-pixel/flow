@@ -143,7 +143,7 @@ func TestWorkspacePurgeResumesOnStalePeer(t *testing.T) {
 		t.Fatal("request after catalog removal", err)
 	}
 	// Check the maintenance selection, then remove only this fixture's archive.
-	expired, err := peer.ExpiredPersonalDataExports(ctx, now, 200)
+	expired, err := peer.ExpiredPersonalDataExports(ctx, now, "", 200)
 	if err != nil || !slices.ContainsFunc(expired, func(job store.PersonalDataExportRecord) bool { return job.ID == item.ID }) {
 		t.Fatal("archive missing from storage cleanup", err)
 	}

@@ -673,7 +673,8 @@ func TestDocumentRequestsStatementCount(t *testing.T) {
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "sqlite" {
 		return // The other databases send other numbers.
 	}
-	for name, limit := range map[string]int64{"read": 12, "save": 41, "share": 78, "comment": 35, "attach": 26, "delete": 47, "read deleted": 11, "restore": 83} {
+	// Restoring also resumes the document's parked edit receipts.
+	for name, limit := range map[string]int64{"read": 12, "save": 41, "share": 78, "comment": 35, "attach": 26, "delete": 47, "read deleted": 11, "restore": 84} {
 		if count := slices.Max(counts[name]); count > limit {
 			t.Errorf("%s: %d statements, at most %d", name, count, limit)
 		}

@@ -590,6 +590,17 @@ func (t *traceRecord) firstByteDeadlineAttrs() []*common.KeyValue {
 
 var scope = &common.InstrumentationScope{Name: "flow.telemetry", Version: "1"}
 
+var mcpErrors = []string{"none", "invalid", "denied", "busy", "deadline", "canceled", "internal", "tool"}
+
+// Repeated calls share one stage. Its name and error describe the longest call.
+func (r *Recorder) mcpAttrs(stage stageSample) []*common.KeyValue {
+	if stage.count == 0 {
+		return nil
+	}
+	return []*common.KeyValue{strAttr("flow.kind", r.safeTool(stage.kind)),
+		strAttr("flow.mcp.error", enum(stage.detail, mcpErrors)), intAttr("flow.mcp.calls", stage.count)}
+}
+
 func (r *Recorder) traceData(records []traceRecord) proto.Message {
 	var spans []*tracev1.Span
 	for _, t := range records {
@@ -608,6 +619,9 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 		}
 		if t.failed {
 			root.Status = &tracev1.Status{Code: tracev1.Status_STATUS_CODE_ERROR}
+		}
+		if !t.job {
+			root.Attributes = append(root.Attributes, r.mcpAttrs(t.stages[MCP])...)
 		}
 		root.Attributes = append(root.Attributes, t.bootstrapImage.attrs()...)
 		root.Attributes = append(root.Attributes, t.firstByteDeadlineAttrs()...)
@@ -636,7 +650,9 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 					child.Attributes = append(child.Attributes, intAttr("flow.authz.rows_examined", stage.examined), intAttr("flow.authz.rows_examined_samples", stage.examinedCount))
 				}
 			}
-			if clean(stage.kind) && stage.kind != "" {
+			if Stage(i) == MCP {
+				child.Attributes = append(child.Attributes, r.mcpAttrs(stage)...)
+			} else if clean(stage.kind) && stage.kind != "" {
 				child.Attributes = append(child.Attributes, strAttr("flow.kind", stage.kind))
 			}
 			if Stage(i) == FirstByteDeadline {
@@ -708,8 +724,8 @@ func (r *Recorder) logData(events []event) proto.Message {
 							record.Attributes = append(record.Attributes, intAttr(prefix+".rows_examined", stage.examined), intAttr(prefix+".rows_examined_samples", stage.examinedCount))
 						}
 					}
-					if Stage(i) == MCP && stage.kind != "" {
-						record.Attributes = append(record.Attributes, strAttr("flow.kind", r.safeTool(stage.kind)))
+					if Stage(i) == MCP {
+						record.Attributes = append(record.Attributes, r.mcpAttrs(stage)...)
 					}
 					if Stage(i) == WriteRefused {
 						// The admission stage that refused the write, and why.

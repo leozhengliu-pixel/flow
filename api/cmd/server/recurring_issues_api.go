@@ -162,11 +162,13 @@ func (s *server) createTeamRecurringIssue(w http.ResponseWriter, r *http.Request
 	teamID := r.PathValue("id")
 	if !s.authDisabled {
 		if !s.store.BoundedMetadataEnabled() && !acquireProjectionWaiting(r) {
+			markCreateReceiptRefused(w)
 			writeRequestCanceled(w, r.Context().Err())
 			return
 		}
 		metadata, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			issueRecordsError(w, err)
 			return
 		}
@@ -185,6 +187,7 @@ func (s *server) createTeamRecurringIssue(w http.ResponseWriter, r *http.Request
 		}
 		for _, assignee := range assignees {
 			if !s.authorizeIssueAssignee(w, r, metadata.Workspace.URLKey, metadata.Users, assignee) {
+				markCreateReceiptRefused(w)
 				return
 			}
 		}

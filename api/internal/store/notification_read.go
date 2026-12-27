@@ -56,7 +56,15 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 	if !found {
 		return nil, fmt.Errorf("workspace not found")
 	}
-	work, release, err := s.tryAdmitAdditionalMetadataWork(ctx, dueDeliveryWork)
+	limit := dueDeliveryWork
+	if selection.ScheduleMail {
+		// Leave room for rendering and updates while the ordered page is held.
+		b := s.metadataResidency.work
+		b.mu.Lock()
+		limit = min(limit, max(4*MetadataRecordPageMaxBytes, b.readRoom()/3))
+		b.mu.Unlock()
+	}
+	work, release, err := s.tryAdmitAdditionalMetadataWork(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +76,7 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 	}()
 	used := 128 << 10
 	charge := func(size int) error {
-		if size < 0 || size > (dueDeliveryWork-used)/33 {
+		if size < 0 || size > (limit-used)/33 {
 			return ErrMetadataWorkBudget
 		}
 		used += 33 * size
@@ -112,7 +120,13 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 	if s.dialect == "sqlite" {
 		length = "LENGTH(CAST(data AS BLOB))"
 	}
-	rows, err := s.db.QueryContext(work, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN data ELSE NULL END`+query, append([]any{MetadataRecordPageMaxBytes}, args...)...)
+	data := "data"
+	if selection.Channel == "email" {
+		// Scheduling needs no previous error. Keep the size check on the remaining fields.
+		data = fmt.Sprintf("CASE WHEN %s>%d THEN %s ELSE data END", length, MetadataRecordPageMaxBytes, recordWithoutFieldsSQL(s.dialect, []string{"error"}))
+		length = s.visibilityLength(data)
+	}
+	rows, err := s.db.QueryContext(work, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN `+data+` ELSE NULL END`+query, append([]any{MetadataRecordPageMaxBytes}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +140,17 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 		// NotificationDelivery is flat: string/scalar fields and
 		// three time pointers. The fixed row charge covers structs, pointer
 		// storage and slice growth; the multiplier covers owned string data.
+		if selection.ScheduleMail && size > MetadataRecordPageMaxBytes {
+			continue
+		}
 		if size < 0 || size > MetadataRecordPageMaxBytes || len(raw) != size {
 			rows.Close()
 			return nil, ErrMetadataWorkBudget
 		}
 		if err := charge(size + 128); err != nil {
+			if selection.ScheduleMail {
+				continue
+			}
 			rows.Close()
 			return nil, err
 		}

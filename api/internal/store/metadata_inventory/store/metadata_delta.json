@@ -9,7 +9,7 @@
       "accessors": ["Bootstrap", "workspaces"],
       "temperature": "cold",
       "temperatureReason": "Compatibility field projection for legacy callers and tools.",
-      "callers": ["store/SQLiteStore.WorkspaceMetadataFields", "server/server.mcpWorkspaceDataForTool", "server/server.visibleMCPCustomerRequests", "server/server.startCodingSessionFromTool"]
+      "callers": ["store/SQLiteStore.WorkspaceMetadataFields", "server/server.mcpWorkspaceDataForTool", "server/server.mcpDocumentTarget", "server/server.visibleMCPCustomerRequests", "server/server.startCodingSessionFromTool"]
     },
     "WorkspaceMetadataFields": {
       "owner": "P21",
@@ -38,7 +38,6 @@
         "server/server.chatPersonalNotificationCard",
         "server/server.chatIssueCard",
         "server/server.processChatDMReplyJob",
-        "server/server.chatDMResumeWorkerReply",
         "server/server.chatGroupBindings",
         "server/server.chatInitiativeOwnerRequest",
         "server/server.chatInitiativeBindingSession",

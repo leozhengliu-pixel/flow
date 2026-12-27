@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { LogOut, ShieldAlert } from "lucide-react";
 import { useI18n } from "@/i18n/i18n";
+import { toast } from "@/lib/toast";
 import {
   fetchWorkspaceAccessStatus,
   logoutAccount,
@@ -48,9 +49,10 @@ export function OrganizationNotFound({ orgKey, onLogout }: Props) {
     try {
       if (onLogout) await onLogout();
       else {
-        await logoutAccount();
-        location.assign("/login");
+        if (await logoutAccount() !== false) location.assign("/login");
       }
+    } catch {
+      toast.error(t("Could not log out"));
     } finally {
       setBusy(false);
     }

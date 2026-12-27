@@ -11,6 +11,7 @@ import { setTracingDisabled, tool } from '@openai/agents'
 import { ScriptedModel, assistantMessage, functionCall } from '@openai/agents/testing'
 import { ChatActivityPoster, chatConversation, type ChatActivity } from '../src/chat-run.js'
 import type { WorkerConfig } from '../src/config.js'
+import { flowMcpServer } from '../src/flow-mcp.js'
 import type { GuardRequest, GuardResponse } from '../src/run-guard.js'
 import { RuntimeApiError } from '../src/runtime-client.js'
 import { MemorySession, type SuspendedStore } from '../src/session-store.js'
@@ -101,6 +102,37 @@ test('a post that fails in transit or with a server error is sent again with its
   assert.equal((errors[0] as RuntimeApiError).status, 409)
 })
 
+test('chat posts one result with every change for live and replayed batches', async () => {
+  const name = 'delete_issue'
+  const refs = [1, 2, 3, 4, 5].map(seq => ({ runId: 'r', seq }))
+  const receipts = [{ changes: refs.slice(0, 2) }, { changes: refs.slice(2, 4) }, { change: refs[4] }]
+  let calls = 0
+  const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused'), {
+    connect: async () => {},
+    close: async () => {},
+    listTools: async () => [{ name, inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } } } }],
+    callToolResult: async () => ({ content: [{ type: 'text', text: 'done' }], structuredContent: receipts[calls++] }),
+  })
+  const model = new ScriptedModel([
+    [functionCall(name, { ids: ['c', 'd'] }, { callId: 'live' })],
+    [functionCall(name, { ids: ['e'] }, { callId: 'one' })],
+    [assistantMessage('Done.')],
+  ])
+  const heldCalls = [{ id: 'held', name, approved: true, arguments: '{"ids":["a","b"]}' }]
+  const session = new FlowAgentWorker(config(), { model }).session({
+    sessionId: 'batch', systemPrompt: 'test', history: new MemorySession('batch'), mcpServers: [server], allTools: true, heldCalls,
+  })
+  const posts: ChatActivity[] = []
+  const poster = new ChatActivityPoster(async post => { posts.push(post); return {} })
+  const outcome = await session.send('Delete the issues', activity => poster.push(activity))
+  await poster.drain()
+  assert.equal(outcome.status, 'response')
+  assert.equal(calls, 3)
+  const results = posts.filter(post => post.type === 'action.result')
+  assert.deepEqual(results.map(post => post.callId), ['held', 'live', 'one'])
+  assert.deepEqual(results.map(post => Object.fromEntries(Object.entries(post).filter(([key]) => key === 'change' || key === 'changes'))), receipts)
+})
+
 test('a chat run starts from the conversation, suspends held calls in Flow and resumes with per-call decisions', async () => {
   const ran: string[] = []
   const held = (name: string) => tool<any>({ name, description: name, strict: false, needsApproval: true, parameters: { type: 'object', properties: {}, additionalProperties: true }, execute: async () => {
@@ -135,6 +167,36 @@ test('a chat run starts from the conversation, suspends held calls in Flow and r
   assert.equal(second.body, 'Deployed; the tag was skipped.')
   assert.deepEqual(ran, ['external_deploy'], 'only the approved call ran')
   assert.equal(saved, undefined, 'the resumed state is cleared')
+})
+
+test('a retry resumes the same approval after worker loss', async () => {
+  const ran: string[] = []
+  const held = tool<any>({ name: 'external_tag', description: 'Tag', strict: false, needsApproval: true,
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    execute: async () => { ran.push('tag'); return 'Tagged.' },
+  })
+  const model = new ScriptedModel([
+    [functionCall('external_tag', {}, { callId: 'first' })],
+    [functionCall('external_tag', {}, { callId: 'next' })],
+    [assistantMessage('Tagged once.')],
+  ])
+  const worker = new FlowAgentWorker(config(), { model })
+  const sessionId = 'retry'
+  const session = () => worker.session({ sessionId, systemPrompt: 'test', tools: [held], mcpServers: [], history: new MemorySession(sessionId) })
+  const saved = () => worker.store.loadSuspended(sessionId)?.state
+  assert.equal((await session().send('Tag it')).status, 'awaiting')
+  const original = saved()
+  assert.ok(original)
+  const decisions = { first: 'rejected' }
+  // The worker stops at the first activity, before a tool or model call.
+  await assert.rejects(session().resumeWith(decisions, () => { throw new Error('worker lost') }), /worker lost/)
+  assert.equal(saved(), original)
+  assert.equal((await session().resumeWith(decisions)).status, 'awaiting')
+  assert.ok(saved() && saved() !== original)
+  assert.deepEqual(ran, [])
+  assert.equal((await session().resumeWith({ next: 'approved' })).status, 'response')
+  assert.deepEqual(ran, ['tag'])
+  assert.equal(saved(), undefined)
 })
 
 test('a spent tool budget withholds every tool from the last turn', async () => {

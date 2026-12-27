@@ -97,6 +97,8 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 	return data, err
 }
 
+var errDocumentSaveNotStarted = errors.New("The previous document edit could not be confirmed. The save did not run.")
+
 func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	// Tools also run outside HTTP routing, including in background agent
 	// work. Compatibility tools must be allowed to borrow a COLD view.
@@ -154,13 +156,23 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	}
 	if recoverDocuments && slices.Contains([]string{"get_document", "list_document_history", "save_document",
 		"delete_document", "restore_document_version", "save_document_permissions"}, name) {
-		if document, findErr := mcpFindDocument(data, stringArg(args, "id")); findErr == nil {
+		if document, findErr := s.mcpDocumentTarget(ctx, data, stringArg(args, "id"), name == "delete_document"); findErr == nil && (ctx.Value(agentReplayKey{}) == nil || ctx.Value(agentReplayKey{}) == document.ID) {
 			head, err := s.store.DocumentCheckpoint(ctx, data.Workspace.URLKey, document.ID)
 			if err != nil {
 				return nil, err
 			}
 			if head.Receipt != "" {
 				if err := s.flushDocumentCheckpointForRef(ctx, data.Workspace.URLKey, document.ID); err != nil {
+					if store.MayHaveCommitted(err) {
+						switch name {
+						case "delete_document":
+							return nil, errors.New("The document edit could not be confirmed. The delete did not run.")
+						case "save_document", "save_document_permissions":
+							return nil, errDocumentSaveNotStarted
+						case "restore_document_version":
+							return nil, errors.New("The previous document edit could not be confirmed. The restore did not run.")
+						}
+					}
 					return nil, err
 				}
 				data, err = s.mcpWorkspaceDataForTool(ctx, actor, name, args)
@@ -1987,6 +1999,46 @@ func mcpSlugRef(query, kind string) string {
 		rest = unescaped
 	}
 	return rest
+}
+
+// Imported and generated document IDs share this prefix.
+var mcpDocumentIDPrefix = regexp.MustCompile(`(?i)^document_`)
+
+func (s *server) mcpDocumentTarget(ctx context.Context, data domain.Bootstrap, query string, deleting bool) (domain.Document, error) {
+	if deleting {
+		ref := strings.TrimSpace(query)
+		if !mcpDocumentIDPrefix.MatchString(ref) {
+			ref = strings.TrimSpace(mcpSlugRef(ref, "document"))
+		}
+		for _, item := range data.Documents {
+			if equalFoldAny(ref, item.ID) {
+				return item, nil
+			}
+		}
+		deleted := func(entry domain.TrashEntry) bool {
+			return entry.ResourceType == "document" && strings.EqualFold(entry.ResourceID, ref)
+		}
+		missing := fmt.Errorf("document %q not found", query)
+		if slices.ContainsFunc(data.Trash, deleted) {
+			return domain.Document{}, missing
+		}
+		if mcpDocumentIDPrefix.MatchString(ref) {
+			// The ID may name a document outside the caller's teams.
+			all, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "documents", "trash")
+			if err != nil {
+				return domain.Document{}, workspaceProjectionError{cause: err}
+			}
+			if !ok || slices.ContainsFunc(all.Trash, deleted) || slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
+				return domain.Document{}, missing
+			}
+			byTitle := func(item domain.Document) bool { return equalFoldAny(query, item.Title) }
+			if i := slices.IndexFunc(data.Documents, byTitle); i >= 0 && !slices.ContainsFunc(data.Documents[i+1:], byTitle) {
+				return data.Documents[i], nil
+			}
+			return domain.Document{}, missing
+		}
+	}
+	return mcpFindDocument(data, query)
 }
 
 func mcpFindDocument(data domain.Bootstrap, query string) (domain.Document, error) {

@@ -246,6 +246,9 @@ func (registry *loopRunRegistry) unreserve(workspace string) {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.perWorkspace[workspace]--
+	if registry.perWorkspace[workspace] == 0 {
+		delete(registry.perWorkspace, workspace)
+	}
 	registry.total--
 }
 

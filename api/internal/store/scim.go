@@ -1358,7 +1358,10 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	}
 	// Looked up before anything is removed: the cleanup needs the workspace,
 	// which may have been created on another server.
-	data, _, ok := s.currentWorkspaceByID(ctx, workspaceID)
+	data, _, ok, err := s.currentWorkspaceByID(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, ErrAuthForbidden
 	}

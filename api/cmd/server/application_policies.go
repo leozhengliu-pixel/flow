@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -142,11 +143,28 @@ func (s *server) applicationPolicyAdmin(r *http.Request, data domain.Bootstrap) 
 }
 
 func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
-	var input applicationPolicy
-	if !decodeJSON(w, r, &input) {
+	var body struct {
+		applicationPolicy
+		Headers map[string]string `json:"headers"`
+	}
+	if !decodeJSON(w, r, &body) {
 		return
 	}
-	view, ok := s.workspaceDataScoped(w, r, applicationPolicyScope())
+	input := body.applicationPolicy
+	scope := applicationPolicyScope()
+	withHeaders := len(body.Headers) > 0
+	if withHeaders {
+		if _, apiKey := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); apiKey {
+			writeError(w, http.StatusForbidden, "Personal account security requires an interactive session")
+			return
+		}
+		if input.Kind != "mcp" {
+			writeError(w, http.StatusBadRequest, "Authentication headers require an MCP connector")
+			return
+		}
+		scope.Fields = []string{"workspaceSettings"}
+	}
+	view, ok := s.workspaceDataScoped(w, r, scope)
 	if !ok {
 		return
 	}
@@ -204,13 +222,49 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid application id")
 		return
 	}
-	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "application_policy.updated", input.ID, nil, applicationPolicyScope(), func(data *domain.Bootstrap) error {
+	if !slices.Contains([]string{"approved", "rejected", "pending"}, input.Status) {
+		input.Status = "pending"
+	}
+	ctx, workspace := r.Context(), workspaceKey(r)
+	var credential []byte
+	if withHeaders {
+		if workspace == "" {
+			workspace = view.Workspace.URLKey
+		}
+		input.OwnerID = view.Viewer.ID
+		if !connectorAllowed(view.WorkspaceSettings, input, view.Viewer.ID) {
+			writeError(w, http.StatusForbidden, "Connector is not allowed")
+			return
+		}
+		credential, ok = connectorHeaderCredential(w, input.URL, body.Headers)
+		if !ok {
+			return
+		}
+		var err error
+		ctx, err = store.WithInitialConnectorSecret(ctx, workspace, input.OwnerID, input.ID, credential, time.Now().AddDate(1, 0, 0))
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Connector credential encryption is not configured")
+			return
+		}
+	}
+	replay := false
+	err := s.store.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", input.ID, nil, applicationPolicyScope(), func(data *domain.Bootstrap) error {
 		items := applicationPolicies(data)
 		index := slices.IndexFunc(items, func(item applicationPolicy) bool { return item.ID == input.ID })
 		input.OwnerID = view.Viewer.ID
 		previousAccess := map[string]string(nil)
 		if index >= 0 {
 			previous := items[index]
+			if withHeaders {
+				if previous.OwnerID != view.Viewer.ID {
+					return store.ErrAuthForbidden
+				}
+				if !unchangedEdit(previous, input, "Tools", "ReadOnlyTools", "ConnectedAt") {
+					return errConflict
+				}
+				input, replay = previous, true
+				return store.ErrNoMutation
+			}
 			if previous.Kind != input.Kind || !admin && previous.OwnerID != view.Viewer.ID {
 				return store.ErrAuthForbidden
 			}
@@ -230,9 +284,6 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 				input.Status = items[index].Status
 			}
 		}
-		if !slices.Contains([]string{"approved", "rejected", "pending"}, input.Status) {
-			input.Status = "pending"
-		}
 		if index >= 0 && unchangedEdit(items[index], input) {
 			input = items[index]
 			return store.ErrNoMutation
@@ -249,6 +300,23 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 		setApplicationPolicies(data, items)
 		return nil
 	})
+	if err == nil && withHeaders {
+		if replay {
+			id := connectorSecretID(workspace, input.OwnerID, input.ID)
+			saved, readErr := s.store.ReadConnectorSecret(ctx, id, false)
+			if readErr != nil || subtle.ConstantTimeCompare(saved, credential) != 1 {
+				if err := s.store.PutConnectorSecret(ctx, id, credential, time.Now().AddDate(1, 0, 0)); err != nil {
+					writeError(w, http.StatusServiceUnavailable, "Could not save connector headers")
+					return
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, struct {
+			applicationPolicy
+			HeadersSaved bool `json:"headersSaved"`
+		}{input, true})
+		return
+	}
 	respondMutation(w, err, http.StatusOK, input)
 }
 

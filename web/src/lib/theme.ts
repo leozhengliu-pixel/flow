@@ -4,7 +4,7 @@
  * Precedence (highest → lowest):
  * 1. Authoritative account settings — REST `UserSettings.interfaceTheme`
  *    from workspace bootstrap or `GET|PATCH /api/account/settings`.
- *    Explicit "Light" / "Dark" always wins and is write-through to the cache.
+ *    An explicit choice always wins and updates the cache.
  * 2. localStorage `flow.theme` — first-paint cache used by `index.html` and
  *    `initializeTheme()` before account settings arrive. Also retained when
  *    account settings only carry the default "System preference", so a
@@ -34,6 +34,10 @@ const CANONICAL = {
   system: "System preference",
 } as const;
 
+// Keep a deliberate choice distinct from the initial "System preference" and
+// its aliases so a pending cache sync against the default cannot match it.
+export const EXPLICIT_SYSTEM_THEME = "Follow system";
+
 const media = window.matchMedia("(prefers-color-scheme: dark)");
 
 let currentSettings: ThemeSettings = readStoredSettings();
@@ -61,7 +65,7 @@ function canonicalizeInterfaceTheme(value?: string): string {
   const preference = normalizePreference(value);
   if (preference === "light") return CANONICAL.light;
   if (preference === "dark") return CANONICAL.dark;
-  // Preserve an explicit "System preference" label when present; otherwise default.
+  if (value === EXPLICIT_SYSTEM_THEME) return CANONICAL.system;
   if (value?.trim()) return value.trim();
   return CANONICAL.system;
 }
@@ -123,12 +127,12 @@ function normalizeThemeSettings(settings: ThemeSettings): ThemeSettings {
 
 /**
  * Reconcile account settings with the first-paint cache.
- * Explicit account Light/Dark wins; System/missing yields to an explicit cache.
+ * Only the default System preference yields to an explicit cache.
  */
 export function reconcileThemeSettings(account: ThemeSettings, cached: ThemeSettings = currentSettings): ThemeSettings {
   const accountPreference = normalizePreference(account.interfaceTheme);
   const cachedPreference = normalizePreference(cached.interfaceTheme);
-  if (accountPreference === "light" || accountPreference === "dark") {
+  if (accountPreference !== "system" || account.interfaceTheme === EXPLICIT_SYSTEM_THEME) {
     return normalizeThemeSettings({
       interfaceTheme: account.interfaceTheme,
       lightTheme: account.lightTheme ?? cached.lightTheme,
@@ -168,7 +172,7 @@ export function applyTheme(settings: ThemeSettings) {
 
 /**
  * Apply theme after account settings load (bootstrap / OAuth).
- * Preserves an explicit Light/Dark cache when the account still has System.
+ * Preserves an explicit Light/Dark cache when the account still has its default.
  * Returns the settings that were applied (callers may PATCH when cache won).
  */
 export function applyAccountTheme(account: ThemeSettings): ThemeSettings {

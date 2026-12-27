@@ -175,7 +175,7 @@ func (r *PointAuthorization) recentDocumentVisible(ctx context.Context, id strin
 		}
 		data, scope := r.teamPolicy(ids...)
 		data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !scope.Teams[team.ID] })
-		if document.ArchivedAt == nil && bootstrapDocumentVisible(&data, document, scope, NewDocumentLinkScope(data.Teams, data.TeamSettings)) {
+		if (document.ArchivedAt == nil || !document.Restricted) && bootstrapDocumentVisible(&data, document, scope, NewDocumentLinkScope(data.Teams, data.TeamSettings)) {
 			if !r.policy.selected() {
 				return true, nil
 			}
@@ -190,7 +190,7 @@ func (r *PointAuthorization) recentDocumentVisible(ctx context.Context, id strin
 				return true, nil
 			}
 		}
-		if document.Restricted {
+		if document.Restricted || document.ArchivedAt != nil {
 			return false, nil
 		}
 	}

@@ -1,3 +1,4 @@
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
 import { translateToChinese } from './translate'
@@ -36,6 +37,19 @@ function collectKeys(files: Record<string, string>, withAttributes = false) {
   }
   for (const [path, source] of Object.entries(files)) {
     for (const match of source.matchAll(T_CALL)) add((match[1] ?? match[2] ?? match[3] ?? '').replace(/\\(['"])/g, '$1'), path)
+    if (/\?\s*['"`]/.test(source) && /\b(?:t|translate)\(/.test(source)) {
+      const visit = (node: ts.Node) => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['t', 'translate'].includes(node.expression.text)) {
+          const key = node.arguments[0]
+          if (key && ts.isConditionalExpression(key) && ts.isStringLiteralLike(key.whenTrue) && ts.isStringLiteralLike(key.whenFalse)) {
+            add(key.whenTrue.text, path)
+            add(key.whenFalse.text, path)
+          }
+        }
+        ts.forEachChild(node, visit)
+      }
+      visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest))
+    }
     if (!withAttributes) continue
     for (const match of source.matchAll(ATTRIBUTE)) add(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&apos;|&#39;/g, "'"), path)
   }
@@ -43,6 +57,11 @@ function collectKeys(files: Record<string, string>, withAttributes = false) {
 }
 
 describe('t() key coverage', () => {
+  it('checks both literals when the translation key depends on a condition', () => {
+    const sample = `t(code === 'mfa_required' ? 'Verify your identity' : "Authentication method required")`
+    expect([...collectKeys({ 'a.tsx': sample }).keys()]).toEqual(['Verify your identity', 'Authentication method required'])
+  })
+
   it('finds t() keys and attribute literals in the source', () => {
     const sample = "t('Hello there') translate(\"Two words\") t(`Back tick`) t(`has ${x}`) set('Nope here') <a aria-label=\"Attr label\" title=\"x\" />"
     expect([...collectKeys({ 'a.tsx': sample }).keys()]).toEqual(['Hello there', 'Two words', 'Back tick'])

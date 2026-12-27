@@ -6,19 +6,24 @@ For standalone documents with at least 262,144 UTF-16 code units of Markdown and
 
 The checkpoint route checks permissions, installed versions, the parent receipt, and `server.documents.requestBodyMaxBytes`. It verifies the Markdown and rich JSON changes against the Yjs update. A transaction appends the checkpoint and its collaboration update under the document lock and rechecks the authorization epoch. The server sends `202` after commit. Sequences hold up to 64 patches or 1 MiB, with a 64 KiB limit per patch. A durable content version rejects a full save based on an older checkpoint with `409`, even if the save supplies only `expectedContentVersion`.
 
+For `PATCH /api/documents/{id}/checkpoint`, refresh the base on 409 and
+send a full snapshot on 422. On 503 with `Retry-After`, wait that many
+seconds before retrying. A 503 with `write_unconfirmed` omits the header.
+The checkpoint may have committed. Check the document before resending.
+
 The worker folds sequences after 15 seconds idle or 90 seconds of activity. It streams the verified projections into content-addressed chunks shared by the current body and historical revisions. A converted inline document pays a one-time chunking cost. The fold installs the body, updates the search index, publishes the document change, and consumes the receipt in one transaction. History windows use acknowledgement time. The first edit keeps a baseline, and each new acknowledgement window keeps its own restore point. Failed background folds retry after 30 seconds while other documents drain. `flow.document.checkpoint.stuck_documents` counts deferred documents.
 
 The editor reads the authorized snapshot and can join collaboration with that installed version. The join includes acknowledged updates in the log. The web client uses indexed document reads when the server advertises resource windows and canonical reads otherwise. Large editors mount from Yjs state and defer offscreen paragraph layout on desktop. Canonical REST, SDK and MCP point reads fold the selected document. Full responses can stream revision bodies individually. HTTP text searches that include documents fold pending checkpoints within the existing 15-second search deadline. They return an error if reconciliation fails. Export, legacy sync and MCP document list and search can serve a consistent installed snapshot after the two-second reconciliation budget, including when a document is deferred. Replay, validation and snapshot caches share the metadata work budget.
 
 ## Rollout and rollback
 
-Fresh databases initialized by this release start with rollout confirmation. Existing databases wait for confirmation before accepting new checkpoints, even with an explicit `true`. Replicas continue to take full saves. Migrations 37 and 38 install the checkpoint log and retry deadline. Migration 39 records rollout confirmation and whether migration 38 was already installed. These migrations leave existing document rows intact.
+Fresh databases start with rollout confirmation. Existing databases keep their confirmation. An unconfirmed database waits for confirmation before accepting new checkpoints, even with an explicit `true`. Replicas continue to take full saves. Migrations 37 and 38 install the checkpoint log and retry deadline. Migration 39 records rollout confirmation and whether migration 38 was already installed. These migrations leave existing document rows intact.
 
 The release that installed migration 38 understands packed document bodies. On a database that already had migration 38, SQLite keeps packing large full saves with checkpoints off. MySQL and PostgreSQL installations that already set `checkpoints: true` retain full-save packing while checkpoint acceptance pauses if they keep that setting. Ordinary full-save packing waits for confirmation on MySQL and PostgreSQL with the setting unset, on upgrades from earlier schemas, and after `documents unpack`.
 
-Follow the [upgrade procedure](bounded-metadata-activation.md#upgrade) on all three databases. Stop every older server and writer before starting this release. Wait for the first new server to pass its health check before starting the others. SQLite uses one writer per database file.
+Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version) on all three databases.
 
-Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, run the following command once against that database.
+Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, check `SELECT confirmed FROM document_checkpoint_rollout WHERE id=1`. If it returns `0`, run the following command once against that database.
 
 ```sh
 flow-api documents confirm-rollout --config /etc/flow/config.yaml
@@ -34,7 +39,7 @@ For a flag rollback, set `server.documents.checkpoints: false` or `documents.che
 
 ### Downgrade the Binary
 
-Check the [release rollback procedure](bounded-metadata-activation.md#roll-back) before choosing a document conversion. An in-place downgrade on PostgreSQL is unsupported for this release.
+Check the [release rollback procedure](bounded-metadata-activation.md#roll-back) before choosing a document conversion. This release requires restoring the matching backup on SQLite, MySQL and PostgreSQL. The document commands alone cannot downgrade the database.
 
 A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. For document storage, there are two options.
 

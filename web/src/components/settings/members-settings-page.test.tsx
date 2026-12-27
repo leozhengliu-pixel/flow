@@ -399,6 +399,9 @@ it("erases a member's personal data once the admin types their email", async () 
   await user.click(screen.getByRole("menuitem", { name: "Erase personal data…" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent("Erase personal data of Teammate?");
+  expect(dialog).toHaveTextContent("Names written in documents and comments stay");
+  expect(dialog).toHaveTextContent(/People with access.*shared links.*API clients.*until someone edits them out/);
+  expect(dialog).toHaveTextContent("history, copies or downloaded exports");
   const confirm = within(dialog).getByRole("button", { name: "Erase personal data" });
   expect(confirm).toBeDisabled();
   const field = within(dialog).getByRole("textbox");
@@ -409,4 +412,15 @@ it("erases a member's personal data once the admin types their email", async () 
   expect(confirm).toBeEnabled();
   await user.click(confirm);
   await waitFor(() => expect(api.eraseMemberPersonalData).toHaveBeenCalledWith("workspace", teammate.id, "TEAMMATE@example.test"));
+});
+
+it("explains which names remain before confirming erasure in Chinese", async () => {
+  localStorage.setItem("flow:locale", "zh-CN");
+  const user = userEvent.setup();
+  renderMembers();
+  await user.click(await screen.findByRole("button", { name: "打开菜单 Teammate" }));
+  await user.click(screen.getByRole("menuitem", { name: "清除个人数据…" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(/文档和评论.*姓名.*有权.*共享链接.*API 客户端.*手动.*历史版本.*副本.*导出/);
+  expect(within(dialog).getByRole("button", { name: "清除个人数据" })).toBeDisabled();
 });

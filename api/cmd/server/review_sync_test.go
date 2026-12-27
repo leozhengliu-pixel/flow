@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,7 +35,8 @@ func TestMain(m *testing.M) {
 	// Background review syncs never run in tests unless a test asks for them.
 	reviewSyncRunner = func(*server, func(context.Context)) bool { return false }
 	finishAggregateRefs := checkAggregateRefsDuringTests()
-	if err := seedSharedTestDatabase(); err != nil {
+	flag.Parse()
+	if err := seedSharedTestDatabase(flag.Lookup("test.run").Value.String()); err != nil {
 		fmt.Fprintln(os.Stderr, "seed the shared test database:", err)
 		os.Exit(1)
 	}

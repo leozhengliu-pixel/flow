@@ -548,3 +548,32 @@ func TestIssueInboxRepeatedRead(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxReplacementSignal(t *testing.T) {
+	f := issueRows(t, true, 1)
+	var n domain.Notification
+	if !f.row(t, "notification", f.notice(0), &n) {
+		t.Fatal("missing notice")
+	}
+	tx := beginFenceTx(t, f.other)
+	write := func(want int) {
+		t.Helper()
+		if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", n.IssueID, n); err != nil {
+			t.Fatal(err)
+		}
+		if len(tx.signals) != want {
+			t.Fatalf("got %d signals, want %d", len(tx.signals), want)
+		}
+	}
+	now := time.Now().UTC()
+	n.ReadAt = &now
+	write(0)
+	n.ReadAt = nil
+	n.UpdatedAt = now
+	write(0)
+	n.ArchivedAt = &now
+	write(0)
+	n.ArchivedAt = nil
+	n.CreatedAt = now
+	write(1)
+}

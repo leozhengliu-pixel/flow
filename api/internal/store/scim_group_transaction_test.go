@@ -330,7 +330,10 @@ func TestDirectoryTeamSyncAfterPeerRename(t *testing.T) {
 	patchTeamParent(t, f.SQLiteStore, renamed.URLKey, team, parent)
 	peer.SetWorkspaceCoordinator(deletionCoordinator{})
 	for range 64 {
-		current, key, ok := peer.currentWorkspaceByID(ctx, ws)
+		current, key, ok, err := peer.currentWorkspaceByID(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !ok || key != renamed.URLKey || current.TeamSettings[team].ParentTeamID != parent {
 			t.Fatalf("current workspace %q, parent %q", key, current.TeamSettings[team].ParentTeamID)
 		}

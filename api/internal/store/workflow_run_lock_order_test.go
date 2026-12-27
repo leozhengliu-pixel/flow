@@ -39,19 +39,32 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 		started = true
 		tx, err := f.db.DB.BeginTx(t.Context(), nil)
 		if err != nil {
-			t.Error(err)
-			return
+			t.Fatal(err)
 		}
 		var data []byte
 		if err := tx.QueryRowContext(t.Context(), rewriteSQL(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR SHARE`, f.dialect), workspace, project).Scan(&data); err != nil {
-			t.Error(err)
 			_ = tx.Rollback()
-			return
+			t.Fatal(err)
 		}
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
+			query := `SELECT data FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE`
+			var waited time.Duration
+			dest := []any{&data}
+			if f.dialect == "postgres" {
+				// Read the server clock after locking the row. Client scheduling
+				// and the return trip are outside the edit's lock wait.
+				query = `WITH locked_issue AS MATERIALIZED (` + query + `)
+					SELECT data, (EXTRACT(EPOCH FROM (clock_timestamp() - statement_timestamp())) * 1000000000)::bigint
+					FROM locked_issue`
+				dest = append(dest, &waited)
+			}
 			begin := time.Now()
-			err := tx.QueryRowContext(t.Context(), rewriteSQL(`SELECT data FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE`, f.dialect), workspace, issue).Scan(&data)
-			waited := time.Since(begin)
+			err := tx.QueryRowContext(t.Context(), rewriteSQL(query, f.dialect), workspace, issue).Scan(dest...)
+			if f.dialect != "postgres" {
+				waited = time.Since(begin)
+			}
 			if err == nil {
 				err = tx.Commit()
 			} else {
@@ -59,7 +72,9 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 			}
 			edited <- outcome{err, waited}
 		}()
-		time.Sleep(50 * time.Millisecond)
+		if !awaitRowLockWait(t, f.SQLiteStore, done) {
+			t.Error("the edit finished before waiting for the workflow issue lock")
+		}
 	})
 	var closes []func()
 	output := WithMetadataOutputOwner(ctx, func(close func()) bool {

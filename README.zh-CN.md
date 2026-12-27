@@ -71,10 +71,17 @@ docker compose up -d --build
 
 首次部署不会创建演示工作区。注册或登录后会进入创建工作区流程。
 
+## 升级
+
+升级现有部署前，请按[升级指南](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version)安排停机。
+先让所有 Agent 工作进程完成手头的任务并退出，再停止全部服务器和其他写入进程，一起备份数据库和文件。
+先启动一台新服务器，等 `/api/health` 返回 200 并核对数据后，再启动其余服务器和配套版本的工作进程。
+回滚时需恢复升级前的整套备份。
+
 ## 常用配置
 
 较新的设置只能在 YAML 配置文件（`FLOW_CONFIG_FILE`）中设置，例如上传大小上限（配置文件中的
-`server.storage.uploadMaxBytes`，默认 100 MB），详见 [部署配置](docs/configuration.md)。
+`server.storage.uploadMaxBytes`，默认 100 MiB），详见 [部署配置](docs/configuration.md)。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |

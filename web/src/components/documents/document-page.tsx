@@ -1,3 +1,5 @@
+import { currentWriteSession } from '@/lib/api-client'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -6,7 +8,7 @@ import { askAgentAboutSelection } from '@/components/editor/selection-issue'
 import type { SelectedDescription } from '@/components/issue/editor/structured-blocks'
 import { IssueAgentTasksProvider } from '@/components/agent/issue-agent-tasks'
 import { SelectionIssueProvider } from '@/components/editor/selection-issue-provider'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { hasLoadedRouteDocumentBody } from '@/hooks/use-route-document'
@@ -59,6 +61,11 @@ import { canCommentOnDocument, canEditDocument, documentViewerRole } from './doc
 import { DocumentInlineComments, DocumentResolvedCommentsButton, ResolvedCommentsPanel, type CommentDraft } from './inline-comments/document-inline-comments'
 import { useInlineThreads } from './inline-comments/use-inline-threads'
 
+type TitleSave = ((blur?: boolean) => Promise<unknown>) & { failed?: boolean }
+
+// A reopened page can queue another title while the previous page still awaits its save.
+const latestTitleWrite = new Map<string, symbol>()
+
 export interface DocumentPageProps {
   origin?: DocumentOrigin
   data: BootstrapData
@@ -101,7 +108,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const projection = useMemo(() => ({ value: content, state: contentData ? JSON.stringify(contentData) : contentState }), [content, contentData, contentState])
   const [title, setTitle] = useState(document.title)
   const [body, setBody] = useState(projection)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error' | 'conflict' | 'iconError'>('idle')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const phone = usePhoneLayout()
@@ -136,7 +143,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
     : documentBodyLoaded(data, document))
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
-  const [titleFocused, setTitleFocused] = useState(false)
+  const [titleAtFocus, setTitleAtFocus] = useState<string>()
 
   useEffect(() => {
     // The title must get a paint before Tiptap's mount and plugin setup can block the main thread.
@@ -152,8 +159,17 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const subscribed = data.subscriptions.some(item => item.resourceType === 'document' && item.resourceId === document.id && isActiveSubscription(item)) || document.subscriberIds.includes(data.viewer.id)
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]
 
+  const [savedTitle, setSavedTitle] = useState<Pick<FlowDocument, 'id' | 'version' | 'title'>>()
+  const localTitle = savedTitle?.id === document.id && savedTitle.title === document.title
+    && (document.version ?? 0) >= (savedTitle.version ?? 0)
   useResetOnChange([document.title], () => {
-    if (!titleFocused) setTitle(document.title)
+    if (savedTitle?.id === document.id && (document.version ?? 0) < (savedTitle.version ?? 0)) return
+    if (saveState === 'error' || saveState === 'conflict') {
+      if (localTitle) return
+      if (document.updatedBy?.id !== data.viewer.id) return setSaveState('conflict')
+      setSaveState('idle')
+    } else if (titleAtFocus !== undefined || saveState === 'saving') return
+    setTitle(document.title)
   })
   useResetOnChange([projection.value, projection.state, contentState], () => {
     setBody(projection)
@@ -161,7 +177,15 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
-  useEffect(() => () => window.clearTimeout(pending.current), [])
+  const saveTitle = useRef<TitleSave | undefined>(undefined)
+  const latestTitle = useRef<string | undefined>(document.title)
+  useLayoutEffect(() => { latestTitle.current = localTitle ? undefined : document.title }, [document.title, localTitle])
+  useLayoutEffect(() => { if (saveState === 'idle' && saveTitle.current?.failed) saveTitle.current = undefined }, [saveState])
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
+  useEffect(() => () => {
+    window.clearTimeout(pending.current)
+    if (!saveTitle.current?.failed) void saveTitle.current?.()
+  }, [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
   // Viewers and commenters read the document (the collaboration socket
@@ -173,13 +197,40 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
-    pending.current = window.setTimeout(() => {
-      void updateDocument(document.id, input).then(saved => {
-        setSaveState('saved')
-        window.setTimeout(() => setSaveState('idle'), 900)
+    const session = currentWriteSession()
+    const renamed = () => latestTitle.current !== undefined && latestTitle.current !== document.title
+    let sent = false, blurred = false
+    const save: TitleSave = async (blur = false) => {
+      blurred ||= blur
+      if (sent) return
+      sent = true
+      window.clearTimeout(pending.current)
+      const key = JSON.stringify([data.workspace.id, document.id])
+      const attempt = Symbol()
+      latestTitleWrite.set(key, attempt)
+      return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
+        if (latestTitleWrite.get(key) !== attempt) throw error
+        if (blur || !blurred || session.aborted || saveTitle.current !== save || renamed()) throw error
+        return updateDocument(document.id, input, data.workspace.urlKey)
+      }).then(saved => {
+        if (session.aborted) return
+        setSavedTitle({ id: saved.id, version: saved.version, title: saved.title })
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(() => setSaveState('error'))
-    }, 600)
+        if (saveTitle.current !== save) return
+        saveTitle.current = undefined
+        setSaveState('idle')
+      }).catch(() => {
+        blurred = false
+        sent = false
+        save.failed = true
+        if (saveTitle.current === save) setSaveState(renamed() ? 'conflict' : 'error')
+        return false
+      }).finally(() => {
+        if (latestTitleWrite.get(key) === attempt) latestTitleWrite.delete(key)
+      })
+    }
+    saveTitle.current = save
+    pending.current = window.setTimeout(() => void saveTitle.current?.(), 600)
   }
 
   const { resolved: resolvedThreads } = useInlineThreads(comments)
@@ -202,7 +253,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         ...content,
         projectIds: document.projectIds,
         teamIds: document.teamIds,
-      }))
+      }, data.workspace.urlKey))
       if (!removed) throw new Error(t('The selected content changed. The new document was created without removing the source.'))
       await persistEditorRef.current?.()
       refreshAfterConfirmedWrite(onReload)
@@ -379,7 +430,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       </div>
       </div></div>
       <div className="document-header-actions">
-        {saveState === 'error' && <span className="document-save-state error">{t('Could not save')}</span>}
+        {(saveState === 'error' || saveState === 'conflict' || saveState === 'iconError') && <span className="document-save-state error">{t('Could not save')}</span>}
         {collaborators.slice(0, 4).map(user => { const name = user.displayName || user.name || '?'; return <UserAvatar className="document-presence__avatar" key={user.id} name={name} avatarUrl={user.avatarUrl} userId={user.id} title={t('{name} is editing').replace('{name}', () => name)}/> })}
         {!deleted && <DocumentShare ctx={ctx} document={document} open={shareOpen} onOpenChange={setShareOpen} shareState={shareState}/>}
         {!deleted && <DocumentResolvedCommentsButton count={resolvedThreads.length} open={resolvedOpen} onToggle={() => setResolvedOpen(open => !open)}/>}
@@ -394,15 +445,15 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       <div className="document-icon-row">
         {!canEdit
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
-          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual)
-            .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
+          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual, data.workspace.urlKey)
+            .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState(state => state === 'idle' ? 'iconError' : state))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
       </div>
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) { window.clearTimeout(pending.current); void updateDocument(document.id, { title }).then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error')) } }}
+        onBlur={() => { setTitleAtFocus(undefined); if (!saveTitle.current && titleAtFocus !== document.title) setTitle(document.title); else if (canEdit && saveState !== 'conflict' && title !== document.title) void saveTitle.current?.(true) }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
-        onFocus={() => { setTitleFocused(true) }}
+        onFocus={() => { setTitleAtFocus(document.title) }}
         placeholder={t('New document')}
         readOnly={!canEdit}
         value={title}

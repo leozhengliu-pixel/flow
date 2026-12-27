@@ -16,7 +16,7 @@ import (
 // because its recipient can no longer open the notification's source.
 const errNotificationNoAccess = "recipient cannot open the notification's source"
 
-// notificationAccessAttempts ends a delivery whose access check keeps failing.
+// notificationAccessAttempts bounds retries for access checks and mail delivery.
 const notificationAccessAttempts = 8
 
 // notificationAccessError is a failed access check. Nothing was sent.
@@ -27,11 +27,9 @@ func (e *notificationAccessError) Error() string {
 }
 func (e *notificationAccessError) Unwrap() error { return e.err }
 
-// notificationAccessExhausted reports whether err is a failed access check
-// that has used up the delivery's attempts.
-func notificationAccessExhausted(err error, attempts int) bool {
-	var access *notificationAccessError
-	return errors.As(err, &access) && attempts >= notificationAccessAttempts
+// Access checks and mail transport failures share one attempt limit.
+func notificationAccessExhausted(_ error, attempts int) bool {
+	return attempts >= notificationAccessAttempts
 }
 
 func documentNotification(notification domain.Notification) bool {

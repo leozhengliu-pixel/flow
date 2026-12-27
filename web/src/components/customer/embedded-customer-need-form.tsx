@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
@@ -75,6 +76,7 @@ export function EmbeddedCustomerNeedForm({
   const [pendingName, setPendingName] = useState(initial.pendingName)
   const [body, setBody] = useState(initial.body)
   const [sourceUrl, setSourceUrl] = useState(initial.sourceUrl)
+  const [confirmed, setConfirmed] = useState<CustomerRequest>()
   const [files, setFiles] = useState<File[]>([])
   const [saving, setSaving] = useState(false)
   const editorRef = useRef<Editor | null>(null)
@@ -99,11 +101,12 @@ export function EmbeddedCustomerNeedForm({
       toast.error(t('Please select a customer, provide a request, or specify a source.'))
       return
     }
+    const owner = currentWriteSession()
     setSaving(true)
+    let saved = confirmed ?? request
     try {
-      let saved: CustomerRequest
-      if (request) {
-        saved = await updateCustomerRequest(request.id, { body: text, sourceUrl })
+      if (saved) {
+        if (!confirmed || saved.body !== text || (saved.sourceUrl ?? '') !== sourceUrl) saved = await updateCustomerRequest(saved.id, { body: text, sourceUrl })
       } else {
         saved = await createCustomerRequest({
           customerId: selected?.id,
@@ -115,15 +118,18 @@ export function EmbeddedCustomerNeedForm({
           projectId: issueId ? undefined : projectId,
         })
       }
-      if (files.length) {
-        const attachments = []
-        for (const file of files) attachments.push(await uploadCustomerRequestAttachment(saved.id, file))
-        saved = { ...saved, attachments: [...(saved.attachments ?? []), ...attachments] }
+      for (let i = 0; i < files.length && !owner.aborted; i++) {
+        const attachment = await uploadCustomerRequestAttachment(saved.id, files[i], data.workspace.urlKey)
+        if (owner.aborted) return
+        saved = { ...saved, attachments: [...(saved.attachments ?? []), attachment] }
+        setFiles(current => current.filter(item => item !== files[i]))
       }
+      if (owner.aborted) return
       toast.success(t(editing ? 'Customer request updated' : 'Customer request added'))
       if (editing) await onSaved?.(saved)
       else await onCreated?.(saved)
     } catch {
+      if (saved && !owner.aborted) setConfirmed(saved)
       toast.error(t('Failed to save customer request'))
     } finally {
       setSaving(false)
@@ -144,6 +150,7 @@ export function EmbeddedCustomerNeedForm({
         {!hideCustomer && (
           <CustomerButton
             customers={data.customers}
+            disabled={saving || !!confirmed}
             selected={selected}
             pendingName={pendingName}
             onPick={(id, name) => {
@@ -200,16 +207,17 @@ export function EmbeddedCustomerNeedForm({
  * name — or the pending name, or "Customer" — opening a "Search customers…" menu. Picking the
  * current customer again clears it.
  */
-function CustomerButton({ customers, selected, pendingName, onPick }: { customers: readonly Customer[]; selected?: Customer; pendingName: string; onPick: (customerId?: string, pendingName?: string) => void }) {
+function CustomerButton({ customers, disabled, selected, pendingName, onPick }: { customers: readonly Customer[]; disabled: boolean; selected?: Customer; pendingName: string; onPick: (customerId?: string, pendingName?: string) => void }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const label = selected?.name ?? (pendingName || t('Customer'))
   const options: FlowMenuOption[] = [
     ...(pendingName ? [{ id: PENDING_ID, label: pendingName, translate: false, icon: <CustomerLogo customer={null} size={16}/>, detail: t('New customer') }] : []),
     ...[...customers].sort((left, right) => left.name.localeCompare(right.name)).map(customer => ({ id: customer.id, label: customer.name, translate: false, keywords: customer.domains?.join(' '), icon: <CustomerLogo customer={customer} size={16}/> })),
   ]
   const selectedIds = new Set(selected ? [selected.id] : pendingName ? [PENDING_ID] : [])
-  return <DropdownMenu.Root>
-    <DropdownMenu.Trigger asChild>
+  return <DropdownMenu.Root open={open && !disabled} onOpenChange={setOpen}>
+    <DropdownMenu.Trigger asChild disabled={disabled}>
       <button className="embedded-customer-need-form__customer" id="customer-select-button" type="button" aria-label={t('Search customers')}>
         <CustomerLogo customer={selected ?? null} size={14}/>
         <span data-i18n-ignore={selected || pendingName ? true : undefined}>{label}</span>

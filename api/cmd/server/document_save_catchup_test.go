@@ -298,17 +298,22 @@ func TestDocumentSaveCatchUpKeyInterval(t *testing.T) {
 		s := &server{}
 		defer s.backgroundWork().stop()
 		s.store = repo
+		attemptStarted := func(load *workspaceReload) bool {
+			s.workspaceVersions.mu.Lock()
+			defer s.workspaceVersions.mu.Unlock()
+			return load.cancelSave != nil
+		}
 		load := s.startPeerRefresh(ws, nil)
 		synctest.Wait()
 		time.Sleep(49 * time.Millisecond)
 		s.startSaveCatchUp(ws)
 		synctest.Wait()
-		if load.cancelSave != nil {
+		if attemptStarted(load) {
 			t.Error("key activity started a refresh before the interval ended")
 		}
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
-		if load.cancelSave == nil {
+		if !attemptStarted(load) {
 			t.Error("another key use postponed the refresh")
 		}
 		s.startWorkspacePeerRefresh(ws)
@@ -322,7 +327,7 @@ func TestDocumentSaveCatchUpKeyInterval(t *testing.T) {
 			t.Fatal("reader did not join the pending refresh")
 		}
 		<-load.done
-		if time.Since(start) != 0 || load.cancelSave != nil {
+		if time.Since(start) != 0 || attemptStarted(load) {
 			t.Error("reader waited for optional work")
 		}
 	})

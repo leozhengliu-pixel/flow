@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/crewjam/saml/samlsp"
 
 	"flow/api/internal/config"
 	"flow/api/internal/domain"
@@ -17,6 +23,85 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 )
+
+func interruptSessionRead(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	t.Cleanup(cancel)
+	reached := false
+	t.Cleanup(func() {
+		if !reached {
+			t.Error("did not reach the account read")
+		}
+	})
+	return store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "m.role,m.joined_at FROM workspace_memberships") {
+			reached = true
+			<-ctx.Done()
+		}
+		if strings.HasPrefix(query, "INSERT INTO auth_sessions") || outageInWriter("recordSignInFailure") {
+			t.Error("interrupted sign-in reached a session insert or failure audit")
+		}
+	})
+}
+
+func TestProviderSessionAccountOutage(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		user := f.data.Viewer
+		e := newLinkTestEnvWithStore(t, repo)
+		defer e.s.Shutdown(t.Context())
+		e.s.externalAuth.config.AutoProvision = false
+		for _, method := range []string{"oidc", "saml"} {
+			t.Run(method, func(t *testing.T) {
+				before, err := repo.ListSessions(t.Context(), user.ID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				call := interruptSessionRead(t, t.Context())
+				var w *httptest.ResponseRecorder
+				if method == "oidc" {
+					w = e.callbackContext(call, map[string]any{"sub": user.ID, "email": user.Email, "email_verified": true}, loginState(false), "")
+				} else {
+					call = samlsp.ContextWithSession(call, samlsp.JWTSessionClaims{Attributes: samlsp.Attributes{"email": {user.Email}, "uid": {user.ID}}})
+					w = httptest.NewRecorder()
+					e.s.finishSAML(w, httptest.NewRequestWithContext(call, http.MethodGet, "/api/auth/saml/complete", nil))
+				}
+				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || hasSessionCookie(w) {
+					t.Errorf("provider returned %d, want busy without a session", w.Code)
+				}
+				if after, err := repo.ListSessions(t.Context(), user.ID, ""); err != nil || len(after) != len(before) {
+					t.Error("interrupted provider sign-in changed sessions", err)
+				}
+				if len(e.identities(t, user.ID)) != 0 {
+					t.Error("interrupted provider sign-in linked an identity")
+				}
+			})
+		}
+	}
+}
+
+func TestProviderSignInCommitReply(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		user := f.data.Viewer
+		for _, cause := range []error{context.Canceled, sql.ErrTxDone} {
+			_, token, err := repo.LoginExternal(t.Context(), user.Email, user.Name, "", false)
+			if err != nil || token == "" {
+				t.Fatal("provider sign-in", err)
+			}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/callback", nil)
+			f.service.refuseExternalSession(w, r, token, errors.Join(store.ErrCommitOutcomeUnknown, cause), http.StatusForbidden, "could not apply identity role")
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+				t.Errorf("provider sign-in with %v returned %d, want unconfirmed 503 without retry", cause, w.Code)
+			}
+			if valid, err := repo.SessionValid(t.Context(), token, user.ID); err != nil || valid {
+				t.Error("provider session cleanup", err)
+			}
+		}
+	}
+}
 
 func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
@@ -82,6 +167,7 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 				t.Errorf("sessions = %d, want %d", got, before)
 			}
 		}
+		callback(interruptSessionRead(t, ctx), http.StatusServiceUnavailable)
 		// The new session is committed before the workspace admits it.
 		interrupted, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -94,6 +180,20 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 			t.Fatal("did not reach the membership check")
 		}
 		callback(ctx, http.StatusFound)
+		s.externalAuth.config.AutoProvision = false
+		roleCtx, cancelRole := context.WithTimeout(ctx, time.Second)
+		defer cancelRole()
+		reachedRole := false
+		callback(store.WithSQLStatementObserver(roleCtx, func(query string) {
+			if strings.Contains(query, "role,status FROM workspace_memberships") {
+				reachedRole = true
+				<-roleCtx.Done()
+			}
+		}), http.StatusServiceUnavailable)
+		if !reachedRole {
+			t.Fatal("did not reach the invitation check")
+		}
+		s.externalAuth.config.AutoProvision = true
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
 			t.Fatal(err)
 		}
@@ -103,6 +203,21 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 		}
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
 			t.Fatal(err)
+		}
+		ownership, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		checked := false
+		callback(store.WithSQLStatementObserver(ownership, func(query string) {
+			if calledFrom(".IsSCIMManagedMember") {
+				checked = true
+				<-ownership.Done()
+			}
+			if calledFrom(".UpdateProviderRole") {
+				t.Error("role mapping started without a directory answer")
+			}
+		}), http.StatusServiceUnavailable)
+		if !checked {
+			t.Fatal("directory ownership was not checked")
 		}
 		// The provider checks directory ownership after joining and before applying its role.
 		suspended := false
@@ -425,4 +540,68 @@ func TestApplicationCredentialRetry(t *testing.T) {
 			t.Errorf("new installation returned %d after %d attempts", w.Code, attempts)
 		}
 	})
+}
+
+func TestProviderLinkLookupOutage(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		e := newLinkTestEnvWithStore(t, repo)
+		defer e.s.Shutdown(t.Context())
+		token := sessionTokenOf(t, f.admin, f.host.URL)
+		user := f.data.Viewer
+		claims := map[string]any{"sub": user.ID, "email": user.Email, "email_verified": true}
+		for _, lookup := range []string{".authenticatedSession", ".LinkExternalIdentity"} {
+			ctx := interruptStoreLookup(t, t.Context(), lookup)
+			w := e.callbackContext(ctx, claims, loginState(true), token)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), databaseUnavailableMessage) || hasSessionCookie(w) {
+				t.Errorf("%s returned %d", lookup, w.Code)
+			}
+			if len(e.identities(t, user.ID)) != 0 {
+				t.Error("failed lookup changed the identity")
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO auth_identities") {
+				<-ctx.Done()
+			}
+		})
+		w := e.callbackContext(ctx, claims, loginState(true), token)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), databaseUnavailableMessage) || w.Header().Get("Retry-After") == "" || len(e.identities(t, user.ID)) != 0 {
+			t.Errorf("interrupted identity insert returned %d", w.Code)
+		}
+		var inserting atomic.Bool
+		observed := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO auth_identities") {
+				inserting.Store(true)
+			}
+		})
+		restore := repo.SetObservedCommitAnswerForTesting(func() error {
+			if inserting.Swap(false) {
+				return sql.ErrConnDone
+			}
+			return nil
+		})
+		w = e.callbackContext(observed, claims, loginState(true), token)
+		restore()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || w.Header().Get("Retry-After") != "" || len(e.identities(t, user.ID)) != 1 {
+			t.Errorf("lost identity commit reply returned %d", w.Code)
+		}
+		update, stop := context.WithCancel(t.Context())
+		defer stop()
+		update = store.WithSQLStatementObserver(update, func(query string) {
+			if strings.HasPrefix(query, "UPDATE auth_identities") {
+				stop()
+			}
+		})
+		w = e.callbackContext(update, claims, loginState(true), token)
+		if w.Code != http.StatusRequestTimeout || strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+			t.Errorf("canceled identity update returned %d", w.Code)
+		}
+		w = e.callback(t, claims, loginState(true), token)
+		if w.Code != http.StatusFound || len(e.identities(t, user.ID)) != 1 {
+			t.Error("provider link did not recover")
+		}
+	}
 }

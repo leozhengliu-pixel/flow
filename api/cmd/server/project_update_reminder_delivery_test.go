@@ -134,7 +134,6 @@ func TestProjectUpdateReminderIsMailed(t *testing.T) {
 					}
 				}
 			})
-			// The app writes a deleted reminder of another case again.
 			mails := slices.DeleteFunc(send(t, "immediate"), func(mail parsedMail) bool { return !strings.Contains(mail.text, project.ID) })
 			if delivery := p.reminderDeliveries(t, project.ID)[user.ID]; len(mails) != 0 || delivery.Status != "failed" || delivery.NextAttemptAt != nil {
 				t.Fatalf("%d mails, delivery %+v", len(mails), delivery)
@@ -189,6 +188,47 @@ func TestProjectUpdateReminderIsSentToChat(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: no such message in %v", line, f.sent[before:])
+		}
+	}
+}
+
+func TestDeletedProjectUpdateReminderStaysDeleted(t *testing.T) {
+	p := newNoticePeers(t)
+	user := p.data.Viewer.ID
+	on := map[string]any{"enabled": true}
+	authRequest[any](t, p.admin, http.MethodPatch, p.host.URL+"/api/notification-preferences", map[string]any{"inbox": on, "email": on, "emailFormat": "immediate"}, p.workspace, http.StatusOK)
+	for _, overdue := range []bool{true, false} {
+		project := remindProject(t, p.service, p.workspace, p.data.Teams[0].ID, overdue, user)
+		mails := func() int {
+			p.service.dispatchNotificationEmails(t.Context(), p.workspace)
+			n := 0
+			for _, mail := range p.sinks[0].take() {
+				if strings.Contains(mail.text, project.ID) {
+					n++
+				}
+			}
+			return n
+		}
+		if n := mails(); n != 1 {
+			t.Fatalf("initial mails = %d", n)
+		}
+		id := p.reminderDeliveries(t, project.ID)[user].NotificationID
+		authRequest[domain.Notification](t, p.admin, http.MethodPatch, p.host.URL+"/api/notifications/"+id, map[string]bool{"deleted": true}, p.workspace, http.StatusOK)
+		now := time.Now().UTC()
+		for _, at := range []time.Time{now, now.Add(24 * time.Hour)} {
+			if err := p.service.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), p.workspace, at); err != nil {
+				t.Fatal(err)
+			}
+			p.seed(t, func(data *domain.Bootstrap) {
+				for _, item := range data.Notifications {
+					if item.ProjectID == project.ID && item.RecipientID == user && item.DeletedAt == nil {
+						t.Errorf("active reminder after deletion: %s", item.ID)
+					}
+				}
+			})
+			if n := mails(); n != 0 {
+				t.Errorf("repeat mails = %d", n)
+			}
 		}
 	}
 }

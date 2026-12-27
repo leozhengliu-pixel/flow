@@ -55,7 +55,20 @@ func (s *server) foldDueDocumentBodies(ctx context.Context, now time.Time) error
 	return ctx.Err()
 }
 
-func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead) error {
+func (s *server) respondRestore(w http.ResponseWriter, r *http.Request, err error, restored any) {
+	if doc, ok := restored.(domain.Document); ok && err == nil {
+		ctx, cancel := context.WithTimeout(s.workerContext(), 2*time.Second)
+		defer cancel()
+		ctx, closeOutputs := beginMetadataOutputReads(ctx)
+		defer closeOutputs()
+		head := store.DocumentBodyDeltaHead{Workspace: firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey()), RecordID: doc.ID, CollaborationID: firstNonEmpty(doc.CollaborationID, doc.ID)}
+		_ = s.foldDocumentBody(ctx, head, &doc) // The sweep retries unfinished edits.
+		restored = doc
+	}
+	respondMutation(w, err, http.StatusOK, restored)
+}
+
+func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead, restored ...*domain.Document) error {
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		checkpoint, err := s.store.DocumentCheckpoint(ctx, head.Workspace, head.RecordID)
 		if err != nil {
@@ -74,6 +87,9 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	current, err := s.documentBodyHead(ctx, head.Workspace, head.RecordID, "", nil)
 	if err != nil {
 		return err
+	}
+	if current.collaboration == "" {
+		return s.store.ParkDocumentBodyDeltas(ctx, head, receipts[0])
 	}
 	if current.collaboration != head.CollaborationID {
 		ids := make([]string, 0, len(receipts))
@@ -201,14 +217,32 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	}
 	request.SetPathValue("id", head.RecordID)
 	input := documentInput{Content: &content, ContentState: &state, ContentData: rich, ExpectedVersion: &version, ExpectedContentVersion: &contentVersion}
-	_, err = s.applyDocumentUpdate(nil, request, input, nil)
-	if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+	var updated domain.Document
+	point := s.store.DocumentPointSaveEnabled()
+	if point {
+		updated, err = s.applyDocumentUpdate(nil, request, input, nil)
+	}
+	if !point || errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+		// The scoped writer has no save snapshot for author attribution.
+		if !s.authDisabled {
+			if erased, err := s.store.ErasedFromWorkspace(ctx, current.workspaceID, last.ActorID); err != nil {
+				return err
+			} else if erased {
+				actor := domain.DeletedUserIdentity(last.ActorID)
+				ctx = store.WithDocumentFoldActor(ctx, head, actor)
+				ctx = context.WithValue(ctx, authUserContextKey{}, actor)
+			}
+			ctx = store.WithExpectedAuthzEpoch(ctx, current.epoch)
+		}
 		fold.scoped = true
 		request = request.WithContext(context.WithValue(ctx, documentBodyFoldKey{}, fold))
-		_, err = s.applyDocumentUpdate(nil, request, input, nil)
+		updated, err = s.applyDocumentUpdate(nil, request, input, nil)
 	}
 	if err != nil {
 		return err
+	}
+	if len(restored) != 0 && current.version == restored[0].Version {
+		*restored[0] = updated
 	}
 	return s.store.CompleteDocumentBodyDeltas(ctx, head, ids)
 }

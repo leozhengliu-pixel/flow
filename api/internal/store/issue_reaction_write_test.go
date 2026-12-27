@@ -39,10 +39,13 @@ type issueReactionWriteOutcome struct {
 	Calls                      int
 }
 
+const reactionLabelID = "sw116-label"
+const staleReactionLabelCount = 99
+
 func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.Time, mode string) domain.Bootstrap {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
-	issue.Labels = []domain.IssueLabel{{ID: "sw116-label", Name: "Reaction count alias", Scope: issue.Team.ID}}
+	issue.Labels = []domain.IssueLabel{{ID: reactionLabelID, Name: "Reaction count alias", Scope: issue.Team.ID}}
 	issue.Reactions = nil
 	switch mode {
 	case "empty-map":
@@ -60,7 +63,7 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 	}
 	discussionWriterSeed(t, f, issue, at)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw116_seed", "", nil, func(data *domain.Bootstrap) error {
-		if !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == "sw116-label" }) {
+		if !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == reactionLabelID }) {
 			data.Labels = append(data.Labels, issue.Labels[0])
 		}
 		data.Issues = slices.DeleteFunc(data.Issues, func(value domain.Issue) bool { return value.ID == "sw116-sibling" })
@@ -86,8 +89,8 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 		t.Fatal("reaction fixture metadata missing")
 	}
 	for index := range native.Labels {
-		if native.Labels[index].ID == "sw116-label" {
-			native.Labels[index].IssueCount = 99
+		if native.Labels[index].ID == reactionLabelID {
+			native.Labels[index].IssueCount = staleReactionLabelCount
 		}
 	}
 	for index := range native.Projects {
@@ -206,6 +209,22 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						}
 						repo.installMetadataLogicalSource(workspace, source)
 					}
+					directoryCount := func(data domain.Bootstrap) int {
+						t.Helper()
+						for _, label := range data.Labels {
+							if label.ID == reactionLabelID {
+								return label.IssueCount
+							}
+						}
+						t.Fatal("missing reaction directory label")
+						return -1
+					}
+					beforeCount := directoryCount(legacyDiscussionWriteInstalled(t, repo, workspace))
+					stamp, err := readMetadataStamp(t.Context(), repo.db, workspace)
+					if err != nil {
+						t.Fatal(err)
+					}
+					behind := repo.installedGenerationBehind(workspace, stamp)
 					before := businessRows(t, repo, workspace, issue.ID)
 					beforeMetadata := metadataImage(t, repo.db, workspace)
 					beforeIndexes := legacyDiscussionWriteIndexes(t, repo, workspace)
@@ -410,22 +429,66 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						if !reflect.DeepEqual(discussionWriterJSON(t, got.Events), discussionWriterJSON(t, []any{[]any{"issue.reaction_toggled", issue.ID, input, hooks[0].PreviousValues}})) {
 							t.Fatal("reaction SQL event lost the toggle or previous values")
 						}
-						count := 1
+						// The scoped writer leaves the seeded display count alone.
+						// The full writer persists a delta against its installed source.
+						wantStored, wantInstalled := staleReactionLabelCount, beforeCount
 						if scoped {
 							last := got.Callback[len(got.Callback)-1]
-							if len(last.BeforeLabels) != 1 {
-								t.Fatal("scoped reaction fixture lost its label")
+							if len(last.BeforeLabels) != 1 || last.BeforeLabels[0].IssueCount != 0 {
+								t.Fatal("unexpected scoped reaction label", last.BeforeLabels)
 							}
-							count = last.BeforeLabels[0].IssueCount
-						} else if mode == "native-duplicates" {
-							count = 2
+						} else {
+							count := 1
+							if mode == "native-duplicates" {
+								count = 2
+							}
+							if got := directoryCount(*captured[len(captured)-1]); got != count {
+								t.Fatalf("reaction callback directory count = %d, want %d", got, count)
+							}
+							if beforeCount != count {
+								wantStored = count
+							}
+							wantInstalled = count
 						}
-						if got.Updated.Version != issue.Version+1 || len(got.Updated.Labels) != 1 || got.Updated.Labels[0].IssueCount != count {
-							t.Fatal("reaction shallow result lost version/count alias", got.Updated.Version, got.Updated.Labels, count)
+						// A write from an older generation reloads metadata from SQL.
+						// Only projects and initiatives contribute before issue hydration.
+						if behind {
+							wantInstalled = 0
+						}
+						if installed := directoryCount(got.Installed); installed != wantInstalled {
+							t.Fatalf("installed reaction label count = %d, want %d (behind=%t)", installed, wantInstalled, behind)
+						}
+						refs, err := repo.readIssueReferences(t.Context(), workspace, []string{reactionLabelID})
+						if err != nil || refs.labels[reactionLabelID].IssueCount != wantStored {
+							t.Fatalf("stored reaction label count = %d, want %d, error %v", refs.labels[reactionLabelID].IssueCount, wantStored, err)
+						}
+						counts, err := repo.VisibleLabelIssueCounts(t.Context(), workspace, nil, nil)
+						if err != nil || counts[reactionLabelID] != 1 {
+							t.Fatalf("SQL reaction directory count = %d, want 1, error %v", counts[reactionLabelID], err)
+						}
+						// Metadata alone omits issue rows on reload. The hydrated
+						// directory counts the single persisted issue in both views.
+						checkDirectory := func(path string, view *SQLiteStore) {
+							t.Helper()
+							data, ok := view.BootstrapForContext(t.Context(), workspace)
+							if !ok {
+								t.Fatalf("%s reaction directory missing", path)
+							}
+							if count := directoryCount(data); count != 1 {
+								t.Fatalf("%s reaction directory count = %d, want 1", path, count)
+							}
+						}
+						checkDirectory("installed", repo)
+						checkDirectory("reloaded", coldIncrementalReloadedView(t, f, workspace))
+						if got.Updated.Version != issue.Version+1 || len(got.Updated.Labels) != 1 || got.Updated.Labels[0].ID != reactionLabelID || got.Updated.Labels[0].IssueCount != 0 {
+							t.Fatal("unexpected reaction version or label", got.Updated.Version, got.Updated.Labels)
 						}
 						var persisted domain.Issue
 						if err := json.Unmarshal(got.Business.Issue, &persisted); err != nil {
 							t.Fatal(err)
+						}
+						if len(persisted.Labels) != 1 || persisted.Labels[0].ID != reactionLabelID || persisted.Labels[0].IssueCount != 0 {
+							t.Fatal("unexpected stored issue labels", persisted.Labels)
 						}
 						if persisted.Version != issue.Version+1 || !persisted.UpdatedAt.Equal(at.Add(time.Hour)) || !reflect.DeepEqual(persisted.Reactions, got.Updated.Reactions) {
 							t.Fatal("reaction row lost exact version/clock/reactions")
@@ -477,9 +540,11 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						if repo.MetadataWorkUsedForTesting() <= outerWork {
 							t.Fatal("reaction callback output lost owner before caller last use")
 						}
-						for _, data := range captured {
-							if reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("reaction callback cleared before response encoding")
+						for index, data := range captured {
+							// The ordinary writer drops a lost attempt before its retry.
+							lost := !scoped && index < len(captured)-1
+							if reflect.DeepEqual(*data, domain.Bootstrap{}) != lost {
+								t.Fatal("reaction callback released at the wrong time", index, lost)
 							}
 						}
 						if err := owner.ReserveEncoding(t.Context(), []any{got.Updated, got.Callback}); err != nil {

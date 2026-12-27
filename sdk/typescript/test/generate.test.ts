@@ -8,6 +8,11 @@ describe('generated code', () => {
     expect(output).toContain('up to date')
   })
 
+  it('keeps internal settings routes with documented errors out of the SDK', () => {
+    expect(operations).not.toHaveProperty('putApplicationPolicies')
+    expect(operations).not.toHaveProperty('postIdentityProvidersIdVerify')
+  })
+
   it('covers the typed operations the client relies on', () => {
     for (const name of ['getViewer', 'getIssueRecords', 'postIssues', 'putCustomers', 'postIssuesIdLinkAttachments', 'postFiles', 'getFilesSign'] as const) {
       expect(operations[name]).toBeDefined()

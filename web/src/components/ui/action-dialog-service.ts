@@ -103,8 +103,9 @@ const queue: DialogRequest[] = [];
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach(listener => listener());
 
-export function confirmAction(title: string, options: { description?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean } = {}) {
+export function confirmAction(title: string, options: { description?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; signal?: AbortSignal } = {}) {
   return new Promise<boolean>(resolve => {
+    if (options.signal?.aborted) return resolve(false);
     queue.push({
       kind: "confirm",
       title,
@@ -114,6 +115,13 @@ export function confirmAction(title: string, options: { description?: string; co
       danger: options.danger ?? true,
       resolve,
     });
+    options.signal?.addEventListener("abort", () => {
+      const index = queue.findIndex(request => request.resolve === resolve);
+      if (index < 0) return;
+      queue.splice(index, 1);
+      resolve(false);
+      emit();
+    }, { once: true });
     emit();
   });
 }

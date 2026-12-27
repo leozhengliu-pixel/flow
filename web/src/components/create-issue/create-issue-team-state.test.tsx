@@ -7,12 +7,17 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import { toast } from '@/lib/toast'
 import { Shell } from '@/components/settings/mention-field-shell'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/create-issue-shortcut'
 import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import { CreateIssueDialog, type CreateIssueDialogProps } from './create-issue-dialog'
 import { useComposerOpen } from './use-composer-open'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { acceptAuthSession } from '@/lib/api-startup'
+import { ClientStorage } from '@/lib/client-storage'
+import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from '@/lib/local-store-db'
 
 const state = (id: string, name: string, type: WorkflowState['type'], position: number, over: Partial<WorkflowState> = {}) => ({ id, name, color: '#888888', type, position, ...over }) as WorkflowState
 // Workspace statuses, used by teams without a workflow of their own.
@@ -52,7 +57,7 @@ function mount(props: Partial<CreateIssueDialogProps> = {}, data = workspace()) 
   const onCreate = vi.fn().mockResolvedValue(makeIssue() as Issue)
   const view = render(<Shell data={data}><CreateIssueDialog open data={data} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
   const rerender = (next: BootstrapData) => view.rerender(<Shell data={next}><CreateIssueDialog open data={next} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
-  return { onCreate, rerender }
+  return { onCreate, rerender, unmount: view.unmount }
 }
 
 const statusTrigger = () => screen.getByRole('combobox', { name: 'Change status' })
@@ -90,6 +95,243 @@ beforeEach(() => {
   stubEditorDom()
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('checks the viewer before suggestions', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
+  mount({}, data)
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  const end = vi.fn(() => clearSessionCaches(viewer.id))
+  const stop = onLocalStoreSessionEnd(end, () => viewer.id)
+  vi.useFakeTimers()
+  try {
+    for (const id of [viewer.id, 'another']) {
+      let finish!: () => void
+      const check = vi.fn(() => new Promise<Response>(resolve => { finish = () => resolve(Response.json({ user: { id } })) }))
+      vi.stubGlobal('fetch', check)
+      api.fetchIssueSuggestionPreview.mockClear()
+      act(() => { title.editor.commands.insertContent('Text') })
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'another' }))
+      expect(check).toHaveBeenCalledOnce()
+      await act(() => vi.advanceTimersByTimeAsync(360))
+      expect.soft(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+      await act(async () => { finish() })
+      expect(api.fetchIssueSuggestionPreview).toHaveBeenCalledTimes(id === viewer.id ? 1 : 0)
+    }
+    expect(end).toHaveBeenCalledOnce()
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('ignores a previous viewer’s draft save', async () => {
+  let finish!: () => void
+  api.createDraft.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: 'saved' }) }))
+  const onOpenChange = vi.fn()
+  const onDraftSaved = vi.fn()
+  const view = mount({ onOpenChange, onDraftSaved })
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.keyboard('First draft')
+  await user.click(screen.getByRole('button', { name: 'Save draft' }))
+  expect(api.createDraft).toHaveBeenCalledOnce()
+  clearSessionCaches(viewer.id)
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  await user.keyboard('Second draft')
+  await act(async () => { finish() })
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftSaved).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second draft')
+})
+
+it('keeps a draft after failed discard', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const onOpenChange = vi.fn()
+  const onDraftDeleted = vi.fn()
+  api.deleteDraft.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(undefined)
+  mount({ draftId: draft.id, onOpenChange, onDraftDeleted }, workspace({ drafts: [draft] }))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const discard = async () => {
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+  }
+  await discard()
+  expect(api.deleteDraft).toHaveBeenCalledOnce()
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftDeleted).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).toHaveTextContent('Offline')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Draft')
+  await discard()
+  expect(onDraftDeleted).toHaveBeenCalledWith(draft.id)
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
+it('moves a saved issue draft immediately and keeps its last copy if storage refuses the move', async () => {
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const moved = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Keep me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(original)).toContain('Keep me')
+  await chooseTeam(user, 'Other team')
+  expect(localStorage.getItem(original)).toBeNull()
+  const saved = localStorage.getItem(moved)
+  expect(JSON.parse(saved ?? 'null')).toMatchObject({ title: 'Keep me', teamId: 'team-other' })
+  await waitFor(() => expect(screen.queryAllByRole('option', { name: 'Custom team CUS', hidden: true })).toHaveLength(0))
+  const storage = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    storage.mockImplementation(key => { if (key === original) throw new DOMException('Full', 'QuotaExceededError') })
+    await chooseTeam(user, '^Custom team CUS$')
+    expect(storage).toHaveBeenCalledWith(original, expect.stringContaining('Keep me'))
+    expect(localStorage.getItem(original)).toBeNull()
+    expect(localStorage.getItem(moved)).toBe(saved)
+  } finally { storage.mockRestore() }
+})
+
+it.each(['submit', 'save', 'discard'])('keeps editing after switching to a team with a draft until %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(prefix + 'team-other', other)
+  const resumed = action === 'submit'
+  if (resumed) localStorage.setItem(prefix + 'team-custom', JSON.stringify({ title: 'Start', teamId: 'team-custom' }))
+  if (action === 'discard') localStorage.setItem(prefix + 'team-custom', JSON.stringify({ title: 'Earlier' }))
+  const view = mount({ initialTeamId: 'team-custom', draftId: resumed ? 'local:team-custom' : undefined })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.insertContent('Later') })
+  view.unmount()
+  expect(localStorage.getItem(prefix + 'team-other')).toBe(other)
+  const key = Object.keys(localStorage).find(key => key.startsWith(prefix) && localStorage.getItem(key)?.includes('Later'))
+  expect(key).toBeDefined()
+  expect(key!.startsWith(prefix + 'extra:')).toBe(true)
+  if (action !== 'discard') expect(localStorage.getItem(prefix + 'team-custom')).toBeNull()
+  if (action === 'save') localStorage.removeItem(prefix + 'team-other')
+  const slot = key!.slice(prefix.length)
+  const onOpenChange = vi.fn()
+  api.createDraft.mockResolvedValue({ id: 'saved' })
+  mount({ initialTeamId: slot, draftId: 'local:' + slot, onOpenChange })
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
+  expect(teamTrigger()).toHaveTextContent('OTH')
+  const reopened = screen.getByLabelText('Issue title') as typeof title
+  act(() => { reopened.editor.commands.insertContent(' again') })
+  await waitFor(() => expect(localStorage.getItem(key!)).toContain('again'))
+  expect(Object.keys(localStorage).filter(item => item.startsWith(prefix + 'extra:'))).toEqual([key])
+  if (action === 'save') {
+    expect(localStorage.getItem(prefix + 'team-other')).toBeNull()
+    localStorage.setItem(prefix + 'team-other', other)
+  }
+  if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue' }))
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  expect(localStorage.getItem(key!)).toBeNull()
+  expect(localStorage.getItem(prefix + 'team-other')).toBe(other)
+  if (action === 'discard') expect(localStorage.getItem(prefix + 'team-custom')).toContain('Earlier')
+})
+
+it('keeps the other team’s local draft when discarding after a switch', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
+  localStorage.setItem(destination, other)
+  mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(localStorage.getItem(original)).toBeNull()
+  expect(localStorage.getItem(destination)).toBe(other)
+})
+
+it('saves a new issue while you type although the team has an older local draft', async () => {
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Older draft', teamId: 'team-custom' }))
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.insertContent('Newer text') })
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('Newer text'))
+})
+
+it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
+  const write = localStorage.setItem.bind(localStorage)
+  const onOpenChange = vi.fn()
+  api.createDraft.mockResolvedValue({ id: 'saved' })
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom', onOpenChange })
+    await settle()
+    await chooseTeam(user, 'Other team')
+    expect(storage).toHaveBeenCalledWith(destination, expect.stringContaining('Move me'))
+    write(destination, other)
+    expect(localStorage.getItem(original)).toContain('Move me')
+    if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
+    const name = action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue'
+    await user.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect.soft(localStorage.getItem(original)).toBeNull()
+    expect(localStorage.getItem(destination)).toBe(other)
+  } finally { storage.mockRestore() }
+})
+
+it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const { onCreate, unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Move me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(key)).toContain('Move me')
+  const replaced = JSON.stringify({ title: 'Another draft' })
+  if (action === 'replaced') localStorage.setItem(key, replaced)
+  await chooseTeam(user, 'Other team')
+  if (action === 'discard') {
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+  } else {
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-other', title: 'Move me' }))
+  }
+  unmount()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`)).toBeNull()
+  expect(localStorage.getItem(key)).toBe(action === 'replaced' ? replaced : null)
+})
+
+it('keeps the last local issue title on leave', async () => {
+  const { unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Last') })
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Last')
+    unmount()
+    expect(JSON.parse(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`) ?? 'null')).toMatchObject({ title: 'Last' })
+  } finally { vi.useRealTimers() }
+})
 
 it('reuses the filled desktop action glyphs alongside the compact controls', async () => {
   mount()
@@ -354,7 +596,7 @@ describe('new issue: templates, drafts and loading', () => {
 
   it('a restored local draft with a stale status is corrected for its team', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Ready$/)
@@ -415,7 +657,7 @@ describe('new issue: templates, drafts and loading', () => {
   })
 
   it('restores a draft status once the team statuses arrive', async () => {
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { rerender } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' }, withoutCustom())
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Todo$/)
@@ -524,4 +766,367 @@ describe('projectCreateIssueContext', () => {
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { stateId: 'ws-todo' })).toMatchObject({ teamId: 'team-custom' })
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { teamId: 'team-plain', stateId: 'oth-queued' })).toMatchObject({ teamId: 'team-plain' })
   })
+})
+
+it('resumes an earlier issue draft only for its recorded owner', async () => {
+  localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Original draft', teamId: 'team-custom' }))
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts(viewer.id)
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Original draft')
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Original draft')
+})
+
+it('restores a device issue draft only for the account that wrote it', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await user.keyboard('Saved on this device')
+  await waitFor(() => expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true))
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Saved on this device')
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Saved on this device')
+  expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true)
+  await user.keyboard('Another account')
+  await waitFor(() => expect(localStorage.getItem('flow:issue-draft:another:workspace:workspace-1:team-custom')).toContain('Another account'))
+  view.rerender(workspace())
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved on this device')
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Another account')
+})
+
+it('keeps local issue drafts separate when two workspaces have the same team reference', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await user.keyboard('First workspace')
+  await waitFor(() => expect(Object.values(localStorage).join()).toContain('First workspace'))
+  view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'second', urlKey: 'second' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('First workspace')
+  await user.keyboard('Second workspace')
+  await waitFor(() => expect(Object.values(localStorage).join()).toContain('Second workspace'))
+  view.rerender(workspace())
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('First workspace')
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Second workspace')
+})
+
+it('opens an earlier local draft at quota and removes it on submit', async () => {
+  const key = `flow:issue-draft:${viewer.id}:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Saved locally', teamId: 'team-custom', stateId: 'cus-ready', labelIds: [] }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
+    await settle()
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved locally')
+    await submit(userEvent.setup({ pointerEventsCheck: 0 }), ' draft')
+    await waitFor(() => expect(onCreate).toHaveBeenCalled())
+    await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
+  } finally { storage.mockRestore() }
+})
+
+it.each([true, false])('binds issue uploads to the submitting session (switch %s)', async change => {
+  let finish!: (issue: Issue) => void
+  const pending = new Promise<Issue>(resolve => { finish = resolve })
+  const onCreate = vi.fn(() => pending)
+  const onUpload = vi.fn(async () => {})
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', onCreate, onUpload })
+  await settle()
+  const file = new File(['Draft attachment'], 'draft.txt', { type: 'text/plain' })
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, file)
+  expect(screen.getByText(file.name)).toBeInTheDocument()
+  await submit(user, 'Attached issue')
+  expect(onCreate).toHaveBeenCalledOnce()
+  if (change) {
+    clearSessionCaches(viewer.id)
+    view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  }
+  const issue = makeIssue()
+  await act(async () => { finish(issue) })
+  if (change) {
+    expect(onUpload).not.toHaveBeenCalled()
+    expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Attached issue')
+  } else expect(onUpload).toHaveBeenCalledWith(issue.id, file)
+})
+
+it.each(['expiry', 'switch', 'logout', 'peer logout', 'delayed peer logout'])('handles pending issue edits on %s', async reason => {
+  const other = { ...viewer, id: 'another' }
+  const login = (user: typeof viewer) => acceptAuthSession({ user, memberships: [], expiresAt: '' })
+  login(viewer)
+  const late = 'flow:create-issue-draft:team-custom'
+  localStorage.setItem(late, JSON.stringify({ title: 'Older tab', teamId: 'team-custom' }))
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const view = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  const end = vi.fn(() => clearSessionCaches(viewer.id))
+  const stop = onLocalStoreSessionEnd(end, () => viewer.id)
+  const storage = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('First') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(localStorage.getItem(key)).toContain('First')
+    act(() => { title.editor.commands.insertContent(' revision') })
+    expect(localStorage.getItem(key)).not.toContain('revision')
+    storage.mockClear()
+    if (reason === 'expiry') {
+      await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+    } else if (reason === 'switch') {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ user: other })))
+      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: other.id })) })
+    } else if (reason === 'logout') {
+      const { logoutAccount } = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      await logoutAccount(() => { end(); view.unmount() })
+    } else {
+      ClientStorage.clearAllNonAuthData()
+      if (reason === 'delayed peer logout') await act(() => vi.advanceTimersByTimeAsync(250))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+    }
+    expect(end).toHaveBeenCalledOnce()
+    if (reason !== 'logout') view.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    login(other)
+    // Nobody can prove whose text an older tab saved, so signing out removes it.
+    if (reason.endsWith('logout')) expect(localStorage.getItem(late)).toBeNull()
+    else expect(localStorage.getItem(late)).toContain('Older tab')
+    expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toBeNull()
+    expect(localStorage.getItem('flow:issue-draft:another:workspace:workspace-1:team-custom')).toBeNull()
+    if (reason.endsWith('logout')) {
+      expect(storage).not.toHaveBeenCalledWith(key, expect.anything())
+      expect(localStorage.getItem(key)).toBeNull()
+    } else expect(localStorage.getItem(key)).toContain('First revision')
+  } finally { storage.mockRestore(); stop(); vi.useRealTimers() }
+})
+
+it.each(['related', 'parent'] as const)('keeps issue follow-ups in the submitting workspace (%s)', async kind => {
+  const original = location.href
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const data = workspace({ drafts: [draft] })
+  let finish!: (issue: Issue) => void
+  const pending = new Promise<Issue>(resolve => { finish = resolve })
+  const onCreate = vi.fn(() => pending)
+  const link = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    link(url, new Headers(init.headers).get('X-Workspace-Key'))
+    return Response.json(makeIssue())
+  })
+  try {
+    history.replaceState(null, '', '/workspace/my-issues')
+    const view = mount({ draftId: draft.id, initialContext: { related: { kind, issueId: 'existing' } }, onCreate }, data)
+    await settle()
+    await submit(userEvent.setup({ pointerEventsCheck: 0 }), ' linked')
+    expect(onCreate).toHaveBeenCalledOnce()
+    history.replaceState(null, '', '/other/my-issues')
+    view.unmount()
+    await act(async () => { finish(makeIssue()) })
+    expect.soft(link).toHaveBeenCalledWith('/api/issue-records/existing' + (kind === 'parent' ? '' : '/relations'), 'workspace')
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  } finally { history.replaceState(null, '', original) }
+})
+
+it.each([
+  ['link', 'Could not add link'],
+  ['upload', 'Issue created, but 1 attachment failed to upload'],
+  ['draft deletion', 'Could not discard draft'],
+])('finishes creation after failed %s', async (failure, message) => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const error = vi.spyOn(toast, 'error')
+  const onUpload = vi.fn(async () => { if (failure === 'upload') throw new Error('Upload failed') })
+  const onOpenChange = vi.fn()
+  if (failure === 'draft deletion') api.deleteDraft.mockRejectedValueOnce(new Error('Deletion failed'))
+  vi.stubGlobal('fetch', async () => Response.json({}, { status: failure === 'link' ? 403 : 200 }))
+  try {
+    const { onCreate } = mount({
+      draftId: draft.id, initialContext: { related: { kind: 'related', issueId: 'existing' } }, onUpload, onOpenChange,
+    }, workspace({ drafts: [draft] }))
+    await settle()
+    await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Note'], 'note.txt'))
+    if (failure === 'draft deletion') await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    if (failure === 'draft deletion') {
+      expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
+      await user.click(screen.getByRole('button', { name: 'Create issue' }))
+      expect(onOpenChange).not.toHaveBeenCalled()
+    } else {
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(screen.queryByLabelText('Issue title')).toBeNull()
+    }
+    expect(onCreate).toHaveBeenCalledOnce()
+    expect(onUpload).toHaveBeenCalledOnce()
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+    expect(error).toHaveBeenCalledExactlyOnceWith(message)
+  } finally { error.mockRestore() }
+})
+
+async function beginUpload() {
+  let finish!: () => void
+  const onUpload = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const onOpenChange = vi.fn()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', onOpenChange, onUpload })
+  await settle()
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['First'], 'first.txt'))
+  await user.keyboard('First issue')
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First issue'))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(onUpload).toHaveBeenCalledOnce()
+  return { ...view, key, onOpenChange, user, finish: () => act(async () => { finish() }) }
+}
+
+it('retires the local draft before upload', async () => {
+  const view = await beginUpload()
+  expect.soft(localStorage.getItem(view.key)).toBeNull()
+  clearSessionCaches(viewer.id)
+  view.unmount()
+  await view.finish()
+  expect(localStorage.getItem(view.key)).toBeNull()
+})
+
+it('keeps a created issue out of drafts when its status changes during upload', async () => {
+  const view = await beginUpload()
+  await chooseStatus(view.user, 'Review')
+  expect(statusTrigger()).toHaveTextContent('Review')
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 250)))
+  expect.soft(localStorage.getItem(view.key)).toBeNull()
+  await view.finish()
+  expect(view.onOpenChange).toHaveBeenCalledWith(false)
+  expect(localStorage.getItem(view.key)).toBeNull()
+})
+
+it('ignores an earlier composer upload', async () => {
+  const view = await beginUpload()
+  view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'workspace-2', urlKey: 'other' } }))
+  await settle()
+  await view.user.keyboard('Second issue')
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second issue')
+})
+
+it('keeps a reopened composer', async () => {
+  const data = workspace()
+  const onOpenChange = vi.fn()
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const composer = (open: boolean) => <Shell data={data}><CreateIssueDialog open={open} data={data} onOpenChange={onOpenChange} onCreate={onCreate}/></Shell>
+  const view = render(composer(true))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await submit(user, 'Earlier')
+  view.rerender(composer(false))
+  view.rerender(composer(true))
+  await settle()
+  await user.keyboard('Later')
+  await act(async () => { finish(makeIssue()) })
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later'))
+})
+
+it('saves the next issue locally', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  await settle()
+  await user.keyboard('Next issue')
+  expect(screen.queryByLabelText('Discard draft')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Next issue'))
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+})
+
+it('keeps new issue edits during upload', async () => {
+  const view = await beginUpload()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Next title') })
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Next title')
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(view.key)).toContain('Next title'))
+})
+
+it('keeps new files after upload', async () => {
+  const view = await beginUpload()
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+})
+
+it('keeps edits made while saving an issue draft', async () => {
+  let finish!: () => void
+  api.createDraft.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: 'saved' }) }))
+  api.updateDraft.mockResolvedValueOnce({ id: 'saved' })
+  const onOpenChange = vi.fn()
+  mount({ initialTeamId: 'team-custom', onOpenChange })
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.keyboard('First')
+  await user.click(screen.getByRole('button', { name: 'Save draft' }))
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('First edit') })
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First edit'))
+  await act(async () => { finish() })
+  expect.soft(onOpenChange).not.toHaveBeenCalled()
+  expect(localStorage.getItem(key)).toContain('First edit')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).toHaveBeenCalledWith('saved', expect.objectContaining({ title: 'First edit' }))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
+it('keeps edits before the create reply', async () => {
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const view = mount({ onCreate })
+  await settle()
+  await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Earlier')
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Later') })
+  await act(async () => { finish(makeIssue()) })
+  view.unmount()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later')
+})
+
+it.each([true, false])('clears the original issue only when resumed (resume %s)', async resume => {
+  const key = 'flow:create-issue-draft:team-custom'
+  const original = JSON.stringify({ title: 'Original issue', teamId: 'team-custom', labelIds: [] })
+  localStorage.setItem(key, original)
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts(viewer.id)
+  const { onCreate } = mount({ initialTeamId: 'team-custom', draftId: resume ? 'local:team-custom' : undefined })
+  await settle()
+  await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Work')
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ title: resume ? 'Original issueWork' : 'Work' })))
+  expect(localStorage.getItem(key)).toBe(resume ? null : original)
 })

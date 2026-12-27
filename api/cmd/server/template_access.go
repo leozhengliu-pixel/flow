@@ -187,6 +187,7 @@ func (s *server) askTemplateAccess(w http.ResponseWriter, r *http.Request, neede
 	}
 	viewer, err := s.requestTemplateAccess(r)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusOK, nil)
 		return templateAccess{}, false
 	}
@@ -261,6 +262,7 @@ func (s *server) issueTemplateEditAccess(w http.ResponseWriter, r *http.Request,
 		err = viewer.teamTemplateWritable(*input.VisibilityTeamID)
 	}
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusOK, nil)
 		return templateAccess{}, false
 	}
@@ -289,6 +291,7 @@ func (s *server) documentTemplateEditAccess(w http.ResponseWriter, r *http.Reque
 		err = viewer.teamTemplateWritable(strings.TrimSpace(*input.TeamID))
 	}
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusOK, nil)
 		return templateAccess{}, false
 	}

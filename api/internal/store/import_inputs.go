@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -118,4 +120,105 @@ func (s *SQLiteStore) hydrateImportInputs(ctx context.Context, workspace string,
 		}
 	}
 	return nil
+}
+
+type importRecoveryKey struct{}
+type importRetry struct{ last, due time.Time }
+
+// ImportRecoveryCursor keeps new imports for the next sweep, so earlier
+// attempts are checked again even when the workspace keeps adding jobs.
+type ImportRecoveryCursor struct {
+	after, through string
+	sweepStart     time.Time
+	retries        map[[2]string]importRetry
+}
+
+func (c *ImportRecoveryCursor) Due(before time.Time) bool {
+	for _, retry := range c.retries {
+		if !before.Before(retry.due) {
+			return true
+		}
+	}
+	return c.through != "" || len(c.retries) == 0
+}
+
+// FailInterruptedImport leaves one expired import ready for manual retry.
+// Advance past the selected job even if its refresh or write fails. A nil
+// cursor starts a new sweep at the beginning of the workspace's history.
+func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, cursor *ImportRecoveryCursor) (*ImportRecoveryCursor, error) {
+	cursor = cmp.Or(cursor, &ImportRecoveryCursor{})
+	stamp := s.jsonText("j.data", "updatedAt")
+	var upper, bound, id, started string
+	next := &ImportRecoveryCursor{sweepStart: cursor.sweepStart}
+	through, dest := cursor.through, []any{&id, &started}
+	args := []any{formatStoredTime(before)}
+	if through == "" {
+		next.sweepStart = before
+		// Read the last key in the first page's snapshot.
+		upper = ", (SELECT MAX(record_key) FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs')"
+		args = append(args, workspace, workspace)
+		dest = append(dest, &through)
+	} else {
+		bound = " AND j.record_key>? AND j.record_key<=?"
+		args = append(args, workspace, cursor.after, through)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT j.record_key,
+		CASE WHEN `+s.jsonText("j.data", "status")+`='running' AND `+s.timestampTextKey(stamp)+`<=?
+		THEN `+stamp+` ELSE '' END`+upper+`
+		FROM workspace_metadata_records j JOIN workspace_states w ON w.workspace_key=j.workspace_key
+		WHERE j.workspace_key=? AND j.field='importJobs'`+bound+`
+		AND `+s.jsonText("w.data", "workspace.deletionRequestedAt")+` IS NULL
+		ORDER BY j.record_key LIMIT 64`, args...)
+	if err != nil {
+		return cursor, err
+	}
+	for n := 1; rows.Next(); n++ {
+		if err := rows.Scan(dest...); err != nil {
+			rows.Close()
+			return cursor, err
+		}
+		if before.Before(cursor.retries[[2]string{id, started}].due) {
+			started = ""
+		}
+		if (started != "" || n == 64) && id != through {
+			next.after, next.through = id, through
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return cursor, err
+	}
+	next.retries = maps.Collect(maps.All(cursor.retries))
+	if started != "" {
+		if err = s.RefreshMetadataRecord(ctx, workspace, "importJobs", id); err == nil {
+			ctx = context.WithValue(ctx, importRecoveryKey{}, started)
+			scope := MetadataRecordScope{Write: []RecordKey{{Kind: "importJobs", ID: id}}}
+			err = s.MutateWorkspaceScoped(ctx, workspace, "import.failed", id, nil, scope, func(data *domain.Bootstrap) error {
+				for i := range data.ImportJobs {
+					job := &data.ImportJobs[i]
+					if job.ID == id && job.Status == "running" && !job.UpdatedAt.After(before) {
+						job.Status, job.Error, job.UpdatedAt = "failed", "Import was interrupted. Please retry.", time.Now().UTC()
+						return nil
+					}
+				}
+				return ErrNoMutation
+			})
+		}
+		k := [2]string{id, started}
+		delete(next.retries, k)
+		if err != nil {
+			retry := cursor.retries[k]
+			delay := min(time.Hour, max(2*time.Minute, 2*retry.due.Sub(retry.last)))
+			next.retries[k] = importRetry{before, before.Add(delay)}
+		}
+	}
+	if next.through == "" {
+		// A retry that came due after its page was read still needs a pass.
+		maps.DeleteFunc(next.retries, func(_ [2]string, r importRetry) bool { return !r.due.After(next.sweepStart) })
+		if len(next.retries) == 0 {
+			return nil, nil
+		}
+	}
+	return next, err
 }

@@ -73,14 +73,24 @@ func (s *recentSnapshot) record(ctx context.Context, kind, id string, fields []s
 	if !ok || field.Type.Kind() != reflect.Slice {
 		return reflect.Value{}, ErrMetadataRecordQuery
 	}
+	typ := field.Type.Elem()
+	if kind == "documents" {
+		// The newest version in a stored row can name the document's own text
+		// as its body, which domain.Document cannot hold.
+		typ = reflect.TypeFor[documentSaveHeader]()
+	}
 	var result reflect.Value
-	err := p.owner.visitAuthorizationReference(ctx, p.snapshot, p.principal.Workspace.URLKey, kind, id, p.inline, field.Type.Elem(), append(fields, "ID"), func(value reflect.Value) {
+	err := p.owner.visitAuthorizationReference(ctx, p.snapshot, p.principal.Workspace.URLKey, kind, id, p.inline, typ, append(fields, "ID"), func(value reflect.Value) {
 		if !result.IsValid() && value.FieldByName("ID").String() == id {
 			result = value
 		}
 	})
 	if err == nil && kind == "documents" && result.IsValid() {
-		normalizeDocumentPermissions(result.Addr().Interface().(*domain.Document))
+		h := result.Interface().(documentSaveHeader)
+		document := domain.Document{ID: h.ID, Creator: h.Creator, Permissions: h.Permissions, Restricted: h.Restricted,
+			TeamIDs: h.TeamIDs, InheritedTeamIDs: h.InheritedTeamIDs, ArchivedAt: h.ArchivedAt}
+		normalizeDocumentPermissions(&document)
+		result = reflect.ValueOf(document)
 	}
 	return result, err
 }

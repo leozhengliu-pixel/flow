@@ -291,7 +291,7 @@ func TestIntegrationCanonicalReceiptConstructor(t *testing.T) {
 				plan := &legacyMetadataWritePlan{store: view, tx: tx, workspace: f.data.Workspace.URLKey}
 				beforeDisk, beforeWork := metadataLogicalDiskUsed.Load(), view.MetadataWorkUsedForTesting()
 				patch, err := plan.prepareAgentSessionLifecycleRoot(withIntegrationDeliveryStream(t.Context(), event),
-					&legacyMetadataWriteField{field: field, before: node, next: node, full: true})
+					&legacyMetadataWriteField{field: field, before: node, next: node, full: true}, "")
 				if invalid {
 					if err == nil || patch != nil {
 						if patch != nil {

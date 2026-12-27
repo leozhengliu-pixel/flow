@@ -132,13 +132,14 @@ func childIssueIDs(ctx context.Context, tx *sqlTx, workspace string, parents ...
 	return ids, rows.Err()
 }
 
-func (w *issueRowWrite) issueRows(ctx context.Context, tx *sqlTx, owner *issueRowInputs, ids []string, lock bool) (map[string][]byte, error) {
-	return readIssueRows(ctx, tx, w.workspace, ids, lock, owner.reserve)
-}
-
 // readIssueRows reads issue bodies by ID, FOR UPDATE in ID order when lock is
 // set. reserve, if any, admits the memory of what was read.
 func readIssueRows(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool, reserve func(context.Context, uint64) error) (map[string][]byte, error) {
+	return readIssueRowsOwned(ctx, tx, workspace, ids, lock, reserve, nil)
+}
+
+// Split the raw bytes out of the same allowance when their lifetime is shorter.
+func readIssueRowsOwned(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool, reserve func(context.Context, uint64) error, rawOwner *ResourceRead) (map[string][]byte, error) {
 	table, order, suffix := "issue_records", "id", ""
 	switch tx.dialect {
 	case "mysql":
@@ -158,7 +159,7 @@ func readIssueRows(ctx context.Context, tx *sqlTx, workspace string, ids []strin
 		if err != nil {
 			return nil, err
 		}
-		var cost uint64
+		var cost, rawBytes uint64
 		for rows.Next() {
 			var id string
 			var raw []byte
@@ -167,12 +168,19 @@ func readIssueRows(ctx context.Context, tx *sqlTx, workspace string, ids []strin
 				return nil, err
 			}
 			result[id] = raw
+			rawBytes += uint64(len(raw))
 			cost += uint64(len(raw))*8 + 4096
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return nil, err
 		}
 		if reserve != nil {
+			if rawOwner != nil && rawBytes > 0 {
+				if err := rawOwner.reserve(ctx, rawBytes); err != nil {
+					return nil, err
+				}
+				cost -= rawBytes
+			}
 			if err := reserve(ctx, cost+4096); err != nil {
 				return nil, err
 			}
@@ -565,7 +573,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	locked, err := w.issueRows(ctx, tx, rows, slices.Collect(maps.Keys(planned)), true)
+	rawOwner := &ResourceRead{store: s}
+	defer rawOwner.Close()
+	locked, err := readIssueRowsOwned(ctx, tx, w.workspace, slices.Collect(maps.Keys(planned)), true, rows.reserve, rawOwner)
 	if err != nil {
 		return err
 	}
@@ -595,7 +605,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if !direct && (original.Team.ID != seed.Team.ID || checkProject && !reflect.DeepEqual(original.Project, seed.Project)) {
 		return ErrConcurrentWrite
 	}
-	others, err := w.issueRows(ctx, tx, rows, slices.DeleteFunc(slices.Clone(load), func(id string) bool { return planned[id] }), false)
+	otherIDs := slices.DeleteFunc(slices.Clone(load), func(id string) bool { return planned[id] })
+	others, err := readIssueRowsOwned(ctx, tx, w.workspace, otherIDs, false, rows.reserve, rawOwner)
 	if err != nil {
 		return err
 	}
@@ -819,6 +830,11 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			w.affected = append(w.affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
 		}
 	}
+	// Only the decoded issues are needed for activity history and publication.
+	clear(locked)
+	clear(others)
+	raw = nil
+	rawOwner.Close()
 	if moving {
 		if err := advanceIssueNumberSequence(ctx, tx, w.workspace, metadata.Issues); err != nil {
 			return err

@@ -129,6 +129,7 @@ func (s *server) createFileUpload(w http.ResponseWriter, r *http.Request) {
 	workspace := workspaceKey(r)
 	metadata, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
 	if err != nil {
+		markCreateReceiptRefused(w)
 		issueRecordsError(w, err)
 		return
 	}

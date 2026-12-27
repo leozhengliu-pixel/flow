@@ -180,7 +180,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
-			return err
+			return PreWriteDatabaseError(err)
 		}
 		defer tx.Rollback()
 		if err := tx.reserveInboxRetry(ctx); err != nil {

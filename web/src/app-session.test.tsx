@@ -1,31 +1,61 @@
 import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
+import * as api from '@/lib/api'
+import { toast } from '@/lib/toast'
+import * as resume from '@/lib/local-store-resume'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { Composer } from '@/components/editor/composer'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
+import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page'
+import { OrganizationNotFound } from '@/components/workspace/organization-not-found'
+import { currentActionDialog } from '@/components/ui/action-dialog-service'
+import { ActionDialogHost } from '@/components/ui/action-dialogs'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
-vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+let receive: (event: { type: string; payload: { entity: typeof saved } }) => Promise<void>
+vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
+  receive = onRemoteSync
+  return { connected: false, presence: [] }
+} }))
 vi.mock('@/components/layout/sidebar', async original => ({
-  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: () => null,
+  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: ({ onLogout }: { onLogout: () => void }) =>
+    <><Link to="/workspace/my-issues">Leave issue</Link><button onClick={onLogout}>End session</button></>,
 }))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: Object.assign(() => <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
+    CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
+      ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
+      : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: () => <div>Signed out</div>,
+    MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
+      data: ReturnType<typeof makeBootstrap>
+      onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
+      onNavigateView: (view: string, href: string) => void
+    }) => <main>
+      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 })}>Edit batch</button>
+      <button onClick={() => onNavigateView('assigned', '/other/my-issues')}>Switch</button>
+      <button onClick={() => onNavigateView('assigned', '/workspace/issue/TST-12')}>Open issue</button>
+      {data.drafts?.map(draft => draft.body)}
+      {data.workspace.urlKey} {data.issues.map(issue => issue.title).join(',')}
+    </main>,
   }
 })
 
 afterEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -69,6 +99,97 @@ it('keeps the settings sign-out redirect to login', async () => {
   await openPage('/workspace/settings/account/preferences')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })) })
   expect(screen.getByRole('status')).toHaveTextContent('/login')
+})
+
+it('stays on the page after cancelling and allows a second logout', async () => {
+  const path = '/workspace/settings/account/preferences'
+  await openPage(path)
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  const click = async (name: string) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name })) })
+  }
+  try {
+    await click('Sign out')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Could not save your changes')
+    await click('Cancel')
+    expect(screen.getByRole('status')).toHaveTextContent(path)
+    await click('Sign out')
+    await click('Log out')
+    expect(screen.getByRole('status')).toHaveTextContent('/login')
+  } finally { unregister() }
+})
+
+const logoutPages = ['/workspace/settings/account/preferences', '/join/link', 'authentication policy', 'missing workspace']
+
+async function openLogoutPage(path: string) {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  if (path.startsWith('/')) await openPage(path)
+  else {
+    vi.stubGlobal('fetch', async () => Response.json({ reason: 'no_access', allowedAuthServices: [] }))
+    await act(async () => {
+      render(<I18nProvider>{path === 'authentication policy'
+        ? <AuthenticationPolicyPage code="authentication_method_required"/>
+        : <OrganizationNotFound orgKey="missing"/>}</I18nProvider>)
+    })
+  }
+}
+
+it.each(logoutPages)('reports a failed logout in Chinese on %s', async path => {
+  await openLogoutPage(path)
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.spyOn(api, 'logoutAccount').mockRejectedValueOnce(new ApiError('Unavailable', 503))
+  const button = screen.getByRole('button', { name: /Sign out|退出登录|使用其他方式登录/ })
+  await act(async () => { fireEvent.click(button) })
+  expect(notice).toHaveBeenCalledExactlyOnceWith('退出登录失败')
+  expect(button).toBeEnabled()
+})
+
+it.each(logoutPages)('shows the Chinese logout question on %s', async path => {
+  await openLogoutPage(path)
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Sign out|退出登录|使用其他方式登录/ })) })
+    const request = currentActionDialog()
+    expect(screen.getByRole('dialog', { name: '放弃更改？' })).toHaveTextContent('无法保存你的更改')
+    expect(screen.getByRole('button', { name: '退出登录' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(request).toMatchObject({ title: '放弃更改？', description: '无法保存你的更改', confirmLabel: '退出登录', cancelLabel: '取消' })
+  } finally { unregister() }
+})
+
+it('reaches login when an expired session ends during a save', async () => {
+  await openPage('/workspace/settings/account/preferences')
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => {
+    await stores.invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+    return false
+  }, vi.fn())
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })) })
+    const dialog = screen.queryByRole('dialog')
+    if (dialog) fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(dialog).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('/login')
+  } finally { unregister() }
+})
+
+it('closes the open logout question when a peer ends the session', async () => {
+  await openPage('/workspace/settings/account/preferences')
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })) })
+    expect(screen.getByRole('dialog')).toBeVisible()
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+    })
+    const dialog = screen.queryByRole('dialog')
+    if (dialog) fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(dialog).toBeNull()
+    expect(screen.getByText('Signed out')).toBeVisible()
+  } finally { unregister() }
 })
 
 it('clears queued writes and shows the signed-out page on a peer logout', async () => {
@@ -301,6 +422,25 @@ it.each([false, true])('opens a workspace in a hidden tab and defers only the re
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
 })
 
+it.each(['discard', 'timeout'])('resumes a due workspace retry after cancelling %s', async reason => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  render(<ActionDialogHost/>)
+  const before = read.mock.calls.length
+  const unregister = registerSessionEditor(async () => reason !== 'discard', vi.fn())
+  vi.stubGlobal('fetch', () => new Promise<Response>(() => {}))
+  try {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+    await advance(5000)
+    expect(read).toHaveBeenCalledTimes(before)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })))
+    expect(read).toHaveBeenCalledTimes(before + 1)
+    expect(screen.getByText('Sign out')).toBeVisible()
+  } finally { unregister() }
+})
+
 it.each([403, 500, 'offline'])('keeps the workspace read session and resumes a due retry after logout fails (%s)', async status => {
   vi.useFakeTimers()
   writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
@@ -386,4 +526,203 @@ it.each([200, 500, 422, 404])('retries the same issue workspace projection once 
   else expect(screen.getByText('Unable to load workspace')).toBeVisible()
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('assigns older issue drafts only after startup verifies the session and account', async () => {
+  const key = 'flow:create-issue-draft:team-1'
+  const target = `flow:issue-draft:${viewer.id}:team-1`
+  localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Before the update' }))
+  const path = '/workspace/settings/account/preferences'
+  const data = makeBootstrap({ userSettings: {} })
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') {
+      await pending
+      return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    }
+    return Response.json(data)
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={[path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  expect(localStorage.getItem(target)).toBeNull()
+  await act(async () => { finish() })
+  expect(localStorage.getItem(target)).toContain('Before the update')
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
+it.each([true, false])('applies a paged batch reply only in its original workspace (switch: %s)', async change => {
+  const first = makeBootstrap({ issueCollectionPaged: true, userSettings: {}, issues: [] })
+  const other = { ...first, workspace: { ...first.workspace, id: 'second', urlKey: 'other' } }
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const batch = vi.fn(async () => {
+    await pending
+    return Response.json([makeIssue({ title: 'Batch reply' })])
+  })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [first, other].map(({ workspace }) => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json(new Headers(init.headers).get('X-Workspace-Key') === 'other' ? other : first)
+    if (url === '/api/issue-records/batch') return batch()
+    return Response.json([])
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await act(async () => { fireEvent.click(screen.getByText('Edit batch')) })
+  expect(batch).toHaveBeenCalledOnce()
+  if (change) await act(async () => { fireEvent.click(screen.getByText('Switch')) })
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent(change ? 'other' : 'workspace')
+  await act(async () => { finish() })
+  if (change) expect(page).not.toHaveTextContent('Batch reply')
+  else expect(page).toHaveTextContent('Batch reply')
+})
+
+const saved = {
+  id: 'draft-12', type: 'comment', resourceId: 'issue_12', userId: viewer.id, body: 'Before the update',
+  title: 'Test issue', metadata: { resourceType: 'issue' }, createdAt: '', updatedAt: '',
+}
+
+async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved') {
+  resetDraftAutosaves()
+  const path = '/workspace/my-issues'
+  window.history.replaceState(null, '', path)
+  const issue = makeIssue({ id: saved.resourceId, identifier: 'TST-12', number: 12 })
+  const data = makeBootstrap({ drafts: [], userSettings: {}, issues: [issue], comments: {} })
+  const other = { ...data, workspace: { ...data.workspace, id: 'second', urlKey: 'other' } }
+  const startup = {
+    data, valid: () => true, consume: () => true, session: { user: viewer },
+    account: { viewer, workspaces: [data, other].map(({ workspace }) => ({ workspace })) },
+    checkpoint: { viewerId: viewer.id, workspaceKey: 'workspace', workspaceId: data.workspace.id, baseline: 'saved', resume: { eventCursor: '12' } },
+  } as resume.LocalStartup
+  if (start === 'resumed') vi.spyOn(resume, 'authorizedPreload').mockResolvedValueOnce(startup)
+  if (start === 'ordinary') vi.spyOn(resume, 'loadLocalWorkspace').mockResolvedValueOnce(data)
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const list = vi.spyOn(api, 'listDrafts').mockImplementation(async key => {
+    if (key !== 'workspace') return []
+    if (start !== 'ordinary') await pending
+    if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
+    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
+  })
+  if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/logout') return new Response(null, { status: 204 })
+    if (url === '/api/auth/session') return Response.json(startup.session)
+    if (url === '/api/account/bootstrap') return Response.json(startup.account)
+    if (url === '/api/issue-records/bootstrap') return Response.json(other)
+    if (url === '/api/issue-records/TST-12') return Response.json(issue)
+    return Response.json([])
+  })
+  const { userId: _, ...legacy } = saved
+  localStorage.setItem('flow:composer-draft:comment:issue_12', JSON.stringify(legacy))
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><App prepared={start === 'prepared' ? { current: startup } : undefined}/></I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByRole('main')).toHaveTextContent('Test issue')
+  return { list, finish: () => act(async () => finish()) }
+}
+
+it.each(['prepared', 'resumed', 'ordinary'] as const)('loads viewer drafts once on %s local startup', async start => {
+  const { list, finish } = await openStoredIssues(start)
+  expect(list).toHaveBeenCalledOnce()
+  await finish()
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
+  expect(screen.getByRole('main')).not.toHaveTextContent('Other account')
+  expect(list).toHaveBeenCalledOnce()
+})
+
+async function openStoredComment() {
+  await act(async () => { fireEvent.click(screen.getByText('Open issue')) })
+  return screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+}
+
+it.each(['untouched', 'typed', 'same', 'cleared', 'retry', 'replaced'])('restores a late issue comment after local startup (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
+  const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
+  const { list, finish } = await openStoredIssues('prepared', action)
+  expect(list).toHaveBeenCalledOnce()
+  const box = await openStoredComment()
+  expect(box).toHaveTextContent(/^$/)
+  vi.useFakeTimers()
+  const typed = action === 'typed' || action === 'same'
+  const words = action === 'same' ? saved.body : 'New words'
+  if (typed || action === 'cleared') act(() => { box.editor.commands.insertContent(words) })
+  if (action === 'cleared') act(() => { box.editor.commands.clearContent() })
+  if (action === 'replaced') {
+    await act(async () => { await receive({ type: 'draft.created', payload: { entity: { ...saved, id: 'latest', body: 'Latest' } } }) })
+    expect(box.textContent).toBe('Latest')
+  }
+  await advance(500)
+  if (typed) expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: words }), 'workspace')
+  await finish()
+  expect(list).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
+  await advance(500)
+  expect(box.textContent).toBe(typed ? words : action === 'cleared' ? '' : action === 'replaced' ? 'Latest' : saved.body)
+  expect(update).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledTimes(typed ? 1 : 0)
+  act(() => { box.editor.commands.insertContent('!') })
+  await advance(500)
+  if (action === 'cleared') {
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: '!' }), 'workspace')
+    expect(update).not.toHaveBeenCalled()
+  } else {
+    expect(update).toHaveBeenCalledWith(typed ? 'new' : action === 'replaced' ? 'latest' : saved.id, expect.objectContaining({ body: box.textContent }), 'workspace')
+    expect(create).toHaveBeenCalledTimes(typed ? 1 : 0)
+  }
+})
+
+it.each(['before', 'after', 'untouched'])('saves independently of a failed lookup and retries on reconnect (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
+  const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
+  const { list, finish } = await openStoredIssues('prepared', 'fail')
+  const box = await openStoredComment()
+  vi.useFakeTimers()
+  const type = async () => {
+    act(() => { box.editor.commands.insertContent('New words') })
+    await advance(500)
+  }
+  if (action === 'before') await type()
+  expect(create).toHaveBeenCalledTimes(action === 'before' ? 1 : 0)
+  await finish()
+  if (action === 'after') await type()
+  if (action !== 'untouched') expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+  const online = vi.spyOn(navigator, 'onLine', 'get')
+  for (const connected of [false, true]) {
+    online.mockReturnValue(connected)
+    await act(async () => { window.dispatchEvent(new Event(connected ? 'online' : 'offline')) })
+  }
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(box.textContent).toBe(action === 'untouched' ? saved.body : 'New words')
+  expect(update).not.toHaveBeenCalled()
+  act(() => { box.editor.commands.insertContent('!') })
+  await advance(500)
+  expect(update).toHaveBeenCalledWith(action === 'untouched' ? saved.id : 'new', expect.objectContaining({ body: box.textContent }), 'workspace')
+})
+
+it.each(['Leave issue', 'End session'])('saves the comment while the draft list hangs (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
+  const { list, finish } = await openStoredIssues('prepared')
+  const box = await openStoredComment()
+  vi.useFakeTimers()
+  act(() => { box.editor.commands.insertContent('New words') })
+  await act(async () => { fireEvent.click(screen.getByText(action)) })
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+  expect(box).not.toBeInTheDocument()
+  expect(screen.getByText(action === 'Leave issue' ? 'Open issue' : 'Signed out')).toBeVisible()
+  expect(list).toHaveBeenCalledOnce()
+  await finish()
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async action => {
+  const { list, finish } = await openStoredIssues('prepared')
+  expect(list).toHaveBeenCalledOnce()
+  await act(async () => {
+    if (action === 'switch') fireEvent.click(screen.getByText('Switch'))
+    else window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+  })
+  await finish()
+  expect(screen.getByText(action === 'switch' ? /other Test issue/ : 'Signed out')).toBeVisible()
+  expect(screen.queryByText(saved.body, { exact: false })).toBeNull()
 })

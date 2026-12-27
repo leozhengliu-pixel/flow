@@ -175,6 +175,11 @@ func (s *SQLiteStore) RecordJournalCaptureStatus(ctx context.Context) (RecordJou
 	status := RecordJournalCaptureStatus{Configured: s.recordJournalCapture, Capture: s.RecordJournalCapture()}
 	var enabled, capturing int
 	if err := s.db.QueryRowContext(ctx, `SELECT enabled,capturing FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing); err != nil {
+		code := DatabaseErrorCode(err)
+		if code == "mysql_1146" || code == "postgres_42P01" || code == "sqlite_1" && strings.Contains(err.Error(), "no such table: record_journal_mode") {
+			return status, fmt.Errorf("journal table missing: check the database and retry status after migration. "+
+				"Upgrading from v0.1.0 on MySQL? Use the trigger query in docs/bounded-metadata-activation.md#mysql-without-trigger-authority first: %w", err)
+		}
 		return status, err
 	}
 	status.Enabled, status.TriggersRecorded = enabled != 0, capturing != 0

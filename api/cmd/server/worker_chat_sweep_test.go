@@ -54,7 +54,7 @@ func seedInlineWorkerTranscript(t *testing.T, database *scaleDatabase, workspace
 	if _, err := database.reader.ExecContext(t.Context(), query, raw, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+	if err := database.repo.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	return sessions
@@ -169,6 +169,7 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 					t.Fatalf("persisted worker fixture changed selector fields on reload=%t", reload)
 				}
 				var runIDs []string
+				state := store.AgentSessionState{WorkspaceKey: workspace, SessionID: runSessionID, Data: []byte("retained resume state")}
 				if !strings.HasPrefix(name, "missing-run-") {
 					payload, _ := json.Marshal(map[string]any{"chat": workerChatRunInfo{MessageID: runMessageID, Resume: &workerChatResume{}}})
 					// A real queued run exercises cancellation and resume-state deletion.
@@ -179,8 +180,9 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 						t.Fatal(inserted, err)
 					}
 					runIDs = append(runIDs, run.ID)
+					state.RunID = run.ID
 				}
-				if err := repo.SaveAgentSessionState(t.Context(), store.AgentSessionState{WorkspaceKey: workspace, SessionID: runSessionID, Data: []byte("retained resume state")}); err != nil {
+				if err := repo.SaveAgentSessionState(t.Context(), state); err != nil {
 					t.Fatal(err)
 				}
 				result := outcome{}

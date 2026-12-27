@@ -74,7 +74,9 @@ func loopNextRun(t *testing.T, reload bool) {
 	}
 	t.Cleanup(func() { _ = repo.Close() })
 	f := resourceAccessScaleFixture(t, repo)
-	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+	// A peer conflict can wake save catch-up on the same store. Drain the
+	// fixture's workers so only the stamp uses the measured work budget.
+	if err := f.service.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	workspace := f.data.Workspace.URLKey
@@ -276,7 +278,7 @@ func loopNextRun(t *testing.T, reload bool) {
 					return nil
 				})
 			default:
-				(&server{store: source}).setLoopNextRun(workspace, loopID, spec.next)
+				(&server{store: source}).setLoopNextRun(workspace, loopID, spec.next, nil)
 			}
 			peak := stopPeak()
 			t.Logf("reload=%t peak_work=%d", reload, peak)
@@ -285,8 +287,8 @@ func loopNextRun(t *testing.T, reload bool) {
 			if !errors.Is(stampErr, wantErr) {
 				t.Fatalf("loop schedule error %v, want %v", stampErr, wantErr)
 			}
-			if source.WorkspaceMetadataDecodes() != decodes || source.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("loop stamp decoded complete metadata or retained work")
+			if decoded, used := source.WorkspaceMetadataDecodes()-decodes, source.MetadataWorkUsedForTesting(); decoded != 0 || used != 0 {
+				t.Fatalf("loop stamp decoded complete metadata %d times and retained %d bytes", decoded, used)
 			}
 			if wantErr == nil && peak > 256<<20 {
 				t.Fatalf("loop stamp exceeded the default work budget: %d bytes", peak)

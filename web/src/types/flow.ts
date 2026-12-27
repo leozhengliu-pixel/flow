@@ -3273,6 +3273,7 @@ export interface AgentMessagePart {
   type:
     | "text"
     | "reasoning"
+    | "change"
     | "toolCall"
     | "error"
     | "event"
@@ -3356,6 +3357,8 @@ export interface AgentChange {
   updatedAt?: string;
 }
 export interface AgentSession {
+  outcomes?: Record<string, string>;
+  conflictReasons?: Record<string, string>;
   id: UUID;
   slugId: string;
   userId: UUID;

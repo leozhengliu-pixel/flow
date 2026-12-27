@@ -111,7 +111,7 @@ func TestIssueInboxMergedActivity(t *testing.T) {
 	})
 }
 
-func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
+func TestAdvancedScheduleKeepsDeletedReminder(t *testing.T) {
 	f := scaleNewServerFixture(t, scaleServerStore(t))
 	workspace, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
 	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
@@ -133,8 +133,15 @@ func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
 	if err := f.srv.maintainAdvancedSchedulesAt(ctx, workspace, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := oneUnreadNotice(t, f, f.admin, project.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
-		t.Fatalf("expected refreshed reminder %s, got %+v", first.ID, got)
+	page := authRequest[domain.NotificationList](t, f.admin, "GET", api+"notifications?includeDeleted=true&includeArchived=true", nil, workspace, 200)
+	var reminders []domain.Notification
+	for _, item := range page.Notifications {
+		if item.ProjectID == project.ID {
+			reminders = append(reminders, item)
+		}
+	}
+	if len(reminders) != 1 || reminders[0].ID != first.ID || reminders[0].DeletedAt == nil {
+		t.Fatalf("expected the deleted reminder %s to stay deleted, got %+v", first.ID, reminders)
 	}
 }
 
@@ -240,6 +247,68 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 			next := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+got.ID, map[string]bool{"read": true}, workspace, 200)
 			if next.ReadAt == nil {
 				t.Fatal("later read missing")
+			}
+		})
+	}
+}
+
+func TestIssueInboxGroupSelection(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	recipient, user := f.join(t, "Subscriber", "member", team)
+	states := authRequest[[]domain.WorkflowState](t, f.admin, "GET", api+"teams/"+team+"/states", nil, workspace, 200)
+	state := map[string]string{}
+	for _, s := range states {
+		if !s.Reserved {
+			state[s.Type] = s.ID
+		}
+	}
+	now := time.Now().UTC()
+	until := now.Add(time.Hour)
+	for _, test := range []struct {
+		name             string
+		snoozeA, snoozeB *time.Time
+		batch            bool
+	}{
+		{"newer snoozed", nil, &until, false},
+		{"older snoozed", &until, nil, false},
+		// A batch edit continues the newest entry.
+		{"batch", &until, nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"title": "Status", "teamId": team, "stateId": state["unstarted"]}, workspace, 201)
+			a := domain.Notification{ID: "a-" + issue.ID, IssueID: issue.ID, RecipientID: user.ID, Actor: f.data.Viewer,
+				GroupKey: user.ID + ":" + issue.ID + ":statusChanges", Category: "statusChanges", Type: "activity",
+				SourceType: "activity", SourceID: "a", ActivityID: "a", OccurrenceCount: 2, CreatedAt: now.Add(-24 * time.Hour), UpdatedAt: now.Add(-time.Minute), ReadAt: &now, SnoozedUntil: test.snoozeA}
+			b := a
+			b.ID, b.SourceID, b.ActivityID = "b-"+issue.ID, "b", "b"
+			b.CreatedAt, b.ReadAt, b.SnoozedUntil = now.Add(-time.Hour), nil, test.snoozeB
+			if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", issue.ID, nil, func(data *domain.Bootstrap) error {
+				data.Notifications = append(data.Notifications, a, b)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+a.ID, map[string]bool{"read": false}, workspace, 200)
+			update := map[string]string{"stateId": state["completed"]}
+			var closed domain.Issue
+			if test.batch {
+				closed = authRequest[[]domain.Issue](t, f.admin, "POST", api+"issues/batch", map[string]any{"issueIds": []string{issue.ID}, "update": update}, workspace, 200)[0]
+				b.OccurrenceCount++
+			} else {
+				closed = authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+issue.ID, update, workspace, 200)
+				a.OccurrenceCount++
+			}
+			if closed.State.Type != "completed" {
+				t.Fatalf("state %s", closed.State.Type)
+			}
+			for _, want := range []domain.Notification{a, b} {
+				got, err := f.repo.NotificationRecord(t.Context(), workspace, user.ID, want.ID)
+				if err != nil || got.ReadAt != nil || got.OccurrenceCount != want.OccurrenceCount || (got.SnoozedUntil == nil) != (want.SnoozedUntil == nil) {
+					t.Errorf("%s count %d, want %d, read %v, snooze %v, err %v", want.ID, got.OccurrenceCount, want.OccurrenceCount, got.ReadAt, got.SnoozedUntil, err)
+				}
 			}
 		})
 	}

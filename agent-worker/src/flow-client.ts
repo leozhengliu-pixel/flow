@@ -82,7 +82,7 @@ export class FlowChatClient {
       if (event.type === 'text.replaced') text = ''
       const toolName = String(event.part?.toolCall?.name ?? '').replace(/^mcp__flow\./, '')
       if (event.type === 'tool.started' && event.part?.toolCall) turn.toolCalls.push({ id: event.part.id, name: toolName, input: safeJson(event.part.toolCall.arguments) })
-      if (event.type === 'tool.completed' && event.part?.toolCall) {
+      if (event.type === 'tool.completed' && event.part?.toolCall && event.part.type !== 'change') {
         // Chat Completions streams the tool name after tool.started; take it from the completed part. Approved
         // calls held by an earlier reply complete without a started event.
         let call = turn.toolCalls.find(c => c.id === event.part.id)

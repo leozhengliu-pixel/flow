@@ -334,6 +334,42 @@ func TestIssueSocketSignInPolicy(t *testing.T) {
 	}
 }
 
+func TestDocumentBodySocketWithoutSignInAfterPolicyChange(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	if !repo.DocumentPointSaveEnabled() || repo.DefaultViewer().ID == "" {
+		t.Fatal("expected point checks with a default viewer")
+	}
+	if _, status, err := repo.WorkspaceRole(t.Context(), f.data.Workspace.ID, repo.DefaultViewer().ID); err == nil && status == "active" {
+		t.Fatal("default viewer belongs to workspace")
+	}
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "Live edit"}, ws, http.StatusCreated)
+	host := httptest.NewServer(newTestHandler(t, &server{store: repo, authDisabled: true, uploadPath: t.TempDir()}))
+	t.Cleanup(host.Close)
+	socket := (&revocationPeers{readerURL: host.URL, workspace: ws}).socket(t, host.Client())
+	if joinBodyDeltas(t, socket, doc.ID, "").ReadOnly {
+		t.Fatal("expected editable join")
+	}
+	before, err := repo.DocumentBodySocketEpoch(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "project.created", "unrelated", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: "unrelated", Name: "Other", TeamIDs: []string{data.Teams[0].ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := repo.DocumentBodySocketEpoch(t.Context(), ws); err != nil || after == before {
+		t.Fatalf("expected policy change, err=%v", err)
+	}
+	_, update := encodeBodyTestState(t, "Next edit")
+	const updateID = "collab_unsigned_edit"
+	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, updateID, update))
+	assertUpdateFrame(t, socket, doc.ID, updateID, update)
+}
+
 func TestDocumentBodySocketSignInPolicy(t *testing.T) {
 	for _, test := range socketSignInPolicies {
 		t.Run(test.name, func(t *testing.T) {

@@ -8,8 +8,8 @@
       "reason": "When the split row is absent, the fold reads one document and checks its ID, versions and collaboration generation before using its state. The writer checks the same base again.",
       "accessors": ["BeginDocumentDetailRead"],
       "temperature": "cold",
-      "temperatureReason": "The background worker folds accepted edits after the idle interval or maximum age.",
-      "callers": ["foldDueDocumentBodies (server/document_body_fold.go)"]
+      "temperatureReason": "The background worker folds accepted edits after the idle interval or maximum age. A committed restore also folds pending edits for that document.",
+      "callers": ["foldDueDocumentBodies (server/document_body_fold.go)", "respondRestore (server/document_body_fold.go)"]
     }
   }
 }

@@ -566,7 +566,7 @@ func (s *SQLiteStore) writeStreamedMetadataSlowFieldsRoot(ctx context.Context, t
 		}
 	}
 	syncWanted, syncNames := largeRowSyncFields(ctx, wanted, names)
-	if err := s.syncMetadataDelta(withLegacyMetadataDeltaReadBudget(ctx, owner), tx, workspace, refs, shapes, partShapes, syncWanted, syncNames, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(withLegacyMetadataDeltaReadBudget(ctx, owner), tx, workspace, refs, shapes, partShapes, partRoot, syncWanted, syncNames, knownRecords); err != nil {
 		return err
 	}
 	patch := map[string]json.RawMessage{}

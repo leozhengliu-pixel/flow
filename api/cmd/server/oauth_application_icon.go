@@ -83,6 +83,7 @@ func (s *server) uploadOAuthApplicationIcon(w http.ResponseWriter, r *http.Reque
 	}
 	workspace, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{})
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusCreated, nil)
 		return
 	}
@@ -92,6 +93,7 @@ func (s *server) uploadOAuthApplicationIcon(w http.ResponseWriter, r *http.Reque
 	}
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}

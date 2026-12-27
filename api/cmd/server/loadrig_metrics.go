@@ -63,16 +63,24 @@ var (
 // "freshnessRefusal <route>".
 const loadRigFreshnessRefusalPrefix = "freshnessRefusal "
 
-func init() {
-	recordLoadRigMetadataMode = loadRigBoundedMetadata.Store
-	startLoadRigMetrics = serveLoadRigMetrics
-	observeLoadRigGates = func(s *server) {
-		loadRigGates.Store(&[2]*metadataReadGate{s.metadataGate, s.projectionGate})
-		if loadRigListening.Load() {
-			loadRigReplica.Store(s)
-		}
+func recordLoadRigMetadataMode(bounded bool) { loadRigBoundedMetadata.Store(bounded) }
+
+func startLoadRigMetrics() (string, func()) { return serveLoadRigMetrics() }
+
+func observeLoadRigGates(s *server) {
+	loadRigGates.Store(&[2]*metadataReadGate{s.metadataGate, s.projectionGate})
+	if loadRigListening.Load() {
+		loadRigReplica.Store(s)
 	}
-	diagnoseWorkspaceRefusal = loadRigWorkspaceRefusal
+}
+
+func withLoadRigRoute(ctx context.Context, pattern string) context.Context {
+	return coordination.WithRoute(ctx, pattern)
+}
+
+func workspaceCheckStart() time.Time { return time.Now() }
+
+func init() {
 	diagnoseWorkspaceReload = func(start time.Time, versionWait time.Duration, trace store.WorkspaceReloadTrace, err error) {
 		if loadRigListening.Load() {
 			log.Printf("freshness reload=%d elapsed_ms=%d version_ms=%d build_wait_ms=%d delta_attempts=%d delta_races=%d delta_ms=%d full_attempts=%d full_ms=%d install_wait_ms=%d locked_reload_ms=%d project_recoveries=%d project_reasons=%d fallback=%s race_scan=%d race_install=%d race_revision=%d race_boundary=%d ok=%t build_id=%d",
@@ -150,7 +158,8 @@ func serveLoadRigMetrics() (string, func()) {
 	}
 }
 
-func loadRigWorkspaceRefusal(s *server, r *http.Request, workspace string, err error, waited time.Duration) {
+func diagnoseWorkspaceRefusal(s *server, r *http.Request, workspace string, err error, started time.Time) {
+	waited := time.Since(started)
 	if !loadRigListening.Load() {
 		return
 	}

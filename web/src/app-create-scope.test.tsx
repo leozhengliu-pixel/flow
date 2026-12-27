@@ -1,0 +1,288 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { afterEach, expect, it, vi } from 'vitest'
+import App from './App'
+import { toast } from '@/lib/toast'
+import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
+import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { createIssueInline } from '@/components/editor/selection-issue'
+import { I18nProvider } from '@/i18n/i18n'
+import { toastIssueCreatedInPlace } from '@/lib/created-toasts'
+import { clearStoredNavigation } from '@/lib/navigation-cache'
+import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
+import type { BootstrapData, Issue } from '@/types/flow'
+
+vi.mock('@/lib/created-toasts', () => ({ toastIssueCreatedInPlace: vi.fn(), toastIssueCreated: vi.fn() }))
+vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+vi.mock('@/components/layout/sidebar', async original => ({
+  ...await original<typeof import('@/components/layout/sidebar')>(),
+  Sidebar: ({ data }: { data: BootstrapData }) => <aside>
+    <Link to="/other/my-issues">Switch workspace</Link>
+    <Link to="/auth/token">Switch account</Link>
+    <output>{useLocation().pathname} {data.workspace.id} {data.viewer.id}</output>
+    <div data-testid="records">{JSON.stringify([data.issues, data.activities, data.labels, data.customers])}</div>
+  </aside>,
+}))
+
+let realComposer = false
+const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
+const file = new File(['Note'], 'note.txt')
+const attached = { ...input, attachments: [file] }
+const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')] }
+const created = vi.fn()
+type CreateChild = (fields: typeof input) => Promise<void>
+type Page = { data: BootstrapData }
+vi.mock('@/lib/route-pages', () => {
+  const page = Object.assign(() => null, { preload: async () => {} })
+  return {
+    CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
+      if (realComposer) return <CreateIssueDialog {...props}/>
+      const { open, initialContext, onCreate, onUpload } = props
+      return open ? <div role="dialog">{initialContext?.title}
+        <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
+      </div> : null
+    }, { preload: page.preload }),
+    AuthPage: () => <Link to="/auth/token">Continue</Link>,
+    ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
+    AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
+      <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
+    DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
+      <button onClick={() => onCreateSubIssue(input)}>Child</button>
+      <button onClick={() => onCreateSubIssue(attached)}>Attach</button>
+      <button onClick={() => onCreateSubIssue(pair).then(created)}>Attach pair</button>
+      <button onClick={() => onCreateLabel(input.title)}>Label</button>
+    </>, { preload: page.preload }),
+    MyIssuesPage: ({ data, renderIssuePreview }: Page & { renderIssuePreview: (issue: Issue, close: () => void) => React.ReactNode }) => <>
+      <button onClick={() => createIssueInline({ ...input, teamId: data.teams[0].id })}>Inline</button>
+      {renderIssuePreview(data.issues[0], vi.fn())}
+    </>,
+    InboxAppPage: ({ data, onCreateSubIssue }: Page & { onCreateSubIssue: (issue: Issue, fields: typeof input) => Promise<void> }) =>
+      <>
+        <button onClick={() => onCreateSubIssue(data.issues[0], input)}>Child</button>
+        <button onClick={() => onCreateSubIssue(data.issues[0], attached)}>Attach</button>
+        <button onClick={() => onCreateSubIssue(data.issues[0], pair).then(created)}>Attach pair</button>
+      </>,
+    WorkspaceDirectoryPage: ({ onCreateCustomer }: { onCreateCustomer: (fields: { name: string }) => Promise<void> }) =>
+      <button onClick={() => onCreateCustomer({ name: input.title })}>Customer</button>,
+  }
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  clearStoredNavigation()
+  localStorage.clear()
+})
+
+const cases = [
+  ['issue/TST-1/test-issue', 'Child', 'issue-records'],
+  ['my-issues', 'Inline', 'issue-records'],
+  ['issue/TST-1/test-issue', 'Label', 'labels'],
+  ['my-issues', 'Child', 'issue-records'],
+  ['inbox', 'Child', 'issue-records'],
+  ['customers', 'Customer', 'customers'],
+] as const
+
+it.each(cases.flatMap(([path, action, api]) => ['workspace', 'account', 'none'].map(change => ({ path, action, api, change }))))(
+  'applies $action from $path in its original workspace and account (switch $change)', async ({ path, action, api, change }) => {
+    const first = makeBootstrap({ issueCollectionPaged: true, userSettings: {}, customers: [], comments: {} })
+    const other = { ...first.workspace, id: 'workspace-2', urlKey: 'other' }
+    let user = viewer
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const create = vi.fn(async () => {
+      await pending
+      return Response.json(api === 'issue-records' ? makeIssue({ id: 'new-record', title: input.title }) : { id: 'new-record', name: input.title })
+    })
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url === '/api/auth/session') return Response.json({ user })
+      if (url === '/api/account/bootstrap') return Response.json({ viewer: user, workspaces: [first.workspace, other].map(workspace => ({ workspace })) })
+      if (url === '/api/issue-records/bootstrap') {
+        const workspace = new Headers(init.headers).get('X-Workspace-Key') === 'other' ? other : first.workspace
+        return Response.json({ ...first, workspace, viewer: user })
+      }
+      if (url === '/api/issue-records/TST-1' || url === '/api/issue-records/issue-1') return Response.json(first.issues[0])
+      if (url === '/api/' + api && init.method === 'POST') return create()
+      return Response.json([])
+    })
+    const click = (name: string) => act(async () => { fireEvent.click(screen.getByText(name)) })
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/' + path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    await click(action)
+    expect(create).toHaveBeenCalledOnce()
+    if (change !== 'none') await click('Switch ' + change)
+    if (change === 'account') {
+      user = teammate
+      await click('Sign in')
+    }
+    const scope = screen.getByRole('status').textContent
+    expect(scope).toContain((change === 'workspace' ? other : first.workspace).id + ' ' + user.id)
+    const records = () => screen.getByTestId('records').textContent
+    const before = records()
+    await act(async () => { finish() })
+    expect(screen.getByRole('status').textContent).toBe(scope)
+    expect.soft(toastIssueCreatedInPlace).toHaveBeenCalledTimes(action === 'Inline' && change === 'none' ? 1 : 0)
+    if (change === 'none') expect(records()).toContain('new-record')
+    else expect(records()).toBe(before)
+  },
+)
+
+it('clears issue prefill on workspace Back', async () => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const other = { ...data.workspace, id: 'workspace-2', urlKey: 'other' }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [data.workspace, other].map(workspace => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspace: new Headers(init.headers).get('X-Workspace-Key') === 'other' ? other : data.workspace })
+    return Response.json([])
+  })
+  function Back() {
+    const navigate = useNavigate()
+    return <button onClick={() => navigate(-1)}>Go back</button>
+  }
+  await act(async () => { render(<MemoryRouter initialEntries={['/other/my-issues', '/workspace/my-issues']}><Back/><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  const select = (text: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text, teamId: data.teams[0].id } }))
+  })
+  await select('First selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('First selection')
+  await act(async () => { fireEvent.click(screen.getByText('Go back')) })
+  expect(screen.getByRole('status')).toHaveTextContent(other.id)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await select('Second selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('Second selection')
+})
+
+it('clears issue prefill on peer logout', async () => {
+  let user = viewer
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer: user, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, viewer: user })
+    return Response.json([])
+  })
+  const select = (text: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text, teamId: data.teams[0].id } }))
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await select('First selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('First selection')
+  await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' })) })
+  user = teammate
+  await act(async () => { fireEvent.click(screen.getByText('Continue')) })
+  await act(async () => { fireEvent.click(screen.getByText('Sign in')) })
+  expect(screen.getByRole('status')).toHaveTextContent(teammate.id)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await select('Second selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('Second selection')
+})
+
+const childPaths = ['issue/TST-1/test-issue', 'inbox', 'my-issues']
+it.each([
+  ...[...childPaths, 'dialog'].map(path => ({ path, change: 'workspace' })),
+  ...childPaths.flatMap(path => ['create', 'upload'].map(change => ({ path, change }))),
+])('scopes attachments on $path during $change', async ({ path, change }) => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const other = { ...data.workspace, id: 'workspace-2', urlKey: 'other' }
+  let finishCreate!: () => void
+  let finishUpload!: () => void
+  const creation = new Promise<void>(resolve => { finishCreate = resolve })
+  const upload = new Promise<void>(resolve => { finishUpload = resolve })
+  const sent = vi.fn()
+  const create = vi.fn(async () => {
+    await creation
+    return Response.json(makeIssue({ id: 'child', title: input.title }))
+  })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get('X-Workspace-Key')
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [data.workspace, other].map(workspace => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspace: key === 'other' ? other : data.workspace })
+    if (url === '/api/issue-records/TST-1' || url === '/api/issue-records/issue-1') return Response.json(data.issues[0])
+    if (url === '/api/issue-records' && init.method === 'POST') return create()
+    if (url === '/api/issue-records/child/attachments') {
+      sent(key, (init.body as FormData).get('file'))
+      await upload
+      return Response.json({ id: 'attachment' })
+    }
+    return Response.json([])
+  })
+  const route = '/workspace/' + (path === 'dialog' ? 'my-issues' : path)
+  const original = location.href
+  try {
+    history.replaceState(null, '', route)
+    await act(async () => { render(<MemoryRouter initialEntries={[route]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    if (path === 'dialog') await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    await act(async () => { fireEvent.click(screen.getByText(path === 'dialog' ? 'Attach issue' : 'Attach')) })
+    expect(create).toHaveBeenCalledOnce()
+    if (change === 'workspace') {
+      history.replaceState(null, '', '/other/my-issues')
+      await act(async () => { fireEvent.click(screen.getByText('Switch workspace')) })
+      expect(screen.getByRole('status')).toHaveTextContent(other.id)
+    }
+    if (change === 'create') clearSessionCaches(viewer.id)
+    await act(async () => { finishCreate() })
+    if (change === 'upload') clearSessionCaches(viewer.id)
+    await act(async () => { finishUpload() })
+    if (change === 'create') expect.soft(sent).not.toHaveBeenCalled()
+    else expect(sent).toHaveBeenCalledWith('workspace', file)
+    expect(screen.getByTestId('records')).not.toHaveTextContent('"child"')
+  } finally { history.replaceState(null, '', original) }
+})
+
+it.each(childPaths)('keeps the child after a failed upload on %s', async path => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const create = vi.fn(() => Response.json(makeIssue({ id: 'child', title: input.title, parentId: 'issue-1' })))
+  const error = vi.spyOn(toast, 'error')
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url === '/api/issue-records/TST-1' || url === '/api/issue-records/issue-1') return Response.json(create.mock.calls.length ? { ...data.issues[0], subIssueIds: ['child'] } : data.issues[0])
+    if (url === '/api/issue-records' && init.method === 'POST') return create()
+    if (url === '/api/issue-records/child/attachments') {
+      const sent = (init.body as FormData).get('file') as File
+      return sent.name === file.name ? Response.json({}, { status: 413 }) : Response.json({ id: 'uploaded' })
+    }
+    return Response.json([])
+  })
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/' + path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    await act(async () => { fireEvent.click(screen.getByText('Attach pair')) })
+    expect(create).toHaveBeenCalledOnce()
+    expect(created).toHaveBeenCalledOnce()
+    const [issues] = JSON.parse(screen.getByTestId('records').textContent!) as [Issue[]]
+    expect(issues.find(issue => issue.id === 'child')?.attachments).toEqual([{ id: 'uploaded' }])
+    expect(issues.find(issue => issue.id === 'issue-1')?.subIssueIds).toEqual(['child'])
+    expect(error).toHaveBeenCalledExactlyOnceWith('Issue created, but 1 attachment failed to upload')
+  } finally { error.mockRestore() }
+})
+
+it('shows upload details with Create more', async () => {
+  const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  const error = vi.spyOn(toast, 'error')
+  stubEditorDom()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url === '/api/issue-records' && init.method === 'POST') return Response.json(makeIssue({ id: 'created' }))
+    if (url === '/api/issue-records/created/attachments') return Response.json({ error: 'File too large' }, { status: 413 })
+    return Response.json([])
+  })
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create more' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create issue' })) })
+    expect.soft(error).toHaveBeenCalledExactlyOnceWith('Could not upload attachment', { description: 'File too large' })
+    expect(screen.queryByRole('alert')).toHaveTextContent('Issue created, but 1 attachment failed to upload')
+  } finally { realComposer = false; error.mockRestore() }
+})

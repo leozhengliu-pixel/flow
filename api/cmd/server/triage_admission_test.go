@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
@@ -80,6 +81,62 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 	}
 	if normalized[0] != normalized[1] {
 		t.Fatal("streamed candidate encounter order changed legacy results", policyFirstDifference(normalized[0], normalized[1]))
+	}
+}
+
+func TestTriageRetryResetsCandidateMutations(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	ctx, closeReads := beginMetadataOutputReads(t.Context())
+	defer closeReads()
+	source, err := f.probe.BeginIssueSuggestionCandidates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	scoped := f.triage
+	scoped.State.Type, scoped.TriagedAt = "backlog", nil
+	candidate := scoped
+	candidate.ID, candidate.Identifier, candidate.Number = "candidate", "CAND-900", 900
+	if err := source.Start(ctx, scoped.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Append(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	var updated domain.Issue
+	var results []domain.Issue
+	var generated bool
+	mutate := generateBoundedTriageMutation(ctx, []string{scoped.ID, candidate.ID}, source, &updated, &results, &generated)
+	attempt := func() error {
+		var data domain.Bootstrap
+		if err := json.Unmarshal(f.baseline, &data); err != nil {
+			t.Fatal(err)
+		}
+		data.Issues = []domain.Issue{scoped}
+		data.WorkspaceSettings.FeatureSettings.TriageIntelligence.TeamAction = "hide"
+		return mutate(&data)
+	}
+	before := f.probe.MetadataWorkUsedForTesting()
+	if err := attempt(); err != nil || len(results) != 2 || updated.ID != candidate.ID {
+		t.Fatal("expected both issues on the first attempt", err)
+	}
+	if edit, ok := source.Mutation(candidate.ID); !ok || edit.SuggestionsGeneratedAt == nil {
+		t.Fatal("expected a scored candidate from the first group")
+	}
+	// On retry the first issue has left triage. Its group is never encountered.
+	scoped.State.Type = "started"
+	if err := attempt(); !errors.Is(err, store.ErrNoMutation) || generated || len(results) != 0 {
+		t.Fatalf("retry scored an unvisited group, results=%d err=%v", len(results), err)
+	}
+	if _, ok := source.Mutation(candidate.ID); ok || f.probe.MetadataWorkUsedForTesting() != before {
+		t.Fatal("retry retained a candidate edit or its reservations")
+	}
+	scoped.State.Type = "backlog"
+	if err := attempt(); err != nil || len(results) != 2 || updated.ID != candidate.ID {
+		t.Fatal("retry lost the original candidate group", err)
 	}
 }
 

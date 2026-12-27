@@ -310,6 +310,9 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,`+s.jsonText("data", "viewer.id")+` FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&workspaceID, &viewerID); err != nil {
 		return PreWriteDatabaseError(err)
 	}
+	if deliveryWorkspaceChanged(ctx, workspaceID) {
+		return ErrAuthForbidden
+	}
 	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {
 		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 			return err

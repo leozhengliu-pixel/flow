@@ -150,6 +150,21 @@ describe('a stopped reply', () => {
     expect(input).toHaveValue('')
   })
 
+  it('targets the floating reply before its first text', async () => {
+    const user = userEvent.setup()
+    streams.streamNewAgentSession.mockImplementation((_input, onEvent, signal: AbortSignal) => {
+      onEvent({ type: 'session.started', session: chat([]), messageId: 'thinking' })
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+    })
+    render(<I18nProvider><AgentChatPanel issues={[]} onClose={vi.fn()} open/></I18nProvider>)
+    const input = screen.getByRole('textbox', { name: 'Send a message to Flow Agent' })
+    await waitFor(() => expect(input).toBeEnabled())
+    await user.type(input, asked.content)
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await user.click(await screen.findByRole('button', { name: 'Stop responding' }))
+    expect(api.stopAgentSession).toHaveBeenCalledWith('session-q', 'thinking')
+  })
+
   it('settles stopped replies and marks the trailing one when a view ends the stream itself', () => {
     expect(isStoppedAgentReply(partial)).toBe(true)
     expect(isStoppedAgentReply(answer)).toBe(false)

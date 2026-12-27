@@ -33,12 +33,15 @@ var (
 )
 
 func countSaveLookup(outcome string) {
+	if !collectColdGateMetrics() {
+		return
+	}
 	count, _ := residentSaveLookups.LoadOrStore(outcome, new(atomic.Int64))
 	count.(*atomic.Int64).Add(1)
 }
 
 // ResidentWriteStatsForTesting reports the resident write counters, with the
-// fallback reasons as "fallback:<reason>" and how document saves found their
+// fallback reasons as "fallback:<reason>". Load rigs and tests also record how saves found their
 // projects as "project-index.<outcome>". "installed-copy.used" and ".moved"
 // count those prepared from the copy, and those that then had to read again.
 // "save-unpublished.<reason>" counts those that left the copy without the save.
@@ -629,7 +632,7 @@ func (e *residentDocumentEdit) inputs(actor domain.User, hasActor bool) domain.B
 	}
 	e.users = users
 	for _, user := range users {
-		data.Users = append(data.Users, domain.User{ID: user.ID, Name: user.Name, Email: user.Email, App: user.App, Active: user.Active,
+		data.Users = append(data.Users, domain.User{ID: user.ID, Name: user.Name, Email: user.Email, Deleted: user.Deleted, App: user.App, Active: user.Active,
 			AppTeamIDs: user.AppTeamIDs, AppScopes: user.AppScopes, AppAllPublicTeams: user.AppAllPublicTeams})
 	}
 	data.PushSubscriptions = base.data.PushSubscriptions
@@ -1471,6 +1474,9 @@ func (e *residentDocumentEdit) writeViewer(ctx context.Context, tx *sqlTx) error
 
 func (e *residentDocumentEdit) writeEvent(ctx context.Context, tx *sqlTx, baseStamp copyStamp, outcome *residentWriteOutcome) error {
 	s := e.store
+	if _, fold := ctx.Value(documentFoldActorKey{}).(DocumentBodyDeltaHead); fold && e.optimistic {
+		ctx = ContextWithActor(ctx, e.actor)
+	}
 	if !e.optimistic {
 		budget := &boundedDiscussionAttempt{owner: e.owner}
 		if err := budget.reserveValue(ctx, s.viewer); err != nil {

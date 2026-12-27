@@ -325,7 +325,13 @@ export function IssueOptionsMenu({
       </Popover.Trigger>
       {mobile&&open&&createPortal(<div className="issue-options-mobile-overlay" onPointerDown={closeMenu}/>,document.body)}
       <Popover.Portal>
-        <Popover.Content ref={parentMenuRef} data-flow-motion="floating" className="issue-options-popover" data-filtered={Boolean(rootQuery.trim())} data-nested={Boolean(submenu||datePickerOpen)} data-highlight={highlight} side="bottom" align="start" sideOffset={3.75} collisionPadding={16} role="dialog" aria-label={t('Issue options')} onOpenAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => parentFilterRef.current?.focus()) }} onEscapeKeyDown={closeMenu} onPointerMoveCapture={event => {
+        <Popover.Content ref={parentMenuRef} data-flow-motion="floating" className="issue-options-popover" data-filtered={Boolean(rootQuery.trim())} data-nested={Boolean(submenu||datePickerOpen)} data-highlight={highlight} side="bottom" align="start" sideOffset={3.75} collisionPadding={16} role="dialog" aria-label={t('Issue options')} onOpenAutoFocus={event => {
+          event.preventDefault()
+          const focused = document.activeElement
+          requestAnimationFrame(() => {
+            if (document.activeElement === focused) parentFilterRef.current?.focus()
+          })
+        }} onEscapeKeyDown={closeMenu} onPointerMoveCapture={event => {
           if (!event.currentTarget.contains(event.target as Node)) return
           setHighlight(true)
           const row = (event.target as Element).closest('[cmdk-item]')

@@ -92,7 +92,7 @@ func TestScaleHotLoopTickScheduleStamps(t *testing.T) {
 			var realtime domain.RealtimeEvent
 			source.SetWebhookSink(func(_ string, actual domain.DomainEvent) { event = actual })
 			source.SetRealtimeSink(func(_ string, actual domain.RealtimeEvent) { realtime = actual })
-			(&server{store: source}).setLoopNextRun(workspace, target, next)
+			(&server{store: source}).setLoopNextRun(workspace, target, next, nil)
 			source.SetWebhookSink(nil)
 			source.SetRealtimeSink(nil)
 			if !bytes.Equal(unrelated, canonical(repo, "loops", prefix+"unrelated")) || !bytes.Equal(beforeDocument, canonical(repo, "documents", document)) {

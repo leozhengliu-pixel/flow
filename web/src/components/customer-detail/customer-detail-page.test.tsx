@@ -196,7 +196,7 @@ describe('CustomerDetailPage (the reference app customer page)', () => {
     await user.keyboard('Needs audit logs{Control>}{Enter}{/Control}')
     await waitFor(() => expect(api.createCustomerRequest).toHaveBeenCalled())
     expect(api.createIssue).toHaveBeenCalledWith(expect.objectContaining({ title: 'Customer request from Acme', teamId: 'team-1', stateId: 'state-backlog', priority: 0 }))
-    expect(api.createCustomerRequest).toHaveBeenCalledWith(expect.objectContaining({ customerId: 'customer-1', body: 'Needs audit logs', issueId: 'issue-new' }))
+    expect(api.createCustomerRequest).toHaveBeenCalledWith(expect.objectContaining({ customerId: 'customer-1', body: 'Needs audit logs', issueId: 'issue-new' }), 'workspace')
     await waitFor(() => expect(onReload).toHaveBeenCalledWith(['issue-new']))
   })
 

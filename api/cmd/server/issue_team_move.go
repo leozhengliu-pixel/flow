@@ -181,6 +181,7 @@ func teamMoveLabels(data *domain.Bootstrap, labels []domain.IssueLabel, teamID s
 		})
 		if index >= 0 && !slices.ContainsFunc(result, func(item domain.IssueLabel) bool { return item.ID == data.Labels[index].ID }) {
 			result = append(result, data.Labels[index])
+			result[len(result)-1].IssueCount = 0
 		}
 	}
 	if !changed {

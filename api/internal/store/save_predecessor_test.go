@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"flow/api/internal/domain"
 
@@ -30,17 +31,27 @@ func TestSavePredecessorEligibility(t *testing.T) {
 	}
 }
 
+// The peer runs an entire write while the save holds its transaction.
+// Keep both writers and their SQL pools on one test clock, from open through
+// cleanup. The save still uses its normal deadline and cancellation path.
+func withSavePeerClock(overlap bool, run func(*testing.T)) func(*testing.T) {
+	return func(t *testing.T) {
+		if !overlap || journalScaleDatabaseConfig(t).Driver == "sqlite" {
+			run(t)
+			return
+		}
+		synctest.Test(t, run)
+	}
+}
+
 func testSavePredecessor(t *testing.T, modes ...string) {
 	t.Helper()
 	for _, mode := range modes {
-		t.Run(mode, func(t *testing.T) {
+		t.Run(mode, withSavePeerClock(mode != "same-document", func(t *testing.T) {
 			var f *keptIndexFixture
 			if mode == "application" {
 				config := journalScaleDatabaseConfig(t)
-				repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
-				if repo.db.captureTriggers.Load() {
-					t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
-				}
+				repo := openApplicationFixture(t, config)
 				f = seedKeptIndexFixture(t, seedJournalScaleDatabase(t, repo))
 				if f.view.RecordJournalCapture() != RecordJournalCaptureApplication {
 					t.Fatal("expected application capture")
@@ -369,7 +380,7 @@ func testSavePredecessor(t *testing.T, modes ...string) {
 			} else {
 				coldIncrementalAssertExact(t, f.scaleFixture, view, ws, mode)
 			}
-		})
+		}))
 	}
 }
 

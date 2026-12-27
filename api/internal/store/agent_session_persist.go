@@ -150,7 +150,7 @@ func (p *legacyMetadataWritePlan) agentSessionLifecycleInlineReady(ctx context.C
 	return true, nil
 }
 
-func (p *legacyMetadataWritePlan) prepareAgentSessionLifecycleRoot(ctx context.Context, field *legacyMetadataWriteField) (*legacySessionRootPatch, error) {
+func (p *legacyMetadataWritePlan) prepareAgentSessionLifecycleRoot(ctx context.Context, field *legacyMetadataWriteField, storedShape string) (*legacySessionRootPatch, error) {
 	owner := &ResourceRead{store: p.store}
 	defer owner.Close()
 	if err := owner.reserve(ctx, 2<<20); err != nil {
@@ -163,6 +163,12 @@ func (p *legacyMetadataWritePlan) prepareAgentSessionLifecycleRoot(ctx context.C
 	nextSplit, err := legacySessionSplit(ctx, owner, field.next)
 	if err != nil {
 		return nil, err
+	}
+	if !nextSplit.valid && storedShape == "array" {
+		nextSplit.valid, err = field.next.isNil(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Preserve the slow tail's complete-field sync, including its known-row
 	// deletion and missing-known-row rules, before updating the root shape.

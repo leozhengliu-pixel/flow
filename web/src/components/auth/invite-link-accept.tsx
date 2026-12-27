@@ -9,7 +9,8 @@ import {
 } from "@/lib/api";
 import type { AuthSession, InviteLinkPreview, WorkspaceMembership } from "@/types/flow";
 import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
-import { LanguageSelect } from "@/i18n/i18n";
+import { LanguageSelect, useI18n } from "@/i18n/i18n";
+import { toast } from "@/lib/toast";
 import { workspaceInitials } from "@/lib/workspace-initials";
 import { workspaceAvatarColor } from "@/lib/avatar-color";
 
@@ -25,6 +26,7 @@ type Props = {
 };
 
 export function InviteLinkAccept({ session, onJoined, onSignedOut }: Props) {
+  const { t } = useI18n();
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const [preview, setPreview] = useState<InviteLinkPreview | null>(null);
@@ -154,10 +156,11 @@ export function InviteLinkAccept({ session, onJoined, onSignedOut }: Props) {
               <button
                 className="auth-text-button"
                 onClick={() =>
-                  void logoutAccount().then(() => {
+                  void logoutAccount().then(result => {
+                    if (result === false) return;
                     onSignedOut?.();
                     navigate(`/join/${token}`, { replace: true });
-                  })
+                  }, () => toast.error(t("Could not log out")))
                 }
               >
                 Sign out

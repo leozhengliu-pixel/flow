@@ -126,7 +126,7 @@ export function AgentChatPanel({
     if (!minimized) setUnread(false)
   }
   const [fullscreen, setFullscreen] = useState(false)
-  const abortRef = useRef<AbortController | undefined>(undefined)
+  const abortRef = useRef<{ controller: AbortController; messageId: () => string | undefined } | undefined>(undefined)
   const retryMessage = useRef('')
   // The last send failed before the server took it (Retry sends the composer text again, as a new message).
   const [unsent, setUnsent] = useState(false)
@@ -285,7 +285,9 @@ export function AgentChatPanel({
     }
   }, [])
 
+  const cancelDraftRef = useRef<(() => void) | null>(null)
   const close = () => {
+    cancelDraftRef.current?.()
     autoSubmitted.current = false
     setMessages([])
     setSession(undefined)
@@ -372,7 +374,7 @@ export function AgentChatPanel({
     let coalescer: ReturnType<typeof createAgentStreamEventCoalescer> | undefined
     try {
       const controller = new AbortController()
-      abortRef.current = controller
+      abortRef.current = { controller, messageId: () => startedMessageId }
       let next = session
       const handleEvent = (event: AgentStreamEvent) => {
         if (event.session) {
@@ -552,6 +554,7 @@ export function AgentChatPanel({
         onSkillsChange={setSkills}
         insertSkillRef={insertSkillRef}
         onRemoveContext={id => setRemovedContext(current => [...current, id])}
+        cancelDraftRef={cancelDraftRef}
         conversationDraftKey={draftKey}
         // The reference app's floating chat is blank until you write: no greeting, no suggestions.
         blankEmpty
@@ -613,7 +616,7 @@ export function AgentChatPanel({
         messages={displayMessages}
         onInputChange={setInput}
         // The reply runs on the server even without this panel, so Stop ends it there too.
-        onStop={() => { void follow.stop(); abortRef.current?.abort() }}
+        onStop={() => { void follow.stop(abortRef.current?.messageId()); abortRef.current?.controller.abort() }}
         onSubmit={() => void submit()}
         onRetry={target => void submit(target?.content ?? retryMessage.current, undefined, target ?? session?.messages.findLast(item => item.role === 'user'))}
         // A send the server never took is sent again from the composer; a chat that is gone has nothing to retry.

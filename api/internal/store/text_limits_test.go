@@ -105,11 +105,13 @@ func TestRecordSearchKeepsLongQueriesCut(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			data := repo.Bootstrap()
+			// Another test can own the accounts of the shared database.
+			user := originTestMember(t, repo, data, fmt.Sprintf("Searcher %d", time.Now().UnixNano()))
 			query := strings.Repeat("界", domain.SearchQueryMaxLength+100) + "\xff"
-			if err := repo.RecordSearch(ctx, data.Workspace.ID, data.Viewer.ID, query); err != nil {
+			if err := repo.RecordSearch(ctx, data.Workspace.ID, user.ID, query); err != nil {
 				t.Fatalf("record a long query: %v", err)
 			}
-			history, err := repo.SearchHistory(ctx, data.Workspace.ID, data.Viewer.ID, 50)
+			history, err := repo.SearchHistory(ctx, data.Workspace.ID, user.ID, 50)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,5 +295,22 @@ func TestJSONNULStripWriterMatchesStripJSONNUL(t *testing.T) {
 				t.Fatalf("split %d of %s = %s, want %s", split, in, out.String(), want)
 			}
 		}
+	}
+}
+
+func TestWebhookEnqueueErrorPrefix(t *testing.T) {
+	for name, repo := range textLimitStores(t) {
+		t.Run(name, func(t *testing.T) {
+			id := fmt.Sprintf("delivery_prefix_%d", time.Now().UnixNano())
+			prefix := strings.Repeat("a", 2047)
+			d := domain.WebhookDelivery{ID: id, WorkspaceKey: "test-workspace", WebhookID: id, Payload: []byte("{}"), Error: prefix + "界 tail", ResponseBody: prefix + "界 tail"}
+			if ok, err := repo.EnqueueWebhookDelivery(t.Context(), d); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			got, err := repo.WebhookDelivery(t.Context(), d.WorkspaceKey, id)
+			if err != nil || got.Error != prefix || got.ResponseBody != prefix {
+				t.Fatalf("stored error and response have %d and %d bytes, want the first %d, err=%v", len(got.Error), len(got.ResponseBody), len(prefix), err)
+			}
+		})
 	}
 }

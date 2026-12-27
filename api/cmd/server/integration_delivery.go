@@ -184,7 +184,7 @@ func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id
 	if callErr != nil {
 		// Clone the retained prefix rather than retaining a large URL/error
 		// backing string after the network owner is released.
-		status, lastError = "failed", strings.Clone(truncateSecurityError(callErr.Error()))
+		status, lastError = "failed", store.DeliveryErrorText(strings.TrimSpace(callErr.Error()), 512)
 	} else {
 		resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {

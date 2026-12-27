@@ -180,6 +180,14 @@ func codingLoopSession(session domain.CodingSession) bool {
 // revealed), ErrForbidden when they may read but not act. A session's creator
 // may always act on a session they can still read.
 func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.CodingSession, editing bool) error {
+	err := s.lookupCodingSessionAnchor(r, session, editing)
+	if failure, ok := err.(unreadAccess); ok {
+		return failure.refusal
+	}
+	return err
+}
+
+func (s *server) lookupCodingSessionAnchor(r *http.Request, session domain.CodingSession, editing bool) error {
 	if s.authDisabled {
 		return nil
 	}
@@ -199,15 +207,18 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 		// Guests see only their own sessions; a session without an anchor
 		// (sessions are created with one) only its creator and the admins.
 		metadata, _, err := s.pagedRealtimeMetadata(r)
-		if err != nil || metadata.ViewerRole == "guest" || session.AgentSessionID == "" && !workspaceAdminRole(metadata.ViewerRole) {
+		if err != nil {
+			return refusedAccess(coding.ErrNotFound, err)
+		}
+		if metadata.ViewerRole == "guest" || session.AgentSessionID == "" && !workspaceAdminRole(metadata.ViewerRole) {
 			return coding.ErrNotFound
 		}
 	}
 	if session.AgentSessionID == "" {
 		return nil
 	}
-	if _, _, err := s.authorizedAgentTask(r, session.AgentSessionID, false); err != nil {
-		return coding.ErrNotFound
+	if _, _, err := s.lookupAuthorizedAgentTask(r, session.AgentSessionID, false); err != nil {
+		return refusedAccess(coding.ErrNotFound, err)
 	}
 	if !editing || creator {
 		return nil

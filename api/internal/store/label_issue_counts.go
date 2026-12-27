@@ -28,6 +28,8 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 	}
 	// Deleting a label only changes the visibility of its own count. Reuse
 	// the physical counts across deletes and check their keys at delivery.
+	cache := &s.issueGroupCounts
+	generation := cache.generation.Load()
 	revision, err := s.cacheRevision(ctx, s.db, workspace, cacheKindIssues)
 	if err != nil {
 		return nil, err
@@ -38,7 +40,6 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 		cacheQuery.Access = &IssueRecordAccess{WorkspaceID: access.WorkspaceID, Admin: true, ArchivedTeamIDs: access.ArchivedTeamIDs}
 	}
 	key := issueGroupCountKey(cacheQuery, revision)
-	cache := &s.issueGroupCounts
 	for attempt := 0; ; attempt++ {
 		result := cache.loading.DoChan(string(key[:]), func() (any, error) {
 			now := time.Now()
@@ -54,7 +55,7 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 				groups = append(groups, IssueRecordGroup{Value: id, Count: int64(count)})
 			}
 			if len(groups) <= 256 {
-				cache.put(key, workspace, groups, now)
+				cache.put(key, workspace, groups, now, generation)
 			}
 			return groups, nil
 		})

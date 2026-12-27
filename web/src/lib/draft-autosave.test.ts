@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError } from '@/lib/api-client'
-import { DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { ApiError, request } from '@/lib/api-client'
+import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
+import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
 const api = vi.hoisted(() => {
@@ -48,10 +49,88 @@ describe('draft autosave', () => {
     expect(kinds()).toEqual(['update', 'update'])
     autosave.schedule(input('kept, edited again'))
     await vi.advanceTimersByTimeAsync(350)
-    api.calls[2].reject(new ApiError('not found', 404, 'not found'))
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error: 'resource not found' }, { status: 404 }))
+    try {
+      const missing = await request('/api/drafts/draft_old', { method: 'PATCH' }).catch(error => error)
+      expect(missing).toMatchObject({ status: 404, code: 'resource not found' })
+      api.calls[2].reject(missing)
+    } finally { fetch.mockRestore() }
     await flush()
     expect(kinds()).toEqual(['update', 'update', 'update', 'create'])
     expect(api.calls[3].input).toMatchObject({ body: 'kept, edited again' })
+  })
+
+  it('waits at sign-out for deletion when the composer was just emptied during creation', async () => {
+    const draft = draftAutosaveFor('team|comment|issue|i1')
+    draft.schedule(input('first'))
+    draft.flush()
+    draft.schedule(null)
+    const logout = beginSessionFlush()
+    const finished = vi.fn()
+    void logout.saved.then(finished)
+    try {
+      await flush()
+      expect(finished).not.toHaveBeenCalled()
+      api.calls[0].resolve(saved('draft_1'))
+      await flush()
+      expect(api.calls[1]).toMatchObject({ kind: 'delete', id: 'draft_1' })
+      expect(finished).not.toHaveBeenCalled()
+      api.calls[1].resolve(undefined)
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release() }
+  })
+
+  it('retries a temporary recovery failure before reporting a lost create cleared', async () => {
+    const draft = new DraftAutosave()
+    const cleared = vi.fn()
+    draft.hooks = { cleared }
+    draft.schedule(input('posted'))
+    draft.flush()
+    const done = draft.detach().discard()
+    api.calls[0].reject(new TypeError('offline'))
+    await flush()
+    api.calls[1].reject(new ApiError('busy', 503))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(cleared).not.toHaveBeenCalled()
+    expect(api.calls[2]).toMatchObject({ kind: 'create', input: api.calls[0].input })
+    api.calls[2].resolve(saved('draft_9'))
+    await flush()
+    expect(api.calls[3]).toMatchObject({ kind: 'delete', id: 'draft_9' })
+    api.calls[3].resolve(undefined)
+    await done
+    expect(cleared).toHaveBeenCalledOnce()
+  })
+
+  it('reports a refused recovery to sign-out without claiming the draft was cleared', async () => {
+    const draft = draftAutosaveFor('team|comment|issue|i1')
+    const cleared = vi.fn()
+    draft.hooks = { cleared }
+    draft.schedule(input('posted'))
+    draft.flush()
+    draft.schedule(null)
+    const logout = beginSessionFlush()
+    try {
+      api.calls[0].reject(new TypeError('offline'))
+      await flush()
+      api.calls[1].reject(new ApiError('forbidden', 403))
+      expect(await logout.saved).toBe(false)
+      expect(cleared).not.toHaveBeenCalled()
+      expect(kinds()).toEqual(['create', 'create'])
+    } finally { logout.release() }
+  })
+
+  it.each([403, 404])('checks whether deletion confirmed the draft is gone (%s)', async status => {
+    const draft = new DraftAutosave()
+    draft.seed({ id: 'draft_1' })
+    const cleared = vi.fn()
+    draft.hooks = { cleared }
+    const done = draft.discard()
+    const message = status === 404 ? 'resource not found' : 'forbidden'
+    api.calls[0].reject(new ApiError(message, status, message))
+    await flush()
+    expect(kinds()).toEqual(['delete'])
+    expect(await done).toBe(status === 404)
+    expect(cleared).toHaveBeenCalledTimes(status === 404 ? 1 : 0)
   })
 
   it('resolves a create with an unknown outcome before deleting the sent draft', async () => {
@@ -81,4 +160,22 @@ describe('draft autosave', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(api.calls).toHaveLength(0)
   })
+})
+
+it.each(['lost create', 'deletion retry'])('stops detached cleanup on session end during %s', async kind => {
+  const autosave = draftAutosaveFor('team|comment|issue|i1')
+  if (kind === 'lost create') {
+    autosave.schedule(input('posted'))
+    autosave.flush()
+  } else autosave.seed({ id: 'd' })
+  const done = autosave.detach().discard()
+  if (kind === 'deletion retry') {
+    api.calls[0].reject(new TypeError('offline'))
+    await flush()
+  }
+  clearSessionCaches()
+  if (kind === 'lost create') api.calls[0].reject(new TypeError('offline'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(kinds()).toEqual([kind === 'lost create' ? 'create' : 'delete'])
+  await done
 })

@@ -498,7 +498,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"team-member-target", "changeTeamMembership", roleRead, outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
 		{"team-member-projection", "putTeamMembership", "FROM workspace_memberships ", outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
 		{"team-member-sync", "ListMembers", membersRead, outageRequest{http.MethodPost, teamPath + "/members/sync", `{"members":[]}`, cookie}},
-		{"workspace-member-role", "UpdateMemberRole", "SELECT role FROM workspace_memberships ", outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"role":"member"}`, cookie}},
+		{"workspace-member-role", "UpdateMemberRoleWithChange", "SELECT role FROM workspace_memberships ", outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"role":"member"}`, cookie}},
 		{"workspace-member-role-audit", "updateMemberRole", roleRead, outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"username":"outage","role":"member"}`, cookie}},
 		{"workspace-member-identity", "updateMemberRole", membersRead, outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"username":"outage","displayName":"Outage member"}`, cookie}},
 		{"workspace-member-username", "updateMemberRole", "SELECT COUNT(*) FROM workspace_memberships ", outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"username":"outage"}`, cookie}},

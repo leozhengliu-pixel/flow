@@ -397,3 +397,33 @@ func TestHashedAssetName(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackAssetNameBudget(t *testing.T) {
+	cache := &assetFallback{cached: map[string]*fetchedAsset{}}
+	const name = "empty.js"
+	cache.remember(name, &fetchedAsset{})
+	if cache.bytes < len(name) || cache.cached[name] == nil {
+		t.Fatalf("empty asset uses %d bytes, want at least its name", cache.bytes)
+	}
+	// Put the cache at its byte limit before adding another name.
+	cache.bytes = assetCacheBytes
+	cache.remember("next.js", &fetchedAsset{})
+	if cache.cached[name] != nil || cache.cached["next.js"] == nil || len(cache.order) != 1 || cache.bytes != assetCacheBytes-len(name)+len("next.js") {
+		t.Error("asset eviction did not release the old name")
+	}
+}
+
+func TestFallbackAssetOverhead(t *testing.T) {
+	cache := &assetFallback{cached: map[string]*fetchedAsset{}}
+	asset := &fetchedAsset{body: make([]byte, 0, 512), contentType: "text/css", source: "url"}
+	cache.remember("a.css", asset)
+	first := cache.bytes
+	if first < 128+len("a.css")+cap(asset.body)+len(asset.contentType)+len(asset.source) {
+		t.Fatalf("empty asset charged only %d bytes", first)
+	}
+	cache.bytes = assetCacheBytes
+	cache.remember("b.css", &fetchedAsset{})
+	if cache.cached["a.css"] != nil || cache.cached["b.css"] == nil || cache.bytes != assetCacheBytes-cap(asset.body)-len(asset.contentType)-len(asset.source) {
+		t.Error("eviction did not release the retained asset storage")
+	}
+}

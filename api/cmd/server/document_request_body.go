@@ -227,13 +227,23 @@ func (s *server) decodeRequestDocumentBody(w http.ResponseWriter, r *http.Reques
 }
 
 func writeDocumentBodyError(w http.ResponseWriter, err error) {
+	if store.MayHaveCommitted(err) {
+		writeUnconfirmed(w, err)
+		return
+	}
+	if writeRequestCanceled(w, err) {
+		return
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.Is(err, errDocumentBodyTooLarge) || errors.As(err, &tooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 		return
 	}
-	// Other work holds the budget the decode needs: 503 + Retry-After.
-	if writeStoreBusy(w, err) || writeRequestCanceled(w, err) {
+	if writeStoreBusy(w, err) {
+		return
+	}
+	if store.IsDatabaseError(err) {
+		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return
 	}
 	switch {
@@ -241,6 +251,7 @@ func writeDocumentBodyError(w http.ResponseWriter, err error) {
 		// The decode needs more than the whole work budget holds.
 		writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 	case errors.Is(err, context.DeadlineExceeded):
+		markCreateReceiptRefused(w)
 		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 	default:

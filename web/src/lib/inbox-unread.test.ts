@@ -17,6 +17,8 @@ describe('inbox unread (paged workspaces)', () => {
   })
 
   it('knows the events that can take rows away or bring them back', () => {
+    expect(inboxAccessChanged({ type: 'workspace_member.erased' }, 'me')).toBe(true)
+    expect(inboxAccessChanged({ type: 'workspace_member.removed' }, 'me')).toBe(true)
     for (const type of ['team_member.updated', 'team.settings_updated', 'issue.permissions_updated', 'document.permission_deleted', 'resync']) expect(inboxAccessChanged({ type }, 'me')).toBe(true)
     expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'me' } }, 'me')).toBe(true)
     expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'other' } }, 'me')).toBe(false)

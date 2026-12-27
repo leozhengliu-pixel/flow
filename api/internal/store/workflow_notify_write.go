@@ -202,12 +202,13 @@ func (in *workflowNotifyInputs) checkNotifyOutput(data domain.Bootstrap, r *work
 	if run.ID == "" || !utf8.ValidString(run.ID) || !validMetadataKey(RecordKey{"workflowRuns", run.ID}) ||
 		run.CompletedAt == nil || d.NextRunAt == nil || run.StartedAt.Before(*d.NextRunAt) ||
 		notice.CreatedAt.Before(run.StartedAt) || notice.CreatedAt.After(*run.CompletedAt) ||
-		next.NextRunAt == nil || (!next.NextRunAt.After(*run.CompletedAt) && !next.NextRunAt.Equal(*d.NextRunAt)) {
+		next.NextRunAt != nil && !next.NextRunAt.After(*run.CompletedAt) {
 		return ErrBoundedMetadataCoverage
 	}
 	want := domain.WorkflowRun{ID: run.ID, WorkflowID: d.ID, Trigger: "schedule", Status: "succeeded", Attempt: attempt,
 		Output: map[string]string{}, StartedAt: run.StartedAt, ScheduledAt: run.StartedAt, CompletedAt: run.CompletedAt}
 	d.LastRunAt, d.UpdatedAt, d.NextRunAt = run.CompletedAt, *run.CompletedAt, next.NextRunAt
+	d.Enabled = next.NextRunAt != nil
 	d.ConsecutiveErr, d.LastRunStatus = 0, "succeeded"
 	if !reflect.DeepEqual(want, run) || !reflect.DeepEqual(d, next) {
 		return ErrBoundedMetadataCoverage
@@ -353,8 +354,10 @@ func (in *workflowNotifyInputs) checkNotifyCommit(ctx context.Context, a *smallR
 	if locked != 2 || a.tx.journalToken == "" {
 		return ErrRecordJournalCoverage
 	}
+	// Preparation checked every body ID. Only the locked definition can
+	// advance, and its new last-run fields may take it past the input page.
 	var current workflowNotifyInputs
-	if err := a.readNotifyDefinitions(ctx, in.definition.ID, &current); err != nil {
+	if err := a.readNotifyDefinitions(ctx, "", &current); err != nil {
 		return err
 	}
 	if len(current.definitions) != len(in.definitions) ||

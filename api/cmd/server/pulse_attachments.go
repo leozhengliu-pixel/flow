@@ -30,6 +30,7 @@ func (s *server) createPulseUpdateAttachment(kind string) http.HandlerFunc {
 		objectKey := attachmentID + "_" + filepath.Base(filename)
 		storage, err := s.storage()
 		if err != nil {
+			markCreateReceiptRefused(w)
 			writeError(w, http.StatusInternalServerError, "storage unavailable")
 			return
 		}

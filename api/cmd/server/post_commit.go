@@ -113,7 +113,7 @@ func stageFileCleanup(plan *store.PostCommitPlan, workspace string, keys []strin
 
 func stageTrashCleanup(plan *store.PostCommitPlan, workspace string, collaborationIDs, loopIDs, uploads []string) {
 	if len(collaborationIDs) != 0 {
-		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: collaborationIDs})
+		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, Subject: "document", IDs: collaborationIDs})
 	}
 	if len(loopIDs) != 0 {
 		plan.Add(store.PostCommitJob{Kind: store.PostCommitPurgeLoopRuns, Workspace: workspace, IDs: loopIDs})
@@ -312,7 +312,13 @@ func (s *server) runCommittedTriage(ctx context.Context, job store.PostCommitJob
 	if job.RecoveryTeamID != "" {
 		// Recovery has no original request credential. Use the live creator
 		// with a scope limited to the issue's team.
-		if !s.agent.Enabled || s.workspaceAIPolicy(ctx, job.Workspace, actor.User.ID) != nil {
+		if !s.agent.Enabled {
+			return s.store.FinishPostCommitJob(ctx, job)
+		}
+		if err := s.workspaceAIPolicy(ctx, job.Workspace, actor.User.ID); err != nil {
+			if !errors.Is(err, store.ErrAuthForbidden) {
+				return err
+			}
 			return s.store.FinishPostCommitJob(ctx, job)
 		}
 		actor.APIKey.TeamIDs = []string{job.RecoveryTeamID}

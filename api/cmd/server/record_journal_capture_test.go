@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"flow/api/internal/store"
@@ -26,6 +27,13 @@ func TestRecordJournalCaptureCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("status created the database: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code := recordJournalCaptureCommand([]string{"status"}, &stdout, stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "retry status after migration") || !strings.Contains(stderr.String(), "#mysql-without-trigger-authority") {
+		t.Fatalf("status before journal installation exited %d: %s", code, stderr.String())
 	}
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {

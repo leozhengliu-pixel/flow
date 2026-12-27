@@ -75,6 +75,151 @@ func TestSettingsReadOnReplica(t *testing.T) {
 	f.checkBehind(t)
 }
 
+func TestAccountSettingsWorkspaceKeyReuse(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		t.Run(method, func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			peer := openScaleServerTestStore(t, f.config)
+			key, viewer := f.data.Workspace.URLKey, f.data.Viewer
+			moved := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				// Change the catalog between membership selection and the first snapshot read.
+				if moved || !strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") {
+					return
+				}
+				moved = true
+				if err := f.renameWorkspace(t, peer); err != nil {
+					t.Fatal(err)
+				}
+				_, err := peer.CreateWorkspaceWith(store.ContextWithActor(t.Context(), viewer), "Second", key, "us", func(data *domain.Bootstrap) error {
+					settings := store.DefaultUserSettings(viewer.ID)
+					settings.Language = "fr"
+					data.UserSettings = map[string]domain.UserSettings{viewer.ID: settings}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.resources.workspaces = append(f.resources.workspaces, key)
+			})
+			body := ""
+			if method == http.MethodPatch {
+				body = `{"language":"en"}`
+			}
+			req := httptest.NewRequestWithContext(ctx, method, f.host.URL+"/api/account/settings", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", f.host.URL)
+			f.sign(req)
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, req)
+			if err := f.repository.ReloadAllWorkspaces(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !moved || w.Code != http.StatusNotFound {
+				t.Errorf("workspace moved %t, status %d", moved, w.Code)
+			}
+			read, found, err := peer.BeginSavedSettingsRead(t.Context(), key, viewer.ID)
+			if err != nil || !found {
+				t.Fatalf("second workspace settings found %t, err %v", found, err)
+			}
+			defer read.Close()
+			if read.Settings.Language != "fr" {
+				t.Errorf("second workspace language %q", read.Settings.Language)
+			}
+		})
+	}
+}
+
+func TestAccountSettingsPolicyOnReplica(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.RequireTwoFactor = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, f.host.URL+"/api/account/settings", nil)
+	for _, cookie := range f.member.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	var refusal map[string]string
+	if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &refusal) != nil || refusal["code"] != "mfa_required" {
+		t.Fatalf("expected the current two-factor policy, status %d", w.Code)
+	}
+	f.checkBehind(t)
+}
+
+func patchInferredSettings(ctx context.Context, host *httptest.Server, member *http.Client) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, host.URL+"/api/account/settings", strings.NewReader(`{"language":"fr"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", host.URL)
+	for _, cookie := range member.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	host.Config.Handler.ServeHTTP(w, req)
+	return w
+}
+
+func TestAccountSettingsLogoutAfterAdmission(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, _ := f.join(t, "Settings", "member", f.public)
+	authRequest[domain.UserSettings](t, member, http.MethodPatch, f.host.URL+"/api/account/settings", map[string]string{"language": "en"}, f.key, http.StatusOK)
+	token := sessionTokenOf(t, member, f.host.URL)
+	ended := false
+	ctx := afterAdmission(t.Context(), func() {
+		if err := f.peers.stores[1].Logout(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+		ended = true
+	})
+	w := patchInferredSettings(ctx, f.host, member)
+	if !ended || w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "Your workspace session has expired") {
+		t.Fatalf("logout after admission %t, status %d", ended, w.Code)
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == sessionCookieName {
+			t.Error("account response changed the session cookie")
+		}
+	}
+}
+
+func TestAccountSettingsSessionOnFallback(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, user := f.join(t, "Settings", "member", f.public)
+	repo := f.peers.stores[0]
+	// A first settings row needs the installed writer and a second policy check.
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.settings", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SessionDurationDays = 1
+		delete(data.UserSettings, user.ID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	ctx := store.WithSessionDurationClockForTesting(t.Context(), func() time.Time {
+		checks++
+		if checks == 1 {
+			return time.Now()
+		}
+		return time.Now().Add(48 * time.Hour)
+	})
+	w := patchInferredSettings(ctx, f.host, member)
+	if checks != 2 || w.Code != http.StatusUnauthorized {
+		t.Fatalf("duration checks %d, status %d", checks, w.Code)
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == sessionCookieName && cookie.MaxAge < 0 {
+			t.Error("account session cookie cleared on fallback")
+		}
+	}
+	if valid, err := repo.SessionValid(t.Context(), sessionTokenOf(t, member, f.host.URL), user.ID); err != nil || !valid {
+		t.Fatalf("account session after fallback: valid=%t, err=%v", valid, err)
+	}
+}
+
 func TestSettingsSessionExpiry(t *testing.T) {
 	for _, stage := range []string{"admission", "commit", "logout", "journal gap"} {
 		t.Run(stage, func(t *testing.T) {

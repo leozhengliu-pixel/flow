@@ -38,6 +38,7 @@ type loopRunStartCase struct {
 	agentOff, guard             bool
 	workerBudget, localBudget   bool
 	rejectCreate, rejectEnqueue bool
+	rejectSchedule, repeatTick  bool
 	wantRuns                    int
 	wantErr                     error
 	wantVersion                 string
@@ -151,6 +152,12 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 			}}}
 		}},
 		{name: "schedule-one", mode: "schedule", wantRuns: 1, seed: func(data *domain.Bootstrap) {
+			data.Loops[1] = scheduled(target)
+		}},
+		{name: "schedule-save-failure", mode: "schedule", rejectSchedule: true, seed: func(data *domain.Bootstrap) {
+			data.Loops[1] = scheduled(target)
+		}},
+		{name: "schedule-same-occurrence", mode: "schedule", repeatTick: true, wantRuns: 1, seed: func(data *domain.Bootstrap) {
 			data.Loops[1] = scheduled(target)
 		}},
 		{name: "schedule-several", mode: "schedule", wantRuns: 2, seed: func(data *domain.Bootstrap) {
@@ -361,7 +368,25 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 							t.Fatalf("concurrent starts did not refuse exactly one: %+v", results)
 						}
 					case "schedule":
+						// Intervene once between the due read and the schedule write.
+						intervened := false
+						if spec.rejectSchedule || spec.repeatTick {
+							source.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+								if !intervened {
+									intervened = true
+									if spec.rejectSchedule {
+										return errors.New("schedule write refused")
+									}
+									service.runDueLoops(workspace, tick)
+								}
+								return apply()
+							}))
+							defer source.SetWorkspaceCoordinator(nil)
+						}
 						service.runDueLoops(workspace, tick)
+						if (spec.rejectSchedule || spec.repeatTick) && !intervened {
+							t.Fatal("schedule write was not attempted")
+						}
 					case "event":
 						event := spec.event
 						event.ID, event.Payload, event.CreatedAt = prefix+"event", json.RawMessage(`{}`), started

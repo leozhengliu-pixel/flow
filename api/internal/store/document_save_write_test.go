@@ -508,11 +508,6 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires MySQL")
 	}
-	f := journalScaleDatabase(t)
-	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
-	seedDocumentPointDocuments(t, f, time.Now().UTC())
-	view := documentPointView(t, f)
-	view.metadataResidency.requireCoverage = true
 	for _, tc := range []struct {
 		name         string
 		wantAttempts int
@@ -520,7 +515,12 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 		{"bounded journal latency", 1},
 		{"two deadlines before commit", 3},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name, withSavePeerClock(true, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			workspace, ref := f.data.Workspace.URLKey, "document_point_00"
+			seedDocumentPointDocuments(t, f, time.Now().UTC())
+			view := documentPointView(t, f)
+			view.metadataResidency.requireCoverage = true
 			ctx := withMutationAggregateID(t.Context(), ref)
 			ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 			profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
@@ -552,7 +552,7 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 			if !handled || !outcome.written || err != nil || attempts != tc.wantAttempts || commits != 1 {
 				t.Fatalf("handled=%v written=%v attempts=%d commits=%d err=%v", handled, outcome.written, attempts, commits, err)
 			}
-		})
+		}))
 	}
 }
 

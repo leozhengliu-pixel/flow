@@ -447,8 +447,8 @@ func TestProviderVerificationRacesAndBoundaries(t *testing.T) {
 			name   string
 			status int
 		}{
-			{"updated", http.StatusInternalServerError},
-			{"issuer", http.StatusInternalServerError},
+			{"updated", http.StatusConflict},
+			{"issuer", http.StatusConflict},
 			{"deleted", http.StatusNotFound},
 			{"actor-revoked", http.StatusOK},
 			{"cancelled-outbound", http.StatusBadGateway},
@@ -533,6 +533,9 @@ func TestProviderVerificationRacesAndBoundaries(t *testing.T) {
 					cancel()
 					if w.Code != spec.status {
 						t.Fatalf("held verification status=%d want=%d body=%s", w.Code, spec.status, w.Body.String())
+					}
+					if spec.status == http.StatusConflict && !strings.Contains(w.Body.String(), "The identity provider changed. Verify it again.") {
+						t.Errorf("verification conflict: %s", w.Body.String())
 					}
 					batch, err := f.probe.ReadCanonicalRecords(t.Context(), workspace, []store.RecordKey{
 						{Kind: "identityProviders", ID: target.ID}, {Kind: "users", ID: actor.ID},

@@ -461,12 +461,18 @@ func realtimeInputChanged(event domain.RealtimeEvent, keys []string) bool {
 }
 
 // realtimeSignal is the event a viewer who may read its record receives.
-func realtimeSignal(rule realtimeRule, event domain.RealtimeEvent, record realtimeRecord) domain.RealtimeEvent {
+func realtimeSignal(rule realtimeRule, viewer *realtimeViewer, record realtimeRecord) domain.RealtimeEvent {
+	event := viewer.event
 	if rule.keepAll {
 		return event
 	}
 	var input map[string]json.RawMessage
 	_ = json.Unmarshal(event.Payload, &input)
+	erasure := event.Type == "workspace_member.erased" || event.Type == "workspace_member.removed" && input["erasure"] != nil
+	if erasure && !viewer.admin() {
+		event.ClientID = ""
+		return anonymousRealtimeEvent(event)
+	}
 	payload := map[string]any{}
 	for _, key := range rule.keep {
 		if value, ok := input[key]; ok {
@@ -505,7 +511,7 @@ func (s *server) pagedPolicyEvent(r *http.Request, data domain.Bootstrap, query 
 		return event, false
 	}
 	if rule.visible == nil {
-		return realtimeSignal(rule, event, realtimeRecord{}), true
+		return realtimeSignal(rule, viewer, realtimeRecord{}), true
 	}
 	record, found := s.realtimeRecordFor(r, data, rule, event)
 	return projectPolicyRecord(viewer, rule, record, found)
@@ -520,7 +526,7 @@ func projectPolicyRecord(viewer *realtimeViewer, rule realtimeRule, record realt
 		return anonymousRealtimeEvent(event), true
 	}
 	if rule.visible == nil {
-		return realtimeSignal(rule, event, realtimeRecord{}), true
+		return realtimeSignal(rule, viewer, realtimeRecord{}), true
 	}
 	if projected, ok := projectLabelDeletion(viewer); ok {
 		return projected, true
@@ -529,7 +535,7 @@ func projectPolicyRecord(viewer *realtimeViewer, rule realtimeRule, record realt
 		return anonymousRealtimeEvent(event), true
 	}
 	if rule.visible(viewer, record) {
-		return realtimeSignal(rule, event, record), true
+		return realtimeSignal(rule, viewer, record), true
 	}
 	if rule.signalOutsiders || realtimeInputChanged(event, rule.scope) {
 		return anonymousRealtimeEvent(event), true

@@ -690,6 +690,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			traceMark(ctx, "callback")
+			// Managed hook removals require the locked workspace revision.
+			if event == "webhook.updated" && aggregate == "application_webhooks" && (!exactSource || logicalSource.behind.Load()) {
+				return errMutationCopyStale
+			}
 			if fallback.selected && aggregate == fallback.project && activeActor && refreshActor && before.Viewer.ID != "" {
 				// Leave the live actor in the callback, audit and event context.
 				// A missing directory entry is appended as usual. An existing

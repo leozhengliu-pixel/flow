@@ -147,11 +147,12 @@ export function useAgentReplyFollow({
   }, [id, latest, read]);
 
   /** Stops the reply on the server (it runs there even when this surface streams it) and shows how it ended. */
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (messageId?: string) => {
     if (!id) return;
-    await stopAgentSession(id).catch(() => undefined);
+    const reply = session?.messages.slice(-1).find(m => m.status === "streaming" || m.parts?.some(part => part.status === "running"));
+    await stopAgentSession(id, messageId ?? (reply?.id.startsWith("stream-") ? undefined : reply?.id)).catch(() => undefined);
     if (!streaming) refreshAfterConfirmedWrite(refresh);
-  }, [id, refresh, streaming]);
+  }, [id, refresh, session, streaming]);
 
   return { following, lost, paused, recover, refresh, stop };
 }

@@ -100,8 +100,8 @@ function documentPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePla
   }
   const document = entityOf(event)
   if (event.type !== 'document.deleted' && document && typeof document.slugId === 'string') {
-    const linkProjectResources = (event.type === 'document.created' || event.type === 'document.restored') &&
-      Array.isArray(document.projectIds) && document.projectIds.length > 0
+    const linkProjectResources = (event.type === 'document.created' || event.type === 'document.restored' || event.type === 'document.updated') &&
+      (Array.isArray(document.projectIds) || document.projectIds === null)
     return { op: 'upsert-document', document: document as unknown as FlowDocument, ...(linkProjectResources && { linkProjectResources }) }
   }
   // document.deleted, or the bare signal of a document that is gone.
@@ -111,7 +111,7 @@ function documentPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePla
 function projectPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePlan | undefined {
   const id = event.aggregateId
   if (!id) return undefined
-  if (event.type === 'project.deleted') return { op: 'remove-project', id }
+  if (event.type === 'project.deleted') return entityOf(event)?.id === id ? { op: 'reload' } : { op: 'remove-project', id }
   if (payload.scopeChanged === true || RELATION_EVENT.test(event.type)) return { op: 'reload' }
   const project = entityOf(event)
   if (!project || project.id !== id || typeof project.name !== 'string') return undefined
@@ -172,7 +172,7 @@ export function entityRealtimePlan(event: RealtimeEvent): EntityRealtimePlan | u
 export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   if (!event.aggregateId || !/^(?:document|project|initiative)\./.test(event.type)) return undefined
   const plan = entityRealtimePlan(event)
-  if (plan?.op === 'upsert-document' && !plan.draftId && !plan.linkProjectResources) return `document:${plan.document.id}`
+  if (plan?.op === 'upsert-document' && !plan.draftId && (!plan.linkProjectResources || event.type === 'document.updated')) return `document:${plan.document.id}`
   if (plan?.op === 'upsert-project' && !plan.archiveReminders && !plan.updates) return `project:${plan.project.id}`
   if (plan?.op === 'upsert-initiative' && !plan.updates) return `initiative:${plan.initiative.id}`
   return undefined
@@ -314,8 +314,29 @@ export function upsertProject(current: BootstrapData, incoming: Project, archive
 }
 
 export function removeProject(current: BootstrapData, id: string): BootstrapData {
-  if (!(current.projects ?? []).some(project => project.id === id)) return current
-  return deriveResourceCounts({ ...current, projects: current.projects.filter(project => project.id !== id) })
+  const unlink = <T extends { projectIds: string[] }>(rows: T[]) => {
+    const linked = (row: T) => row.projectIds?.includes(id)
+    if (!rows?.some(linked)) return rows
+    return rows.map(row => linked(row) ? { ...row, projectIds: row.projectIds.filter(projectId => projectId !== id) } : row)
+  }
+  const initiatives = unlink(current.initiatives)
+  const releases = unlink(current.releases)
+  const dependsOn = (project: Project) => project.dependencyIds?.includes(id)
+  let projects = current.projects
+  if (projects?.some(project => project.id === id || dependsOn(project))) {
+    projects = projects.filter(p => p.id !== id).map(p => dependsOn(p) ? { ...p, dependencyIds: p.dependencyIds.filter(other => other !== id) } : p)
+  }
+  const projectRelations = current.projectRelations?.filter(row => row.projectId !== id && row.relatedProjectId !== id)
+  const next = deriveResourceCounts({ ...current, initiatives, releases, projects, projectRelations })
+  // Paged totals include projects outside the loaded list.
+  const removed = current.issueCollectionPaged && current.projects?.find(project => project.id === id)
+  if (removed && !removed.archivedAt && removed.labelIds?.length) {
+    const ids = new Set(removed.labelIds)
+    next.labels = current.labels.map(label => ids.has(label.id) && label.issueCount != null && label.issueCount > 0
+      ? { ...label, issueCount: label.issueCount - 1 } : label)
+  }
+  return next.projects === current.projects && projectRelations?.length === current.projectRelations?.length && initiatives === current.initiatives &&
+    releases === current.releases && next.labels === current.labels && (current.issueCollectionPaged || next.issues === current.issues) ? current : next
 }
 
 export function upsertInitiative(current: BootstrapData, incoming: Initiative): BootstrapData {
@@ -350,7 +371,7 @@ export function applyEntityPlan(current: BootstrapData, plan: EntityRealtimePlan
   switch (plan.op) {
     case 'upsert-document': {
       const next = upsertDocument(current, plan.document, plan.draftId)
-      return plan.linkProjectResources && next !== current ? withCreatedDocumentLinks(next, plan.document) : next
+      return plan.linkProjectResources && next !== current ? withCreatedDocumentLinks(next, plan.document, current.documents?.find(doc => doc.id === plan.document.id)?.projectIds) : next
     }
     case 'remove-document': return removeDocument(current, plan.id)
     case 'document-comments': return plan.comments ? mergeDocumentComments(current, plan.documentId, plan.comments, event?.createdAt) : current

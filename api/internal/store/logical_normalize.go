@@ -665,6 +665,7 @@ func (n *metadataLogicalNormalizer) record(ctx context.Context, name string, key
 				}
 				issue.Labels[i] = normalized.Interface().(domain.IssueLabel)
 			}
+			issue.Labels[i].IssueCount = 0
 		}
 		result = reflect.ValueOf(issue)
 	case "labels":

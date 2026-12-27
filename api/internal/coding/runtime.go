@@ -102,7 +102,7 @@ func (s *Service) bootstrapSession(ctx context.Context, grant SandboxGrant, sess
 	if err := s.CreatorAllowed(ctx, session); err != nil {
 		return BootstrapResponse{}, err
 	}
-	turn, err := s.currentOrNextTurn(ctx, session)
+	item, err := s.currentOrNextTurn(ctx, session)
 	if err != nil {
 		return BootstrapResponse{}, err
 	}
@@ -117,8 +117,8 @@ func (s *Service) bootstrapSession(ctx context.Context, grant SandboxGrant, sess
 			}
 			now := s.now().UTC()
 			current.SandboxAttempts = 0
-			if turn != nil {
-				current.CurrentTurnID = turn.ID
+			if item != nil {
+				current.CurrentTurnID = item.Turn.ID
 			}
 			if restored {
 				s.step.Enter(current, domain.CodingPhaseRunning, now)
@@ -131,12 +131,19 @@ func (s *Service) bootstrapSession(ctx context.Context, grant SandboxGrant, sess
 			return BootstrapResponse{}, err
 		}
 	}
+	var turn *Turn
+	if item != nil && session.CurrentTurnID == item.Turn.ID {
+		if err := s.store.MarkCodingInboxDelivered(ctx, session.ID, item.Seq, s.now().UTC()); err != nil {
+			return BootstrapResponse{}, err
+		}
+		turn = item.Turn
+	}
 	return s.buildBootstrap(ctx, grant, session, turn)
 }
 
 // currentOrNextTurn returns the turn the runner should run: the current
 // one, or the oldest undelivered turn (which becomes current).
-func (s *Service) currentOrNextTurn(ctx context.Context, session domain.CodingSession) (*Turn, error) {
+func (s *Service) currentOrNextTurn(ctx context.Context, session domain.CodingSession) (*InboxItem, error) {
 	items, err := s.store.CodingInbox(ctx, session.ID, 0)
 	if err != nil {
 		return nil, err
@@ -144,8 +151,7 @@ func (s *Service) currentOrNextTurn(ctx context.Context, session domain.CodingSe
 	if session.CurrentTurnID != "" {
 		for _, item := range items {
 			if item.Kind == InboxTurn && item.Turn != nil && item.Turn.ID == session.CurrentTurnID {
-				turn := *item.Turn
-				return &turn, nil
+				return &item, nil
 			}
 		}
 	}
@@ -161,11 +167,7 @@ func (s *Service) currentOrNextTurn(ctx context.Context, session domain.CodingSe
 			if err != nil || !ready {
 				return nil, err
 			}
-			if err := s.store.MarkCodingInboxDelivered(ctx, session.ID, item.Seq, s.now().UTC()); err != nil {
-				return nil, err
-			}
-			turn := *item.Turn
-			return &turn, nil
+			return &item, nil
 		}
 	}
 	return nil, nil
@@ -278,8 +280,7 @@ func (s *Service) Inbox(ctx context.Context, token string, after int64, wait tim
 		}
 		changed := s.inbox.wait(grant.SessionID)
 		session, err := s.sessionFor(ctx, grant)
-		if errors.Is(err, ErrGone) {
-			// A finished session's runner only needs to hear stop.
+		if errors.Is(err, ErrGone) || err == nil && (session.StopRequested || session.Phase == domain.CodingPhaseStopping) {
 			return InboxResponse{Items: []InboxItem{{Seq: after + 1, Kind: InboxStop}}}, nil
 		}
 		if err != nil {
@@ -312,8 +313,7 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 	if err != nil {
 		return nil, err
 	}
-	acceptTurn := session.CurrentTurnID == "" && (session.Phase == domain.CodingPhaseIdle || session.Phase == domain.CodingPhaseAwaitingUser || session.Phase == domain.CodingPhaseRunning) ||
-		session.Phase == domain.CodingPhaseAwaitingUser
+	acceptTurn := session.CurrentTurnID == "" && (session.Phase == domain.CodingPhaseIdle || session.Phase == domain.CodingPhaseAwaitingUser || session.Phase == domain.CodingPhaseRunning)
 	undelivered := map[int64]bool{}
 	if pending, err := s.store.UndeliveredCodingInbox(ctx, session.ID); err != nil {
 		return nil, err
@@ -333,9 +333,12 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 			continue
 		}
 		if !undelivered[item.Seq] {
+			if item.Turn != nil && item.Turn.ID == session.CurrentTurnID && !session.StopRequested {
+				return append(items, item), nil
+			}
 			continue // delivered earlier (with the bootstrap or a previous poll)
 		}
-		if item.Turn == nil || !acceptTurn || session.StopRequested {
+		if item.Turn == nil || (!acceptTurn && item.Turn.ID != session.CurrentTurnID) || session.StopRequested {
 			break
 		}
 		// A pending scope holds the turn (and the turns behind it) back.
@@ -346,13 +349,12 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 		if !ready {
 			break
 		}
-		if err := s.store.MarkCodingInboxDelivered(ctx, session.ID, item.Seq, s.now().UTC()); err != nil {
-			return nil, err
-		}
 		turnID := item.Turn.ID
 		if _, err := s.update(ctx, session.WorkspaceKey, session.ID, func(current *domain.CodingSession) error {
 			if current.SandboxID != session.SandboxID || current.StopRequested {
 				return ErrGone
+			} else if current.Version != session.Version {
+				return ErrNoChange
 			}
 			now := s.now().UTC()
 			if current.CurrentTurnID == "" {
@@ -363,10 +365,12 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 			}
 			return nil
 		}); err != nil {
+			if errors.Is(err, ErrNoChange) {
+				return items, nil
+			}
 			return nil, err
 		}
-		items = append(items, item)
-		break // one turn at a time
+		return append(items, item), s.store.MarkCodingInboxDelivered(ctx, session.ID, item.Seq, s.now().UTC())
 	}
 	return items, nil
 }

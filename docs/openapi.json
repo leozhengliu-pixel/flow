@@ -4,7 +4,7 @@
     "title": "Flow API",
     "version": "0.1.0",
     "summary": "REST API of the Flow issue tracker",
-    "description": "Flow's HTTP API. Typed operations (with request and response schemas reflected from the server's Go types) form the public contract; every other route is listed as an inventory entry that may change.\n\nAuthenticate with a personal API key or an OAuth access token in `Authorization: Bearer <token>`; tokens select their workspace. Browser sessions send the `X-Workspace-Key` header.\nTeam-restricted credentials intersect the owner's access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner's access.\nLists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.\nRoutes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.\nErrors use one envelope (`error`, `code`, `type`, `requestId`). A write refused before commit returns 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).\nThe API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.",
+    "description": "Flow's HTTP API. Typed operations (with request and response schemas reflected from the server's Go types) form the public contract; every other route is listed as an inventory entry that may change.\n\nAuthenticate with a personal API key or an OAuth access token in `Authorization: Bearer <token>`; tokens select their workspace. Browser sessions send the `X-Workspace-Key` header.\nTeam-restricted credentials intersect the owner's access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner's access.\nLists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.\nRoutes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.\nREST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).\nThe API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.",
     "license": {
       "name": "Proprietary"
     }
@@ -1161,7 +1161,26 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "interfaceTheme": {
+                    "type": "string",
+                    "description": "Follow system records an explicit choice. System preference is the default."
+                  },
+                  "expectedInterfaceTheme": {
+                    "type": "string",
+                    "description": "Send the previously saved theme, including Follow system. A mismatch returns the saved settings without applying the patch."
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/account/signing-key": {
@@ -1976,20 +1995,86 @@
           }
         ],
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Updated session. Some steps may have failed.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "outcomes": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Result by part ID. Check each step, including skipped fields and changes that could not be confirmed."
+                    }
+                  },
+                  "required": [
+                    "outcomes"
+                  ]
+                }
               }
             }
+          },
+          "409": {
+            "description": "The reply is still running, another action is in progress or no step succeeded. Check current.outcomes when present.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "current": {
+                      "type": "object",
+                      "properties": {
+                        "outcomes": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Result by part ID. Check each step, including skipped fields and changes that could not be confirmed."
+                        }
+                      },
+                      "required": [
+                        "outcomes"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Tool-call parts on the card. Omit or send an empty list for all eligible changes in the reply."
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/agent/sessions/{id}/messages/{messageId}/stream": {
@@ -2062,20 +2147,86 @@
           }
         ],
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Updated session. Some steps may have failed.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "outcomes": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Result by part ID. Check each step, including skipped fields and changes that could not be confirmed."
+                    }
+                  },
+                  "required": [
+                    "outcomes"
+                  ]
+                }
               }
             }
+          },
+          "409": {
+            "description": "The reply is still running, another action is in progress or no step succeeded. Check current.outcomes when present.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "current": {
+                      "type": "object",
+                      "properties": {
+                        "outcomes": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Result by part ID. Check each step, including skipped fields and changes that could not be confirmed."
+                        }
+                      },
+                      "required": [
+                        "outcomes"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Tool-call parts on the card. Omit or send an empty list for all eligible changes in the reply."
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/agent/sessions/{id}/messages/stream": {
@@ -2202,16 +2353,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "messageId",
+            "in": "query",
+            "description": "Stop only this assistant reply. Omit to stop the running reply in this chat.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
+          "204": {
+            "description": "Stop requested, or no matching reply is running."
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -2904,20 +3061,81 @@
         "summary": "PUT /api/application-policies",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Saved application policy.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "headersSaved": {
+                      "type": "boolean",
+                      "description": "True when Flow saved the supplied nonempty set of headers."
+                    }
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "The connector settings differ from the existing registration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Reuse the connector ID on retries."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "mcp",
+                      "oauth"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "headers": {
+                    "type": "object",
+                    "writeOnly": true,
+                    "maxProperties": 16,
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Authentication headers for a new MCP connector. Requires an interactive session. Retry the same registration with the same ID."
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/application-policies/{id}": {
@@ -4146,13 +4364,48 @@
         "summary": "POST /api/coding/environments",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "201": {
+            "description": "Created environment. Secret values are never returned.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "secrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "createdBy": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "The repository already has an active environment or a secret name is in use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -4164,7 +4417,42 @@
           {
             "$ref": "#/components/parameters/idempotencyKey"
           }
-        ]
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repository": {
+                    "type": "string"
+                  },
+                  "secrets": {
+                    "type": "array",
+                    "writeOnly": true,
+                    "maxItems": 100,
+                    "description": "Saved together with the environment. Each name must be unique.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "value"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/coding/environments/{id}": {
@@ -8660,6 +8948,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "Concurrent change. Check the current record before submitting another edit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -8938,13 +9236,43 @@
           }
         ],
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "202": {
+            "description": "Checkpoint committed.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "receipt": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "The document checkpoint changed. Refresh the base before saving.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Checkpoint unavailable or invalid. Send a full snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -10893,6 +11221,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "Another upload is using this token or the upload could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -11175,6 +11513,16 @@
           }
         ],
         "responses": {
+          "409": {
+            "description": "The provider changed during verification. Verify it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -11880,6 +12228,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent change. Check the current record before submitting another edit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -17754,6 +18112,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "Concurrent change. Check the current record before submitting another edit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -18271,6 +18639,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "The proposal is stale or was resolved differently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -18574,6 +18952,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent change. Check the current record before submitting another edit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -21405,13 +21793,41 @@
         "summary": "GET /api/notifications",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Notification page.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "notifications": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scheduleArchive": {
+                            "type": "boolean",
+                            "description": "True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it."
+                          }
+                        }
+                      }
+                    },
+                    "unreadCount": {
+                      "type": "integer"
+                    },
+                    "nextCursor": {
+                      "type": "string"
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -23670,6 +24086,32 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "Temporary failure (temporarily_unavailable). Respect Retry-After when present. Without it the exchange may have completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "error_description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            }
           }
         },
         "x-flow-source": "main.go",
@@ -24911,6 +25353,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent change. Check the current record before submitting another edit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -27820,7 +28272,7 @@
     },
     "/api/releases": {
       "get": {
-        "description": "Connection with pagination arguments; otherwise the legacy array.",
+        "description": "Connection with pagination arguments; otherwise the legacy array. Both list and count only issues visible to the caller.",
         "operationId": "get_releases",
         "parameters": [
           {
@@ -30609,6 +31061,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "The membership or team policy prevents this change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -30715,6 +31177,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The membership or team policy prevents this change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -33294,6 +33766,16 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "description": "This delivery cannot be retried in its current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -33697,13 +34179,43 @@
         "summary": "GET /api/workflow-runs",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Workflow history.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "attempt": {
+                        "type": "integer",
+                        "description": "A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number."
+                      },
+                      "output": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "properties": {
+                          "occurrenceId": {
+                            "type": "string",
+                            "description": "Groups retries of the same occurrence. Older runs can omit this field."
+                          },
+                          "occurrenceAttempt": {
+                            "type": "string",
+                            "description": "Attempt number for this occurrence on failure, starting at 1."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -33735,13 +34247,50 @@
           }
         ],
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "202": {
+            "description": "Retry of this occurrence.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "attempt": {
+                      "type": "integer",
+                      "description": "A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number."
+                    },
+                    "output": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "properties": {
+                        "occurrenceId": {
+                          "type": "string",
+                          "description": "Groups retries of the same occurrence. Older runs can omit this field."
+                        },
+                        "occurrenceAttempt": {
+                          "type": "string",
+                          "description": "Attempt number for this occurrence on failure, starting at 1."
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "This run or a retry for the same occurrence already succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -35202,6 +35751,16 @@
           }
         ],
         "responses": {
+          "409": {
+            "description": "The invitation is no longer pending. Refresh the list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35245,6 +35804,16 @@
           }
         ],
         "responses": {
+          "409": {
+            "description": "The invitation is no longer pending. Refresh the list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35590,6 +36159,16 @@
           }
         ],
         "responses": {
+          "409": {
+            "description": "Member status changed. Refresh the list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35633,6 +36212,16 @@
           }
         ],
         "responses": {
+          "409": {
+            "description": "Member status changed. Refresh the list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35888,9 +36477,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35923,9 +36521,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35958,9 +36565,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35993,9 +36609,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36028,9 +36653,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36063,9 +36697,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36098,9 +36741,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36133,9 +36785,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36166,9 +36827,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36199,9 +36869,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36234,9 +36913,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37175,6 +37863,32 @@
         "summary": "POST /oauth/register",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "503": {
+            "description": "Temporary failure (temporarily_unavailable). Respect Retry-After when present. Without it the exchange may have completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "error_description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            }
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37314,6 +38028,32 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "Temporary failure (temporarily_unavailable). Respect Retry-After when present. Without it the exchange may have completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "error_description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            }
           }
         },
         "x-flow-source": "main.go",
@@ -37386,6 +38126,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37395,7 +38138,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37421,6 +38164,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37430,7 +38176,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37456,6 +38202,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37465,7 +38214,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37489,6 +38238,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37498,7 +38250,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37524,6 +38276,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37533,7 +38288,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37567,6 +38322,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37576,7 +38334,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37608,6 +38366,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37617,7 +38378,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37649,6 +38410,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37658,7 +38422,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37690,6 +38454,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37699,7 +38466,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37725,6 +38492,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37734,7 +38504,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37768,6 +38538,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37777,7 +38550,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37803,6 +38576,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37812,7 +38588,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37846,6 +38622,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37855,7 +38634,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37881,6 +38660,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37890,7 +38672,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37916,6 +38698,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37925,7 +38710,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37949,6 +38734,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37958,7 +38746,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -37984,6 +38772,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -37993,7 +38784,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -38027,6 +38818,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38036,7 +38830,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -38068,6 +38862,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38077,7 +38874,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -38109,6 +38906,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38118,7 +38918,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -38150,6 +38950,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/ScimUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38159,7 +38962,7 @@
             }
           },
           "default": {
-            "$ref": "#/components/responses/Error"
+            "$ref": "#/components/responses/ScimError"
           }
         },
         "x-flow-internal": true,
@@ -41341,7 +42144,7 @@
             "type": "string"
           },
           "result": {
-            "description": "Result is success (the default) or failure (for example a refused sign-in).",
+            "description": "Result is success (the default), failure, or unconfirmed when Flow cannot confirm an agent's deletion in a batch.",
             "type": "string"
           },
           "seq": {
@@ -44226,7 +45029,7 @@
         "type": "object"
       },
       "Error": {
-        "description": "Error is the error envelope returned with every 4xx/5xx under /api/.",
+        "description": "Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format.",
         "properties": {
           "code": {
             "description": "Code is a machine code: a specific legacy code such as VERSION_CONFLICT or, otherwise, the same value as Type.",
@@ -44684,6 +45487,7 @@
             ]
           },
           "projectIds": {
+            "description": "ProjectIDs keeps the first occurrence of each project ID in the order supplied.",
             "items": {
               "type": "string"
             },
@@ -46002,6 +46806,7 @@
             "type": "string"
           },
           "issueCount": {
+            "description": "IssueCount is omitted on labels embedded in issues. Use the label directory for counts.",
             "type": "integer"
           },
           "lastAppliedAt": {
@@ -46081,6 +46886,7 @@
             "type": "string"
           },
           "issueCount": {
+            "description": "IssueCount is omitted on labels embedded in issues. Use the label directory for counts.",
             "type": "integer"
           },
           "lastAppliedAt": {
@@ -53416,10 +54222,19 @@
       }
     },
     "parameters": {
+      "runAttempt": {
+        "name": "Flow-Run-Attempt",
+        "in": "header",
+        "description": "Send the attempts value from the current worker claim. Earlier workers may omit it.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
       "idempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
-        "description": "Use one unique key per create submission. Reuse it on retries to return the same entity. Public create receipts are retained for 24 hours.",
+        "description": "Use one unique key of up to 160 bytes per create submission. A 503 with Retry-After can mean the original request is still running or its result is temporarily unavailable. Wait and retry with the same key. Public create receipts are retained for 24 hours.",
         "schema": {
           "type": "string",
           "minLength": 1,
@@ -53545,6 +54360,110 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RunUnavailable": {
+        "description": "Temporary worker request failure. Wait the indicated number of seconds when Retry-After is present.",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RunConflict": {
+        "description": "The worker no longer holds this attempt or the run no longer accepts the operation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ScimError": {
+        "description": "SCIM error.",
+        "content": {
+          "application/scim+json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "schemas": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "status": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "scimType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schemas",
+                "status",
+                "detail"
+              ]
+            }
+          }
+        }
+      },
+      "ScimUnavailable": {
+        "description": "Wait for Retry-After when present. If the write is unconfirmed, check the resource before retrying.",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/scim+json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "schemas": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "status": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "scimType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schemas",
+                "status",
+                "detail"
+              ]
             }
           }
         }

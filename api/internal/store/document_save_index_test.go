@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -434,7 +435,7 @@ func chooseMetadataShards(t *testing.T, f scaleFixture, ws string) func(context.
 }
 
 // The final cancellation check in commitChecked follows the stamp read and
-// precedes SQL commit. Only the committing goroutine uses this wrapper.
+// precedes SQL commit. Only the committing goroutine may inspect the stamp.
 type saveCommitWindow struct {
 	context.Context
 	capture *metadataCommitStamp
@@ -442,6 +443,10 @@ type saveCommitWindow struct {
 }
 
 func (c *saveCommitWindow) Err() error {
+	caller, _, _, _ := runtime.Caller(1)
+	if !strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*sqlTx).commitChecked") {
+		return c.Context.Err()
+	}
 	if run := c.run; run != nil && c.capture.value.workspaceID != "" {
 		c.run = nil
 		run()

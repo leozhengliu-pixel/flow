@@ -19,6 +19,7 @@ import (
 
 func TestAggregatePublicationDifferential(t *testing.T) {
 	for _, shape := range []string{
+		"import-rows", "migration-bundle",
 		"document-4MiB-body-and-history", "document-HTML", "document-invalid-UTF8",
 		"delivery-4.3MiB", "delivery-HTML", "raw-number-unicode-duplicates",
 		"oversized-content-keys", "oversized-HTML-content-keys",
@@ -227,7 +228,7 @@ func aggregateImages(t *testing.T, before, after domain.Bootstrap, mode string) 
 	}
 	a, b := metadataAggregateImage{Source: left}, metadataAggregateImage{Source: right}
 	if mode == "native-overlay" {
-		fields := []string{"documents", "integrationDeliveries", "settings"}
+		fields := []string{"documents", "integrationDeliveries", "settings", "importJobs", "migrationJobs"}
 		a.Selected, a.Scope.Fields = &before, fields
 		b.Selected, b.Scope.Fields = &after, fields
 	}
@@ -238,6 +239,16 @@ func aggregateFixture(shape string) (before, after domain.Bootstrap, id string) 
 	id = "document_sw205"
 	content := "before"
 	switch shape {
+	case "import-rows":
+		id = "import_job"
+		before.ImportJobs = []domain.ImportJob{{ID: id, Status: "running", Rows: []map[string]string{{"title": "source"}}}}
+		after.ImportJobs = []domain.ImportJob{{ID: id, Status: "failed", Rows: before.ImportJobs[0].Rows, Error: "interrupted"}}
+		return before, after, id
+	case "migration-bundle":
+		id = "migration_job"
+		before.MigrationJobs = []domain.MigrationJob{{ID: id, Status: "pending", Bundle: json.RawMessage(`{"source":"upload"}`)}}
+		after.MigrationJobs = []domain.MigrationJob{{ID: id, Status: "completed", Bundle: before.MigrationJobs[0].Bundle}}
+		return before, after, id
 	case "document-4MiB-body-and-history":
 		content = strings.Repeat("x", 4<<20)
 	case "document-HTML":

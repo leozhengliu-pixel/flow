@@ -46,6 +46,7 @@ func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http
 	}
 	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
@@ -55,6 +56,7 @@ func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http
 	if r.PathValue("id") != "" {
 		items, err := s.store.ListApplications(r.Context(), data.Workspace.URLKey)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			respondMutation(w, err, 200, nil)
 			return
 		}
@@ -200,6 +202,15 @@ func (s *server) applicationConsentTeams(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) authorizedAgentTask(r *http.Request, id string, editing bool) (domain.AgentTask, domain.Bootstrap, error) {
+	task, data, err := s.lookupAuthorizedAgentTask(r, id, editing)
+	if failure, ok := err.(unreadAccess); ok {
+		err = failure.refusal
+	}
+	return task, data, err
+}
+
+// Receipt replay also needs to know whether the access check completed.
+func (s *server) lookupAuthorizedAgentTask(r *http.Request, id string, editing bool) (domain.AgentTask, domain.Bootstrap, error) {
 	workspace := workspaceKey(r)
 	if workspace == "" {
 		if !s.store.BoundedMetadataEnabled() {
@@ -218,11 +229,11 @@ func (s *server) authorizedAgentTask(r *http.Request, id string, editing bool) (
 	}
 	task, err := s.store.AgentTask(r.Context(), workspace, id)
 	if err != nil {
-		return task, domain.Bootstrap{}, errNotFound
+		return task, domain.Bootstrap{}, refusedAccess(errNotFound, err)
 	}
 	data, err := s.applicationTaskContext(r, task, editing)
 	if err != nil {
-		return task, data, errNotFound
+		return task, data, refusedAccess(errNotFound, err)
 	}
 	if !agentTaskVisibleToViewer(task, data.Viewer, data.ViewerRole) {
 		return task, data, errNotFound
@@ -420,6 +431,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.Request) {
 	task, data, err := s.authorizedAgentTask(r, r.PathValue("id"), true)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, 200, nil)
 		return
 	}

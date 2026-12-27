@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 )
 
@@ -82,13 +83,15 @@ func (s *SQLiteStore) AgentRunToolCalls(ctx context.Context, runID string) ([][]
 	return outcomes, rows.Err()
 }
 
+const copyAgentRunToolCallsSQL = `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) SELECT ?,call_key,workspace_key,seq,outcome,created_at FROM agent_run_tool_calls WHERE run_id=? ON CONFLICT(run_id,call_key) DO NOTHING`
+
 // CopyAgentRunToolCalls copies the entries of run from onto run to (a run that
 // continues another: a resumed chat reply), keeping their keys and order.
 func (s *SQLiteStore) CopyAgentRunToolCalls(ctx context.Context, from string, to AgentRun) error {
 	if from == "" || to.ID == "" || from == to.ID {
 		return ErrAgentRunInput
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) SELECT ?,call_key,workspace_key,seq,outcome,created_at FROM agent_run_tool_calls WHERE run_id=? ON CONFLICT(run_id,call_key) DO NOTHING`, to.ID, from)
+	_, err := s.db.ExecContext(ctx, copyAgentRunToolCallsSQL, to.ID, from)
 	return err
 }
 
@@ -113,6 +116,8 @@ func (s *SQLiteStore) AgentRunState(ctx context.Context, runID, key string) (val
 	return value, version, true, nil
 }
 
+const heldAgentRunSQL = `SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND lease_owner=? AND status IN ('leased','running')`
+
 // SwapAgentRunState stores value under key if the stored version is still
 // version (0: nothing is stored yet); swapped is false when another writer
 // stored a value first, and the caller reads the state again.
@@ -124,16 +129,32 @@ func (s *SQLiteStore) SwapAgentRunState(ctx context.Context, run AgentRun, key s
 		value = []byte{}
 	}
 	now := millis(time.Now())
+	held := AgentRunHeld(run.Status)
+	owned := `(?=0 OR EXISTS(` + heldAgentRunSQL + s.lockClause() + `))`
 	var result sql.Result
 	if version == 0 {
-		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, 1, value, now)
+		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
+			SELECT ?,?,?,1,?,? WHERE `+owned+` ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, value, now, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
+	} else if held && s.dialect == "mysql" {
+		// Take the run before its state, as requeue and workspace rename do.
+		result, err = s.db.ExecContext(ctx, `UPDATE agent_runs r STRAIGHT_JOIN agent_run_states s ON s.run_id=r.id
+			SET s.state_data=?,s.version=?,s.updated_at=?
+			WHERE r.id=? AND r.attempts=? AND r.lease_owner=? AND r.status IN ('leased','running') AND s.state_key=? AND s.version=?`,
+			value, version+1, now, run.ID, run.Attempts, run.LeaseOwner, key, version)
 	} else {
-		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=?`, value, version+1, now, run.ID, key, version)
+		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=? AND `+owned,
+			value, version+1, now, run.ID, key, version, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
 	}
 	if err != nil {
 		return false, err
 	}
 	count, err := result.RowsAffected()
+	if err == nil && count == 0 && held {
+		err = s.db.QueryRowContext(ctx, heldAgentRunSQL, run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrAgentRunLeaseLost
+		}
+	}
 	return count == 1, err
 }
 
@@ -148,6 +169,51 @@ func (s *SQLiteStore) ReplaceAgentRunState(ctx context.Context, run AgentRun, ke
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, key, run.WorkspaceKey, 1, value, millis(time.Now()))
 	return err
+}
+
+func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun) error {
+	keys := []string{AgentChatBudgetKey, AgentRunGuardKey}
+	if run.Kind == AgentRunKindLoop {
+		keys = []string{AgentLoopStateKey}
+	}
+	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
+	resume = resume && parent != "" && run.Kind == AgentRunKindChat
+	owned := ` EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued' AND wrote=0` + fenceLock(tx, true) + `)`
+	for _, key := range keys {
+		value := []byte(`null`)
+		if resume && key == AgentChatBudgetKey {
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
+				(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, parent, key, parent, key, value).Scan(&value); err != nil {
+				return err
+			}
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
+			SELECT ?,?,?,1,?,? WHERE`+owned+` ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`,
+			run.ID, key, run.WorkspaceKey, value, millis(time.Now()), run.ID, run.Attempts)
+		if err != nil || rowsAffected(result) == 0 {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_run_keys SET result=? WHERE run_id=? AND idem_key=? AND`+owned, value, run.ID, key, run.ID, run.Attempts); err != nil {
+			return err
+		}
+	}
+	// The inserts above proved ownership and hold the run's lock. Do not repeat
+	// the check here: MySQL 8.4 also deletes the row that a DELETE's subquery
+	// reads FOR UPDATE.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_tool_calls WHERE run_id=?`, run.ID); err != nil {
+		return err
+	}
+	if resume {
+		if _, err := tx.ExecContext(ctx, copyAgentRunToolCallsSQL, run.ID, parent); err != nil {
+			return err
+		}
+	}
+	if run.Kind == AgentRunKindLoop {
+		if err := tx.restartLoopRun(ctx, run); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------------------------------------------------------------- activities

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -34,7 +37,7 @@ func newStreamCredentialFixture(t *testing.T) *streamCredentialFixture {
 	f := &streamCredentialFixture{peers: newScalePeerServers(t)}
 	f.scalePlatformFixture = scaleCreateFixture(t, f.peers.stores[0], f.peers.servers[0], f.peers.first)
 	f.workspace = f.data.Workspace.URLKey
-	f.issue = authRequest[domain.Issue](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/issues", map[string]any{"title": "Before", "teamId": f.data.Teams[0].ID}, f.workspace, http.StatusCreated)
+	f.issue = setupCreate[domain.Issue](t, f.admin, f.peers.first.URL+"/api/issues", map[string]any{"title": "Before", "teamId": f.data.Teams[0].ID}, f.workspace)
 	return f
 }
 
@@ -425,6 +428,37 @@ func TestStreamEndsAfterAnotherServersSignOut(t *testing.T) {
 	})
 }
 
+func TestForcedSignInCommitReply(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	user := f.member(t)
+	first := f.open(t, f.signIn(t, user), f.peers.first.URL, "", "")
+	second := f.open(t, f.signIn(t, user), f.peers.first.URL, "?sync=2", "")
+	repo := f.peers.stores[0]
+	link, err := repo.RequestLoginToken(t.Context(), user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
+	}
+	body := mustJSON(t, map[string]any{"email": user.Email, "authToken": link, "forceReauth": true})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/token-login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return context.DeadlineExceeded
+	}, false)
+	f.peers.servers[0].tokenLogin(w, req)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || hasSessionCookie(w) {
+		t.Errorf("sign-in returned %d, want unconfirmed 503 without retry or session cookie", w.Code)
+	}
+	streamWait(t, "both previous sessions to close", func() bool {
+		_, _, firstClosed := first.state()
+		_, _, secondClosed := second.state()
+		return firstClosed && secondClosed
+	})
+}
+
 // An idle stream ends as well, although nothing announced the change.
 func TestIdleStreamEndsWithItsCredential(t *testing.T) {
 	f := newStreamCredentialFixture(t)
@@ -470,6 +504,29 @@ func TestStreamSendsNothingWithoutACredentialAnswer(t *testing.T) {
 	})
 }
 
+func TestStreamViewerRetriesUnsavedKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &streamCredentialFixture{workspace: "test"}
+		f.host = &httptest.Server{URL: "http://example.test"}
+		calls, start := 0, time.Now()
+		f.admin = &http.Client{Transport: chatTestTransport(func(r *http.Request) (*http.Response, error) {
+			defer r.Body.Close()
+			calls++
+			if calls <= 5 {
+				w := httptest.NewRecorder()
+				w.Header().Set("Retry-After", "2")
+				writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
+				return w.Result(), nil
+			}
+			return chatTestResponse(http.StatusCreated, `{"secret":"viewer"}`), nil
+		})}
+		f.viewers(t, f.host, 1)
+		if calls != 6 || time.Since(start) != 10*time.Second {
+			t.Fatalf("key setup took %d calls and %v", calls, time.Since(start))
+		}
+	})
+}
+
 // viewers are clients of host, every other one with a key.
 func (f *streamCredentialFixture) viewers(t *testing.T, host *httptest.Server, count int) []*http.Client {
 	t.Helper()
@@ -477,7 +534,9 @@ func (f *streamCredentialFixture) viewers(t *testing.T, host *httptest.Server, c
 	for i := range count {
 		client := &http.Client{}
 		if i%2 == 0 {
-			client.Transport = bearerTransport{scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil), http.DefaultTransport}
+			input := map[string]any{"name": fmt.Sprintf("Stream viewer %d", time.Now().UnixNano()), "scopes": []string{"read"}}
+			key := setupCreate[struct{ Secret string }](t, f.admin, f.host.URL+"/api/api-keys", input, f.workspace)
+			client.Transport = bearerTransport{key.Secret, http.DefaultTransport}
 		} else {
 			client = f.signIn(t, f.member(t))
 			from, _ := url.Parse(f.peers.first.URL)

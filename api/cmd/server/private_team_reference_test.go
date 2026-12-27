@@ -26,8 +26,8 @@ func testPrivateTeamReference(t *testing.T, check func(*testing.T, scalePlatform
 
 func createReferenceTeam(t *testing.T, f scalePlatformFixture, key string, private bool) domain.Team {
 	t.Helper()
-	return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.data.Workspace.URLKey+"/teams",
-		map[string]any{"name": key, "key": key, "private": private}, "", http.StatusCreated)
+	return setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+f.data.Workspace.URLKey+"/teams",
+		map[string]any{"name": key, "key": key, "private": private}, "")
 }
 
 func TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership(t *testing.T) {

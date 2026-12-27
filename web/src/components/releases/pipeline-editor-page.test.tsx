@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
+import { beginSessionFlush, clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -102,7 +104,7 @@ describe('new pipeline form', () => {
     fireEvent.change(name, { target: { value: 'Web' } })
     fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created))
-    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }))
+    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }), 'workspace')
   })
 
   it('creates continuous pipelines without sending stages', async () => {
@@ -126,6 +128,126 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('trims a saved pipeline name and follows later renames', async () => {
+    const data = dataFor('admin')
+    const pipeline = pipelineFor([])
+    const onChanged = vi.fn().mockResolvedValue(undefined)
+    api.updateReleasePipeline.mockResolvedValueOnce({ ...pipeline, name: 'First' })
+    const view = renderEditor(data, pipeline, { onChanged })
+    const name = screen.getByLabelText('Name')
+    fireEvent.change(name, { target: { value: ' First ' } })
+    fireEvent.blur(name)
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    expect(name).toHaveValue('First')
+    view.rerender(<MemoryRouter><I18nProvider><PipelineEditorPage data={data} pipeline={{ ...pipeline, name: 'Second' }} onChanged={onChanged} onCancel={vi.fn()} onSaved={vi.fn()}/></I18nProvider></MemoryRouter>)
+    expect(name).toHaveValue('Second')
+  })
+
+  it('keeps a pipeline name typed during a rename refresh', async () => {
+    const data = dataFor('admin')
+    const pipeline = pipelineFor([])
+    const renamed = { ...pipeline, name: 'First' }
+    const onChanged = vi.fn().mockResolvedValue(undefined)
+    api.updateReleasePipeline.mockResolvedValueOnce(renamed).mockResolvedValueOnce({ ...pipeline, name: 'Second' })
+    const view = renderEditor(data, { ...pipeline, name: 'Cached' }, { onChanged })
+    const refresh = (current: ReleasePipeline) => view.rerender(<MemoryRouter><I18nProvider><PipelineEditorPage data={data} pipeline={current} onChanged={onChanged} onCancel={vi.fn()} onSaved={vi.fn()}/></I18nProvider></MemoryRouter>)
+    const name = screen.getByLabelText('Name')
+    refresh(pipeline)
+    expect(name).toHaveValue(pipeline.name)
+    fireEvent.change(name, { target: { value: 'First' } })
+    fireEvent.blur(name)
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    fireEvent.change(name, { target: { value: 'Second' } })
+    refresh(renamed)
+    expect(name).toHaveValue('Second')
+    fireEvent.blur(name)
+    await waitFor(() => expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: 'Second' }]))
+  })
+
+  it('saves a restored pipeline name before refresh', async () => {
+    const pipeline = pipelineFor([])
+    const onChanged = vi.fn(() => new Promise<void>(() => {}))
+    api.updateReleasePipeline.mockResolvedValueOnce({ ...pipeline, name: 'First' }).mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline, { onChanged })
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => act(async () => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    })
+    await rename('First')
+    expect(onChanged).toHaveBeenCalledOnce()
+    await rename(pipeline.name)
+    expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+  })
+
+  it('leaves an in-flight rename alone when a reopened field blurs without edits', async () => {
+    const pipeline = pipelineFor([])
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipeline, name: 'First' }) }))
+      .mockResolvedValueOnce(pipeline)
+    const view = renderEditor(dataFor('admin'), pipeline)
+    const name = screen.getByLabelText('Name')
+    fireEvent.change(name, { target: { value: 'First' } })
+    fireEvent.blur(name)
+    view.unmount()
+    renderEditor(dataFor('admin'), pipeline)
+    const reopened = screen.getByLabelText('Name')
+    fireEvent.focus(reopened)
+    fireEvent.blur(reopened)
+    await act(async () => { confirm(); await flushBeforeSessionEnd() })
+    expect(api.updateReleasePipeline).toHaveBeenCalledExactlyOnceWith(pipeline.id, { name: 'First' }, 'workspace')
+  })
+
+  it('saves the restored pipeline name before sign-out', async () => {
+    const pipeline = pipelineFor([])
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipeline, name: 'First' }) }))
+      .mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline)
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    }
+    await act(async () => rename('First'))
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith(pipeline.id, { name: 'First' }, 'workspace')
+    await act(async () => rename(pipeline.name))
+    const logout = beginSessionFlush()
+    try {
+      expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+      await act(async () => { confirm(); expect(await logout.saved).toBe(true) })
+      expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+    } finally { logout.release() }
+  })
+
+  it('drops a superseded pipeline retry', async () => {
+    const data = dataFor('admin')
+    const stop = onLocalStoreSessionEnd(vi.fn(), () => data.viewer.id)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+    api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
+    try {
+      const view = renderEditor(data, pipelineFor([]))
+      const rename = (value: string) => {
+        const name = screen.getByLabelText('Name')
+        fireEvent.change(name, { target: { value } })
+        fireEvent.blur(name)
+      }
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
+        rename('First')
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Production' }))
+      })
+      expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+      view.unmount()
+      stop()
+      renderEditor(data, pipelineFor([]))
+      await act(async () => rename('Second'))
+      expect(api.updateReleasePipeline).toHaveBeenCalledExactlyOnceWith('pipeline-1', { name: 'Second' }, 'workspace')
+      await act(async () => { expect(await flushBeforeSessionEnd()).toBe(true) })
+      expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'Second' }, { production: false }])
+    } finally { stop(); vi.unstubAllGlobals(); clearSessionCaches() }
+  })
+
   it('autosaves the name on blur and toggles immediately', async () => {
     api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
     const onChanged = vi.fn().mockResolvedValue(undefined)
@@ -133,9 +255,9 @@ describe('pipeline settings', () => {
     const name = screen.getByRole('textbox', { name: 'Name' })
     fireEvent.change(name, { target: { value: 'App 2' } })
     fireEvent.blur(name)
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }, 'workspace'))
     await userEvent.click(screen.getByRole('checkbox', { name: 'Production' }))
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }, 'workspace'))
     expect(onChanged).toHaveBeenCalled()
     // Continuous pipelines have no stages or completion settings.
     expect(screen.queryByRole('heading', { name: 'Stages' })).toBeNull()
@@ -230,4 +352,109 @@ describe('pipeline settings painted from cached data', () => {
     expect(screen.getByText('Gamma')).toBeInTheDocument()
     expect(screen.queryByText('Beta')).not.toBeInTheDocument()
   })
+})
+
+it('saves submitted stages and the last template once on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const view = renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Last template') })
+    expect(template).toHaveTextContent('Last template')
+    api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+    view.unmount()
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', expect.objectContaining({ stages: expect.arrayContaining(['Beta']) }), 'workspace')
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { releaseNotesTemplate: 'Last template' }, 'workspace')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
+it('stops a scheduled stage save on session end', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    expect(stages.getByText('Beta')).toBeInTheDocument()
+    clearSessionCaches()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it('flushes the scheduled pipeline stages once before sign-out', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    expect(stages.getByText('Beta')).toBeInTheDocument()
+    api.updateReleasePipeline.mockResolvedValueOnce(pipelineFor([]))
+    await act(async () => {
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it('renames stages from the last confirmed name on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const pipe = pipelineFor([], { type: 'scheduled', stages: ['Alpha', 'Released'], stageStatuses: { Alpha: 'inProgress', Released: 'released' } })
+    const view = renderEditor(data, pipe)
+    const rename = (name: string) => {
+      const stages = within(screen.getByRole('list', { name: 'Stages' }))
+      fireEvent.pointerDown(stages.getAllByLabelText('Open menu')[0], { button: 0, ctrlKey: false })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.change(stages.getByLabelText('Name'), { target: { value: name } })
+      fireEvent.click(stages.getByLabelText('Submit'))
+    }
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipe, stages: ['Beta', 'Released'] }) }))
+      .mockResolvedValueOnce({ ...pipe, stages: ['Gamma', 'Released'] })
+    rename('Beta')
+    await act(() => vi.advanceTimersByTimeAsync(400))
+    expect(api.updateReleasePipeline.mock.calls[0][1].stageRenames).toEqual({ Alpha: 'Beta' })
+    rename('Gamma')
+    view.unmount()
+    expect.soft(api.updateReleasePipeline).toHaveBeenCalledOnce()
+    confirm()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.updateReleasePipeline.mock.calls[1][1].stageRenames).toEqual({ Beta: 'Gamma' })
+  } finally { vi.useRealTimers() }
+})
+
+it('cancels pending template changes after pipeline deletion', async () => {
+  vi.useFakeTimers()
+  try {
+    const view = renderEditor(dataFor('admin'), pipelineFor([]))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Latest') })
+    fireEvent.pointerDown(screen.getByLabelText('Pipeline options'), { button: 0, ctrlKey: false })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Delete the pipeline "App"?' }))
+    fireEvent.change(dialog.getByLabelText('Pipeline name'), { target: { value: 'App' } })
+    api.deleteReleasePipeline.mockResolvedValueOnce(undefined)
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Delete' })) })
+    expect(api.deleteReleasePipeline).toHaveBeenCalledOnce()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
 })

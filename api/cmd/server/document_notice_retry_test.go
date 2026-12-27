@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,44 +89,22 @@ func TestDocumentNoticeMemberRemoval(t *testing.T) {
 		t.Skip("requires concurrent row writers")
 	}
 	f := newNoticeSaveFixture(t, 200, nil)
-	// Erasure now owns the content rows before changing membership.
-	// Finish it when the first edit checks its prepared epoch.
-	paused, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	release := sync.OnceFunc(func() { close(resume) })
-	defer release()
+	// Erase the inbox rows and membership before the save starts. Commit
+	// the removal at the first epoch read, before any notice pages.
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	erase := store.WithSQLStatementObserver(ctx, func(query string) {
-		if strings.HasPrefix(query, "DELETE FROM scim_group_memberships WHERE workspace_id=") {
-			close(paused)
-			select {
-			case <-resume:
-			case <-ctx.Done():
-			}
-		}
-	})
-	go func() { done <- f.repository.ErasePersonFromWorkspace(erase, f.key, f.notice.RecipientID) }()
-	select {
-	case <-paused:
-	case err := <-done:
-		t.Fatalf("removal ended before pause: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	var attempts, epochs, pages, early, final atomic.Int32
 	var removalErr error
+	commit, finish := stageSavePeer(t, ctx, f.repository, "ErasePersonFromWorkspace", func() {
+		removalErr = f.repository.ErasePersonFromWorkspace(ctx, f.key, f.notice.RecipientID)
+	})
+	var attempts, epochs, pages, early, final atomic.Int32
 	code := f.save(t, func(query string) {
 		switch {
 		case strings.HasPrefix(query, noticeAttempt):
 			attempts.Add(1)
 		case attempts.Load() > epochs.Load() && strings.HasPrefix(query, noticeEpochRead):
 			if epochs.Add(1) == 1 {
-				release()
-				select {
-				case removalErr = <-done:
-				case <-ctx.Done():
-					removalErr = ctx.Err()
-				}
+				commit()
 			}
 		case pages.Load() > 0 && strings.HasPrefix(query, "SELECT epoch,(SELECT generation"):
 			final.Add(1)
@@ -138,10 +115,7 @@ func TestDocumentNoticeMemberRemoval(t *testing.T) {
 			}
 		}
 	})
-	release()
-	if epochs.Load() == 0 {
-		removalErr = <-done
-	}
+	finish()
 	if removalErr != nil {
 		t.Fatalf("removal: %v", removalErr)
 	}

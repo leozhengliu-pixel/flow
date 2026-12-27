@@ -62,7 +62,7 @@ export class FlowError extends Error {
     Object.setPrototypeOf(this, new.target.prototype)
   }
 
-  /** True for failures that are worth retrying with backoff: rate limits, 5xx and network trouble. */
+  /** Reports the error category only. A write_unconfirmed error is retryable even when the change may have been saved. */
   get retryable(): boolean {
     return this.type === 'RATELIMITED' || this.type === 'INTERNAL_ERROR' || this.type === 'UNAVAILABLE' || this.type === 'NETWORK_ERROR' || this.type === 'TIMEOUT'
   }

@@ -236,7 +236,7 @@ func splitWorkspaceMetadataOwned(ctx context.Context, owner *ResourceRead, raw [
 	return root, shapes, records, nil
 }
 
-func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, raw []byte) ([]byte, error) {
+func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, raw, previous []byte) ([]byte, error) {
 	var identities struct {
 		Users []domain.User `json:"users"`
 	}
@@ -247,6 +247,17 @@ func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace str
 	root, shapes, wanted, err := splitWorkspaceMetadata(raw)
 	if err != nil {
 		return nil, err
+	}
+	if len(previous) != 0 {
+		var stored struct {
+			Shapes map[string]string `json:"_flowCollections"`
+		}
+		if err := json.Unmarshal(previous, &stored); err != nil {
+			return nil, err
+		}
+		for name, shape := range stored.Shapes {
+			keepEmptyMetadataArray(name, shape, root, shapes)
+		}
 	}
 	if rawProjects := bytes.TrimSpace(root["projects"]); shapes["projects"] != "array" && len(rawProjects) != 0 && !bytes.Equal(rawProjects, []byte("null")) {
 		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
@@ -325,6 +336,9 @@ func syncMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs 
 	for _, key := range missing {
 		value := previous[key]
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key).Scan(&value.data); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConcurrentWrite
+			}
 			return err
 		}
 		previous[key] = value
@@ -421,6 +435,17 @@ func applyMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs
 	for key, value := range wanted {
 		if name := metadataRecordGroup(shapes, key, value.data); name != "" {
 			groups[name] = append(groups[name], key)
+		}
+	}
+	// When clearing a list, check deletions already absent from the row scan.
+	// Rows still present are checked by deleteMetadataParentRow.
+	rootOnly, _ := ctx.Value(largeRowRootOnlyFieldsKey{}).(map[string]bool)
+	for key := range known {
+		if !metadataDeleteRequiresRow(key.field) || rootOnly[key.field] || shapes[key.field] != "array" || len(groups[key.field]) != 0 {
+			continue
+		}
+		if _, present := previous[key]; !present && len(physicalKeys[key]) == 0 {
+			return &metadataConflictError{keys: []metadataRecordKey{key}}
 		}
 	}
 	positions := make(map[string]map[string]int, len(groups))
@@ -730,6 +755,14 @@ func syncNewCommentMentions(ctx context.Context, tx *sqlTx, workspace, resource 
 	return nil
 }
 
+func metadataDeleteRequiresRow(field string) bool {
+	switch field {
+	case "projects", "initiatives", "releases", "releasePipelines":
+		return true
+	}
+	return false
+}
+
 func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, key metadataRecordKey) error {
 	if key.field == "projects" {
 		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
@@ -737,8 +770,22 @@ func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, 
 		}
 	}
 	tx.metadataWritten = true
-	_, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
-	return err
+	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
+	if err != nil {
+		return err
+	}
+	if metadataDeleteRequiresRow(key.field) {
+		// Only the transaction that removed the resource may publish
+		// its deletion and the corresponding trash entry.
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return &metadataConflictError{keys: []metadataRecordKey{key}}
+		}
+	}
+	return nil
 }
 
 func deleteMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey) error {

@@ -110,19 +110,20 @@ export function withUpdatedInitiative(data: BootstrapData, initiative: Initiativ
   }
 }
 
-/** Mirror the links the server adds on document creation or restoration. */
-export function withCreatedDocumentLinks(data: BootstrapData, document: FlowDocument): BootstrapData {
-  if (!document.projectIds?.length) return data
+/** Mirror project resource links when a document is created, restored or moved. */
+export function withCreatedDocumentLinks(data: BootstrapData, document: FlowDocument, previous?: string[]): BootstrapData {
+  if (!document.projectIds?.length && !previous?.length) return data
   const linked = new Set(document.projectIds)
   const changedAt = Date.parse(document.updatedAt)
   let projects = data.projects
   data.projects.forEach((project, index) => {
-    if (!linked.has(project.id) || project.resources?.some(resource => resource.id === document.id)) return
+    const add = linked.has(project.id)
+    if ((!add && !previous?.includes(project.id)) || add === !!project.resources?.some(resource => resource.id === document.id)) return
     // A newer project snapshot may already reflect removal of this link.
-    if (Date.parse(project.updatedAt ?? '') > changedAt) return
+    if (add && Date.parse(project.updatedAt ?? '') > changedAt) return
     if (projects === data.projects) projects = projects.slice()
     const resource = projectDocumentResource(project.id, document, data.workspace.urlKey, 'Untitled')
-    projects[index] = { ...project, resources: [...(project.resources ?? []), resource] }
+    projects[index] = { ...project, resources: add ? [...(project.resources ?? []), resource] : project.resources.filter(item => item.id !== document.id) }
   })
   return projects === data.projects ? data : { ...data, projects }
 }

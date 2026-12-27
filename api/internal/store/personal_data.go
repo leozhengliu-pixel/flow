@@ -119,6 +119,17 @@ func scanPersonalDataExport(row interface{ Scan(...any) error }) (PersonalDataEx
 // exports may be requested in window, and a queued or running one is
 // returned instead of starting another (created is false then).
 func (s *SQLiteStore) CreatePersonalDataExport(ctx context.Context, userID string, now time.Time, window time.Duration, limit int) (PersonalDataExportRecord, bool, error) {
+	var item PersonalDataExportRecord
+	var created bool
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		var err error
+		item, created, err = s.createPersonalDataExport(ctx, userID, now, window, limit)
+		return err
+	}, nil)
+	return item, created, err
+}
+
+func (s *SQLiteStore) createPersonalDataExport(ctx context.Context, userID string, now time.Time, window time.Duration, limit int) (PersonalDataExportRecord, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PersonalDataExportRecord{}, false, err
@@ -218,15 +229,31 @@ func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []str
 
 // ExpiredPersonalDataExports lists exports whose download expired but whose
 // object is still kept, and exports stuck before completion past cutoff.
-func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, limit int) ([]PersonalDataExportRecord, error) {
+func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, afterID string, limit int) ([]PersonalDataExportRecord, error) {
 	stamp := formatStoredTime(now)
-	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
+	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE id>? AND ((status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?)) ORDER BY id LIMIT ?`, afterID, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
 }
 
-// ExpirePersonalDataExport marks an export expired once its object is gone.
-func (s *SQLiteStore) ExpirePersonalDataExport(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired',object_key='',size=0 WHERE id=?`, id)
+// RetainPersonalDataArchive leaves a failed worker deletion for maintenance,
+// even if the account and its export job are already gone.
+func (s *SQLiteStore) RetainPersonalDataArchive(ctx context.Context, id, key string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO personal_data_exports(id,user_id,status,object_key,created_at) VALUES(?,'','expired',?,?)
+		ON CONFLICT(id) DO UPDATE SET object_key=excluded.object_key`, id, key, formatStoredTime(time.Now()))
 	return err
+}
+
+// ExpirePersonalDataExport clears only the archive that was removed.
+func (s *SQLiteStore) ExpirePersonalDataExport(ctx context.Context, item PersonalDataExportRecord) (bool, error) {
+	statement := `UPDATE personal_data_exports SET status='expired',object_key='',size=0`
+	if item.UserID == "" {
+		statement = `DELETE FROM personal_data_exports`
+	}
+	result, err := s.db.ExecContext(ctx, statement+` WHERE id=? AND user_id=? AND status=? AND object_key=?`, item.ID, item.UserID, item.Status, item.ObjectKey)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // AccountSignInEvent is a sign-in notification the account was sent (new
@@ -613,7 +640,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			}
 		}
 		if member > 0 {
-			if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed"); err != nil {
+			if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, DepartureRoleErased); err != nil {
 				return err
 			}
 		}
@@ -629,33 +656,61 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	return nil
 }
 
-// DeleteAgentSessionRuns deletes the run ledgers (tool calls, states,
-// activities, changes, keys and tokens) and live state of agent
-// conversations that were deleted with their owner's personal data.
+// DeleteAgentSessionRuns removes chat runs and any remaining session state.
 func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey string, sessionIDs []string) error {
-	if len(sessionIDs) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, sessionID := range sessionIDs {
-		runs := `SELECT id FROM agent_runs WHERE workspace_key=? AND session_id=?`
-		for _, table := range []string{"agent_run_tool_calls", "agent_run_states", "agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_tokens"} {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND run_id IN (`+runs+`)`, workspaceKey, workspaceKey, sessionID); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_runs WHERE workspace_key=? AND session_id=?`, workspaceKey, sessionID); err != nil {
+	for batch := range slices.Chunk(sessionIDs, 128) {
+		where, args := bindList("session_id", batch)
+		// Keep the owner on each run until its suspension is gone.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE `+where+` AND workspace_key=?`, append(args, workspaceKey)...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=?`, workspaceKey, sessionID); err != nil {
+		if err := s.deleteChatRuns(ctx, workspaceKey, where, false, args...); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
+}
+
+// DeleteUserChatRuns includes chats purged before the current erasure.
+func (s *SQLiteStore) DeleteUserChatRuns(ctx context.Context, workspaceKey, userID string) error {
+	where := s.jsonText("principal", "mode") + `='user' AND ` + s.jsonText("principal", "userId") + `=?`
+	return s.deleteChatRuns(ctx, workspaceKey, where, true, userID)
+}
+
+func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where string, orphaned bool, args ...any) error {
+	match := `SELECT id FROM agent_runs WHERE workspace_key=? AND kind='chat' AND ` + where
+	args = append([]any{workspaceKey}, args...)
+	for after := ""; ; {
+		ids, err := queryStrings(ctx, s.db, match+` AND id>? ORDER BY id LIMIT 32`, append(args, after)...)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		if err := s.deleteChatRunPage(ctx, workspaceKey, ids, orphaned); err != nil {
+			return err
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, ids []string, orphaned bool) error {
+	// Commit each child delete separately and keep runs until last so erasure can resume after interruption.
+	runs, args := bindList("run_id", ids)
+	args = append(args, workspaceKey)
+	for _, table := range []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls"} {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
+			return err
+		}
+	}
+	where, _ := bindList("id", ids)
+	if orphaned {
+		// Another run may now own the suspension for the same session.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND (session_id,run_id) IN
+			(SELECT session_id,id FROM agent_runs WHERE `+where+` AND workspace_key=?)`, append([]any{workspaceKey}, args...)...); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...)
+	return err
 }
 
 // EraseAccount deletes userID's account-level personal data and turns the
@@ -709,7 +764,9 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 			{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
 			{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
 			{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
-			{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
+			// Leave archives completed after the server's pass for maintenance.
+			{`DELETE FROM personal_data_exports WHERE user_id=? AND object_key=''`, []any{userID}},
+			{`UPDATE personal_data_exports SET status='expired',user_id='' WHERE user_id=? AND object_key<>''`, []any{userID}},
 			{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
 			{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
 		}

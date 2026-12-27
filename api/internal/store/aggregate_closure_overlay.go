@@ -245,7 +245,8 @@ func (n metadataAggregateCompactNode) nodeType() reflect.Type { return n.base.no
 func (n metadataAggregateCompactNode) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
 	return n.base.nodeChildren(ctx, func(key reflect.Value, child metadataAggregateNode) error {
 		if key.IsValid() && key.Kind() == reflect.String && key.String() == n.excluded {
-			return nil
+			// Keep every struct field in order without reading the upload.
+			child = metadataAggregateNativeNode{reflect.Zero(child.nodeType())}
 		}
 		return visit(key, child)
 	})

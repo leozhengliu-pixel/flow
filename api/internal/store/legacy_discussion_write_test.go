@@ -528,14 +528,14 @@ func TestOrdinaryDiscussionWriterGolden(t *testing.T) {
 						Entity domain.Issue `json:"entity"`
 					}
 					if err := json.Unmarshal(realtime[4].(json.RawMessage), &envelope); err != nil ||
-						len(envelope.Entity.Labels) != 1 || envelope.Entity.Labels[0].IssueCount != 1 {
-						t.Fatal("ordinary realtime entity lost post-count state", err)
+						len(envelope.Entity.Labels) != 1 || envelope.Entity.Labels[0].ID != "sw98-count-label" || envelope.Entity.Labels[0].IssueCount != 0 {
+						t.Fatal("ordinary realtime entity has unexpected label fields", err)
 					}
 					labelIndex := slices.IndexFunc(got.Installed.Labels, func(label domain.IssueLabel) bool { return label.ID == "sw98-count-label" })
 					if labelIndex < 0 || got.Installed.Labels[labelIndex].IssueCount != 1 {
 						t.Fatal("ordinary installed metadata lost post-count label state")
 					}
-					if len(got.Callback[0].Issue.Labels) != 1 || got.Callback[0].Issue.Labels[0].IssueCount != 1 {
+					if len(got.Callback[0].Issue.Labels) != 1 || got.Callback[0].Issue.Labels[0].ID != "sw98-count-label" || got.Callback[0].Issue.Labels[0].IssueCount != 0 {
 						before, after := -1, -1
 						if len(got.Callback[0].BeforeCountLabels) == 1 {
 							before = got.Callback[0].BeforeCountLabels[0].IssueCount
@@ -543,7 +543,7 @@ func TestOrdinaryDiscussionWriterGolden(t *testing.T) {
 						if len(got.Callback[0].Issue.Labels) == 1 {
 							after = got.Callback[0].Issue.Labels[0].IssueCount
 						}
-						t.Fatalf("ordinary callback alias lost post-count observation: before=%d after=%d", before, after)
+						t.Fatalf("ordinary callback has unexpected label fields: before=%d after=%d", before, after)
 					}
 				}
 				if len(got.Events) != wantEvents || (failed || test.failure == "noop") &&

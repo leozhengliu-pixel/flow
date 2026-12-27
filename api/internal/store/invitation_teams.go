@@ -122,7 +122,7 @@ func (s *SQLiteStore) prepareMemberReturn(ctx context.Context, tx *sqlTx, ws, us
 	}
 	if role == "" {
 		if state != "suspended" {
-			return ErrAuthForbidden
+			return ErrMemberStatusChanged
 		}
 		role = current
 	} else if state != "active" || current != "guest" {

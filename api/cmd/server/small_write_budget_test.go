@@ -51,7 +51,7 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "mysql" {
-		config.RecordJournalCapture = capture
+		setFixtureCapture(t, &config, capture)
 	}
 	legacy, err := store.OpenDatabase(config)
 	if err != nil {

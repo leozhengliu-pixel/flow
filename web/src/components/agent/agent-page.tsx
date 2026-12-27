@@ -1,3 +1,4 @@
+import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
@@ -131,6 +132,7 @@ export function AgentPage({
   const historyRequested = new URLSearchParams(window.location.search).get("history") === "1";
   const agentDraftKey = `flow:agent-draft:${data.workspace.id}`;
   const restoredAgentDraft = useRef(readAgentDraft(agentDraftKey));
+  const restoreFrame = useRef(0);
   const [seenAgentSessions, setSeenAgentSessions] = useState(data.agentSessions);
   const sessionScope = `${data.workspace.id}:${data.viewer.id}`;
   const [seenSessionScope, setSeenSessionScope] = useState(sessionScope);
@@ -150,8 +152,9 @@ export function AgentPage({
   useEffect(() => {
     if (chatSlug || !restoredAgentDraft.current?.input) return;
     const restored = restoredAgentDraft.current;
+    restoredAgentDraft.current = null;
     setInput(restored.input);
-    requestAnimationFrame(() => {
+    restoreFrame.current = requestAnimationFrame(() => {
       // The composer already put the draft back (skills as chips) when it had the text.
       if (!editorRef.current?.textContent) writeInputToEditor(editorRef, restored.input);
       if (document.activeElement === editorRef.current) placeCaretAtEnd(editorRef.current);
@@ -240,15 +243,16 @@ export function AgentPage({
   // under it while a reply is running (streaming here, or on the server after the page was reopened).
   const shown = pending ?? (replyRunning && current?.messages.at(-1)?.role === "user" ? withReplyPlaceholder(current) : current);
   const shownParts = useMemo(() => agentShownParts(shown?.messages), [shown?.messages]);
+  const scheduleDraft = useLocalDraftSave();
   useEffect(() => {
     if (chatSlug || current || !input.trim()) {
       if (!chatSlug && !current && !input.trim()) clearAgentDraft(agentDraftKey);
-      return;
+      return scheduleDraft();
     }
-    const timer = window.setTimeout(() => writeAgentDraft(agentDraftKey, { input }), 250);
-    return () => window.clearTimeout(timer);
-  }, [agentDraftKey, chatSlug, current, input]);
+    scheduleDraft(() => writeAgentDraft(agentDraftKey, { input }));
+  }, [agentDraftKey, chatSlug, current, input, scheduleDraft]);
   const writeInput = (value: string) => {
+    if (!value) { restoredAgentDraft.current = null; cancelAnimationFrame(restoreFrame.current); scheduleDraft(); }
     setInput(value);
     writeInputToEditor(editorRef, value);
   };
@@ -1115,7 +1119,7 @@ function AgentMessageParts({ attachments, changes, draftContext, draftProject, m
   // A reply that stopped on a question keeps its text in the text part; its content also ends with the question.
   const text = message.parts?.filter(part => part.type === "text").map(part => part.text ?? "").join("") || (question ? "" : message.content);
   const work = message.parts?.filter(part => part.type === "reasoning" || part.type === "step" || part.type === "toolCall") ?? [];
-  const other = message.parts?.filter(part => !["text", "reasoning", "step", "toolCall", "question"].includes(part.type)) ?? [];
+  const other = message.parts?.filter(part => !["text", "reasoning", "step", "toolCall", "change", "question"].includes(part.type)) ?? [];
   const queue = summarizeElicitationQueue(other);
   const submitting = other.some(part => part.type === "elicitation" && part.status === "running");
   // The reference app's result cards for what the reply did ("Created DEV-50", "Updated project" with Undo).

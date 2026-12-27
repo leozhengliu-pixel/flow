@@ -135,7 +135,7 @@ describe('LoopAgentPanel', () => {
     expect(await within(panel).findByText('Checking the branch first.')).toBeVisible()
     expect(within(panel).getByRole('region', { name: 'Local tools requests information' })).toBeVisible()
     fireEvent.click(within(panel).getByRole('button', { name: 'Stop responding' }))
-    await waitFor(() => expect(api.stopAgentSession).toHaveBeenCalledWith('session-1'))
+    await waitFor(() => expect(api.stopAgentSession).toHaveBeenCalledWith('session-1', 'a'))
     fireEvent.click(within(panel).getByRole('button', { name: 'Approve tool' }))
     expect(api.resolveAgentApproval).toHaveBeenCalledWith('session-1', 'approval-1', 'approve')
     await waitFor(() => expect(within(panel).getByRole('button', { name: 'Approve tool' })).toBeDisabled())

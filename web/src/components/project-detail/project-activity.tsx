@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -6,14 +7,14 @@ import { format, formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
 import type { Editor } from '@tiptap/react'
 import { listProjectHistory, uploadProjectCommentAttachment } from '@/lib/api'
-import { composerDraftAutosave, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { composerDraftAutosave, linkedDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { HealthGlyph } from './health-glyph'
 import { healthColor } from './health-color'
 import { AgentChatPanel } from '@/lib/route-pages'
 import { AgentWriteIcon } from '@/components/agent/agent-icons'
 import { useI18n } from '@/i18n/i18n'
-import { clearComposerDraft, readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 import { Avatar } from '@/components/issue/issue-row'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
 import { activityActor, attributedActorAvatar, attributedActorName, type ActivityActor } from '@/lib/actor-attribution'
@@ -47,14 +48,19 @@ import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 
 export function ProjectActivity({ activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
+  const workspaceId = issueData?.workspace.id
+  const [linked] = useState(() => linkedDraft(drafts, project.id, workspaceId, 'comment', 'project_update'))
   const parentDrafts = useMemo(() => ({
-    comment: drafts.find(item => item.type === 'comment' && item.resourceId === project.id && (item.metadata?.resourceType ?? 'issue') === 'project' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', project.id),
-    project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id),
-  }), [drafts, project.id])
-  const initialDraft = parentDrafts.comment ?? parentDrafts.project_update
+    comment: drafts.find(item => item.type === 'comment' && item.resourceId === project.id && (item.metadata?.resourceType ?? 'issue') === 'project' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', project.id, workspaceId),
+    project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id, workspaceId),
+    ...(linked && !wasDiscardedDraft(serverDraftId(linked)) && { [linked.type]: linked }),
+  }), [drafts, linked, project.id, workspaceId])
+  const initialDraft = linked ?? parentDrafts.comment ?? parentDrafts.project_update
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   const [body, setBody] = useState(initialDraft?.body ?? '')
+  const latestBody = useLatestRef(body)
+  const latestDraftType = useLatestRef(draftType)
   const [commentData,setCommentData]=useState<Record<string,unknown>|undefined>(initialDraft?.metadata?.bodyData as Record<string,unknown>|undefined)
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : project.health === 'noUpdate' ? 'onTrack' : project.health)
   const [saving, setSaving] = useState(false)
@@ -64,9 +70,9 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const [editing, setEditing] = useState<ProjectUpdate>()
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
   const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, parentDrafts.comment),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, parentDrafts.project_update),
-  }), [parentDrafts, project.id])
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
+  }), [parentDrafts, project.id, workspaceId])
   // Replies live in the same project comment list (parentId) and render
   // inside their root comment's card thread, never as feed entries. Inline
   // threads on the description stay beside it (the reference app leaves them out of Activity).
@@ -175,7 +181,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
-    const nextDraft = parentDrafts[nextType]
+    const nextDraft = draftAutosaves[nextType].latest ?? parentDrafts[nextType]
     setComposerMode(next)
     setEditorKey(key => key + 1)
     setBody(nextDraft?.body ?? '')
@@ -185,21 +191,22 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
 
   const submit = async () => {
     if (!body.trim() || saving || pendingUploads > 0) return
+    const owner = currentWriteSession()
     setSaving(true)
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
     try {
-      if (composerMode === 'comment') await onCommentProject(project.id, body.trim(), commentData)
+      if (composerMode === 'comment') await sentDraft.trackPost(body.trim(), onCommentProject(project.id, body.trim(), commentData))
       else {
-        const update = await onCreateUpdate(project.id, { body: body.trim(), health })
-        for (const file of files) await onUploadProjectUpdateAttachment(project.id, update.id, file)
+        const update = await sentDraft.trackPost(body.trim(), onCreateUpdate(project.id, { body: body.trim(), health }))
+        for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i]).catch(() => undefined)
       }
-      await sentDraft.discard()
-      clearComposerDraft(savedType, project.id)
+      if (owner.aborted) return
+      if (savedType === 'project_update') setFiles(current => current.filter(file => !files.includes(file)))
+      if (latestDraftType.current !== savedType || latestBody.current !== body) return
       setBody('')
       setCommentData(undefined)
-      setFiles([])
       setEditorKey(key => key + 1)
     } catch (error) {
       sentDraft.restore()
@@ -210,7 +217,6 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
 
   const cancel = () => {
     void draftAutosaves[draftType].discard()
-    clearComposerDraft(draftType, project.id)
     setBody('')
     setCommentData(undefined)
     setFiles([])
@@ -487,7 +493,7 @@ function EditUpdateDialog({ onOpenChange, onSave, open, update }: { onOpenChange
   const [body, setBody] = useState(update?.body ?? '')
   const [health, setHealth] = useState<Project['health']>(update?.health ?? 'onTrack')
   const save = () => { if (update && body.trim()) void onSave(update.id, { body: body.trim(), health }) }
-  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__form-dialog project-activity__edit-dialog"><Dialog.Title>Edit update</Dialog.Title><div className="project-activity__edit-health">{PROJECT_HEALTHS.slice(0,3).map(option => <button className={health === option.id ? 'is-active' : ''} key={option.id} onClick={() => setHealth(option.id)} type="button">{option.label}</button>)}</div><MentionTextField autoFocus ariaLabel="Edit project update" className="project-activity__edit-body" onChange={setBody} onSubmit={save} value={body}/><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button className="is-primary" disabled={!body.trim()} onClick={save} type="button">Save update</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
+  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__form-dialog project-activity__edit-dialog" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}><Dialog.Title>Edit update</Dialog.Title><div className="project-activity__edit-health">{PROJECT_HEALTHS.slice(0,3).map(option => <button className={health === option.id ? 'is-active' : ''} key={option.id} onClick={() => setHealth(option.id)} type="button">{option.label}</button>)}</div><MentionTextField autoFocus ariaLabel="Edit project update" className="project-activity__edit-body" onChange={setBody} onSubmit={save} value={body}/><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button className="is-primary" disabled={!body.trim()} onClick={save} type="button">Save update</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
 

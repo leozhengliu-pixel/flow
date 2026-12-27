@@ -47,7 +47,7 @@ type Connection[T any] struct {
 // MaxIssuePageSize is the largest page of the issue query API.
 const MaxIssuePageSize = 100
 
-// Error is the error envelope returned with every 4xx/5xx under /api/.
+// Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format.
 type Error struct {
 	// Error is a human readable message.
 	Error string `json:"error"`

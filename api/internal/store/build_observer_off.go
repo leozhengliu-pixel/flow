@@ -20,6 +20,8 @@ func (b *residentImageBuilds) tryReload(ctx context.Context, workspace, role str
 	return ctx, release, ok
 }
 
+func observeDeltaRefusal(error, bool, bool) {}
+
 func markBuildPhase(context.Context, string) {}
 
 func withDiscussionBuild(ctx context.Context) context.Context { return ctx }

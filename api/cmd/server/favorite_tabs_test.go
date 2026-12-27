@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,13 @@ import (
 // all tests share. The store seeds them only while it has no account at all,
 // so the first test to register a person would otherwise leave the default
 // workspace without its admin.
-func seedSharedTestDatabase() error {
+func seedSharedTestDatabase(run string) error {
+	// The standalone upgrade owns its databases. CI runs it before granting
+	// trigger authority, and the first open persists the shared capture mode.
+	name, _, _ := strings.Cut(run, "/")
+	if strings.Trim(name, "^$") == "TestStartupUpgradeWithRestrictedMySQL" {
+		return nil
+	}
 	driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
 	if driver == "" || driver == "sqlite" || url == "" {
 		return nil
@@ -27,6 +34,17 @@ func seedSharedTestDatabase() error {
 		return err
 	}
 	return repo.Close()
+}
+
+func TestRestrictedUpgradeSeedIsolation(t *testing.T) {
+	t.Setenv("FLOW_TEST_DATABASE_DRIVER", "mysql")
+	t.Setenv("FLOW_TEST_DATABASE_URL", "mysql://") // Invalid before any connection.
+	if err := seedSharedTestDatabase("^TestStartupUpgradeWithRestrictedMySQL$"); err != nil {
+		t.Fatalf("scratch upgrade opened the shared database: %v", err)
+	}
+	if err := seedSharedTestDatabase("^(TestStartupUpgradeWithRestrictedMySQL|TestFavoriteTabsHTTPRoundTrip)$"); err == nil {
+		t.Fatal("a mixed selection must still seed the shared database")
+	}
 }
 
 // favoriteTabTestStores opens the SQLite test fixture and, when

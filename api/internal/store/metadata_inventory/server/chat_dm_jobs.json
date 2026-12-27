@@ -1,6 +1,6 @@
 {
   "source": "server/chat_dm_jobs.go",
-  "unmigrated": 2,
+  "unmigrated": 1,
   "consumers": {
     "chatDMInterruptSavedReply": {
       "owner": "P18",
@@ -8,18 +8,6 @@
       "reason": "The lifecycle writer owns the selected session, message, and newly appended activity.",
       "accessors": [
         "MutateAgentSessionLifecycle"
-      ]
-    },
-    "chatDMResumeWorkerReply": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "WorkspaceMetadataFields"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Admin/configuration, manual retry, or interactive integration/AI operation; not a normal active-user request or unconditional delivery/pulse/realtime tick probe.",
-      "callers": [
-        "server/chat_dm_jobs.go:processChatDMReplyJob -> chatDMResumeWorkerReply"
       ]
     },
     "processChatDMReplyJob": {

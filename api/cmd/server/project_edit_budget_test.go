@@ -30,7 +30,7 @@ func projectEditBudgetFixtureLedBy(t *testing.T, users, projects int, memberLead
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "mysql" {
-		config.RecordJournalCapture = store.RecordJournalCaptureApplication
+		setFixtureCapture(t, &config, store.RecordJournalCaptureApplication)
 	}
 	legacy, err := store.OpenDatabase(config)
 	if err != nil {

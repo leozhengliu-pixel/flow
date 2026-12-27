@@ -377,22 +377,27 @@ func replacementRecordKeys(field metadataField, before, after reflect.Value) ([]
 			return nil, false
 		}
 	}
-	if !old.isMap() {
-		last := -1
-		for i := 0; i < after.Len(); i++ {
-			id, _ := metadataRecordValueKey(after.Index(i))
-			if pos, kept := old.ids[id]; kept {
-				if pos <= last {
-					return nil, false
-				}
-				last = pos
-			} else if last >= 0 {
-				// Only trailing additions can follow a surviving row.
-				last = before.Len()
-			}
-		}
+	if !old.isMap() && metadataArrayReordered(old.ids, after) {
+		return nil, false
 	}
 	return keys, true
+}
+
+func metadataArrayReordered(positions map[string]int, after reflect.Value) bool {
+	last := -1
+	for i := 0; i < after.Len(); i++ {
+		id, _ := metadataRecordValueKey(after.Index(i))
+		if pos, kept := positions[id]; kept {
+			if pos <= last {
+				return true
+			}
+			last = pos
+		} else if last >= 0 {
+			// Only trailing additions can follow a surviving row.
+			last = len(positions)
+		}
+	}
+	return false
 }
 
 // The replacement holds the retired rows before checking for references

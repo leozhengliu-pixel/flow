@@ -39,6 +39,26 @@ func (r *workflowRunInputs) close() {
 // when the definition creates an issue.
 type workflowRunIssueNumbers func(context.Context) (largest int, found bool, err error)
 
+type workflowRetryOccurrenceKey struct{}
+
+// WithWorkflowRetryOccurrence selects the latest attempt of a specific failed run.
+// An empty ID keeps the latest run for the workflow and reads its ID for the retry.
+func WithWorkflowRetryOccurrence(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, workflowRetryOccurrenceKey{}, id)
+}
+
+func workflowRunReceipt(ctx context.Context, node metadataLogicalNode) (metadataAggregateNode, error) {
+	output, err := issueHotField(ctx, node, "Output")
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId")
+	if empty, checkErr := metadataAggregateStringEqual(ctx, receipt, ""); err == nil && (empty || checkErr != nil) {
+		return nil, checkErr
+	}
+	return receipt, err
+}
+
 // loadWorkflowRunInputs selects the callback inputs from source. With numbers
 // nil, source carries every issue and its issues fold the next Number; the
 // point writer's source carries only the resource issue and numbers folds the
@@ -100,14 +120,31 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 		return nil, err
 	}
 	runs, _, _ := metadataLogicalField("workflowRuns")
+	requested, retry := ctx.Value(workflowRetryOccurrenceKey{}).(string)
 	count, lastMatch := 0, -1
 	if err := source.fields[runs].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		count++
 		match, err := issueHotMatches(ctx, node, "WorkflowID", map[string]bool{id: true})
-		if match {
-			lastMatch = int(ordinal.Int())
+		if err != nil || !match {
+			return err
 		}
-		return err
+		if requested != "" {
+			receipt, err := workflowRunReceipt(ctx, node)
+			if err != nil {
+				return err
+			}
+			// Older runs identify their first attempt by the run ID alone.
+			if receipt == nil {
+				match, err = issueHotMatches(ctx, node, "ID", map[string]bool{requested: true})
+			} else {
+				match, err = metadataAggregateStringEqual(ctx, receipt, requested)
+			}
+			if err != nil || !match {
+				return err
+			}
+		}
+		lastMatch = int(ordinal.Int())
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -120,6 +157,16 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			return nil
 		}
 		fields := []string{"WorkflowID", "Attempt", "Status", "NextRetryAt"}
+		if int(ordinal.Int()) == lastMatch {
+			// Leave unrelated and legacy output bodies in their frames.
+			if receipt, err := workflowRunReceipt(ctx, node); err != nil {
+				return err
+			} else if receipt != nil {
+				fields = append(fields, "Output", "ResourceType", "ResourceID", "CompletedAt")
+			} else if retry {
+				fields = append(fields, "ID", "ResourceType", "ResourceID")
+			}
+		}
 		cost, err := issueHotProjectionCost(ctx, node, fields)
 		if err != nil {
 			return err

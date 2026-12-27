@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -262,5 +263,251 @@ func TestOAuthLockOrderRetry(t *testing.T) {
 				t.Errorf("bounded=%t %s calls=%d: %v", repo.BoundedMetadataEnabled(), mode, calls, err)
 			}
 		}
+	}
+}
+
+func TestStandaloneFavoriteTransactionConflicts(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		name     string
+		failure  error
+		attempts int
+		want     error
+	}{
+		{"retry", &mysql.MySQLError{Number: 1213}, 2, nil},
+		{"exhausted", &pgconn.PgError{Code: "40P01"}, 2, ErrDatabaseWriteBusy},
+		{"wait", &pgconn.PgError{Code: "55P03"}, 1, ErrDatabaseWriteBusy},
+		{"unknown", errors.Join(ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), 1, ErrCommitOutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var locks, reads, callbacks, commits, published int
+			f.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				locks++
+				return apply()
+			}))
+			defer f.SetWorkspaceCoordinator(nil)
+			f.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "favorite.added" {
+					published++
+				}
+			})
+			defer f.SetRealtimeSink(nil)
+			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				if tx.ctx.Value(sqlStatementObserverKey{}) == nil || tx.writtenBytes == 0 {
+					return
+				}
+				commits++
+				if commits == 1 || tc.want != nil {
+					tx.writeErr = tc.failure
+				}
+			}})
+			defer f.db.commitHooks.Store(nil)
+			ctx := WithSQLStatementObserver(WithColdWork(t.Context(), "favorite write"), func(q string) {
+				if strings.Contains(q, "field='favorites' ORDER BY collection_order") {
+					reads++
+				}
+			})
+			item := domain.Favorite{ID: idgen.New("fav_"), UserID: f.data.Viewer.ID, ResourceType: "release", ResourceID: tc.name}
+			err := f.MutateWorkspace(ctx, key, "favorite.added", item.ResourceID, map[string]string{"type": item.ResourceType}, func(data *domain.Bootstrap) error {
+				callbacks++
+				data.Favorites = append(data.Favorites, item)
+				return nil
+			})
+			if !errors.Is(err, tc.want) || locks != tc.attempts || reads != locks || callbacks != locks || commits != locks {
+				t.Fatalf("locks=%d reads=%d callbacks=%d commits=%d err=%v", locks, reads, callbacks, commits, err)
+			}
+			want := 0
+			if tc.want == nil {
+				want = 1
+			}
+			var rows int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='favorites' AND record_key=?", key, item.ID).Scan(&rows); err != nil || rows != want || published != want {
+				t.Fatalf("rows=%d published=%d err=%v", rows, published, err)
+			}
+		})
+	}
+}
+
+// Refuse the first transaction after it has written its rows. A successful
+// retry must reach a second commit with the complete change.
+func checkDeadlockRetry(t *testing.T, s *SQLiteStore, write func() error) {
+	t.Helper()
+	attempts := 0
+	s.SetWriteCommitForTesting(t, false, func() error {
+		attempts++
+		if attempts == 1 {
+			return &pgconn.PgError{Code: "40P01"}
+		}
+		return nil
+	}, nil, false)
+	if err := write(); err != nil || attempts != 2 {
+		t.Fatalf("commit attempts=%d err=%v", attempts, err)
+	}
+}
+
+func TestWorkspaceTransactionDeadlockRetry(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	t.Run("feature flags", func(t *testing.T) {
+		ctx := WithColdWork(t.Context(), "feature flags")
+		flags := map[string]bool{"pulse": true}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			return f.MutateWorkspace(ctx, key, "workspace_preferences.updated", "workspace", map[string]any{"featureFlags": flags}, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.FeatureFlags = flags
+				return nil
+			})
+		})
+	})
+	t.Run("label", func(t *testing.T) {
+		ctx := WithColdWork(t.Context(), "label")
+		label := domain.IssueLabel{ID: idgen.New("label_"), Name: "Unused", ResourceType: "project", Scope: "Workspace"}
+		if err := f.MutateWorkspace(ctx, key, "label.created", label.ID, nil, func(data *domain.Bootstrap) error {
+			data.Labels = append(data.Labels, label)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			return f.MutateLabelDeletion(ctx, key, "label.deleted", label.ID, false, removeTestLabel(label.ID))
+		})
+	})
+	t.Run("workflow state", func(t *testing.T) {
+		_, view, workspace := coldIncrementalFixture(t)
+		team := scaleColdTeamNative(t, view, workspace).Teams[0].ID
+		checkDeadlockRetry(t, view, func() error {
+			return view.DeleteWorkflowStateRecords(t.Context(), workspace, team, func(data *domain.Bootstrap, _ bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+				for _, state := range data.States {
+					if state.ID == "ci-state-1" {
+						return state, nil, nil
+					}
+				}
+				return domain.WorkflowState{}, nil, errors.New("missing state")
+			})
+		})
+	})
+}
+
+func TestStandaloneTransactionDeadlockRetry(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	t.Run("team defaults", func(t *testing.T) {
+		items := []domain.TeamDefaultFavorite{{ResourceType: "team", ResourceID: "team"}}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			saved, err := f.ReplaceTeamDefaultFavorites(t.Context(), workspace, "team", items)
+			if err == nil && (len(saved) != 1 || saved[0].ID == "") {
+				t.Fatal("missing saved favorite")
+			}
+			return err
+		})
+	})
+	t.Run("data export", func(t *testing.T) {
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			item, created, err := f.CreatePersonalDataExport(t.Context(), user, time.Now(), time.Hour, 1)
+			if err == nil && (!created || item.ID == "") {
+				t.Fatal("missing queued export")
+			}
+			return err
+		})
+	})
+	t.Run("task archive", func(t *testing.T) {
+		r := archiveTestRepo{SQLiteStore: f.SQLiteStore, workspace: workspace}
+		task := r.session(t, idgen.New("mention_"))
+		events := 0
+		f.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+			if event.Type == "agent_task.updated" {
+				events++
+			}
+		})
+		defer f.SetRealtimeSink(nil)
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			outcome, err := f.ArchiveAgentTask(t.Context(), workspace, task.ID, user)
+			if err == nil && (!outcome.Archived || !outcome.Stopped || events != 1) {
+				t.Fatalf("archive=%t stop=%t events=%d", outcome.Archived, outcome.Stopped, events)
+			}
+			return err
+		})
+	})
+}
+
+func TestLabelDeletionReleasesSlotBeforeRetry(t *testing.T) {
+	for _, mode := range []string{"legacy", "bounded"} {
+		t.Run(mode, func(t *testing.T) {
+			f, labels := labelBurstFixture(t, 1)
+			s := f.SQLiteStore
+			if mode == "bounded" {
+				s = prepareLabelBurstView(t, f)
+			}
+			resume := make(chan struct{})
+			ctx := &refreshWaitProbe{Context: WithColdWork(t.Context(), "label"), match: ".concurrentWriteBackoff", ready: make(chan struct{}), resume: resume}
+			done := make(chan error, 1)
+			attempts := 0
+			s.SetWriteCommitForTesting(t, false, func() error {
+				attempts++
+				if attempts == 1 {
+					return &pgconn.PgError{Code: "40P01"}
+				}
+				return nil
+			}, nil, false)
+			go func() {
+				id := labels[0].ID
+				done <- s.MutateLabelDeletion(ctx, f.data.Workspace.URLKey, "label.deleted", id, false, removeTestLabel(id))
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("expected backoff, got %v", err)
+			case <-ctx.ready:
+				free := s.db.labelDeleteSlots.TryAcquire(s.db.labelDeleteLimit)
+				if free {
+					// Reacquisition after rollback is still a pre-write wait.
+					expired, stop := context.WithDeadline(t.Context(), time.Time{})
+					_, err := s.acquireLabelDeletion(expired, false)
+					stop()
+					if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) {
+						t.Errorf("expired slot wait: %v", err)
+					}
+					cancelled, cancel := context.WithCancel(t.Context())
+					cancel()
+					if _, err := s.acquireLabelDeletion(cancelled, false); err != context.Canceled {
+						t.Errorf("cancelled slot wait: %v", err)
+					}
+					s.db.labelDeleteSlots.Release(s.db.labelDeleteLimit)
+				}
+				close(resume)
+				if err := <-done; !free || attempts != 2 || err != nil {
+					t.Fatalf("slots free=%t attempts=%d err=%v", free, attempts, err)
+				}
+			}
+		})
+	}
+}
+
+func TestColdPreferenceImmediateRetry(t *testing.T) {
+	f, view, workspace := scaleColdPreferenceFixture(t)
+	for _, tc := range scaleColdPreferenceCases(f.data.Viewer.ID) {
+		if tc.name == "user-settings" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			view.SetWriteCommitForTesting(t, false, func() error {
+				attempts++
+				return &pgconn.PgError{Code: "40P01"}
+			}, nil, false)
+			ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), tc.aggregate)
+			probe := &refreshWaitProbe{Context: ctx, match: ".concurrentWriteBackoff", ready: make(chan struct{})}
+			err := view.withColdMutation(probe, workspace, tc.event, tc.payload, func(data *domain.Bootstrap) (string, error) {
+				tc.change(data)
+				return tc.aggregate, nil
+			})
+			select {
+			case <-probe.ready:
+				t.Error("waited while holding cold slot")
+			default:
+			}
+			if attempts != 2 || !errors.Is(err, ErrDatabaseWriteBusy) {
+				t.Fatalf("attempts=%d err=%v", attempts, err)
+			}
+		})
 	}
 }

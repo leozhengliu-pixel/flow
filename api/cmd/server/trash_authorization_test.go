@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -196,10 +197,15 @@ func TestTrashAuthorizationGolden(t *testing.T) {
 									}
 								})
 							}
+							// Inline trash checks the installed source again for each restore.
+							if row.duplicate && credential.bearer != "" {
+								drainTrashCredentialActivity(t, view)
+							}
 						}
 					}
 				}
 				t.Run(row.name+"/warm", check)
+				drainTrashCredentialActivity(t, view)
 				if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
@@ -235,5 +241,135 @@ func trashAuthorizationCredential(request *http.Request, credential realCredenti
 		request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: credential.session})
 	} else {
 		request.Header.Set("Authorization", "Bearer "+credential.bearer)
+	}
+}
+
+func drainTrashCredentialActivity(t *testing.T, reader *store.SQLiteStore) {
+	t.Helper()
+	if err := reader.DrainCredentialActivity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrashRestoreAfterConcurrentKeyUse(t *testing.T) {
+	repo := scaleTestStore(t)
+	owner, data := realtimeScaleOwnedWorkspace(t, repo)
+	workspace, entry := data.Workspace.URLKey, idgen.New("trash-")
+	recent := time.Now().UTC().Truncate(time.Second)
+	bearers := [...]string{idgen.New("restore-"), idgen.New("restore-"), idgen.New("restore-")}
+	var keys [len(bearers)]domain.APIKey
+	for i, bearer := range bearers {
+		keys[i] = domain.APIKey{
+			ID: idgen.New("key-"), CreatorID: owner.ID, SecretHash: secretHash(bearer),
+			Scopes: []string{"read", "write"}, CreatedAt: recent, LastUsedAt: &recent,
+		}
+	}
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.trash_restore", "", nil, func(data *domain.Bootstrap) error {
+		data.APIKeys = append(data.APIKeys, keys[:]...)
+		data.WorkspaceSettings.FeatureFlags = map[string]bool{"releases": false}
+		// Duplicate IDs keep the collection inline, so dispatch checks the installed source.
+		data.Trash = []domain.TrashEntry{
+			{ID: entry, ResourceType: "release", DeletedBy: owner, DeletedAt: recent, ExpiresAt: recent.AddDate(1, 0, 0)},
+			{ID: entry, ResourceType: "release_pipeline"},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give both readers the same exact comparison base.
+	if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		reader  *store.SQLiteStore
+		serving bool
+	}{
+		{"selected", view, false},
+		{"serving", repo, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader := test.reader
+			if reader.SmallRecordWritesEnabled() != test.serving {
+				t.Fatal("unexpected metadata coverage")
+			}
+			service := &server{store: reader}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/trash/{id}/restore", func(http.ResponseWriter, *http.Request) {
+				t.Error("disabled restore reached the handler")
+			})
+			handler := service.withColdMetadataRouteMux(mux, service.authenticate(mux))
+			restore := func(ctx context.Context, status int, message string) {
+				t.Helper()
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/trash/"+entry+"/restore", nil)
+				r.Header.Set("X-Workspace-Key", workspace)
+				trashAuthorizationCredential(r, realCredential{bearer: bearers[0]})
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != status || decodeInto[map[string]string](t, w.Body.Bytes())["error"] != message {
+					t.Fatalf("status=%d body=%s, want %d %q", w.Code, w.Body, status, message)
+				}
+			}
+			uses := 0
+			useNext := func() {
+				t.Helper()
+				if err := reader.RecordAPIKeyUse(t.Context(), workspace, keys[uses].ID, ""); err != nil {
+					t.Fatal(err)
+				}
+				uses++
+				drainTrashCredentialActivity(t, reader)
+			}
+			// The selected view mirrors even throttled activity. Change its source
+			// once before the probe and once before each of the two installs.
+			var trace store.WorkspaceReloadTrace
+			ctx := store.WithWorkspaceReloadTrace(t.Context(), &trace)
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				if uses == 0 && strings.Contains(query, "field='trash'") {
+					useNext()
+					if test.serving {
+						// Throttled uses leave the serving source current, so no install follows.
+						useNext()
+						useNext()
+					}
+				}
+			})
+			const disabled = "This workspace feature is disabled"
+			if test.serving {
+				restore(ctx, http.StatusForbidden, disabled)
+				if trace.DeltaAttempts != 0 || trace.FullAttempts != 0 {
+					t.Fatalf("throttled activity needed a refresh: %+v", trace)
+				}
+			} else {
+				store.SetReloadBeforeInstallForTesting(t, func() {
+					if uses < len(keys) {
+						useNext()
+					}
+				})
+				restore(ctx, http.StatusServiceUnavailable, metadataReadBusyMessage)
+				if trace.DeltaAttempts != 2 || trace.RaceInstall != 2 {
+					t.Fatalf("expected two displaced installs: %+v", trace)
+				}
+			}
+			drainTrashCredentialActivity(t, reader)
+			if uses != len(keys) {
+				t.Fatalf("recorded %d uses, want %d", uses, len(keys))
+			}
+			for _, key := range keys {
+				auth, err := reader.APIKeyAuthenticationByID(t.Context(), workspace, key.ID, applicationApproved)
+				if err != nil || auth.Key.LastUsedAt == nil || !auth.Key.LastUsedAt.Equal(recent) {
+					t.Fatalf("expected SQL to throttle key activity, err=%v", err)
+				}
+			}
+			if err := reader.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			restore(t.Context(), http.StatusForbidden, disabled)
+			drainTrashCredentialActivity(t, reader)
+		})
 	}
 }

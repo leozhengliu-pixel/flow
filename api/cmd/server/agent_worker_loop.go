@@ -73,7 +73,7 @@ func (s *server) loopRunsOnWorker() bool {
 func workerLoopLeaseOwner(agentRunID string) string { return "agent-run:" + agentRunID }
 
 // workerLoopStateKey keeps what a loop run's model loop decided so far (agent_run_states).
-const workerLoopStateKey = "loop:state"
+const workerLoopStateKey = store.AgentLoopStateKey
 
 // workerLoopState is a loop run's model-loop state between the worker's calls.
 type workerLoopState struct {
@@ -91,6 +91,8 @@ type workerLoopState struct {
 	Output        string                  `json:"output,omitempty"`
 	Final         bool                    `json:"final,omitempty"`
 	Nudged        bool                    `json:"nudged,omitempty"`
+	FinishRound   int                     `json:"finishRound,omitempty"`
+	FinishNudge   string                  `json:"finishNudge,omitempty"`
 	Finished      bool                    `json:"finished,omitempty"`
 	// Ending is how the agent stopped without finishing (loopRunEnding).
 	EndReason  string `json:"endReason,omitempty"`
@@ -101,14 +103,20 @@ type workerLoopState struct {
 }
 
 func (s *server) workerLoopStateOf(ctx context.Context, runID string) workerLoopState {
-	var state workerLoopState
-	if raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey); err == nil && found {
-		_ = json.Unmarshal(raw, &state)
-	}
+	state, _ := s.readWorkerLoopState(ctx, runID)
 	return state
 }
 
-func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, change func(*workerLoopState)) workerLoopState {
+func (s *server) readWorkerLoopState(ctx context.Context, runID string) (workerLoopState, error) {
+	var state workerLoopState
+	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey)
+	if err == nil && found {
+		err = json.Unmarshal(raw, &state)
+	}
+	return state, err
+}
+
+func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, change func(*workerLoopState)) (workerLoopState, error) {
 	var result workerLoopState
 	err := s.updateAgentRunState(ctx, run, workerLoopStateKey, func(raw []byte, _ bool) ([]byte, error) {
 		var state workerLoopState
@@ -120,7 +128,7 @@ func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, 
 	if err != nil {
 		log.Printf("agent run %s: loop state not saved: %v", run.ID, err)
 	}
-	return result
+	return result, err
 }
 
 // reserveWorkerLoopRun is the loop concurrency budget for runs on the worker: the running loop runs in the database,
@@ -192,7 +200,7 @@ func (s *server) workerLoopRecorder(ctx context.Context, run store.AgentRun, inf
 	if err != nil {
 		return nil, err
 	}
-	rec := &loopRunRecorder{s: s, workspace: run.WorkspaceKey, run: record, leaseOwner: workerLoopLeaseOwner(run.ID)}
+	rec := &loopRunRecorder{s: s, workspace: run.WorkspaceKey, run: record, leaseOwner: workerLoopLeaseOwner(run.ID), attempt: &run}
 	if info.ReplyID != "" {
 		reply := loopRunReplyByID(&rec.run, info.ReplyID)
 		if reply == nil {
@@ -274,7 +282,7 @@ func (s *server) workerLoopPayload(ctx context.Context, run store.AgentRun, info
 }
 
 // serveMCPLoopRun answers a loop run token's tools/list and tools/call: the loop's tools, through its gates.
-func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request mcpRPCRequest, grant *agentRunGrant, info workerLoopRunInfo) {
+func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request mcpRPCRequest, params mcpToolParams, grant *agentRunGrant, info workerLoopRunInfo) {
 	ctx := r.Context()
 	lc, err := s.workerLoopContext(ctx, grant.run, info)
 	if err != nil {
@@ -298,24 +306,11 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 		writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"tools": listed}})
 		return
 	}
-	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-		Meta      map[string]any `json:"_meta"`
-	}
-	if err := json.Unmarshal(request.Params, &params); err != nil {
-		var argumentErr *json.UnmarshalTypeError
-		if errors.As(err, &argumentErr) && argumentErr.Field == "arguments" {
-			s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("Invalid tool arguments: expected a complete JSON object. Send the call again with valid JSON arguments"))
-		} else {
-			s.writeMCPError(w, request.ID, -32602, "Invalid params", nil)
-		}
+	if !s.validMCPParams(w, r, request.ID, params) {
 		return
 	}
-	if params.Arguments == nil {
-		params.Arguments = map[string]any{}
-	}
 	if !slices.ContainsFunc(definitions, func(tool agentProviderTool) bool { return strings.TrimPrefix(tool.Name, "mcp__flow.") == params.Name }) {
+		noteMCPError(w, "denied")
 		s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("%s is not available to this loop run", params.Name))
 		return
 	}
@@ -335,7 +330,6 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 		}
 		s.writeMCPToolResult(w, r, request.ID, value, nil)
 	}
-	state := s.workerLoopStateOf(ctx, grant.run.ID)
 	if lc.rec.summary() != nil {
 		result("The run already finished with finish_run; this call was not executed.", true)
 		return
@@ -353,25 +347,42 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 		}
 		lc.rec.setSummary(summary)
 		if info.ReplyID != "" {
-			s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.Summary = summary })
+			if _, err := s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.Summary = summary }); err != nil {
+				result("The run could not save the reply summary.", true)
+				return
+			}
 		}
 		lc.rec.save(true)
 		result(`{"ok":true}`, false)
 		return
 	}
 	limits := lc.limits
-	state = s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.ToolCalls++ })
+	state, err := s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) {
+		state.ToolCalls++
+		if limits.MaxToolCalls > 0 && state.ToolCalls > limits.MaxToolCalls {
+			state.FailReason = "budget_exhausted"
+			state.FailMessage = fmt.Sprintf("The run made more than %d tool calls, its budget. Narrow the instructions or raise FLOW_LOOP_MAX_TOOL_CALLS.", limits.MaxToolCalls)
+		}
+	})
+	if err != nil {
+		result("The tool was not executed because the run could not record the call.", true)
+		return
+	}
 	if limits.MaxToolCalls > 0 && state.ToolCalls > limits.MaxToolCalls {
-		message := fmt.Sprintf("The run made more than %d tool calls, its budget. Narrow the instructions or raise FLOW_LOOP_MAX_TOOL_CALLS.", limits.MaxToolCalls)
-		s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.FailReason, state.FailMessage = "budget_exhausted", message })
-		// The run ends here, as in-process: its worker stops at once.
-		_, _ = s.store.CancelAgentRun(context.WithoutCancel(ctx), grant.run.ID)
-		result(message, true)
+		if err := s.store.CancelAgentRunAttempt(context.WithoutCancel(ctx), grant.run); err != nil {
+			log.Printf("agent run %s: budget cancellation failed: %v", grant.run.ID, err)
+		}
+		result(state.FailMessage, true)
 		return
 	}
 	if !lc.readOnly[params.Name] {
 		// A change (or a connector call) may land: a run that may have written is never restarted.
-		_ = s.store.MarkAgentRunWrote(ctx, grant.run.ID)
+		if err := s.markAgentRunWrite(ctx, grant.run); err != nil {
+			index := lc.rec.startTool(lc.request.Context(), call)
+			lc.rec.finishTool(index, "blocked", err, false, nil, nil)
+			result(err.Error(), true)
+			return
+		}
 	}
 	content, failed, image := lc.runToolCall(ctx, call)
 	inspectImage, _ := params.Meta["flow/inspect-image"].(bool)
@@ -425,15 +436,30 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 	if err != nil {
 		return response, err
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state, err := s.readWorkerLoopState(ctx, run.ID)
+	if err != nil {
+		return response, err
+	}
 	if state.FailReason != "" {
 		response.Error = state.FailMessage
 		return response, nil
 	}
+	// A repeated finish returns the saved answer without appending the text again.
+	if state.Finished {
+		response.Reply = state.Output
+		return response, nil
+	}
+	if input.Round > 0 && state.FinishRound == input.Round {
+		response.Nudge = state.FinishNudge
+		return response, nil
+	}
 	if state.RecoveryNudge != "" {
 		response.Nudge = state.RecoveryNudge
-		s.updateWorkerLoopState(ctx, run, func(state *workerLoopState) { state.RecoveryNudge = "" })
-		return response, nil
+		_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
+			stored.RecoveryNudge = ""
+			stored.FinishRound, stored.FinishNudge = input.Round, response.Nudge
+		})
+		return response, err
 	}
 	final := state.Final || input.Phase == "turnLimit"
 	text := strings.TrimSpace(input.Text)
@@ -471,12 +497,16 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 		state.EndReason, state.EndMessage = rec.ending.reason, rec.ending.message
 	}
 	state.Finished = nudge == ""
+	state.FinishRound, state.FinishNudge = input.Round, nudge
 	rec.save(true)
-	s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
+	_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
 		toolCalls := stored.ToolCalls
 		*stored = state
 		stored.ToolCalls = max(stored.ToolCalls, toolCalls)
 	})
+	if err != nil {
+		return response, err
+	}
 	if nudge != "" {
 		response.Nudge = nudge
 		return response, nil
@@ -624,38 +654,11 @@ func (s *server) workerLoopRunPending(ctx context.Context, item store.RunningLoo
 	return true
 }
 
-// recoverWorkerLoopRun handles a loop run's agent run the reconciler released: requeued (it wrote nothing) starts
-// the loop run over; interrupted ends it as interrupted. It reports whether run is a loop run.
+// Requeued loops already restarted in the transaction that released the lease.
 func (s *server) recoverWorkerLoopRun(ctx context.Context, run store.AgentRun, requeued bool) bool {
 	info, ok := workerLoopInfo(run)
-	if !ok {
-		return false
-	}
-	if !requeued {
+	if ok && !requeued {
 		s.finishWorkerLoopRun(ctx, run, info, store.AgentRunInterrupted, "")
-		return true
 	}
-	s.resetAgentRunState(ctx, run, workerLoopStateKey)
-	now := time.Now().UTC()
-	_, err := s.store.UpdateLoopRun(ctx, run.WorkspaceKey, info.LoopRunID, []store.LoopRunEvent{loopRunEvent("restarted", map[string]any{"attempt": run.Attempts})}, func(record *domain.LoopRun) error {
-		if info.ReplyID != "" {
-			reply := loopRunReplyByID(record, info.ReplyID)
-			if reply == nil || reply.Status != "running" {
-				return store.ErrNoMutation
-			}
-			reply.Steps, reply.ToolCalls, reply.Output = nil, nil, ""
-			record.HeartbeatAt = &now
-			return nil
-		}
-		if record.Status != "running" {
-			return store.ErrNoMutation
-		}
-		// The new attempt starts over (the first wrote nothing); the contract stays.
-		record.Steps, record.ToolCalls, record.Output, record.Summary, record.Produced, record.HeartbeatAt = nil, nil, "", nil, nil, &now
-		return nil
-	})
-	if err != nil && !errors.Is(err, store.ErrNoMutation) {
-		log.Printf("restart worker loop run %s: %v", info.LoopRunID, err)
-	}
-	return true
+	return ok
 }

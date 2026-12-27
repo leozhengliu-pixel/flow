@@ -1,3 +1,5 @@
+import { sessionWrite } from '@/lib/api-client'
+import { hasScheduledSessionSave, scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from '@radix-ui/react-popover'
 import { Check } from 'lucide-react'
@@ -45,7 +47,7 @@ type Props = {
 
 /** Settings › Releases › New pipeline, or an existing pipeline's settings, built from the settings primitives. */
 export function PipelineEditorPage(props: Props) {
-  return props.pipeline ? <PipelineSettingsForm {...props} pipeline={props.pipeline}/> : <NewPipelineForm {...props}/>
+  return props.pipeline ? <PipelineSettingsForm key={props.pipeline.id} {...props} pipeline={props.pipeline}/> : <NewPipelineForm {...props}/>
 }
 
 function DocsLink() {
@@ -85,7 +87,7 @@ function NewPipelineForm({ data, onCancel, onSaved, onCreated }: Props) {
     try {
       const { stageRenames: _renames, ...stageFields } = stageMutation(stages)
       void _renames
-      const created = await createReleasePipeline({ name: name.trim(), teamIds, production, type, ...(type === 'scheduled' ? stageFields : {}) })
+      const created = await createReleasePipeline({ name: name.trim(), teamIds, production, type, ...(type === 'scheduled' ? stageFields : {}) }, data.workspace.urlKey)
       await (onCreated ?? onSaved)(created)
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t('Could not create release pipeline'))
@@ -122,12 +124,19 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const readOnly = !canAdministerReleasePipeline(data, pipeline)
   const canDuplicate = canCreateReleasePipeline(data)
   const [name, setName] = useState(pipeline.name)
+  const nameEdited = useRef(false)
+  const [confirmedName, setConfirmedName] = useState(pipeline.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [stages, setStages] = useState<StageDraft[]>(() => stagesFromPipeline(pipeline))
-  const stageTimer = useRef<number>(undefined)
-  const templateTimer = useRef<number>(undefined)
+  const confirmed = useRef(new Map<string, string>())
+  const stageWrite = useRef<Promise<ReleasePipeline | undefined>>(undefined)
+  const stageTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
+  const templateTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateDraft = useRef(pipeline.releaseNotesTemplate ?? '')
-  useResetOnChange([pipeline.name], () => setName(pipeline.name))
+  useResetOnChange([pipeline.name], () => {
+    if (name === confirmedName) setName(pipeline.name)
+    setConfirmedName(pipeline.name)
+  })
   // The stages and the template follow the server's copy (a page painted from a cached workspace snapshot shows the
   // confirmed one) unless an edit of the viewer is waiting to be saved or is being saved.
   useResetOnChange([JSON.stringify([pipeline.stages, pipeline.stageStatuses, pipeline.stageColors, pipeline.frozenStages])], () => {
@@ -139,13 +148,14 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   useEffect(() => {
     if (templateTimer.current === undefined) templateDraft.current = pipeline.releaseNotesTemplate ?? ''
   }, [pipeline.releaseNotesTemplate])
-  useEffect(() => () => { window.clearTimeout(stageTimer.current); window.clearTimeout(templateTimer.current) }, [])
+  useEffect(() => () => { void stageTimer.current?.leave(); void templateTimer.current?.leave() }, [])
   const reload = onChanged ?? (async () => {})
   // The reference app autosaves every pipeline setting; there is no Save button.
-  const save = async (input: ReleasePipelineMutation) => {
+  const persist = async (input: ReleasePipelineMutation) => {
     if (readOnly) return undefined
     try {
-      const updated = await updateReleasePipeline(pipeline.id, input)
+      const updated = await updateReleasePipeline(pipeline.id, input, data.workspace.urlKey)
+      if (input.name !== undefined) setConfirmedName(updated.name)
       refreshAfterConfirmedWrite(reload)
       return updated
     } catch (cause) {
@@ -154,31 +164,40 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
       return undefined
     }
   }
+  const fieldKey = (field: string) => JSON.stringify([data.workspace.id, pipeline.id, field])
+  const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean), 0, fieldKey(Object.keys(input)[0]))
   const commitName = () => {
+    if (!nameEdited.current) return
+    nameEdited.current = false
     const trimmed = name.trim()
-    if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(pipeline.name); return }
-    if (trimmed !== pipeline.name) void save({ name: trimmed })
+    if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(confirmedName); return }
+    setName(trimmed)
+    if (trimmed !== confirmedName || hasScheduledSessionSave(fieldKey('name'))) void save({ name: trimmed })
   }
   const changeStages = (next: StageDraft[]) => {
     setStages(next)
-    window.clearTimeout(stageTimer.current)
-    const handle: number = stageTimer.current = window.setTimeout(() => {
+    stageTimer.current?.()
+    const handle = stageTimer.current = scheduleSessionSave(async () => {
       const sent = new Map(next.map(stage => [stage.key, stage.name]))
-      void save(stageMutation(next)).then(updated => {
-        if (stageTimer.current === handle) stageTimer.current = undefined
-        if (!updated) { setStages(stagesFromPipeline(pipeline)); return }
-        // Saved names become the originals the next rename is measured from.
-        setStages(current => current.map(stage => sent.has(stage.key) ? { ...stage, originalName: sent.get(stage.key) } : stage))
-      })
-    }, 400)
+      const send = sessionWrite(() => persist(stageMutation(next.map(stage => ({ ...stage, originalName: confirmed.current.get(stage.key) ?? stage.originalName })))))
+      if (stageWrite.current) await stageWrite.current.catch(() => undefined)
+      if (stageTimer.current !== handle) return
+      const updated = await (stageWrite.current = send())
+      if (updated) confirmed.current = sent
+      if (stageTimer.current !== handle) return
+      stageTimer.current = undefined
+      if (!updated) { setStages(stagesFromPipeline(pipeline)); return false }
+      // Saved names become the originals the next rename is measured from.
+      setStages(current => current.map(stage => sent.has(stage.key) ? { ...stage, originalName: sent.get(stage.key) } : stage))
+    }, 400, fieldKey('stages'))
   }
   // The reference app saves the template 600ms after the last edit.
   const changeTemplate = (markdown: string) => {
     const value = markdown.trim() ? markdown : ''
     if (value === templateDraft.current) return
     templateDraft.current = value
-    window.clearTimeout(templateTimer.current)
-    const handle: number = templateTimer.current = window.setTimeout(() => { void save({ releaseNotesTemplate: value }).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }) }, 600)
+    templateTimer.current?.()
+    const handle = templateTimer.current = scheduleSessionSave(() => persist({ releaseNotesTemplate: value }).then(Boolean).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }), 600, fieldKey('releaseNotesTemplate'))
   }
   const releaseCountByStage = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -201,7 +220,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     {readOnly && <p className="pipeline-settings-read-only" role="note">{t('Only admins and team owners can modify this pipeline')}</p>}
     <fieldset className="pipeline-settings-fieldset" disabled={readOnly}>
       <SettingsSection title={t('General')}>
-        <NameRow name={name} error={nameError(name, name !== pipeline.name)} onChange={setName} onBlur={commitName}/>
+        <NameRow name={name} error={nameError(name, name !== confirmedName)} onChange={value => { nameEdited.current = true; setName(value) }} onBlur={commitName}/>
         <TeamsRow data={data} teamIds={pipeline.teamIds} disabled={readOnly} onChange={teamIds => void save({ teamIds })}/>
         <SettingsRow title={t('Production')} description={t('Targets a production environment')}><SettingsToggle label={t('Production')} checked={pipeline.production} disabled={readOnly} onChange={production => void save({ production })}/></SettingsRow>
       </SettingsSection>
@@ -239,7 +258,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
         <PipelinePathFilters key={`path-filters-${pipeline.id}`} pipeline={pipeline} disabled={readOnly} onSave={pathFilters => void save({ pathFilters })}/>
       </SettingsSection>
     </fieldset>
-    {deleteOpen && <PipelineDeleteDialog pipelines={[pipeline]} onClose={() => setDeleteOpen(false)} onDeleted={() => onSaved(pipeline)} onViewDeleted={() => navigate(`/${data.workspace.urlKey}/settings/releases?display=deleted`)}/>}
+    {deleteOpen && <PipelineDeleteDialog pipelines={[pipeline]} onClose={() => setDeleteOpen(false)} onDeleted={() => { stageTimer.current?.(); templateTimer.current?.(); stageTimer.current = undefined; return onSaved(pipeline) }} onViewDeleted={() => navigate(`/${data.workspace.urlKey}/settings/releases?display=deleted`)}/>}
   </div>
 }
 

@@ -37,7 +37,9 @@ func noteWriteLockHold(holder *writeLockHolder, started time.Time) {
 	stats.holds.Add(1)
 	stats.nanos.Add(held)
 	storeMaxInt64(&stats.longest, held)
-	writeLockHoldBuckets[writeLockHoldBucket(held)].Add(1)
+	if collectColdGateMetrics() {
+		writeLockHoldBuckets[writeLockHoldBucket(held)].Add(1)
+	}
 }
 
 // Write-lock hold distribution (load measurement): every hold of a live

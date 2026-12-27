@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -166,5 +167,45 @@ func TestInvitationWriteResponses(t *testing.T) {
 			!strings.Contains(w.Body.String(), "write_unconfirmed") || !strings.Contains(w.Body.String(), writeUnconfirmedMessage) || strings.Contains(w.Body.String(), store.ErrCommitOutcomeUnknown.Error()) || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
 			t.Errorf("commit reply: status=%d retry=%q, expected an unconfirmed write", w.Code, w.Header().Get("Retry-After"))
 		}
+	}
+}
+
+func TestInvitationLookupOutage(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	s := &server{store: repo}
+	user, workspace := f.data.Viewer, f.data.Workspace
+	invite, err := repo.Invite(t.Context(), workspace.ID, user.ID, user.Email, "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := func(ctx context.Context, token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+		r.SetPathValue("token", token)
+		w := httptest.NewRecorder()
+		s.invitationPreview(w, r)
+		return w
+	}
+	if w := preview(t.Context(), "missing"); w.Code != http.StatusNotFound {
+		t.Errorf("missing invitation returned %d", w.Code)
+	}
+	assertDatabaseOutage(t, preview(interruptStoreLookup(t, t.Context(), ".InvitationPreview"), invite.Token))
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, run func() error) error { return run() }))
+	defer repo.SetWorkspaceCoordinator(nil)
+	for _, method := range []string{".AcceptInvitationWithChanges", ".authUserByID", ".currentWorkspaceByID"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := interruptStoreLookup(t, context.WithValue(t.Context(), authUserContextKey{}, user), method)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"token":%q}`, invite.Token)))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.acceptInvitation(w, r)
+			assertDatabaseOutage(t, w)
+		})
+	}
+	if _, err := repo.PendingInvitation(interruptStoreLookup(t, t.Context(), ".PendingInvitation"), workspace.ID, invite.ID); !errors.Is(err, store.ErrDatabaseUnavailable) {
+		t.Errorf("pending invitation lookup returned %v", err)
+	}
+	if w := preview(t.Context(), invite.Token); w.Code != http.StatusOK {
+		t.Errorf("invitation after recovery returned %d", w.Code)
 	}
 }

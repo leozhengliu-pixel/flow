@@ -117,6 +117,7 @@ func (s *server) upsertLinkAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	issue, _, ok := s.authorizedPublicIssue(w, r, r.PathValue("id"))
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	attachment, created, err := s.saveLinkAttachment(r.Context(), r, workspaceKey(r), issue, input)

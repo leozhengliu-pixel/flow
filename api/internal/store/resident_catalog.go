@@ -139,6 +139,9 @@ func retireCatalogPublications(r *metadataResidency, old map[string]*metadataLog
 	defer coldPublishKnownMu.Unlock()
 	for workspace := range old {
 		key := coldLabelCacheKey{r, workspace}
+		if value, ok := coldLabelCaches.Load(key); ok && value.(*coldLabelCache).identity != r.stamps[workspace].workspaceID {
+			coldLabelCaches.CompareAndDelete(key, value)
+		}
 		known, ok := coldPublishKnownStates[key]
 		if !ok {
 			continue

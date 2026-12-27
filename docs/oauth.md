@@ -175,6 +175,11 @@ Access tokens last one hour; refresh tokens last 30 days.
 introspection result and in `scopes_supported`. Requests may still use Flow's
 older names `create_issues` and `create_comments`.
 
+A temporary failure during exchange or refresh can return HTTP 503 with
+`error: "temporarily_unavailable"`. If `Retry-After` is present, wait that
+many seconds before retrying. If Flow cannot confirm the exchange, it omits
+the header. The grant may already have been used.
+
 ## Refresh tokens
 
 ```bash

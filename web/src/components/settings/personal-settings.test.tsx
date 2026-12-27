@@ -13,7 +13,7 @@ vi.hoisted(() => {
   })
 })
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
 import type { SettingsPageId } from '@/lib/app-routes'
@@ -34,6 +34,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/api', () => api)
 
+import { reconcileThemeSettings, themeNeedsAccountSync } from '@/lib/theme'
 import { PersonalSettings } from './personal-settings'
 
 const values = {
@@ -145,6 +146,29 @@ describe('personal settings workflows', () => {
     unmount()
     render(<I18nProvider><PersonalSettings {...props('preferences')}/></I18nProvider>)
     expect(screen.getByRole('combobox', { name: 'First day of the week' })).toHaveTextContent('Monday')
+  })
+
+  it('keeps an explicit System choice over another device’s cached theme', async () => {
+    const input = props('preferences')
+    const user = userEvent.setup()
+    const view = (interfaceTheme: string) => (
+      <I18nProvider><PersonalSettings {...input} values={{ ...input.values, interfaceTheme }}/></I18nProvider>
+    )
+    const { rerender } = render(view('Dark'))
+    screen.getByRole('combobox', { name: 'Interface theme' }).focus()
+    await user.keyboard('{Enter}')
+    await user.click(await screen.findByRole('option', { name: 'System preference' }))
+    expect(input.setValue).toHaveBeenCalledWith('interfaceTheme', expect.any(String))
+    const interfaceTheme = String(vi.mocked(input.setValue).mock.calls[0][1])
+    for (const cached of ['Light', 'Dark']) {
+      const applied = reconcileThemeSettings({ interfaceTheme }, { interfaceTheme: cached })
+      expect(themeNeedsAccountSync({ interfaceTheme }, applied)).toBe(false)
+      expect(applied.interfaceTheme).toBe('System preference')
+    }
+    rerender(view(interfaceTheme))
+    expect(screen.getByRole('combobox', { name: 'Interface theme' })).toHaveTextContent('System preference')
+    expect(screen.getByRole('combobox', { name: 'Light theme' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Dark theme' })).toBeVisible()
   })
 
   it('updates preference toggles, menus, and sidebar customization', async () => {
@@ -287,6 +311,28 @@ describe('personal settings workflows', () => {
     expect(screen.getByRole('option', { name: '标题和 URL' })).toBeInTheDocument()
   })
 
+  it.each([null, '/join', '/other/settings/notifications'])('refreshes removed devices only in the original workspace (navigation: %s)', async destination => {
+    const input = props('notifications')
+    const original = location.href
+    let finish!: () => void
+    api.deletePushSubscription.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    api.listPushSubscriptions.mockResolvedValueOnce([{ id: 'device', userAgent: 'Test browser', createdAt: '2026-01-01' }])
+    try {
+      history.replaceState(null, '', `/${input.data.workspace.urlKey}/settings/notifications`)
+      const view = render(<I18nProvider><PersonalSettings {...input} notificationChannel="desktop" /></I18nProvider>)
+      await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+      expect(api.deletePushSubscription).toHaveBeenCalledWith('device')
+      if (destination) {
+        history.replaceState(null, '', destination)
+        view.unmount()
+      }
+      await act(async () => { finish() })
+      expect(api.listPushSubscriptions).toHaveBeenCalledTimes(destination ? 1 : 2)
+    } finally {
+      history.replaceState(null, '', original)
+    }
+  })
+
   it('uses full-row phone channel links while keeping unavailable channels disabled', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
     const user = userEvent.setup()
@@ -373,6 +419,33 @@ describe('personal settings workflows', () => {
     expect(dialog).toHaveTextContent('Revoke all other sessions?')
     await user.click(within(dialog).getByRole('button', { name: 'Revoke all' }))
     expect(api.revokeOtherAccountSessions).toHaveBeenCalledOnce()
+  })
+
+  it('clears only the deleted account’s recovered titles after confirmation', async () => {
+    const { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } = await import('@/lib/issue-title-recovery')
+    const { readQueuedMessages, writeQueuedMessages } = await import('@/components/coding-sessions/coding-session-stream-model')
+    const queues = [viewer.id, viewer.id + '2'].map(id => JSON.stringify(['one', id]))
+    const message = { id: 'q', text: 'Next', createdAt: '' }
+    for (const queue of queues) writeQueuedMessages(queue, 'cs-1', [message])
+    const mine = titleRecoveryKey(viewer.id, 'one', 'issue')
+    const theirs = titleRecoveryKey(viewer.id + '2', 'one', 'issue')
+    keepTitleRecovery(mine, 'my words')
+    keepTitleRecovery(theirs, 'other words')
+    const user = userEvent.setup()
+    api.fetchAccountSessions.mockResolvedValue([])
+    api.deleteAccount.mockResolvedValueOnce(undefined)
+    render(<MemoryRouter><I18nProvider><PersonalSettings {...props('account-security')}/></I18nProvider></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Delete account…' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.type(dialog.getByRole('textbox', { name: 'Type your email to confirm' }), viewer.email)
+    expect(readTitleRecovery(mine)).toBe('my words')
+    await user.click(dialog.getByRole('button', { name: 'Delete account' }))
+    expect(api.deleteAccount).toHaveBeenCalledWith(viewer.email)
+    expect(readTitleRecovery(mine)).toBeUndefined()
+    expect(readTitleRecovery(theirs)).toBe('other words')
+    expect(readQueuedMessages(queues[0], 'cs-1')).toEqual([])
+    expect(readQueuedMessages(queues[1], 'cs-1')).toEqual([message])
+    localStorage.clear()
   })
 
   it('offers your data and account deletion below the security sections, not on the profile page', async () => {

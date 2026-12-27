@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -27,12 +28,19 @@ func sqliteWriterCount(ctx context.Context) *atomic.Int32 {
 	return nil
 }
 
+func discardSQLiteConnection(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
 // The single writer serves interactive requests before queued workers. Return
 // its turn with the connection, before installation or event delivery. An
 // explicitly wider pool can admit concurrent transactions.
-func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptions) (*sql.Tx, func(), error) {
-	admission := WriteAdmissionFrom(ctx)
-	pool := d.Stats()
+func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptions, pool *sql.DB) (*sql.Tx, *sql.Conn, func(), error) {
+	standalone := pool == d.DB && !d.sqliteCoordinated.Load()
+	var admission *WriteAdmission
+	if standalone {
+		admission = WriteAdmissionFrom(ctx)
+	}
 	wait := ctx
 	class := writeLockBackground
 	var deadline time.Time
@@ -43,15 +51,18 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		wait, cancel = context.WithDeadlineCause(ctx, deadline, ErrWriteLockBusy)
 		defer cancel()
 	}
-	refused := func(err error) (*sql.Tx, func(), error) {
-		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(wait), ErrWriteLockBusy) {
-			admission.Refuse(telemetry.WriteLockWait, "write_lock_busy")
-			return nil, nil, ErrWriteLockBusy
+	refused := func(err error) (*sql.Tx, *sql.Conn, func(), error) {
+		if !standalone {
+			return nil, nil, nil, err
 		}
-		return nil, nil, PreWriteDatabaseError(err)
+		if admission != nil && errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(wait), ErrWriteLockBusy) {
+			admission.Refuse(telemetry.WriteLockWait, "write_lock_busy")
+			return nil, nil, nil, ErrWriteLockBusy
+		}
+		return nil, nil, nil, PreWriteDatabaseError(err)
 	}
 	release := func() {}
-	single := pool.MaxOpenConnections == 1
+	single := standalone && pool.Stats().MaxOpenConnections == 1
 	if single {
 		if !d.sqliteWriter.tryLock() {
 			start := time.Now()
@@ -65,53 +76,44 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		}
 		release = d.sqliteWriter.unlock
 	}
-	// Grant commit work only after BeginTx succeeds. Drop the grant
-	// before passing the writer to the next request on commit or rollback.
-	started := func(tx *sql.Tx, done func()) (*sql.Tx, func(), error) {
-		var active *atomic.Int32
-		if single && (options == nil || !options.ReadOnly) {
-			active = sqliteWriterCount(ctx)
-		}
-		if active == nil {
-			return tx, sync.OnceFunc(done), nil
-		}
-		active.Add(1)
-		return tx, sync.OnceFunc(func() {
-			active.Add(-1)
-			done()
-		}), nil
-	}
-	if admission == nil {
-		tx, err := beginBuildPoolTx(ctx, d.DB, options)
-		if err != nil {
-			release()
-			return nil, nil, PreWriteDatabaseError(err)
-		}
-		return started(tx, release)
-	}
 	// A late wall-clock request can still use a spare connection. Keep
 	// the queue deadline through acquisition, never through the transaction.
-	pool = d.Stats()
-	if !admission.QueueWaitOnly() && time.Now().After(deadline) && (pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections) {
+	stats := pool.Stats()
+	if admission != nil && !admission.QueueWaitOnly() && time.Now().After(deadline) && (stats.MaxOpenConnections == 0 || stats.InUse < stats.MaxOpenConnections) {
 		wait = ctx
 	}
 	start := time.Now()
-	conn, err := d.DB.Conn(wait)
-	if d.Stats().WaitCount != pool.WaitCount {
+	conn, err := pool.Conn(wait)
+	if admission != nil && pool.Stats().WaitCount != stats.WaitCount {
 		admission.NoteQueueWait(start)
 	}
 	if err != nil {
 		release()
 		return refused(err)
 	}
-	done := func() {
-		_ = conn.Close()
-		release()
-	}
 	tx, err := conn.BeginTx(ctx, options)
 	if err != nil {
-		done()
-		return nil, nil, PreWriteDatabaseError(err)
+		_ = conn.Close()
+		release()
+		if !standalone {
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, PreWriteDatabaseError(err)
 	}
-	return started(tx, done)
+	// Grant commit work only after BeginTx succeeds. Drop the grant
+	// before passing the writer to the next request on commit or rollback.
+	var active *atomic.Int32
+	if single && (options == nil || !options.ReadOnly) {
+		active = sqliteWriterCount(ctx)
+		if active != nil {
+			active.Add(1)
+		}
+	}
+	return tx, conn, sync.OnceFunc(func() {
+		if active != nil {
+			active.Add(-1)
+		}
+		_ = conn.Close()
+		release()
+	}), nil
 }

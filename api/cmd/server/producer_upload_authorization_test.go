@@ -138,7 +138,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 					{"producer-url", "report%2Fpart.txt", false},
 					{"lowercase-escape", "report%2Fpart.txt", false},
 					{"encoded-fixed-token", "report%2Fpart.txt", false},
-					{"earlier-default-favorites", "report%2Fdefault-favorites", false},
+					{"default-favorites-name", "report%2Fdefault-favorites", false},
 					{"outer-admin-precedence", "report%2Fmembers%2Fchild", false},
 					{"foreign-workspace", "report%2Fpart.txt", true},
 				} {
@@ -195,7 +195,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 												}
 												got := outcome{allowed, recorder.Code, recorder.Body.String(), pattern, leafName}
 												admin := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID
-												required := !row.foreign && row.name != "earlier-default-favorites" && (row.name != "outer-admin-precedence" || admin)
+												required := !row.foreign && (row.name != "outer-admin-precedence" || admin)
 												if allowed != required || required && (recorder.Code != http.StatusNotFound || recorder.Body.String() != "404 page not found\n" || pattern != "GET /uploads/{name}" || leafName != strings.TrimPrefix(request.URL.Path, "/uploads/")) || !required && recorder.Code != http.StatusForbidden {
 													release()
 													t.Fatalf("literal precedence requires policy=%t then exact leaf 404: got=%+v", required, got)
@@ -234,7 +234,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 				}
 			})
 		}
-		if pairs != 960 || leaf404s != 544 || earlierRefusals != 416 {
+		if pairs != 960 || leaf404s != 704 || earlierRefusals != 256 {
 			t.Fatal("producer upload table lost required precedence controls", pairs, leaf404s, earlierRefusals)
 		}
 		t.Logf("producer upload pairs=%d exact-leaf-404/earlier-refusal=%d/%d SQL literal/bounded=%d/%d", pairs, leaf404s, earlierRefusals, legacySQL, boundedSQL)

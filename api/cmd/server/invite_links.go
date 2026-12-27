@@ -43,6 +43,7 @@ func (s *server) getWorkspaceInviteLink(w http.ResponseWriter, r *http.Request) 
 func (s *server) createOrRotateWorkspaceInviteLink(w http.ResponseWriter, r *http.Request) {
 	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), r.PathValue("workspaceKey"), store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "inviteLinksEnabled"}}})
 	if err != nil {
+		markCreateReceiptRefused(w)
 		issueRecordsError(w, err)
 		return
 	}

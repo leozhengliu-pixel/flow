@@ -28,6 +28,21 @@ func ContextWithInheritedIssueGrants(ctx context.Context, newParent string) (con
 	return context.WithValue(ctx, inheritedIssueGrantsKey{}, inherited), inherited
 }
 
+// ParentDescendsFrom checks the locked ancestry even when the callback
+// receives only the immediate family. Full workspace callbacks check it
+// directly in the issue list.
+func (g *InheritedIssueGrants) ParentDescendsFrom(ids []string) bool {
+	if g.locked == nil || g.newParent == "" {
+		return false
+	}
+	for _, ancestor := range issueAncestry(g.parents[g.newParent], g.parents) {
+		if slices.Contains(ids, ancestor) {
+			return true
+		}
+	}
+	return false
+}
+
 // Of returns the grants of each issue whose parent changes. Ask before the
 // callback changes the first one, which can be the parent of another. A writer
 // that hands its callback the whole workspace loads none; then they come from
@@ -135,7 +150,7 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 		return inherited, nil
 	}
 	chain := []string{}
-	for _, id := range ids {
+	for _, id := range named {
 		chain = append(chain, issueAncestry(id, parents)...)
 	}
 	chain = slices.DeleteFunc(chain, func(id string) bool { _, found := parents[id]; return !found })

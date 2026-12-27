@@ -536,7 +536,7 @@ func (a *jsonPayloadAudit) checkBoxElements(literal *ast.CompositeLit, dst types
 // still checks every writer argument in these functions.
 var jsonPayloadNonWriterScopes = map[string]string{
 	// Authentication options are for the WebAuthn HTTP response.
-	jsonPayloadServer + "/main.server.beginMFA":                 "feeab3629826c04dca3ea9fd097e05cb6ade02286c8df339eb147af2e0fcdd42",
+	jsonPayloadServer + "/main.server.beginMFA":                 "9d8fd3560ba397275665a2409f07ffcb7142ff3f1a721ed4b853e1cedf1a9104",
 	jsonPayloadServer + "/main.server.beginPasskeyRegistration": "1b2368e78a4d17d2fb32bb27e248088e7fca9c5a6da2ac0b27394a8586b9eab8",
 	// SAML passes a crypto.Signer to the middleware's options.
 	jsonPayloadServer + "/main.configureSAML": "68714b90dc9d26ef4a7ca3557f411bba99e53a2d4f44da0e1070257e80183073",

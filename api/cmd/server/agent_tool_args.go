@@ -42,6 +42,9 @@ func normalizeAgentToolArgs(tool string, args map[string]any) {
 		}
 		switch typed := value.(type) {
 		case string:
+			if key == "id" && (tool == "delete_document" || tool == "restore_document") && mcpDocumentIDPrefix.MatchString(strings.TrimSpace(typed)) {
+				continue
+			}
 			args[key] = normalizeAgentReference(typed, mode == agentArgumentIssue)
 		case []any:
 			for index, item := range typed {

@@ -189,11 +189,21 @@ func TestAccountEmailEventTimesOrderChronologically(t *testing.T) {
 			if err := repo.ensureAccountEmailEvents(ctx); err != nil {
 				t.Fatal(err)
 			}
-			userID := repo.Bootstrap().Viewer.ID
+			// A shared database can have auth users without an account for the workspace viewer.
+			newUser := func(name string) string {
+				t.Helper()
+				id := "usr_tso_" + strings.ToLower(idgen.New(""))
+				if _, err := repo.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,password_hash,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, id+"@example.test", name, name, "", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_, _ = repo.db.ExecContext(context.Background(), `DELETE FROM auth_email_events WHERE user_id=?`, id)
+					_, _ = repo.db.ExecContext(context.Background(), `DELETE FROM auth_users WHERE id=?`, id)
+				})
+				return id
+			}
+			userID := newUser("Ordering")
 			kind := "tso_" + strings.ToLower(idgen.New(""))
-			t.Cleanup(func() {
-				_, _ = repo.db.ExecContext(context.Background(), `DELETE FROM auth_email_events WHERE user_id=? AND kind LIKE ?`, userID, kind+"%")
-			})
 			for _, row := range []struct{ key, at string }{
 				{"b", "2026-01-02T03:04:05.12Z"},
 				{"a", "2026-01-02T03:04:05.1Z"},
@@ -230,14 +240,7 @@ func TestAccountEmailEventTimesOrderChronologically(t *testing.T) {
 
 			// The export's cap falls inside a second: the newest of that
 			// second is kept, not the one whose text sorts first.
-			capped := "usr_tso_" + strings.ToLower(idgen.New(""))
-			if _, err := repo.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,password_hash,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, capped, capped+"@example.test", "Capped", "Capped", "", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				_, _ = repo.db.ExecContext(context.Background(), `DELETE FROM auth_email_events WHERE user_id=?`, capped)
-				_, _ = repo.db.ExecContext(context.Background(), `DELETE FROM auth_users WHERE id=?`, capped)
-			})
+			capped := newUser("Capped")
 			newer := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 			for index := range accountSignInEventLimit - 1 {
 				if _, err := repo.RecordAccountEmailEvent(ctx, capped, "newer", strconv.Itoa(index), newer.Add(time.Duration(index)*time.Second)); err != nil {

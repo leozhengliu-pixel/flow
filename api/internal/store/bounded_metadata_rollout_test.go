@@ -318,6 +318,46 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	}
 }
 
+// CompleteMetadataCatalogForTesting runs the catalog backfill over every
+// collection of every workspace to completion, as an operator does before a
+// bounded start (a bounded store refuses an incomplete catalog). Test
+// binaries only.
+func (s *SQLiteStore) CompleteMetadataCatalogForTesting(ctx context.Context) error {
+	if !testing.Testing() {
+		return ErrBoundedMetadataCoverage
+	}
+	cursor := metadataCollectionCursor{}
+	for {
+		var err error
+		cursor, err = s.nextMetadataCatalogCollection(ctx, cursor)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		next, nextKind := cursor.Workspace, cursor.Field
+		status, err := s.MetadataCatalogStatus(ctx, next, nextKind)
+		if err != nil {
+			return err
+		}
+		if status.Complete {
+			if err := s.ResetMetadataCatalogBackfill(ctx, next, nextKind); err != nil {
+				return err
+			}
+		}
+		for {
+			progress, err := s.BackfillMetadataCatalog(ctx, next, nextKind)
+			if err != nil && !errors.Is(err, ErrConcurrentWrite) {
+				return err
+			}
+			if err == nil && progress.Complete {
+				break
+			}
+		}
+	}
+}
+
 // The production catalog pass runs the same bounded steps back to back that
 // the step-by-step completion runs, so it leaves identical catalog state.
 func TestBoundedRolloutFastCatalogEqualsStepwise(t *testing.T) {

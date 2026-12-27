@@ -2,6 +2,15 @@ Flow {{ .Chart.AppVersion }} is installed as {{ include "flow.fullname" . }} in 
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "flow.fullname" . }} 8080:{{ .Values.service.port }}
   open http://127.0.0.1:8080
+
+Wait for /api/health to return 200. The /api/live probe can pass during migrations.
+{{- if .Release.IsUpgrade }}
+
+Keep traffic paused and old servers and agent workers stopped. Verify the data
+on one new server before starting the others and matching workers. Rollback
+requires restoring the pre-upgrade database and files.
+See docs/bounded-metadata-activation.md.
+{{- end }}
 {{- if eq .Values.database.driver "sqlite" }}
 
 Database: SQLite on the data volume (single replica). Use PostgreSQL or MySQL

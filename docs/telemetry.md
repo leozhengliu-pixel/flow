@@ -112,7 +112,7 @@ threshold and restart events are sent as soon as the logs exporter is available.
 
 | OTLP event | Contents |
 | --- | --- |
-| `flow.request.slow` | Route pattern, method, status class, duration, summed stage durations, and a trace link when retained. The time a long poll was only waiting does not make it slow; the duration includes it. |
+| `flow.request.slow` | Route pattern, method, status class, duration, summed stage durations, and a trace link when retained. For MCP, `flow.mcp.calls` counts calls and `flow.kind` and `flow.mcp.error` describe the longest call, as on the trace. Tool names outside the metric inventory appear as `other`. The time a long poll was only waiting does not make it slow; the duration includes it. |
 | `flow.request.slow_summary` | Counts by loss reason since the last acknowledged summary. The API also reports losses in its local warning log while the receiver is unavailable. |
 | `flow.memory.high_water` | Threshold name, sampled memory and work peaks, up to eight work holders by kind and route, up to eight active charged HTTP requests with method, body bytes, work bytes and elapsed time, and up to eight compiled goroutine frame counts. The request census tracks up to 512 charged requests at once. |
 | `flow.memory.previous_process_unclean` | Timestamp and numeric snapshot from an unclean stop. Temporary collector failures trigger a retry. An explicit rejection leaves the file for the next startup. Confirm the cause with your runtime or orchestrator. |

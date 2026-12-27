@@ -477,7 +477,7 @@ func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.
 		s.documentFolds.Delete(key)
 		close(fold.done)
 	}()
-	fold.err = s.installDocumentCheckpoint(ctx, checkpoint, base)
+	fold.err = s.installDocumentCheckpoint(store.WithAuxiliaryWrite(ctx), checkpoint, base)
 	fold.canceled = ctx.Err() != nil
 	return fold.err
 }

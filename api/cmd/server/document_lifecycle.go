@@ -157,7 +157,8 @@ func recordDocumentRevision(document *domain.Document, author domain.User, now t
 		}
 		// Versions written before post-update snapshots (no StartedAt) hold a
 		// previous state; they are never overwritten.
-		if latest.StartedAt != nil && now.Sub(*latest.StartedAt) < documentRevisionMaxBurst {
+		if latest.StartedAt != nil && !now.Before(latest.CreatedAt) &&
+			!now.Before(*latest.StartedAt) && now.Sub(*latest.StartedAt) < documentRevisionMaxBurst {
 			sameAuthor := latest.Author.ID == author.ID && now.Sub(latest.CreatedAt) < documentRevisionIdleWindow
 			coediting := latest.Author.ID != author.ID && now.Sub(latest.CreatedAt) < documentRevisionCoeditWindow
 			if sameAuthor || coediting {
@@ -492,7 +493,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "document is not deleted")
 		return
 	}
-	respondMutation(w, err, http.StatusOK, restored)
+	s.respondRestore(w, r, err, restored)
 }
 
 // ---------------------------------------------------------------- subscribers

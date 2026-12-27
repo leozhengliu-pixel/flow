@@ -22,6 +22,10 @@ const (
 	waitingEventsDrain = 3 * time.Second
 )
 
+// A completed pass leaves only the stable delivery IDs that need another insert.
+type webhookPassKey struct{}
+type webhookPass struct{ only, retry map[string]bool }
+
 // routedEvent is one committed event on its way to its receivers. It
 // remembers what is done, so that another attempt serves nobody twice. A step
 // refused part-way runs again from its start: a webhook delivery is stored
@@ -37,6 +41,7 @@ type routedEvent struct {
 	failures   int
 	stopping   bool
 	demand     *store.MetadataReadDemand
+	pending    map[string]bool
 	step       int               // The first unfinished step of routeEvent.
 	prepared   bool              // Application webhooks know of the event.
 	loops      map[string]bool   // Loops this event started or was refused by.
@@ -56,7 +61,8 @@ func (e *routedEvent) size() int {
 			len(t.Kind) + len(t.EventType) + len(t.ActorID) + len(t.EntityType) + len(t.EntityID) +
 			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence)
 	}
-	return len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot)
+	// Include the delivery ID and its map entry in the queue budget.
+	return len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)
 }
 
 func (e *routedEvent) entity() string { return e.workspace + "\x00" + e.event.AggregateID }
@@ -100,7 +106,7 @@ func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent)
 }
 
 // routeEvent runs the unfinished steps of an event. It fails only when a step
-// needs another read and this is not the last attempt. Once the event is
+// needs another attempt and this is not the last one. Once the event is
 // done, one log line and a counter tell of receivers it may have missed.
 func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) error {
 	if e.workspaceID == "" {
@@ -116,19 +122,26 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
 		Slack:    e.step <= 2 && teamSlackEvent(e.event),
 		Loops:    loopEventCandidate(e.event),
-	}, last)
+	}, last, e.event)
 	defer func() {
 		e.copied = errors.Join(e.copied, done())
 		if e.step == len(steps) {
 			s.reportEventRouting(e)
 		}
 	}()
+	pass := &webhookPass{}
+	ctx = context.WithValue(ctx, webhookPassKey{}, pass)
 	for ; e.step < len(steps); e.step++ {
 		final := e.finalRead()
+		*pass = webhookPass{only: e.pending}
 		err := steps[e.step].run(ctx, e)
+		if err == nil && len(pass.retry) != 0 {
+			e.pending, err = pass.retry, store.ErrEventReceiversUnavailable
+		}
 		if !last && (store.MetadataWorkContended(err) || !final && errors.Is(err, store.ErrEventReceiversUnavailable)) {
 			return err
 		}
+		e.pending = nil
 		e.retryUntil = time.Time{}
 		if err != nil {
 			e.failed = errors.Join(e.failed, fmt.Errorf("%s: %w", steps[e.step].name, err))
@@ -186,7 +199,7 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 		}
 	}
 	// A single oversized event can wait alone, as before deferred starts.
-	if count >= maxWaitingEvents || (count != 0 || e.start != nil) && bytes > maxWaitingEventBytes {
+	if count >= maxWaitingEvents || (count != 0 || e.start != nil || len(e.pending) != 0) && bytes > maxWaitingEventBytes {
 		return false
 	}
 	if first != nil {
@@ -271,7 +284,19 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		// The receiver read has its own deadline. Only shutdown limits
 		// work already in progress, including writes for later receivers.
 		ctx, demand := s.store.WithMetadataReadDemand(waiting)
+		size := e.size()
 		err := route(ctx, e, last)
+		if after := e.size(); err != nil && after != size {
+			q.mu.Lock()
+			if q.bytes-size+after <= maxWaitingEventBytes {
+				q.bytes += after - size
+				size = after
+			}
+			q.mu.Unlock()
+			if size != after {
+				err = route(ctx, e, true)
+			}
+		}
 		if !last && store.MetadataWorkContended(err) {
 			e.retryUntil = time.Time{}
 			e.demand = nil
@@ -294,7 +319,7 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 			continue
 		}
 		q.mu.Lock()
-		q.bytes -= e.size()
+		q.bytes -= size
 		queue.events = slices.Delete(queue.events, index, index+1)
 		if e.start != nil && e.start.joined != nil {
 			q.joined--

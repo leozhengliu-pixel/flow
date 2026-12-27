@@ -14,36 +14,52 @@ func (s *server) queueTriageRecovery(ctx context.Context, workspace string, team
 		return nil
 	}
 	metadata, ok := s.store.WorkspaceSettingsMetadata(workspace)
-	if !ok || !triageIntelligenceEnabled(metadata.WorkspaceSettings) || agentWorkspacePolicy(metadata.WorkspaceSettings, "") != nil {
+	if ok && !triageIntelligenceEnabled(metadata.WorkspaceSettings) {
+		s.triageRecoveryCursor.Delete(workspace)
 		return nil
 	}
+	if !ok || agentWorkspacePolicy(metadata.WorkspaceSettings, "") != nil {
+		return nil
+	}
+	// Replace one workspace's pages together. Keep the last successful page
+	// on a read error, and omit teams that no longer run recovery.
+	type page struct {
+		team    string
+		pending bool
+	}
+	// Each replacement has its own identity for the idle sweep.
+	type pages map[page]store.TriageRecoveryCursor
+	var cursors pages
+	if previous, ok := s.triageRecoveryCursor.Load(workspace); ok {
+		cursors = *previous.(*pages)
+	}
+	remaining := make(pages)
 	var result error
 	for team, settings := range teams {
 		if !settings.TriageEnabled {
 			continue
 		}
 		for _, pending := range []bool{true, false} {
-			key := struct {
-				workspace, team string
-				pending         bool
-			}{workspace, team, pending}
+			key := page{team, pending}
 			age := triageAIUpgradeRetry
 			if pending {
 				age = s.triageIntelligenceTimeout() + 30*time.Second
 			}
-			var cursor store.TriageRecoveryCursor
-			if value, ok := s.triageRecoveryCursor.Load(key); ok {
-				cursor = value.(store.TriageRecoveryCursor)
-			}
+			cursor := cursors[key]
 			next, err := s.store.QueueTriageRecovery(ctx, workspace, team, pending, now.Add(-age), cursor)
 			if err != nil {
 				result = errors.Join(result, err)
-			} else if next.ID == "" {
-				s.triageRecoveryCursor.Delete(key)
-			} else {
-				s.triageRecoveryCursor.Store(key, next)
+				next = cursor
+			}
+			if next.ID != "" {
+				remaining[key] = next
 			}
 		}
+	}
+	if len(remaining) == 0 {
+		s.triageRecoveryCursor.Delete(workspace)
+	} else {
+		s.triageRecoveryCursor.Store(workspace, &remaining)
 	}
 	return result
 }

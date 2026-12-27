@@ -236,10 +236,7 @@ func TestDocumentNoticeApplicationCapture(t *testing.T) {
 	if config.Driver != "mysql" {
 		t.Skip("MySQL application capture")
 	}
-	repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
-	if repo.db.captureTriggers.Load() {
-		t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
-	}
+	repo := openApplicationFixture(t, config)
 	f := seedJournalScaleDatabase(t, repo)
 	checkCoalescedNotices(t, f, noticeTestView(t, f))
 }

@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { beginSessionFlush, clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -27,4 +28,187 @@ describe('release notes painted from cached data', () => {
     expect(screen.getByLabelText('Release notes title')).toHaveValue('Fresh title')
     expect(screen.getByLabelText('Release notes')).toHaveTextContent('Fresh body')
   })
+})
+
+it('shares a release note save in flight on leave', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    vi.advanceTimersByTime(800)
+    expect(send).toHaveBeenCalledOnce()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it.each([1, 2])('retries release notes on leave after request %i fails', async failed => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    if (failed === 2) send.mockResolvedValueOnce(Response.json({}))
+    send.mockResolvedValueOnce(Response.json({}, { status: 400 }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledTimes(failed)
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send.mock.calls[failed][1]?.body).toBe(send.mock.calls[failed - 1][1]?.body)
+    expect(send.mock.calls.map(([url]) => url)).toEqual([0, failed - 1, 1].map(step => '/api/releases/release-1' + (step ? '' : '/notes/note-1')))
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it.each(['timer', 'follow-up'])('stops the release note %s on session end', async phase => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    if (phase === 'follow-up') vi.advanceTimersByTime(800)
+    expect(send).toHaveBeenCalledTimes(phase === 'timer' ? 0 : 1)
+    clearSessionCaches()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(send).toHaveBeenCalledTimes(phase === 'timer' ? 0 : 1)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('flushes both release note writes once before sign-out', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    await act(async () => {
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(send).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(800)
+    })
+    view.unmount()
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('reuses the first note key on leave after all create responses are lost', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [] })))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    for (let i = 0; i < 3; i++) send.mockRejectedValueOnce(new TypeError('offline'))
+    await act(() => vi.advanceTimersByTimeAsync(1600))
+    expect(send).toHaveBeenCalledTimes(3)
+    fireEvent.change(title, { target: { value: 'Last' } })
+    send.mockResolvedValueOnce(Response.json({ id: 'created', title: 'First', body: release.releaseNotes }))
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    const keys = send.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))
+    expect(keys[0]).toBeTruthy()
+    expect(keys).toEqual(Array(4).fill(keys[0]))
+    expect(send.mock.calls[4][0]).toBe('/api/releases/release-1/notes/created')
+    expect(JSON.parse(String(send.mock.calls[4][1]?.body))).toMatchObject({ title: 'Last' })
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('creates one release note and sends the newest edit after both requests', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [] })))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    let finish!: () => void
+    send.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'created' })) }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledOnce()
+    fireEvent.change(title, { target: { value: 'Middle' } })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    fireEvent.change(title, { target: { value: 'Last' } })
+    view.unmount()
+    expect(send).toHaveBeenCalledOnce()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['/api/releases/release-1/notes', '/api/releases/release-1', '/api/releases/release-1/notes/created', '/api/releases/release-1'])
+    expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toMatchObject({ title: 'Last' })
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('saves undo on leave after a lost update reply', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const note = { id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [note] } as unknown as Partial<BootstrapData>)))
+    const title = screen.getByLabelText('Release notes title')
+    let stored = note.title
+    send.mockClear()
+    send.mockImplementation(async (url, init) => {
+      if (url === '/api/releases/release-1/notes/note-1') {
+        stored = JSON.parse(String(init?.body)).title
+        if (stored === 'First') throw new TypeError('offline')
+      }
+      return Response.json({})
+    })
+    fireEvent.change(title, { target: { value: 'First' } })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(stored).toBe('First')
+    fireEvent.change(title, { target: { value: note.title } })
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stored).toBe(note.title)
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['/api/releases/release-1/notes/note-1', '/api/releases/release-1/notes/note-1', '/api/releases/release-1'])
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('saves undo after the note succeeded and publication failed', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    send.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 400 }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledTimes(2)
+    fireEvent.change(title, { target: { value: 'Title' } })
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ body: 'Body', title: 'Title' }))
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('flushes the last release note edit queued behind a pending save', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [] })))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    let finish!: () => void
+    send.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'created' })) }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledOnce()
+    fireEvent.change(title, { target: { value: 'Last' } })
+    const flush = beginSessionFlush()
+    try {
+      finish()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(send).toHaveBeenCalledTimes(4)
+      expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toMatchObject({ title: 'Last' })
+      expect(await flush.saved).toBe(true)
+    } finally { flush.release(); view.unmount() }
+  } finally { send.mockRestore(); vi.useRealTimers() }
 })

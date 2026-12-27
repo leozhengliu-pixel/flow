@@ -134,3 +134,38 @@ func TestIssueBatchTargetPeerDelete(t *testing.T) {
 		t.Fatalf("peer comments after batch: %d, %v", n, err)
 	}
 }
+
+func TestIssueWriterMembershipOutage(t *testing.T) {
+	repo, _ := scaleStoreAt(t, scaleConfig(t))
+	f := seedJournalScaleDatabase(t, repo)
+	view := documentPointView(t, f)
+	ws := f.data.Workspace
+	ctx := WithIssueRecordMutations(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), "issue")
+	ctx = context.WithValue(ctx, failScaleQueryKey{}, "role,status FROM workspace_memberships")
+	mutate := func(*domain.Bootstrap) (string, error) {
+		return "", errors.New("unexpected mutation")
+	}
+	for _, kind := range []string{"batch", "reaction", "attachment", "delete"} {
+		t.Run(kind, func(t *testing.T) {
+			var err error
+			switch kind {
+			case "batch":
+				err = view.mutateBoundedIssueBatch(ctx, ws.URLKey, "issue.batch_updated", nil, mutate)
+			case "reaction":
+				err = view.mutateBoundedIssueReaction(ctx, ws.URLKey, "issue.reaction_toggled", nil, mutate)
+			case "attachment":
+				err = view.mutateBoundedIssueAttachment(ContextWithIssueAttachmentMutation(ctx), ws.URLKey, "attachment.created", nil, mutate)
+			case "delete":
+				tx, beginErr := view.db.BeginTx(ctx, view.recordTxOptions())
+				if beginErr != nil {
+					t.Fatal(beginErr)
+				}
+				defer tx.Rollback()
+				_, err = (&issueDeleteImage{}).actorRole(ctx, tx, ws.ID, f.data.Viewer.ID)
+			}
+			if !errors.Is(err, ErrDatabaseUnavailable) || errors.Is(err, ErrAuthForbidden) {
+				t.Fatalf("interrupted membership check returned %v", err)
+			}
+		})
+	}
+}

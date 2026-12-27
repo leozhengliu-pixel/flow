@@ -43,6 +43,33 @@ type AgentTaskArchive struct {
 //
 // Archiving an archived session returns Archived=false without a write.
 func (s *SQLiteStore) ArchiveAgentTask(ctx context.Context, workspace, id, actorID string) (AgentTaskArchive, error) {
+	var outcome AgentTaskArchive
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		var err error
+		outcome, err = s.archiveAgentTask(ctx, workspace, id, actorID)
+		return err
+	}, nil)
+	if err != nil || !outcome.Archived {
+		return outcome, err
+	}
+	if outcome.Stopped {
+		s.agentRunCancel.wake()
+	}
+	if sink := s.realtime(); sink != nil {
+		// Every open thread reloads its resource's sessions on the push and
+		// drops the archived one.
+		task := outcome.Task
+		resourceID := task.IssueID
+		if resourceID == "" {
+			resourceID = task.ResourceID
+		}
+		payload, _ := json.Marshal(map[string]any{"taskId": task.ID, "resourceId": resourceID, "resourceType": task.ResourceType, "version": task.Version, "archived": true})
+		sink(workspace, domain.RealtimeEvent{ID: fmt.Sprintf("agent_%s_%d", id, task.Version), Type: "agent_task.updated", AggregateID: resourceID, Payload: payload, CreatedAt: task.UpdatedAt})
+	}
+	return outcome, nil
+}
+
+func (s *SQLiteStore) archiveAgentTask(ctx context.Context, workspace, id, actorID string) (AgentTaskArchive, error) {
 	now := time.Now().UTC()
 	stamp := formatStoredTime(now)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -107,19 +134,6 @@ func (s *SQLiteStore) ArchiveAgentTask(ctx context.Context, workspace, id, actor
 	}
 	if err := tx.Commit(); err != nil {
 		return AgentTaskArchive{}, err
-	}
-	if outcome.Stopped {
-		s.agentRunCancel.wake()
-	}
-	if sink := s.realtime(); sink != nil {
-		// Every open thread reloads its resource's sessions on the push and
-		// drops the archived one.
-		resourceID := task.IssueID
-		if resourceID == "" {
-			resourceID = task.ResourceID
-		}
-		payload, _ := json.Marshal(map[string]any{"taskId": task.ID, "resourceId": resourceID, "resourceType": task.ResourceType, "version": task.Version, "archived": true})
-		sink(workspace, domain.RealtimeEvent{ID: fmt.Sprintf("agent_%s_%d", id, task.Version), Type: "agent_task.updated", AggregateID: resourceID, Payload: payload, CreatedAt: now})
 	}
 	outcome.Task = task
 	return outcome, nil

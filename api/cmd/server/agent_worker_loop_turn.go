@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -121,7 +122,11 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	rec, err := s.workerLoopRecorder(r.Context(), run, info)
 	if err != nil {
-		writeError(w, http.StatusConflict, "the loop run is unavailable")
+		if errors.Is(err, store.ErrLoopRunNotFound) || errors.Is(err, errNotFound) {
+			writeError(w, http.StatusConflict, "the loop run is unavailable")
+		} else if !writeStoreReadUnavailable(w, err) {
+			writeReceiverFailure(w, err, "the loop run could not be read")
+		}
 		return
 	}
 	if !workerLoopRecorderRunning(rec) {
@@ -130,7 +135,7 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	publish := false
 	now := time.Now().UnixMilli()
-	state := s.updateWorkerLoopState(r.Context(), run, func(state *workerLoopState) {
+	state, err := s.updateWorkerLoopState(r.Context(), run, func(state *workerLoopState) {
 		publish = false
 		if input.Seq <= state.Sequence {
 			return
@@ -143,6 +148,14 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	})
+	if errors.Is(err, store.ErrAgentRunLeaseLost) {
+		writeError(w, http.StatusConflict, "This worker does not hold the run")
+		return
+	}
+	if err != nil {
+		writeReceiverFailure(w, err, "the loop activity could not be saved")
+		return
+	}
 	if publish {
 		rec.setOutputNow(strings.TrimSpace(state.Output + "\n\n" + state.Draft))
 		rec.save(true)

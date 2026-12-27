@@ -27,7 +27,7 @@ export function useReleaseActions({ data, onReload, onNavigate, afterDelete }: {
   const close = () => setDialog(undefined)
   const saveResources = async (release: Release, next: ReleaseResource[]) => {
     try {
-      await updateRelease(release.id, { resources: next })
+      await updateRelease(release.id, { resources: next }, data.workspace.urlKey)
       refreshAfterConfirmedWrite(onReload)
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }

@@ -183,7 +183,7 @@ func (r *ResourceRead) overlaySQLProjectDetail(ctx context.Context, tx *sqlTx, w
 	if len(ids) == 0 {
 		return nil
 	}
-	clause, args := bindBootstrapRecordKeys("record_key", ids, r.store.dialect == "sqlite")
+	clause, args := projectUserKeys(r.store.dialect, ids)
 	where := "workspace_key=? AND field='users' AND " + clause
 	args = append([]any{workspace}, args...)
 	if err := r.preflight(ctx, []string{"data"}, where, args...); err != nil {

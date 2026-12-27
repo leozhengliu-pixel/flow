@@ -144,6 +144,7 @@ type chatDMPendingAction struct {
 // chatDMTarget is a workspace the member may use here, with their linked
 // account in it.
 type chatDMTarget struct {
+	ID        string
 	Workspace string
 	Name      string
 	Identity  domain.ChatIdentity
@@ -461,8 +462,9 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 	}
 	for index := range targets {
 		targets[index].Name = targets[index].Workspace
-		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok && metadata.Workspace.Name != "" {
-			targets[index].Name = metadata.Workspace.Name
+		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok {
+			targets[index].ID = metadata.Workspace.ID
+			targets[index].Name = firstNonEmpty(metadata.Workspace.Name, targets[index].Workspace)
 		}
 	}
 	return targets, nil
@@ -633,7 +635,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 		if reply.Group != nil {
 			dm.group = reply.Group
 		}
-		return s.chatDMStartReply(ctx, dm, action.SessionID)
+		return s.chatDMEnqueueReply(ctx, dm, action.SessionID, reply.WorkspaceID)
 	}
 	return nil
 }
@@ -670,7 +672,24 @@ func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, act
 // chatDMStartReply answers with the Flow Agent: a new chat, or the next
 // message of sessionID. Only the durable queue starts the reply or its card.
 func (s *server) chatDMStartReply(ctx context.Context, dm chatDMRequest, sessionID string) error {
-	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
+	return s.chatDMEnqueueReply(ctx, dm, sessionID, "")
+}
+
+func (s *server) chatDMEnqueueReply(ctx context.Context, dm chatDMRequest, sessionID, retryWorkspaceID string) error {
+	if dm.target.Workspace == "" {
+		return store.ErrAuthForbidden
+	}
+	if dm.target.ID == "" {
+		id, err := s.store.WorkspaceIDForKey(ctx, dm.target.Workspace)
+		if err != nil {
+			return err
+		}
+		dm.target.ID = id
+	}
+	if retryWorkspaceID != "" && retryWorkspaceID != dm.target.ID {
+		return nil
+	}
+	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, WorkspaceID: dm.target.ID, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
 	if err != nil {
 		return err
 	}
@@ -919,7 +938,7 @@ func (r *chatDMReply) observe(event agentStreamEvent) error {
 	case "text.replaced":
 		r.text = event.Delta
 	case "tool.started", "tool.delta", "tool.completed", "tool.approval_required", "tool.approval_resolved":
-		if event.Part == nil || event.Part.ToolCall == nil {
+		if event.Part == nil || event.Part.Type == "change" || event.Part.ToolCall == nil {
 			return nil
 		}
 		step := chatDMStep{ID: event.Part.ID, Label: chatDMToolLabel(event.Part.ToolCall), Status: firstNonEmpty(event.Part.Status, event.Part.ToolCall.Status)}
@@ -944,7 +963,9 @@ func (r *chatDMReply) observe(event agentStreamEvent) error {
 
 func (r *chatDMReply) run(ctx context.Context, method, path string, body any) {
 	done := make(chan struct{})
-	go r.follow(ctx, done)
+	// ctx is bound to the destination; the card and the account link belong
+	// to the workspace that owns the queue.
+	go r.follow(r.lease.ctx, done)
 	w := newChatDMStream(r.observe)
 	runtime := "in_process"
 	if r.s.agentRuntimeWorker() && r.s.agentRuntimeEnabled() {
@@ -1025,7 +1046,7 @@ func chatDMFinalView(session domain.AgentSession, zh bool) chatDMReplyView {
 	texts := []string{}
 	for _, part := range message.Parts {
 		switch {
-		case part.ToolCall != nil:
+		case part.ToolCall != nil && part.Type != "change":
 			view.Steps = append(view.Steps, chatDMStep{ID: part.ID, Label: chatDMToolLabel(part.ToolCall), Status: firstNonEmpty(part.Status, part.ToolCall.Status)})
 		case part.Question != nil:
 			lines := []string{part.Text}
@@ -1109,7 +1130,9 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		if err := r.lease.update(nil, "", func(deliveryCtx context.Context) error {
 			for _, approval := range approvals {
-				r.sendApproval(deliveryCtx, sessionID, approval)
+				if _, sent := r.approvalCards[approval.ID]; !sent && resolved[approval.ID] == "" {
+					r.sendApproval(deliveryCtx, sessionID, approval)
+				}
 			}
 			for approvalID, decision := range resolved {
 				if card, ok := r.approvalCards[approvalID]; ok {
@@ -1125,8 +1148,10 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		card := chatDMReplyCardFor(r.dm, view)
 		raw, _ := json.Marshal(card)
-		shown := bytes.Equal(raw, last)
-		if !shown || finished {
+		// Keep checking the link while the agent runs, even if this card is final.
+		refused := r.deliveryErr != nil && chatJobFinal(r.deliveryErr, r.dm.job)
+		shown := !refused && bytes.Equal(raw, last)
+		if !refused && (!shown || finished) {
 			err := r.lease.update(func(p *chatDMReplyJob) {
 				if finished {
 					p.Final = &view
@@ -1147,7 +1172,10 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 			// The member wrote and read this exchange in the chat: it is not
 			// unread on their Agent page.
 			if shown && sessionID != "" {
-				r.s.chatDMMarkSessionRead(persist, r.dm.target.Workspace, r.dm.identity.UserID, sessionID)
+				r.lease.mu.Lock()
+				messageID := r.lease.payload.MessageID
+				r.lease.mu.Unlock()
+				r.s.chatDMMarkSessionRead(persist, r.dm.target.Workspace, r.dm.identity.UserID, sessionID, messageID)
 			}
 			if shown && r.dm.group != nil {
 				// The thread's transcript keeps the answer for later turns.
@@ -1173,6 +1201,20 @@ func (r *chatDMReply) sendApproval(ctx context.Context, sessionID string, approv
 	card := chatDMApprovalCard(approval.Label, approval.Preview, approveID, rejectID, "", dm.zh)
 	if dm.group != nil {
 		card["elements"] = append(card["elements"].([]map[string]any), chatDMNote(chatDMText(dm.zh, "Only "+base.Approver+" can approve or reject this.", "只有 "+base.Approver+" 可以批准或拒绝。")))
+	}
+	// Retry a transient lookup failure on the next update, before any post was attempted.
+	if p, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); p != nil && p.beforeSend != nil {
+		check := p.beforeSend
+		defer func() { p.beforeSend = check }()
+		p.beforeSend = func(ctx context.Context) error {
+			err := check(ctx)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				r.mu.Lock()
+				r.approvals = append(r.approvals, approval)
+				r.mu.Unlock()
+			}
+			return err
+		}
 	}
 	messageID, err := r.s.chatDMSendWithActions(ctx, dm, dm.job.DedupKey+":approval:"+approval.ID, card, []chatDMPendingAction{{ID: approveID, Action: approve}, {ID: rejectID, Action: reject}}, agentApprovalTimeout+time.Minute, true)
 	if err != nil {
@@ -1235,7 +1277,7 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 			read, found, stopErr = r.s.store.BeginAgentSessionRead(ctx, r.dm.target.Workspace)
 			if stopErr == nil && found {
 				stopErr = read.VisitHeaders(ctx, store.AgentSessionMatch{ID: &sessionID, UserID: &r.dm.identity.UserID}, func(session domain.AgentSession) error {
-					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace)
+					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace, false)
 					return nil
 				})
 				read.Close()
@@ -1243,7 +1285,7 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 		} else if data, ok := r.s.store.WorkspaceMetadata(r.dm.target.Workspace); ok {
 			for _, session := range data.AgentSessions {
 				if session.ID == sessionID && session.UserID == r.dm.identity.UserID {
-					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace)
+					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace, false)
 				}
 			}
 		}
@@ -1265,19 +1307,12 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 // chatDMMarkSessionRead marks the member's Agent chat read up to its latest
 // change, as opening it in Flow does: the member sent the message and saw
 // the reply in the chat.
-func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, sessionID string) {
+func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, sessionID, messageID string) {
 	user, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return
 	}
-	mutate := func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.AgentSessions, func(session domain.AgentSession) bool {
-			return session.ID == sessionID && session.UserID == userID && session.DeletedAt == nil
-		})
-		if index < 0 {
-			return errNotFound
-		}
-		session := &data.AgentSessions[index]
+	mark := func(session *domain.AgentSession) error {
 		if agentSessionRead(*session) {
 			return store.ErrNoMutation
 		}
@@ -1288,7 +1323,23 @@ func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, s
 		session.LastReadAt = agentReadStamp(readAt)
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
+	mutate := func(data *domain.Bootstrap) error {
+		index := slices.IndexFunc(data.AgentSessions, func(session domain.AgentSession) bool {
+			return session.ID == sessionID && session.UserID == userID && session.DeletedAt == nil
+		})
+		if index < 0 {
+			return errNotFound
+		}
+		return mark(&data.AgentSessions[index])
+	}
+	if workerChatMessage(messageID) {
+		err = s.mutateAgentConversationFor(store.ContextWithActor(ctx, user), workspace, userID, sessionID, "agent.session_read", nil, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
+			if session.ID != sessionID || len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].ID != messageID {
+				return nil, store.ErrNoMutation
+			}
+			return nil, mark(session)
+		})
+	} else if s.store.BoundedMetadataEnabled() {
 		ownedCtx, closeOutput := beginIndependentMetadataOutputReads(store.ContextWithActor(ctx, user))
 		defer closeOutput()
 		err = s.store.MutateAgentSessionLifecycle(ownedCtx, workspace, "agent.session_read", sessionID, store.AgentSessionLifecycleScope{

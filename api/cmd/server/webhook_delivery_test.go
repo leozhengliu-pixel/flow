@@ -626,3 +626,134 @@ func TestIssueDeletedWebhookPayloadOmitsRealtimeOnlyFields(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookIssueLabelProjection(t *testing.T) {
+	s, _, seed, _ := webhookTestServer(t)
+	for _, tc := range []struct {
+		event, body string
+		names       map[string]string
+	}{
+		{"Issue", `{"data":{"labels":[{"id":"a","name":"After","issueCount":2}]},"updatedFrom":{"labels":[{"id":"a","name":"Before","issueCount":1}]}}`, map[string]string{"data": "After", "updatedFrom": "Before"}},
+		{"IssueSLA", `{"issueData":{"labels":[{"id":"a","name":"Current","issueCount":1}]}}`, map[string]string{"issueData": "Current"}},
+	} {
+		delivery := domain.WebhookDelivery{WorkspaceKey: seed.Workspace.URLKey, EventType: tc.event, Payload: json.RawMessage(tc.body)}
+		if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]domain.Issue
+		if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, name := range tc.names {
+			labels := payload[key].Labels
+			if len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != name || labels[0].IssueCount != 0 {
+				t.Errorf("%s labels = %+v", key, labels)
+			}
+		}
+	}
+}
+
+func TestWebhookNestedIssueLabels(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	delivery := domain.WebhookDelivery{
+		WorkspaceKey: s.store.DefaultWorkspaceKey(), EventType: "Issue",
+		Payload: json.RawMessage(`{"data":{"issue":{"labels":[{"id":"a","name":"Current","issueCount":7}]},"commentId":"c"}}`),
+	}
+	if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Data struct {
+			Issue     domain.Issue
+			CommentID string
+		}
+	}
+	if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	labels := envelope.Data.Issue.Labels
+	if envelope.Data.CommentID != "c" || len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != "Current" || labels[0].IssueCount != 0 {
+		t.Fatalf("unexpected comment action payload %s", delivery.Payload)
+	}
+}
+
+func TestWebhookSLACreatorAfterErasure(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	ws := s.store.Bootstrap().Workspace
+	user, _, err := s.store.Register(ctx, "Author", "sla-author@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EnsureWorkspaceMembership(ctx, ws.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"organizationId": ws.ID, "issueData": domain.Issue{ID: "issue", Creator: user},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want domain.User) {
+		t.Helper()
+		delivery := domain.WebhookDelivery{WorkspaceKey: ws.URLKey, EventType: "IssueSLA", Payload: payload}
+		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct{ IssueData domain.Issue }
+		if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		got := envelope.IssueData.Creator
+		if envelope.IssueData.ID != "issue" || got.ID != want.ID || got.Deleted != want.Deleted || got.Name != want.Name || got.DisplayName != want.DisplayName || got.Email != want.Email {
+			t.Error("unexpected issue creator on SLA delivery")
+		}
+	}
+	check(user)
+	if err := s.store.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(domain.DeletedUserIdentity(user.ID))
+}
+
+func TestWebhookSLAAssigneeAfterErasure(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	data := s.store.Bootstrap()
+	ws := data.Workspace
+	user, _, err := s.store.Register(ctx, "Assignee", "sla-assignee@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EnsureWorkspaceMembership(ctx, ws.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"organizationId": ws.ID, "issueData": domain.Issue{ID: "issue", Creator: data.Viewer, Assignee: &user},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want domain.User) {
+		t.Helper()
+		delivery := domain.WebhookDelivery{WorkspaceKey: ws.URLKey, EventType: "IssueSLA", Payload: payload}
+		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct{ IssueData domain.Issue }
+		if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if creator := envelope.IssueData.Creator; creator.ID != data.Viewer.ID || creator.Deleted || creator.DisplayName != data.Viewer.DisplayName {
+			t.Error("unexpected creator on SLA delivery")
+		}
+		if got := envelope.IssueData.Assignee; got == nil || got.ID != want.ID || got.Deleted != want.Deleted || got.Name != want.Name || got.DisplayName != want.DisplayName || got.Email != want.Email {
+			t.Error("unexpected assignee on SLA delivery")
+		}
+	}
+	check(user)
+	if err := s.store.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(domain.DeletedUserIdentity(user.ID))
+}

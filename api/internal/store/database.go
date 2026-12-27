@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/objectstore"
 	"flow/api/internal/telemetry"
 
@@ -173,6 +175,7 @@ type sqlTx struct {
 	database            *sqlDatabase
 	projectRoot         *projectWriteRoot
 	signals             []notificationSignal
+	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
@@ -203,6 +206,7 @@ type sqlTx struct {
 	metadataWritten  bool
 	checkpointPacked bool
 	releaseConn      func()
+	sqliteConn       *sql.Conn
 	// The COLD publisher may use this receipt only for a committed transaction.
 	initiativeProjectLinks initiativeProjectLinks
 	// sequencing: the change-log events this transaction inserted without a
@@ -292,6 +296,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if err := tx.holdExpectedAuthzEpoch(tx.context()); err != nil {
 		_ = tx.Rollback()
 		return err
+	}
+	for _, d := range tx.revocations {
+		if _, err := tx.database.store.insertWebhookDelivery(tx.context(), tx, d, millis(d.CreatedAt), 0, []byte("[]")); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	// A progress selection belongs to a single source event. Never commit
 	// issue changes if a writer forgot to persist that event and its jobs.
@@ -490,6 +500,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
+	if err != nil && tx.sqliteConn != nil && sqliteBusy(err) {
+		// The driver attempts rollback after a busy COMMIT without
+		// reporting its result. Discard the still-reserved connection.
+		discardSQLiteConnection(tx.sqliteConn)
+	}
 	if tx.releaseConn != nil {
 		tx.releaseConn()
 	}
@@ -499,9 +514,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	// commitChecked itself increments metadataWrites once. Plain read
 	// transactions do not count as a step of a multi-part write.
 	if tx.commitStarted && tx.metadataWrites > 1 {
-		if mark := writeCommitMark(tx.ctx); mark != nil {
-			mark.Store(true)
-		}
+		noteWriteCommit(tx.ctx)
 	}
 	if err != nil {
 		if write != nil {
@@ -512,6 +525,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		if tx.commitStarted && !tx.readOnly {
 			return &commitFailure{error: err, unknown: true}
+		}
+		// A busy SQLite COMMIT has already waited for the lock.
+		if !tx.commitStarted && sqliteBusy(err) {
+			return fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
 		}
 		return err
 	}
@@ -615,7 +632,8 @@ func (tx *sqlTx) context() context.Context {
 
 // noteNotificationRow records a written notification row that is news for
 // its recipient: a new unread notification, or an unread one whose
-// occurrence count grew (new activity grouped into it). Read-state edits
+// occurrence count grew or whose activity started a fresh group under
+// the same key. Read-state edits
 // (read, archive, snooze, mark unread) are not news; they have their own
 // notification.* events.
 func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, existed bool) {
@@ -624,9 +642,13 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 	}
 	if existed {
 		var before, after struct {
-			OccurrenceCount int `json:"occurrenceCount"`
+			CreatedAt       time.Time `json:"createdAt"`
+			OccurrenceCount int       `json:"occurrenceCount"`
 		}
-		if json.Unmarshal(previous, &before) != nil || json.Unmarshal(row.raw, &after) != nil || after.OccurrenceCount <= before.OccurrenceCount {
+		if json.Unmarshal(previous, &before) != nil || json.Unmarshal(row.raw, &after) != nil {
+			return
+		}
+		if after.OccurrenceCount <= before.OccurrenceCount && !after.CreatedAt.After(before.CreatedAt) {
 			return
 		}
 	}
@@ -799,6 +821,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		name string
 		run  func(context.Context) error
 	}{
+		{"checkStoredTeamIDs", func(ctx context.Context) error { return s.checkStoredTeamIDs(ctx, purpose) }},
 		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
@@ -916,6 +939,46 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		s.startRecordJournalMaintenance()
 	}
 	return s, nil
+}
+
+// As in the migration loader, consult the legacy row only if no workspace exists.
+func (s *SQLiteStore) checkStoredTeamIDs(ctx context.Context, purpose databaseOpenPurpose) error {
+	if purpose != openDatabaseServing {
+		return nil
+	}
+	for _, query := range []string{`SELECT workspace_key,data FROM workspace_states`, `SELECT '',data FROM workspace_state WHERE id=1`} {
+		rows, err := s.db.QueryContext(ctx, query)
+		if err != nil {
+			code := DatabaseErrorCode(err)
+			if code == "mysql_1146" || code == "postgres_42P01" || code == "sqlite_1" && strings.Contains(err.Error(), "no such table:") {
+				continue // New database, before schema creation.
+			}
+			return err
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			found = true
+			var key string
+			var raw sql.RawBytes
+			if err := rows.Scan(&key, &raw); err != nil {
+				return err
+			}
+			var root struct {
+				Workspace struct{ URLKey string }
+				Teams     []json.RawMessage
+			}
+			if json.Unmarshal(raw, &root) == nil {
+				if err := duplicateTeamIDError(cmp.Or(key, root.Workspace.URLKey), root.Teams); err != nil {
+					return err
+				}
+			}
+		}
+		if found || rows.Err() != nil {
+			return rows.Err()
+		}
+	}
+	return nil
 }
 
 // historicalStartupPending identifies workspace layouts and migrations that
@@ -1150,6 +1213,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
 	var tx *sql.Tx
+	var sqliteConn *sql.Conn
 	var release func()
 	var err error
 	if options == sqlitePreparation {
@@ -1164,8 +1228,8 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 				}
 			})
 		}
-	} else if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
-		tx, release, err = d.beginSQLiteWrite(ctx, options)
+	} else if d.dialect == "sqlite" && (writeSnapshot || options == nil || !options.ReadOnly) {
+		tx, sqliteConn, release, err = d.beginSQLiteWrite(ctx, options, pool)
 	} else {
 		tx, err = beginBuildPoolTx(ctx, pool, options)
 	}
@@ -1181,6 +1245,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release
+	read.sqliteConn = sqliteConn
 	read.readOnly = options != nil && options.ReadOnly
 	read.preparation = options == sqlitePreparation
 	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead

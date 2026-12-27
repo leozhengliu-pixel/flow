@@ -274,3 +274,89 @@ func TestMCPListDocumentCommentsCarriesInlineAnchors(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDeleteDocumentOutsideTeam(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	caller := linkEditor{f, http.DefaultClient, scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})}
+	id := f.document(t, map[string]any{"teamIds": []string{f.public}})
+	other := f.document(t, map[string]any{"title": id, "teamIds": []string{f.public}})
+	f.patch(t, "/api/documents/"+id, map[string]any{"teamIds": []string{f.private}})
+	if status, body := caller.tool(t, "get_document", map[string]any{"id": other}); status != http.StatusOK || !strings.Contains(body, id) {
+		t.Fatal("expected access to the titled document")
+	}
+	for _, state := range []string{"live", "deleted"} {
+		if state == "deleted" {
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+		}
+		if status, body := caller.tool(t, "delete_document", map[string]any{"id": id}); status != http.StatusForbidden || !strings.Contains(body, "not found") {
+			t.Errorf("%s document outside team: %d %.200s", state, status, body)
+		}
+		if got := f.storedDocument(t, other); got.ID != other || got.Title != id || got.DeletedAt != nil {
+			t.Fatalf("%s: expected the titled document to remain", state)
+		}
+	}
+}
+
+func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string) domain.Document {
+		return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": title}, ws, http.StatusCreated)
+	}
+	remove := func(ref, want string) {
+		t.Helper()
+		result, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": ref})
+		if err != nil || result.(map[string]any)["id"] != want {
+			t.Fatalf("delete %q: %v, %v", ref, result, err)
+		}
+	}
+	first := create("Original")
+	remove(first.ID, first.ID)
+	second := create(first.ID)
+	for _, ref := range []string{first.ID, "/" + ws + "/document/" + first.ID} {
+		args := map[string]any{"id": ref}
+		read, closeReads := beginMetadataOutputReads(workspaceFixtureContext(ctx))
+		preview, err := f.service.flowDeletePreview(read, actor, "delete_document", args)
+		closeReads()
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("preview %q: %v, %v", ref, preview, err)
+		}
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("repeat delete %q: %v", ref, err)
+		}
+	}
+	result, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": second.Title})
+	if err != nil || result.(domain.Document).ID != second.ID {
+		t.Fatalf("read by title: %v", err)
+	}
+	restored, err := f.service.callFlowTool(ctx, actor, "restore_document", map[string]any{"id": first.ID})
+	if err != nil || restored.(map[string]any)["id"] != first.ID {
+		t.Errorf("restore by ID: %v, %v", restored, err)
+	}
+	remove(first.ID, first.ID)
+	remove(second.SlugID, second.ID)
+
+	// A title that looks like an imported ID must identify a single document.
+	for _, title := range []string{"document_plan", "document_notes", "Document_42", "document_old/document/notes"} {
+		doc := create(title)
+		other := create(title)
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": title}); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("delete by ambiguous title %q: %v", title, err)
+		}
+		remove(other.ID, other.ID)
+		found, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": title})
+		if err != nil || found.(domain.Document).ID != doc.ID {
+			t.Fatalf("read %q by title: %v", title, err)
+		}
+		remove(title, doc.ID)
+	}
+	ordinary := create("Release notes")
+	args := map[string]any{"id": "document_import://host/document/Release%20notes"}
+	normalizeAgentToolArgs("delete_document", args)
+	if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected a missing imported ID, got %v", err)
+	}
+	remove(ordinary.Title, ordinary.ID)
+}

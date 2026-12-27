@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -21,6 +22,18 @@ afterEach(() => {
 })
 
 describe('ActionDialogHost', () => {
+  it('keeps a newer focus choice when opening a prompt', async () => {
+    const nextFrame = controlAnimationFrames()
+    render(<ActionDialogHost/>)
+    const answer = promptAction('Rename view', 'Draft')
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    nextFrame()
+    expect(cancel).toHaveFocus()
+    await userEvent.setup().keyboard('{Enter}')
+    await expect(answer).resolves.toBeNull()
+  })
+
   it('resolves confirmation and destructive emphasis', async () => {
     const user = userEvent.setup()
     render(<ActionDialogHost/>)

@@ -122,6 +122,12 @@ func (f *fakeImportHost) requestedPath(path string) int {
 	return count
 }
 
+func (f *fakeImportHost) requestedPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths)
+}
+
 func (f *fakeImportHost) total() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,7 +324,7 @@ func TestReviewImportCreatesOpenPullRequestsAndSkipsUnchangedOnes(t *testing.T) 
 		t.Fatalf("first import = %+v", result)
 	}
 	if fake.requested("/user/repos") != 0 || fake.requested("acme/repo-") != 0 {
-		t.Fatalf("the import enumerated the token's repositories: %v", fake.paths)
+		t.Fatalf("the import enumerated the token's repositories: %v", fake.requestedPaths())
 	}
 	// One coalesced write and realtime event for the whole run, then one per synced review.
 	if got := recorder.count("review.imported"); got != 1 {
@@ -416,7 +422,7 @@ func TestReviewImportUpdatesClosedAndMergedPullRequests(t *testing.T) {
 	mergedReads := fake.requestedPath("/repos/acme/store/pulls/1")
 	result = requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if result.Updated != 1 || importedReviews(repository, "github")[2][0].Status != "open" || fake.requestedPath("/repos/acme/store/pulls/1") != mergedReads {
-		t.Fatalf("reopen = %+v; requests %v", result, fake.paths)
+		t.Fatalf("reopen = %+v; requests %v", result, fake.requestedPaths())
 	}
 }
 
@@ -486,7 +492,7 @@ func TestReviewImportReadsOnlyApprovedRepositoriesOfAWideConnection(t *testing.T
 	}
 	result := requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if result.Repositories != 0 || result.Imported != 0 || fake.total() != 0 || len(importedReviews(repository, "gitlab")) != 0 {
-		t.Fatalf("an empty approval imported: %+v %v", result, fake.paths)
+		t.Fatalf("an empty approval imported: %+v %v", result, fake.requestedPaths())
 	}
 
 	// One approved project: only it is read.
@@ -495,9 +501,9 @@ func TestReviewImportReadsOnlyApprovedRepositoriesOfAWideConnection(t *testing.T
 	fake.open(5, "Experiment", "experiment")
 	result = requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if result.Repositories != 1 || result.Imported != 3 || len(result.Errors) != 0 {
-		t.Fatalf("gitlab import = %+v (%v)", result, fake.paths)
+		t.Fatalf("gitlab import = %+v (%v)", result, fake.requestedPaths())
 	}
-	for _, path := range fake.paths {
+	for _, path := range fake.requestedPaths() {
 		if !strings.HasPrefix(path, "/api/v4/projects/group%2Fsub%2Fapp/") {
 			t.Fatalf("read outside the approved project: %s", path)
 		}
@@ -533,7 +539,9 @@ func TestReviewImportBacksOffAFailingMergeRequestAndContinues(t *testing.T) {
 	for number := 1; number <= 3; number++ {
 		fake.open(number, fmt.Sprintf("Change %d", number), fmt.Sprintf("change-%d", number))
 	}
+	fake.mu.Lock()
 	fake.failing["/merge_requests/2/diffs"] = http.StatusInternalServerError
+	fake.mu.Unlock()
 	handler, s, repository := newReviewImportServer(t, fake, nil)
 	approveImport(t, handler, "gitlab", "group/sub/app")
 
@@ -578,7 +586,9 @@ func TestReviewImportBacksOffAFailingMergeRequestAndContinues(t *testing.T) {
 		t.Fatalf("retry = %+v", retried)
 	}
 	// Recovered: synced, backoff cleared.
+	fake.mu.Lock()
 	delete(fake.failing, "/merge_requests/2/diffs")
+	fake.mu.Unlock()
 	items, _ = repository.ReviewImportItems(t.Context(), "test-workspace", "gitlab:group/sub/app")
 	item = items["gitlab:group/sub/app#2"]
 	item.BackoffUntil = time.Now().Add(-time.Second)
@@ -601,12 +611,14 @@ func TestReviewImportRunsOnOneReplicaAtATime(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once, released sync.Once
 	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	fake.mu.Lock()
 	fake.listing = func() {
 		once.Do(func() {
 			close(entered)
 			<-release
 		})
 	}
+	fake.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
 		_, err := first.runReviewImport(t.Context(), "test-workspace", "schedule")
@@ -649,24 +661,26 @@ func TestReviewImportBoundsARunAndResumesAtTheCursor(t *testing.T) {
 	approveImport(t, handler, "github", "acme/store", "acme/a", "acme/b", "acme/c", "acme/d")
 	first := requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if !first.Partial || fake.requestedPath("/repos/acme/store/pulls") != 1 || fake.requestedPath("/repos/acme/a/pulls") != 1 || fake.requestedPath("/repos/acme/b/pulls") != 0 {
-		t.Fatalf("first run = %+v %v", first, fake.paths)
+		t.Fatalf("first run = %+v %v", first, fake.requestedPaths())
 	}
 	second := requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if !second.Partial || fake.requestedPath("/repos/acme/b/pulls") != 1 || fake.requestedPath("/repos/acme/c/pulls") != 1 || fake.requestedPath("/repos/acme/store/pulls") != 1 {
-		t.Fatalf("second run did not resume at the cursor: %+v %v", second, fake.paths)
+		t.Fatalf("second run did not resume at the cursor: %+v %v", second, fake.requestedPaths())
 	}
 }
 
 func TestReviewImportStopsAtTheRateLimit(t *testing.T) {
 	fake := newFakeImportHost(t, false)
 	fake.open(1, "Change 1", "change-1")
+	fake.mu.Lock()
 	fake.headers["X-RateLimit-Remaining"] = "12"
 	fake.headers["X-RateLimit-Reset"] = strconv.FormatInt(time.Now().Add(20*time.Minute).Unix(), 10)
+	fake.mu.Unlock()
 	handler, _, _ := newReviewImportServer(t, fake, nil)
 	approveImport(t, handler, "github", "acme/store")
 	result := requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
 	if result.RateLimitedUntil == nil || time.Until(*result.RateLimitedUntil) < 15*time.Minute || fake.requested("/files") != 0 {
-		t.Fatalf("a nearly spent budget must stop the run before the full syncs: %+v %v", result, fake.paths)
+		t.Fatalf("a nearly spent budget must stop the run before the full syncs: %+v %v", result, fake.requestedPaths())
 	}
 	// Sync now waits until the reset; so does the schedule.
 	requestJSON[map[string]any](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusTooManyRequests)
@@ -677,7 +691,9 @@ func TestReviewImportStopsAtTheRateLimit(t *testing.T) {
 
 	fake = newFakeImportHost(t, false)
 	fake.open(1, "Change 1", "change-1")
+	fake.mu.Lock()
 	fake.limited = "GET /repos/acme/store/pulls"
+	fake.mu.Unlock()
 	handler, _, _ = newReviewImportServer(t, fake, nil)
 	approveImport(t, handler, "github", "acme/store")
 	result = requestJSON[reviewImportResult](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusOK)
@@ -743,7 +759,7 @@ func TestReviewImportIsOffByDefaultAndEnvOffIsHard(t *testing.T) {
 	requestJSON[map[string]any](t, handler, http.MethodPost, "/api/reviews/import", nil, http.StatusConflict)
 	s.runReviewImportTick(t.Context(), time.Now().Add(time.Hour))
 	if fake.total() != 0 {
-		t.Fatalf("an import ran while the server had it off: %v", fake.paths)
+		t.Fatalf("an import ran while the server had it off: %v", fake.requestedPaths())
 	}
 }
 
@@ -837,5 +853,47 @@ func TestReviewImportThroughGitHubAppInstallation(t *testing.T) {
 	}
 	if reviews := importedReviews(f.repo, "github"); len(reviews[21]) != 1 {
 		t.Fatalf("webhook duplicated the imported review: %d", len(reviews[21]))
+	}
+}
+
+func TestReviewImportReusedWorkspaceKey(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	owner, original := realtimeScaleOwnedWorkspace(t, repo)
+	resources := platformDatabaseFixtureScaleTrackResources(t, repo)
+	key, moved := original.Workspace.URLKey, original.Workspace
+	ctx := workspaceFixtureContext(t.Context())
+	source := reviewImportRepository{Provider: "fixture", FullName: "team/source"}
+	batches := []reviewImportBatch{{repository: source, pulls: []importedPull{{Number: 1, State: "open", Title: "Pending review"}}}}
+	moved.URLKey = normalizeWorkspaceKey(original.Workspace.ID)
+	if _, err := repo.UpdateWorkspace(ctx, key, moved); err != nil {
+		t.Fatal(err)
+	}
+	resources.workspaces = append(resources.workspaces, moved.URLKey)
+	replacement, err := repo.CreateWorkspace(store.ContextWithActor(ctx, owner), "Replacement", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveReviewImportSettings(ctx, key, "{}", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Complete a pending batch, then verify the replacement can run its own import.
+	for want, workspaceID := range []string{original.Workspace.ID, replacement.Workspace.ID} {
+		current := workspaceID == replacement.Workspace.ID
+		pending := store.WithDeliveryWorkspace(ctx, workspaceID)
+		claimed, err := repo.ClaimReviewImport(pending, key, workspaceID, time.Minute)
+		if err != nil || claimed != current {
+			t.Errorf("claim current=%t: claimed=%t err=%v", current, claimed, err)
+		}
+		run := reviewImportRun{s: &server{store: repo}, workspace: key, result: &reviewImportResult{}, limits: defaultReviewImportLimits, items: map[string]store.ReviewImportItem{}}
+		run.apply(pending, batches)
+		run.save(pending, run.item(source, source.pullKey(1)))
+		data, ok := repo.WorkspaceMetadataFields(key, "reviews")
+		if !ok || data.Workspace.ID != replacement.Workspace.ID || len(data.Reviews) != want {
+			t.Errorf("review count for current=%t: %d, errors=%v", current, len(data.Reviews), run.result.Errors)
+		}
+		items, err := repo.ReviewImportItems(ctx, key, source.key())
+		if err != nil || len(items) != want {
+			t.Errorf("progress for current=%t: %d items, err=%v", current, len(items), err)
+		}
 	}
 }

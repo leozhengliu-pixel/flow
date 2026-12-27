@@ -151,7 +151,7 @@ The worker iterates the `StreamedRunResult` and produces activities (`agent-work
 | raw `response.reasoning_summary_text.delta` (Responses), `reasoning_content` (DeepSeek Chat), `reasoning-delta` (AI SDK) | `thought` | ephemeral | `reasoning.delta` (dropped today) |
 | raw `ask_user` argument deltas (Responses `function_call_arguments.delta`, Chat `tool_calls[].function.arguments`, AI SDK `tool-input-delta`) | running `question` part: the `question` string read from the partial JSON, under the call id the final elicitation reuses (as `agent_stream.go` since 9d62921) | ephemeral | `tool.delta` → running question part |
 | `run_item_stream_event` `tool_called` | `action {action, parameter}` | yes | `tool.started` |
-| `tool_output` (+ `customData.isError`, `customData.change` from the MCP result) | `action {…, result}` (update in place) plus a change-set card | yes | `tool.completed` |
+| `tool_output` (+ `customData.isError`, `customData.change` or `customData.changes` from the MCP result) | `action {…, result}` (update in place) plus a change-set card | yes | `tool.completed` |
 | run ends with `interruptions` (an approval) | `elicitation` + `select` signal [Approve, Reject] | yes, status `awaitingInput` | question part with `approval` |
 | run ends with an `ask_user` interruption | `elicitation` + `select` signal with the options | yes, status `awaitingInput` | question part |
 | `finalOutput` | `response` (final markdown) plus usage on the run | yes, status `complete` | `session.completed` |
@@ -196,11 +196,13 @@ Every approval and `ask_user` uses the same path. The run ends with `interruptio
 ### 6.5 Streaming and stop
 
 - **Streaming.** See §5. Text deltas never touch SQL.
-- **Stop.** `POST /api/agent/sessions/{id}/stop` (chat) or a `stop` signal (threads) sets `agent_runs.cancel_requested`. The worker learns it from the next heartbeat (≤ 15 s today; a 1 s heartbeat or long-poll control channel for P0 runs is needed for chat) or, in cluster mode, a control subject. It then aborts the run's `AbortController`: model stream and in-flight MCP calls stop in **1–8 ms** (§16.5). Calls already received by `/mcp` complete server-side and are recorded.
+- **Stop.** `POST /api/agent/sessions/{id}/stop?messageId={messageId}` targets one assistant reply, including when it runs on another server. Omitting `messageId` requests a stop for the running reply in the chat. A 204 also covers a reply that has already finished. Workers receive cancellation by long-poll with heartbeat as a fallback (§6.8).
 
 ### 6.6 Undo and change sets
 
-Phase 0 records changes in `/mcp` when the call carries a run token: `before`/`after` per `(run_id, seq)` in `agent_run_changes`, listed by `GET /internal/agent-runtime/runs/{id}/changes`, and `structuredContent.change` on the tool result. The worker copies it into the `action` activity (`customDataExtractor`). Undo and restore keep their current semantics; `agentChangeLocks` become a row lock.
+Phase 0 records changes in `/mcp` when the call carries a run token: `before`/`after` per `(run_id, seq)` in `agent_run_changes`, listed by `GET /internal/agent-runtime/runs/{id}/changes`, and `structuredContent.change` on the tool result for one recorded change. Multiple changes use `structuredContent.changes`, an array of references with `runId` and `seq`. The worker copies the references into the action result. A batch counts as one tool step. Undo and Restore are serialized per reply across servers.
+
+After the reply finishes, send `POST /api/agent/sessions/{id}/messages/{messageId}/undo` or `/restore`. Optional `partIds` select steps on a card. An empty list selects all eligible changes. Read `outcomes` by part ID even on 200, since some steps can fail or keep newer edits. Restore reapplies only fields Undo changed. A running reply or another action in progress returns 409. When no step succeeds, check `current.outcomes` if present.
 
 ### 6.7 Comment threads, delegation and loops
 
@@ -273,7 +275,7 @@ sequenceDiagram
   P-->>W: deltas, function calls (parallel)
   W->>A: activities (ephemeral deltas → publishRealtime → all tabs)
   W->>A: MCP tools/call save_issue (Bearer run token)
-  A-->>W: result + structuredContent.change
+  A-->>W: result + structuredContent.change or .changes
   W->>A: action activity (durable)
   W->>A: response activity; POST …/complete {status: done, usage} → credits; token revoked
 ```
@@ -350,16 +352,17 @@ sequenceDiagram
 sequenceDiagram
   participant U as User
   participant A as Flow API
-  U->>A: POST /api/agent/sessions/{id}/changes/{changeId}/undo
-  A->>A: lock change row; revert fields still equal to "after"; skip edited fields
-  A-->>U: change state=undone (card shows Restore)
+  U->>A: POST /api/agent/sessions/{id}/messages/{messageId}/undo
+  A->>A: Lock the reply and revert fields still equal to "after"
+  A-->>U: Session with outcomes by part ID
 ```
 
 ## 8. Queue design
 
 ### 8.1 Embedded mode: SQL row leases (no Redis) — in `main`
 
-- Workers never touch SQL. They call `POST /internal/agent-runtime/claim {free: {chat, thread, loop, background}, waitMs}` with the worker secret and `Flow-Worker-Id`; the Go API claims with the portable CAS pattern of `ClaimApplicationTask`, honouring `FLOW_AGENT_WORKSPACE_RUN_CONCURRENCY` (default 4).
+- Workers never touch SQL. They call `POST /internal/agent-runtime/claim {free: {chat, thread, loop, background}, waitMs}` with the worker secret and `Flow-Worker-Id`; the Go API claims with the portable CAS pattern of `ClaimApplicationTask`, honouring `FLOW_AGENT_WORKSPACE_CONCURRENCY` (default 4).
+- For requests on a claimed run, workers send `Flow-Run-Attempt` with the `attempts` value returned by the claim. The API checks the worker, lease and attempt. A 409 saying the worker no longer holds the run ends that attempt. A temporary database refusal can return 503 with `Retry-After`.
 - Heartbeat every 15 s extends the 60 s lease; the response carries `cancel` (cancel requested, or the session was stopped).
 - Stops are pushed: each worker keeps one long-poll open, `POST /internal/agent-runtime/cancels {waitMs ≤ 25 000, ignore: [runIds already stopping]}`, answered `{cancel: [runIds]}` as soon as a run it holds is cancelled or its session is stopped (an in-process wake; it also re-checks SQL every second for stops recorded by another API process). The worker's `CancelWatcher` (`runtime-client.ts`) calls `session.stop()`; the heartbeat's `cancel` stays the fallback. Measured: 1–2 ms from the stop to the answer in-process, 0.5 s across processes (§16.6).
 - A reconciler runs every 30 s. Expired leases go back to `queued` if nothing was written (`wrote=0`, attempts < 2); otherwise the run is `interrupted` and an `error` activity tells the person (no silent repeat of writes). Measured: a killed worker's read-only run was requeued and finished by another worker 54 s after the kill; a run that had written was interrupted (§16.6).
@@ -416,7 +419,7 @@ The claim still does the SQL CAS, which keeps it idempotent if the stream redeli
 
   | Mode | Defaults |
   |---|---|
-  | Embedded sidecar | 1 process, 1 GiB, 100 slots (P0 may use 100, P1 75, P2 40, P3 20); bounded in practice by `FLOW_AGENT_WORKSPACE_RUN_CONCURRENCY` and provider limits |
+  | Embedded sidecar | 1 process, 1 GiB, 100 slots (P0 may use 100, P1 75, P2 40, P3 20); bounded in practice by `FLOW_AGENT_WORKSPACE_CONCURRENCY` and provider limits |
   | Cluster | 2-CPU / 2 GiB workers with 2 processes × 200 slots, autoscaled on queue depth |
 
 - **Lifecycle.** A session object lives for one run; history and suspended state are outside the process, so a follow-up can run anywhere. Waiting for a person always suspends (serialize, release the slot). The MCP connection is opened per run (a `tools/list` per run, 20–60 ms).

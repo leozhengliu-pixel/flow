@@ -66,3 +66,33 @@ it('translates the issue retry button directly in the retirement form', async ()
     localStorage.removeItem(LOCALE_STORAGE_KEY)
   }
 })
+
+it.each(['Move to team', 'Cancel issues'])('keeps all retirement batches in the team workspace for %s', async option => {
+  const user = userEvent.setup()
+  const team = { id: 'team-1', key: 'TST', name: 'Test team', color: '#5e6ad2' }
+  const data = makeBootstrap({
+    teamMembers: [], teams: [team, { ...team, id: 'team-2', key: 'OTH' }],
+    issues: Array.from({ length: 26 }, (_, index) => makeIssue({ id: 'i' + index, state: started })),
+    states: [started, { id: 'cancel', name: 'Canceled', color: '#999', type: 'canceled', position: 3 }],
+  })
+  const original = location.href
+  const batches: (string | null)[] = []
+  history.replaceState(null, '', '/workspace/settings')
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/batch')) {
+      batches.push(new Headers(init?.headers).get('X-Workspace-Key'))
+      history.replaceState(null, '', '/other/settings')
+      return Response.json([])
+    }
+    return Response.json(team)
+  })
+  try {
+    render(<I18nProvider><RetireTeamForm open onOpenChange={vi.fn()} data={data} team={team} onReload={vi.fn()}/></I18nProvider>)
+    await user.click(screen.getByRole('radio', { name: option }))
+    await user.click(screen.getByRole('button', { name: 'Retire team' }))
+    expect(batches).toEqual(['workspace', 'workspace'])
+  } finally {
+    send.mockRestore()
+    history.replaceState(null, '', original)
+  }
+})

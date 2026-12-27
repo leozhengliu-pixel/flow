@@ -267,7 +267,7 @@ describe('Agent chat panel following a reply that runs on the server', () => {
     render(<I18nProvider><AgentChatPanel initialSession={running} issues={[]} onClose={vi.fn()} open/></I18nProvider>)
     expect(await screen.findByRole('button', { name: 'Approve tool' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Stop responding' }))
-    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live')
+    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live', 'a')
     // The Agent page (or another tab) answered: the realtime push reaches this panel without waiting for a poll.
     act(() => pushAgentSession(finishedReplySession(running)))
     expect(await screen.findByText('Deleted the branch.')).toBeVisible()

@@ -214,6 +214,3 @@ current aggregate from the bootstrap store; neither keeps an independent Issue
 copy. Ordinary fields are optimistic, field-level patches over the workspace
 event stream. Rich-text edits are merged continuously with Yjs and periodically
 persisted as a guarded `DocumentContent` snapshot.
-
-See [`flow-prosemirror.md`](flow-prosemirror.md) for the real-application
-probe and exact evidence behind this contract.

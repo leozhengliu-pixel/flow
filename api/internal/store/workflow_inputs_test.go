@@ -302,6 +302,48 @@ func TestWorkflowDueReadInstalledChoiceAndGeneration(t *testing.T) {
 	}
 }
 
+func TestWorkflowDueReadDistinctRetryKeys(t *testing.T) {
+	now := time.Now().UTC()
+	callbackWork := func(count int, extraWorkflow bool) int {
+		t.Helper()
+		runs := make([]domain.WorkflowRun, count)
+		for i := range runs {
+			runs[i] = domain.WorkflowRun{WorkflowID: "scheduled", Status: "succeeded"}
+		}
+		runs[0].Status, runs[0].NextRetryAt = "failed", &now
+		if extraWorkflow {
+			runs[1].WorkflowID = "other"
+		}
+		runs[count-1] = domain.WorkflowRun{WorkflowID: "scheduled", Status: "failed", NextRetryAt: &now, Output: map[string]string{"occurrenceId": "latest"}}
+		view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": {WorkflowRuns: runs}})
+		read, found, err := view.BeginWorkflowScheduleRead(t.Context(), "physical")
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		defer read.Close()
+		before := view.MetadataWorkUsedForTesting()
+		used := 0
+		err = read.VisitDue(t.Context(), now, func(item WorkflowScheduleItem) error {
+			if used != 0 || item.OccurrenceID != "latest" {
+				t.Fatal("unexpected retry", item)
+			}
+			used = view.MetadataWorkUsedForTesting() - before
+			return nil
+		})
+		if err != nil || used <= 0 || view.MetadataWorkUsedForTesting() != before {
+			t.Fatal("retry work was missing or retained after the visit", used, err)
+		}
+		return used
+	}
+	short, full := callbackWork(2, false), callbackWork(500, false)
+	if full != short {
+		t.Fatalf("one workflow held %d bytes with two runs and %d with 500", short, full)
+	}
+	if callbackWork(500, true) <= full {
+		t.Fatal("second workflow key had no reservation")
+	}
+}
+
 func TestWorkflowDueRead(t *testing.T) {
 	now := time.Date(2026, 11, 16, 2, 3, 4, 0, time.UTC)
 	earlier, later := now.Add(-time.Minute), now.Add(time.Minute)
@@ -317,7 +359,7 @@ func TestWorkflowDueRead(t *testing.T) {
 				Actions: []domain.WorkflowAction{{Type: "unknown", Config: map[string]string{"ignored": strings.Repeat("large configuration ", 300000)}}}},
 		},
 		WorkflowRuns: []domain.WorkflowRun{
-			{WorkflowID: "scheduled", Status: "failed", NextRetryAt: &earlier, ResourceType: "issue", ResourceID: "issue"},
+			{WorkflowID: "scheduled", Status: "failed", NextRetryAt: &earlier, ResourceType: "issue", ResourceID: "issue", Output: map[string]string{"occurrenceId": "first"}},
 			{WorkflowID: "scheduled", Status: "failed", NextRetryAt: &now, ResourceType: "issue", ResourceID: "same-again"},
 			{WorkflowID: "later", Status: "failed", NextRetryAt: &later},
 			{WorkflowID: "succeeded", Status: "succeeded", NextRetryAt: &earlier},
@@ -326,7 +368,7 @@ func TestWorkflowDueRead(t *testing.T) {
 	}
 	expected := []WorkflowScheduleItem{
 		{WorkflowID: "scheduled", Trigger: "schedule"}, {WorkflowID: "scheduled", Trigger: "schedule"}, {Trigger: "schedule"},
-		{WorkflowID: "scheduled", Trigger: "retry", ResourceType: "issue", ResourceID: "issue"},
+		{WorkflowID: "scheduled", Trigger: "retry", ResourceType: "issue", ResourceID: "issue", OccurrenceID: "first"},
 		{WorkflowID: "scheduled", Trigger: "retry", ResourceType: "issue", ResourceID: "same-again"},
 	}
 	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": data})

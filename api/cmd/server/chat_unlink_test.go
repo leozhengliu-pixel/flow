@@ -107,8 +107,8 @@ func TestScaleChatUnlinkDifferential(t *testing.T) {
 						}
 						runIDs[index] = run.ID
 					}
-					for _, id := range []string{sessionID, sessionID + "-other"} {
-						if err := repo.SaveAgentSessionState(t.Context(), store.AgentSessionState{WorkspaceKey: workspace, SessionID: id, Data: []byte("preserved state")}); err != nil {
+					for id, run := range map[string]string{sessionID: runIDs[0], sessionID + "-other": runIDs[3]} {
+						if err := repo.SaveAgentSessionState(t.Context(), store.AgentSessionState{WorkspaceKey: workspace, SessionID: id, RunID: run, Data: []byte("preserved state")}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -141,7 +141,7 @@ func TestScaleChatUnlinkDifferential(t *testing.T) {
 						if name == "foreign-in-process" {
 							runWorkspace += "-foreign"
 						}
-						service.agentRuns.Store(sessionID, agentRun{workspace: runWorkspace, cancel: func() { localStops++ }})
+						service.agentRuns.Store(sessionID, &agentRun{workspace: runWorkspace, cancel: func() { localStops++ }})
 					}
 					replySessionID, replyOwner := sessionID, userID
 					if name == "empty-session" {

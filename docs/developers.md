@@ -436,6 +436,8 @@ OAuth registration makes that registration's issued tokens unusable.
 | `404` | The resource may be absent or inaccessible; do not fall back to an administrator token |
 | `409` | Reload the task version; do not blindly replay a business write |
 | `429` | Reduce concurrent credential issuance; reuse the token within its run |
+| `503` with `Retry-After` | Wait the indicated number of seconds. Reuse the same `Idempotency-Key` for a keyed create. |
+| `503 write_unconfirmed` | The write may have committed. Check the resource before retrying. |
 
 For production, use HTTPS and keep callback state and PKCE verifiers
 server-side. Store tokens and secrets outside source control. Log request IDs,

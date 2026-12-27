@@ -5,8 +5,15 @@ import { Composer } from './composer'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api-client'
-import { composerDraftKey } from '@/lib/composer-drafts'
-import { viewer } from '@/test/fixtures'
+import { logoutAccount } from '@/lib/api'
+import { registerSessionEditor, SESSION_FLUSH_BOUND_MS } from '@/lib/session-cache-registry'
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { announceSessionChange, localViewer } from '@/lib/local-store-db'
+import { resetDraftAutosaves, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { ClientStorage } from '@/lib/client-storage'
+import { composerDraftKey, readLocalComposerDrafts, readComposerDraft, clearComposerDraft } from '@/lib/composer-drafts'
+import { makeBootstrap, viewer } from '@/test/fixtures'
+import { AgentEntityDataContext } from '@/components/agent/agent-entity-data'
 import type { Draft } from '@/types/flow'
 
 // A controllable draft API: every request waits until the test answers it, and the answers act on an in-memory server that
@@ -47,7 +54,7 @@ vi.mock('@/lib/api', async importOriginal => ({
   deleteDraft: vi.fn(net.remove),
 }))
 
-const notFound = () => new ApiError('not found', 404, 'not found')
+const notFound = () => new ApiError('resource not found', 404, 'resource not found')
 const networkDown = () => new TypeError('Failed to fetch')
 const outcomes: Record<string, () => unknown> = {
   timeout: () => new DOMException('The operation timed out.', 'TimeoutError'),
@@ -79,6 +86,7 @@ beforeEach(() => {
   net.state.records.clear()
   net.state.missing = () => notFound()
   localStorage.clear()
+  announceSessionChange('viewer')
   // Each test edits its own issue, so nothing a previous test left behind can be mistaken for this one's draft.
   issueSeq++
   issueId = `issue-autosave-${issueSeq}`
@@ -86,7 +94,8 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 type Props = Parameters<typeof Composer>[0]
-const tree = (props: Props) => <I18nProvider><TooltipProvider><Composer {...props}/></TooltipProvider></I18nProvider>
+const workspaceData = makeBootstrap()
+const tree = (props: Props, data = workspaceData) => <AgentEntityDataContext.Provider value={data}><I18nProvider><TooltipProvider><Composer {...props}/></TooltipProvider></I18nProvider></AgentEntityDataContext.Provider>
 // The issue page's composer: the same props detail-pane passes, metadata as a fresh inline object on every render.
 const issueProps = (overrides: Partial<Props> = {}): Props => ({ draftType: 'comment', draftResourceId: issueId, draftTitle: 'Autosave issue', draftMetadata: { resourceType: 'issue' }, drafts: [], onSubmit: vi.fn().mockResolvedValue(undefined), ...overrides })
 async function mount(props: Props) {
@@ -130,6 +139,80 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const first = seeded(issueId, 'First')
+    history.replaceState(null, '', '?draftId=' + first.id)
+    const view = await mount(issueProps({ drafts: [first] }))
+    expect(editor().getText()).toBe('First')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    await typeText('Second')
+    await settle()
+    expect(recordsFor(issueId).map(item => item.body)).toEqual(['Second'])
+    view.unmount()
+    resetDraftAutosaves()
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: recordsFor(issueId) }))
+    expect(editor().getText()).toBe('Second')
+  })
+
+  it.each(['resource', 'type'])('ignores a link for another %s when opening a reply', async other => {
+    const original = location.href
+    const reply = seeded(issueId, 'My reply')
+    const linked = { ...reply, id: 'other', body: 'Other', ...(other === 'resource' ? { resourceId: 'parent' } : { type: 'project_update' }) }
+    history.replaceState(null, '', '?draftId=other')
+    try {
+      await mount(issueProps({ drafts: [linked, reply] }))
+      expect(editor().getText()).toBe('My reply')
+    } finally { history.replaceState(null, '', original) }
+  })
+
+  it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'First')
+    const props = issueProps({ drafts: [draft] })
+    const view = await mount(props)
+    await typeText(' edit')
+    view.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=' + draft.id)
+    await mount(props)
+    expect(editor().getText()).toBe('First edit')
+    await typeText(' too')
+    await tick(350)
+    expect(unsettled('update')).toHaveLength(1)
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First edit too')
+  })
+
+  it('edits the linked draft after another comment on the issue was open', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const other = seeded(issueId, 'Other')
+    const selected = { ...other, id: 'chosen', body: 'Chosen' }
+    net.state.records.set(selected.id, selected)
+    const props = issueProps({ drafts: [other, selected] })
+    const previous = await mount(props)
+    await settle()
+    previous.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=chosen')
+    const opened = await mount(props)
+    expect(editor().getText()).toBe('Chosen')
+    await typeText(' edit')
+    opened.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', original)
+    await mount(issueProps({ drafts: [selected, other] }))
+    expect(editor().getText()).toBe('Chosen edit')
+    await settle()
+    expect(net.state.records.get(selected.id)?.body).toBe('Chosen edit')
+    expect(net.state.records.get(other.id)?.body).toBe('Other')
+  })
+
   it('1. a slow first create with continued edits ends with exactly one draft holding the latest content', async () => {
     await mount(issueProps())
     await typeText('@')
@@ -156,6 +239,31 @@ describe('comment draft autosave', () => {
     expect(requests('update').every(request => request.id === draft.id)).toBe(true)
     expect(recordsFor(issueId)).toHaveLength(1)
     expect(recordsFor(issueId)[0].body).toBe('first words and more')
+  })
+
+  it('saves an edit as a new comment when the draft was deleted elsewhere', async () => {
+    const draft = seeded(issueId, 'Saved')
+    await mount(issueProps({ drafts: [draft] }))
+    net.state.records.delete(draft.id)
+    await typeText(' again')
+    await settle()
+    expect(requests('update')).toHaveLength(1)
+    expect(requests('create')).toHaveLength(1)
+    expect(recordsFor(issueId).map(record => record.body)).toEqual(['Saved again'])
+    expect(recordsFor(issueId)[0].id).not.toBe(draft.id)
+  })
+
+  it('clears the local comment after the first deletion reply is lost', async () => {
+    await mount(issueProps())
+    await typeText('Remove me')
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Remove me')
+    act(() => { editor().commands.clearContent() })
+    await tick(350)
+    await answer(unsettled('delete')[0], 'lose-response')
+    await settle()
+    expect(requests('delete')).toHaveLength(2)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
   })
 
   it('3. an update the server applied but whose response was lost is retried as the same draft, never copied', async () => {
@@ -223,6 +331,22 @@ describe('comment draft autosave', () => {
     expect(recordsFor(issueId)[0].body).toBe('typed before leaving, back again')
   })
 
+  it.each([0, 350])('clears the last saved revision when sending a final edit after %i ms', async delay => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    await mount(issueProps({ onSubmit }))
+    await typeText('Almost')
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Almost')
+    await typeText(' done')
+    await tick(delay)
+    expect(unsettled('update')).toHaveLength(delay === 0 ? 0 : 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())
+    expect(recordsFor(issueId)).toHaveLength(0)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+  })
+
   it('5. sending while the first create is in flight leaves no draft behind', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     await mount(issueProps({ onSubmit }))
@@ -234,7 +358,7 @@ describe('comment draft autosave', () => {
     expect(onSubmit).toHaveBeenCalledWith('send me', expect.anything())
     await settle()
     expect(recordsFor(issueId)).toHaveLength(0)
-    expect(localStorage.getItem(composerDraftKey('comment', issueId))).toBeNull()
+    expect(localStorage.getItem(composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id))).toBeNull()
     expect(editor().getText()).toBe('')
   })
 
@@ -252,8 +376,96 @@ describe('comment draft autosave', () => {
     await answer(patch)
     await settle()
     expect(recordsFor(issueId)).toHaveLength(0)
-    expect(localStorage.getItem(composerDraftKey('comment', issueId))).toBeNull()
+    expect(localStorage.getItem(composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id))).toBeNull()
     expect(editor().getText()).toBe('')
+  })
+
+  it.each(['deleted', 'still on server'])('keeps a sent comment out of the composer after lost deletion replies (%s)', async outcome => {
+    const view = await mount(issueProps())
+    await typeText('Sent once')
+    await settle()
+    const local = () => readComposerDraft('comment', issueId, workspaceData.workspace.id)
+    expect(local()?.body).toBe('Sent once')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await tick()
+    for (const delay of [1000, 2000, 4000, 0]) {
+      await answer(unsettled('delete')[0], outcome === 'deleted' ? 'lose-response' : { error: networkDown() })
+      await tick(delay)
+    }
+    expect(recordsFor(issueId)).toHaveLength(outcome === 'deleted' ? 0 : 1)
+    expect.soft(local()).toBeUndefined()
+    view.unmount()
+    resetDraftAutosaves()
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: recordsFor(issueId) }))
+    expect(editor().getText()).toBe('')
+  })
+
+  it.each(['Next comment', 'Earlier'])('preserves a newer local revision when an earlier send finishes (%s)', async body => {
+    let posted!: () => void
+    await mount(issueProps({ onSubmit: () => new Promise<void>(resolve => { posted = resolve }) }))
+    await typeText('Earlier')
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await tick()
+    const key = composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id)
+    const earlier = readComposerDraft('comment', issueId, workspaceData.workspace.id)
+    localStorage.setItem(key, JSON.stringify({ ...earlier, body, updatedAt: '2026-12-26' }))
+    posted()
+    await tick()
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe(body)
+  })
+
+  it.each(['confirmed', 'unconfirmed'])('deletes only confirmed comment drafts during sign-out (%s)', async state => {
+    announceSessionChange(viewer.id)
+    const draft = seeded(issueId, 'ready')
+    let posted!: () => void
+    const onSubmit = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    const view = await mount(issueProps({ drafts: [draft], onSubmit }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+    let failSave!: () => void
+    const unregister = registerSessionEditor(() => new Promise<boolean>(resolve => { failSave = () => resolve(false) }), () => {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    const logout = logoutAccount()
+    try {
+      await tick()
+      expect(requests('delete')).toHaveLength(0)
+      expect(wasDiscardedDraft(draft.id)).toBe(false)
+      if (state === 'confirmed') posted()
+      await tick()
+      expect(wasDiscardedDraft(draft.id)).toBe(state === 'confirmed')
+      failSave()
+      await tick(SESSION_FLUSH_BOUND_MS - 1)
+      const earlyDialog = currentActionDialog()
+      for (const remove of unsettled('delete')) {
+        expect(localViewer).toBe(draft.userId)
+        await answer(remove)
+      }
+      await tick(1)
+      expect(currentActionDialog()?.title).toBe('Discard changes?')
+      completeActionDialog(true)
+      expect(await logout).toBeUndefined()
+      announceSessionChange('other')
+      if (state === 'unconfirmed') posted()
+      await tick()
+      expect.soft(wasDiscardedDraft(draft.id)).toBe(false)
+      view.unmount()
+      announceSessionChange(viewer.id)
+      vi.useRealTimers()
+      const reopened = await mount(issueProps({ drafts: recordsFor(issueId) }))
+      expect.soft(editor().getText()).toBe(state === 'confirmed' ? '' : draft.body)
+      reopened.unmount()
+      // A second device has only the server copy.
+      expect(recordsFor(issueId)).toEqual(state === 'confirmed' ? [] : [draft])
+      expect(requests('delete').map(request => request.id)).toEqual(state === 'confirmed' ? [draft.id] : [])
+      expect(earlyDialog).toBeUndefined()
+    } finally {
+      if (currentActionDialog()) completeActionDialog(false)
+      unregister()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('6. a failed send restores the body, its mention and its attachment, and keeps the one draft', async () => {
@@ -305,4 +517,87 @@ describe('comment draft autosave', () => {
     expect(net.state.pending.map(request => request.kind)).toEqual(['create'])
     expect(recordsFor(issueId).map(record => record.body)).toEqual(['only once'])
   })
+})
+
+it('keeps saved comments with their author and preserves unowned drafts privately', async () => {
+  const legacy = 'flow:composer-draft:comment:legacy'
+  const raw = JSON.stringify({ type: 'comment', resourceId: 'legacy', body: 'earlier words' })
+  localStorage.setItem(legacy, raw)
+  try {
+    const view = await mount(issueProps())
+    await typeText('my words')
+    await settle()
+    view.unmount()
+    announceSessionChange()
+    announceSessionChange('other')
+    expect(readLocalComposerDrafts('other', workspaceData.workspace.id)).toEqual([])
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+    expect(readComposerDraft('comment', 'legacy', workspaceData.workspace.id)).toBeUndefined()
+    clearComposerDraft('comment', issueId, 'other', workspaceData.workspace.id)
+    announceSessionChange('viewer')
+    expect(readLocalComposerDrafts('viewer', workspaceData.workspace.id).map(draft => draft.body)).toEqual(['my words'])
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('my words')
+    ClientStorage.clearAllNonAuthData()
+    expect(localStorage.getItem(legacy)).toBe(raw)
+  } finally { announceSessionChange() }
+})
+
+it('keeps the same numbered issue draft through a rename and separates a reused workspace URL', async () => {
+  const original = location.href
+  const data = makeBootstrap()
+  const page = (id: string, urlKey: string) => {
+    history.replaceState(null, '', '/' + urlKey + '/issue/TST-12')
+    const workspace = { ...data.workspace, id, urlKey }
+    return tree(issueProps({ draftResourceId: 'issue_12' }), { ...data, workspace })
+  }
+  try {
+    const view = render(page('first', 'old-key'))
+    vi.useFakeTimers()
+    await typeText('Original draft')
+    await settle()
+    view.rerender(page('second', 'old-key'))
+    expect.soft(editor().getText()).toBe('')
+    await typeText('Different draft')
+    await settle()
+    view.unmount()
+    const renamed = render(page('first', 'new-key'))
+    expect.soft(editor().getText()).toBe('Original draft')
+    renamed.unmount()
+    render(page('second', 'old-key'))
+    expect(editor().getText()).toBe('Different draft')
+  } finally { history.replaceState(null, '', original) }
+})
+
+it('resumes the earlier local draft before Drafts opens and updates its server record', async () => {
+  announceSessionChange(viewer.id)
+  const key = composerDraftKey('comment', issueId, viewer.id, '')
+  const record = seeded(issueId, 'Original')
+  localStorage.setItem(key, JSON.stringify(record))
+  await mount(issueProps())
+  expect.soft(editor().getText()).toBe('Original')
+  await typeText(' revision')
+  await settle()
+  expect(requests('create')).toHaveLength(0)
+  expect(recordsFor(issueId)).toMatchObject([{ id: record.id, body: 'Original revision' }])
+  expect(localStorage.getItem(composerDraftKey('comment', issueId, viewer.id, workspaceData.workspace.id))).toContain('Original revision')
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
+it.each(['send', 'save'])('retires an uncopied comment after %s while storage is full', async action => {
+  const key = 'flow:composer-draft:comment:' + issueId
+  localStorage.setItem(key, JSON.stringify({ type: 'comment', resourceId: issueId, body: 'Original' }))
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts('viewer')
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    const props = issueProps()
+    await mount(props)
+    expect(editor().getText()).toBe('Original')
+    await typeText(' revision')
+    if (action === 'send') fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    if (action === 'send') expect(props.onSubmit).toHaveBeenCalledWith('Original revision', expect.anything())
+    else expect(recordsFor(issueId)).toMatchObject([{ body: 'Original revision' }])
+    expect(localStorage.getItem(key)).toBeNull()
+  } finally { storage.mockRestore() }
 })

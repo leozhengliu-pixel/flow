@@ -205,3 +205,105 @@ func BenchmarkBoundedMentions(b *testing.B) {
 		})
 	}
 }
+
+func TestErasedMentionLabelsOnSave(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonalDataFixture(t, repo, "mentions")
+			ws := f.database.key
+			issue := f.baseURL + "/api/issues/" + f.issue.ID
+			body := func(text, label string) map[string]any {
+				return map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{
+					map[string]any{"type": "text", "text": text},
+					mentionAttrs{Kind: "user", ID: f.user.ID, Label: label}.node(),
+					mentionAttrs{Kind: "user", ID: f.database.users[0].ID, Label: " Editor & reviewer "}.node(),
+				}}}}
+			}
+			original := body("Before", f.user.DisplayName)
+			comment := authRequest[domain.Comment](t, f.admin, http.MethodPost, issue+"/comments", map[string]any{"body": "Before", "bodyData": original}, ws, http.StatusCreated)
+			authRequest[domain.Issue](t, f.admin, http.MethodPatch, issue, map[string]any{"description": "Before", "descriptionData": original}, ws, http.StatusOK)
+			doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.baseURL+"/api/documents", map[string]any{"title": "Mentions", "content": "Before", "contentData": original}, ws, http.StatusCreated)
+			document := f.baseURL + "/api/documents/" + doc.ID
+			authRequest[map[string]string](t, f.admin, http.MethodPost, f.baseURL+"/api/workspaces/"+ws+"/members/"+f.user.ID+"/erase", map[string]string{"confirmation": f.user.Email}, ws, http.StatusOK)
+
+			edited := body("After", f.user.DisplayName)
+			state, err := json.Marshal(edited)
+			if err != nil {
+				t.Fatal(err)
+			}
+			authRequest[domain.Comment](t, f.admin, http.MethodPatch, issue+"/comments/"+comment.ID, map[string]any{"body": "After", "bodyData": edited}, ws, http.StatusOK)
+			authRequest[domain.Issue](t, f.admin, http.MethodPatch, issue, map[string]any{"description": "After", "descriptionData": edited, "descriptionState": string(state)}, ws, http.StatusOK)
+			authRequest[domain.Document](t, f.admin, http.MethodPatch, document, map[string]any{"content": "After", "contentData": edited}, ws, http.StatusOK)
+
+			detail := issueContext(t, f)
+			saved := authRequest[domain.Document](t, f.admin, http.MethodGet, document, nil, ws, http.StatusOK)
+			want := body("After", domain.DeletedUserDisplayName)
+			t.Run("document", func(t *testing.T) { scaleEqualJSON(t, want, saved.ContentData) })
+			t.Run("issue", func(t *testing.T) {
+				if detail.Issue.DocumentContent == nil {
+					t.Fatal("missing issue content")
+				}
+				scaleEqualJSON(t, want, detail.Issue.DocumentContent.ContentData)
+				var stored map[string]any
+				if err := json.Unmarshal([]byte(detail.Issue.DescriptionState), &stored); err != nil {
+					t.Fatal(err)
+				}
+				scaleEqualJSON(t, want, stored)
+			})
+			t.Run("comment", func(t *testing.T) {
+				for _, item := range detail.Comments {
+					if item.ID == comment.ID {
+						scaleEqualJSON(t, want, item.BodyData)
+						return
+					}
+				}
+				t.Fatal("missing edited comment")
+			})
+		})
+	}
+}
+
+func TestRetainedMentionLabels(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+			data := domain.Bootstrap{
+				Users:         []domain.User{domain.DeletedUserIdentity("erased"), {ID: "former"}},
+				FormerMembers: func() map[string]bool { return map[string]bool{"erased": true, "former": true} },
+			}
+			if bounded {
+				work := &mentionsWork{ctx: t.Context(), limit: 256 << 20}
+				data.CollaborationWork = func() domain.CollaborationWork {
+					return domain.CollaborationWork{Context: work.ctx, Admit: work.admit}
+				}
+			}
+			body := func(label string) []any {
+				return []any{
+					map[string]any{"type": "userMention", "userId": "erased", "label": label},
+					map[string]any{"type": "mention", "attrs": map[string]any{"id": "erased", "label": label}},
+					mentionAttrs{Kind: "issue", ID: "erased", Label: "ABC-1"}.node(),
+					mentionAttrs{Kind: "user", ID: "former", Label: " Original label "}.node(),
+				}
+			}
+			after := body("Client label")
+			if err := refuseFormerMemberRichMentions(&data, mentioningDocument("Before", "erased", "former"), "", after, ""); err != nil {
+				t.Fatal(err)
+			}
+			scaleEqualJSON(t, body(domain.DeletedUserDisplayName), after)
+
+			// A lookup for this ID would return a deleted identity. The former
+			// member list excludes it, so the editor must leave the label alone.
+			data.Users = append(data.Users, domain.DeletedUserIdentity("outside"))
+			untouched := mentioningDocument("Keep ", "outside")
+			state := "  " + string(jsonSnapshot(untouched))
+			original := state
+			input := domain.IssueUpdateInput{DescriptionData: untouched, DescriptionState: &state}
+			if err := refuseNewFormerMemberDescriptionMentions(&data, nil, input); err != nil {
+				t.Fatal(err)
+			}
+			scaleEqualJSON(t, mentioningDocument("Keep ", "outside"), untouched)
+			if state != original {
+				t.Fatal("description state changed without a former member mention")
+			}
+		})
+	}
+}

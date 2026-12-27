@@ -380,7 +380,8 @@ function InsightPicker({ label, layout, onChange, options, value, display, subme
       const root = content.current
       const row = (firstFocus.current && root?.querySelector<HTMLElement>('[data-selected]')) || root?.querySelector<HTMLElement>('[role^="menuitem"]')
       firstFocus.current = false
-      row?.focus()
+      // Keep focus in a submenu opened before this frame.
+      if (!root?.querySelector('[aria-expanded="true"]')) row?.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [open, normalized])

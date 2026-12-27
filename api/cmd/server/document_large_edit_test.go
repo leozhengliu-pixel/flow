@@ -194,13 +194,10 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 			copies := store.ResidentWriteStatsForTesting()["installed-copy.used"]
 			finish := repo.ObserveDocumentEventWorkForTesting(created.ID)
 			defer func() {
-				requested, used, limit, active, refused := finish()
+				requested, refused := finish()
 				copies = store.ResidentWriteStatsForTesting()["installed-copy.used"] - copies
-				report := fmt.Sprintf("revision offload bytes requested=%d used=%d limit=%d active=%d refused=%t installed-copy.used=%d", requested, used, limit, active, refused, copies)
 				if t.Failed() || refused || requested == 0 || copies != 1 {
-					t.Error(report)
-				} else {
-					t.Log(report)
+					t.Errorf("revision offload bytes requested=%d refused=%t installed-copy.used=%d", requested, refused, copies)
 				}
 			}()
 			var got domain.Document

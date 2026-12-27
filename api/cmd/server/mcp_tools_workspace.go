@@ -985,6 +985,9 @@ func (s *server) saveMCPView(ctx context.Context, actor mcpActor, data domain.Bo
 			if err != nil {
 				return nil, err
 			}
+			if ctx.Value(agentReplayKey{}) != nil && project.ID != value {
+				return nil, errNotFound
+			}
 			projectID = project.ID
 		}
 		input.ProjectID = &projectID
@@ -1091,7 +1094,11 @@ func (s *server) deleteMCPIssue(ctx context.Context, actor mcpActor, data domain
 	if _, err := s.invokeMCPRoute(ctx, actor, http.MethodDelete, path, map[string]string{"id": issue.ID}, nil, s.issueRecordAlias(s.deleteIssue)); err != nil {
 		return nil, err
 	}
-	return map[string]any{"deleted": true, "id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "restorable": true}, nil
+	return deletedIssueReceipt(issue), nil
+}
+
+func deletedIssueReceipt(issue domain.Issue) map[string]any {
+	return map[string]any{"deleted": true, "id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "restorable": true}
 }
 
 func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
@@ -1868,7 +1875,7 @@ func (s *server) saveMCPAgentSkill(ctx context.Context, actor mcpActor, data dom
 		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/agent/skills", nil, agentSkillInput{Name: name, Instructions: instructions}, s.createAgentSkill)
 	} else {
 		index := slices.IndexFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool {
-			return item.UserID == actor.User.ID && equalFoldAny(id, item.ID, item.Name)
+			return item.UserID == actor.User.ID && (item.ID == id || ctx.Value(agentReplayKey{}) == nil && equalFoldAny(id, item.ID, item.Name))
 		})
 		if index < 0 {
 			return nil, fmt.Errorf("agent skill %q not found", id)

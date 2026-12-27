@@ -41,8 +41,31 @@ func activeDocumentSubscribers(ctx context.Context, reader metadataReader, diale
 	}
 	const query = `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
 		WHERE m.workspace_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL AND m.user_id IN (`
+	selection, args, err := textListSelection(dialect, ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := reader.QueryContext(ctx, query+selection+")", append([]any{workspaceID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	active := make(map[string]bool, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		active[id] = true
+	}
+	return active, rows.Err()
+}
+
+// textListSelection binds a nonempty IN list in one statement, including
+// lists larger than the driver's parameter limit.
+func textListSelection(dialect string, ids []string) (string, []any, error) {
 	var selection string
-	args := []any{workspaceID}
+	var args []any
 	switch {
 	case len(ids) <= 1000:
 		selection = placeholders(len(ids))
@@ -50,8 +73,7 @@ func activeDocumentSubscribers(ctx context.Context, reader metadataReader, diale
 			args = append(args, id)
 		}
 	case dialect == "mysql":
-		// Hex literals keep the IN lookup on the membership key and let the
-		// indexed column's collation govern comparison.
+		// Hex literals let the column's collation govern comparison.
 		values := make([]string, len(ids))
 		for i, id := range ids {
 			values[i] = "_utf8mb4 X'" + hex.EncodeToString([]byte(id)) + "'"
@@ -67,22 +89,9 @@ func activeDocumentSubscribers(ctx context.Context, reader metadataReader, diale
 		}
 		raw, err := json.Marshal(ids)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		args = append(args, string(raw))
 	}
-	rows, err := reader.QueryContext(ctx, query+selection+")", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	active := make(map[string]bool, len(ids))
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		active[id] = true
-	}
-	return active, rows.Err()
+	return selection, args, nil
 }

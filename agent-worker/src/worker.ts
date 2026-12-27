@@ -17,7 +17,7 @@ import { formatActivity, summarizeUsage, type Elicitation, type FlowActivity, ty
 import type { WorkerConfig } from './config.js'
 import { newRunContext, type FlowRunContext } from './context.js'
 import { ConnectorElicitationWatcher, type ElicitationApi } from './connector-elicitation.js'
-import { flowMcpServer } from './flow-mcp.js'
+import { changeRefs, flowMcpServer } from './flow-mcp.js'
 import { askUserTool, loadToolsTool, parseAskUser } from './host-tools.js'
 import { compactHistory, defaultCompaction } from './history.js'
 import { createModel, inspectModelImage, modelSettings, ObservedModel, type ModelCallRecord, type ModelFactoryOptions } from './models.js'
@@ -81,6 +81,7 @@ export type SessionOptions = {
   flowToken?: string
   /** The Flow run this session runs: its /mcp calls carry Idempotency-Keys under it (flow-mcp.ts). */
   runId?: string
+  attempt?: number
   /** Run-token tool allowlist. */
   allowlist?: string[]
   maxTurns?: number
@@ -163,7 +164,7 @@ export class FlowAgentSession {
     }
     const watcher = this.elicitations
     this.mcp = options.mcpServers ?? [flowMcpServer(config.flowUrl, options.flowToken ?? config.flowToken, {
-      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId,
+      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId, attempt: options.attempt,
       inspectImage: options.inspectLoopAttachments ? (image, prompt, signal) => inspectModelImage(baseModel, config, options.sessionId, image, prompt, signal) : undefined,
     })]
     if (options.hostedWebSearch) this.hostedSearch = hostedWebSearchTool(config.protocol)
@@ -215,7 +216,7 @@ export class FlowAgentSession {
         signal.throwIfAborted()
         let text = 'The user rejected this action; nothing was changed. Do not retry it unless the user asks again.'
         let isError = !call.approved
-        let change: unknown
+        let structuredContent: unknown
         if (call.approved) {
           const args = JSON.parse(call.arguments || '{}')
           sink({ type: 'action', at: Date.now(), activityId: call.id, action: call.name, parameter: args })
@@ -225,10 +226,10 @@ export class FlowAgentSession {
             const result = server.callToolResult ? await server.callToolResult(call.name, args, { 'flow/approved': true }, { signal }) : { content: await server.callTool(call.name, args, { 'flow/approved': true }, { signal }) }
             text = result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
             isError = Boolean(result.isError)
-            change = (result.structuredContent as Record<string, unknown> | undefined)?.change
+            structuredContent = result.structuredContent
           } catch (error) { text = String(error); isError = true }
           outcome.toolCalls[outcome.toolCalls.length - 1]!.isError = isError
-          sink({ type: 'action.result', at: Date.now(), activityId: call.id, action: call.name, result: text, isError, ...(change ? { change } : {}) })
+          sink({ type: 'action.result', at: Date.now(), activityId: call.id, action: call.name, result: text, isError, ...changeRefs(structuredContent) })
         }
         await this.history().addItems([
           { type: 'function_call', callId: call.id, name: call.name, arguments: call.arguments || '{}', status: 'completed' } as AgentInputItem,
@@ -275,8 +276,10 @@ export class FlowAgentSession {
       if (approves(item, elicitation, context)) state.approve(item)
       else state.reject(item, { message: 'The user rejected this action; nothing was changed. Do not retry it unless the user asks again.' })
     }
-    await store.clear()
-    return this.execute(state, context, sink)
+    const outcome = await this.execute(state, context, sink)
+    // A further approval has already saved the next suspended turn.
+    if (outcome.status !== 'awaiting') await store.clear()
+    return outcome
   }
 
   /** Stop signal: aborts the model stream and any running tool call. */
@@ -522,14 +525,15 @@ function toActivities(event: RunStreamEvent, context: FlowRunContext, outcome: T
     }
     case 'tool_output': {
       const raw = item.rawItem
-      const custom = item.customData as { isError?: boolean; change?: unknown } | undefined
+      const custom = item.customData as { isError?: boolean; change?: unknown; changes?: unknown[] } | undefined
       const result = outputText(item.output)
       const isError = Boolean(custom?.isError) || /^(An error occurred while running the tool|Error: )/.test(result)
       const call = outcome.toolCalls.findLast(c => c.callId === raw?.callId)
       if (call) call.isError = isError
       // Held calls approved on resume run without a new tool_called event.
       else outcome.toolCalls.push({ callId: raw?.callId, name: raw?.name, isError })
-      return [{ type: 'action.result', at, activityId: raw?.callId, action: raw?.name, result, isError, ...(custom?.change ? { change: custom.change } : {}) }]
+      return [{ type: 'action.result', at, activityId: raw?.callId, action: raw?.name, result, isError,
+        ...(custom?.change ? { change: custom.change } : {}), ...(custom?.changes ? { changes: custom.changes } : {}) }]
     }
     default:
       return []

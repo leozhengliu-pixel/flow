@@ -113,10 +113,12 @@ describe('API client contract', () => {
     await searchWorkspace('customer request', ['issue'], 10)
 
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
-      '/api/issue-records/issue/1', '/api/issue-records/issue/1', '/api/projects', '/api/projects/project/1', '/api/projects/project/1',
+      '/api/issue-records/issue%2F1', '/api/issue-records/issue/1', '/api/projects', '/api/projects/project/1', '/api/projects/project/1',
       '/api/notifications?archived=true', '/api/notifications/notification/1', '/api/realtime/presence?issues=paged',
       '/api/search?q=customer+request&limit=10&types=issue',
     ])
+    expect(fetchMock.mock.calls[0][1].method).toBe('PATCH')
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Workspace-Key')).toBe('workspace')
     expect(JSON.parse(String((fetchMock.mock.calls[2][1] as RequestInit).body))).toMatchObject({
       dependencyRelations: [
         { projectId: 'project/blocker', type: 'blocked_by' },

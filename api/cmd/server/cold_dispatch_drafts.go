@@ -13,6 +13,7 @@ import (
 func (s *server) createDraftWithStore(w http.ResponseWriter, r *http.Request, repo *store.SQLiteStore, input draftInput) {
 	validate, err := s.draftRecordValidator(r, repo)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		issueRecordsError(w, err)
 		return
 	}

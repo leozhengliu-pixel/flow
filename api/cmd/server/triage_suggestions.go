@@ -479,14 +479,14 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 }
 
 func generateBoundedTriageMutation(ctx context.Context, issueIDs []string, source *store.IssueSuggestionCandidates, updated *domain.Issue, results *[]domain.Issue, generated *bool) func(*domain.Bootstrap) error {
-	// The IDs whose first candidate occurrence the source replaces with a
-	// mutation; like the source's mutations they outlive an attempt.
-	mutatedIDs := map[string]bool{}
 	team := triageOnlyTeam(ctx)
 	return func(data *domain.Bootstrap) error {
 		// A write that lost a race to another server runs the callback
 		// again: the results are those of the attempt that commits.
+		clear(*results)
 		*updated, *results, *generated = domain.Issue{}, (*results)[:0], false
+		source.ResetAttempt()
+		mutatedIDs := map[string]bool{}
 		scoped := len(data.Issues)
 		var encountered []string
 		maxNumber := 0

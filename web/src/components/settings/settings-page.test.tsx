@@ -17,6 +17,8 @@ vi.hoisted(() => {
 import { MemoryRouter } from "react-router-dom";
 import { I18nProvider } from "@/i18n/i18n";
 import { makeBootstrap } from "@/test/fixtures";
+import * as api from "@/lib/api";
+import { toast } from "@/lib/toast";
 import * as chatIntegrationsApi from "@/lib/chat-integrations-api";
 import { preloadSettingsPage, SettingsPage } from "./settings-page";
 
@@ -552,4 +554,27 @@ it('mounts an editor again from the record the server confirms', () => {
   expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Cached hook');
   view.rerender(page('Server hook', false));
   expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Server hook');
+});
+
+it.each([
+  [true, new Error("Webhook unavailable"), "Webhook unavailable"],
+  [false, null, "Could not update webhook"],
+] as const)("reports a failed webhook toggle when enabled is %s", async (enabled, failure, message) => {
+  localStorage.setItem("flow:locale", "en-US");
+  const input = props();
+  const hook = { id: "hook-1", name: "Deploy", url: "https://example.test/hook", enabled, resourceTypes: ["issues"], teamIds: [] };
+  const update = vi.spyOn(api, "updateWebhook").mockRejectedValueOnce(failure);
+  const report = vi.spyOn(toast, "error").mockReturnValue("error");
+  try {
+    render(<MemoryRouter><I18nProvider><SettingsPage {...input} page="api" data={{ ...input.data, oauthApplications: [], webhooks: [hook] } as never}/></I18nProvider></MemoryRouter>);
+    const toggle = screen.getByRole("checkbox", { name: "Deploy enabled" });
+    await userEvent.click(toggle);
+    expect(update).toHaveBeenCalledWith(hook.id, { enabled: !enabled });
+    await waitFor(() => expect(report).toHaveBeenCalledWith(message));
+    expect(toggle).toHaveProperty("checked", enabled);
+    expect(input.onReload).not.toHaveBeenCalled();
+  } finally {
+    update.mockRestore();
+    report.mockRestore();
+  }
 });

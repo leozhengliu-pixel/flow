@@ -140,3 +140,30 @@ func TestForceReauthDeleteError(t *testing.T) {
 		t.Fatalf("rollback: valid=%t err=%v", valid, err)
 	}
 }
+
+func TestForceReauthChatOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, user := t.Context(), f.data.Viewer
+	if _, _, err := f.createSession(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	code, err := f.createAuthToken(ctx, user.ID, "login", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, sessions := false, false
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "DELETE FROM chat_identities WHERE user_id=") {
+			chat = true
+		}
+		if strings.HasPrefix(q, "DELETE FROM auth_sessions WHERE user_id=") {
+			if !chat {
+				t.Error("session deletion preceded chat revocation")
+			}
+			sessions = true
+		}
+	})
+	if _, _, err := f.LoginWithAuthToken(ctx, user.Email, code, true); err != nil || !sessions {
+		t.Fatalf("sessions deleted=%t: %v", sessions, err)
+	}
+}

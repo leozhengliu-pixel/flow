@@ -27,7 +27,14 @@ func TestProjectReminderFlagsBatch(t *testing.T) {
 		{"three", "three", "projectUpdateReminder", "archived", nil},
 		{"other", "other", "projectUpdateReminder", "unread", nil},
 	} {
-		raw, err := json.Marshal(domain.Notification{ProjectID: row.project, Type: row.kind, DeletedAt: row.deletedAt})
+		key := ""
+		if row.project == "one" {
+			key = "reminder:100"
+		}
+		if row.resource == "" {
+			key = "reminder:200"
+		}
+		raw, err := json.Marshal(domain.Notification{ProjectID: row.project, Type: row.kind, GroupKey: key, DeletedAt: row.deletedAt})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,8 +49,8 @@ func TestProjectReminderFlagsBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if queries != 1 || len(flags) != 3 || flags["one"] != (ProjectUpdateReminderFlags{Missing: true, Due: true}) ||
-		flags["two"] != (ProjectUpdateReminderFlags{Due: true}) || flags["three"] != (ProjectUpdateReminderFlags{}) {
+	if queries != 1 || len(flags) != 3 || flags["one"] != (ProjectUpdateReminderFlags{Missing: true, Due: true, DueUnix: "100"}) ||
+		flags["two"] != (ProjectUpdateReminderFlags{Due: true, DueUnix: "unknown"}) || flags["three"] != (ProjectUpdateReminderFlags{}) {
 		t.Fatalf("expected both indexed and legacy reminders in one statement; statements=%d", queries)
 	}
 }

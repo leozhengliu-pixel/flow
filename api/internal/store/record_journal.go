@@ -1156,7 +1156,7 @@ func (tx *sqlTx) advanceRecordJournalHead(ctx context.Context, workspaceID strin
 	// MySQL and SQLite fallback commits issue an explicit upsert. SQLite
 	// small commits advance the head in a trigger. PostgreSQL batches
 	// the head change with event numbering in sequencePostgresBatch.
-	started := time.Now()
+	started := sequencingStart()
 	_, err := tx.ExecContext(ctx, `INSERT INTO workspace_record_journal_heads(workspace_id,head,pruned) VALUES(?,?,0) ON CONFLICT(workspace_id) DO UPDATE SET head=workspace_record_journal_heads.head+excluded.head`, workspaceID, count)
 	sequencing.journalHeadSQL.since(started)
 	if err != nil {

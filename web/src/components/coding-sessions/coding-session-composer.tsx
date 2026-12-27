@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { localViewer, subscribeLocalViewer } from '@/lib/local-store-db'
+import { currentWriteSession } from '@/lib/api-client'
+import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from 'react'
 import { ChevronDown, CornerDownLeft, Link2, Reply, X } from 'lucide-react'
 import { AgentAttachIcon, AgentStopIcon, AgentSubmitIcon } from '@/components/agent/agent-icons'
 import { AGENT_ATTACHMENT_ACCEPT, AGENT_UPLOAD_MAX_ITEMS, agentFileKind, agentUploadLimit, pastedAgentFiles, shrinkAgentImage } from '@/components/agent/agent-attachments'
@@ -22,7 +24,8 @@ export type ComposerRequest =
   | { kind: 'approval' }
 
 /** The queue of messages typed while the agent works, kept per session in this browser. */
-function useCodingMessageQueue(workspace: string, sessionId: string) {
+function useCodingMessageQueue(workspace: string, sessionId: string, viewerMismatch: boolean) {
+  const [owner] = useState(() => currentWriteSession())
   const [messages, setMessages] = useState<QueuedMessage[]>(() => readQueuedMessages(workspace, sessionId))
   // Another session (or workspace) has its own queue.
   const [queueKey, setQueueKey] = useState({ workspace, sessionId })
@@ -31,12 +34,13 @@ function useCodingMessageQueue(workspace: string, sessionId: string) {
     setMessages(readQueuedMessages(workspace, sessionId))
   }
   const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setMessages(current => {
+    if (owner.aborted || viewerMismatch) return current
     const value = next(current)
     writeQueuedMessages(workspace, sessionId, value)
     return value
   })
   return {
-    messages,
+    messages: owner.aborted || viewerMismatch ? [] : messages,
     add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
@@ -45,22 +49,24 @@ function useCodingMessageQueue(workspace: string, sessionId: string) {
 type ComposerFile = { key: string; name: string; contentType: string; size: number; url?: string; preview?: string; failed?: boolean }
 
 /** Files attached with the paperclip, by pasting or by dropping them; each uploads at once and goes with the next message. */
-function useComposerFiles() {
+function useComposerFiles(workspace: string) {
   const { t } = useI18n()
   const [files, setFiles] = useState<ComposerFile[]>([])
   const filesRef = useLatestRef(files)
   useEffect(() => () => { for (const file of filesRef.current) if (file.preview) URL.revokeObjectURL(file.preview) }, [filesRef])
   const attach = async (picked: File[]) => {
+    const session = currentWriteSession()
     const usable = picked.filter(file => agentFileKind(file) !== 'audio')
     const room = AGENT_UPLOAD_MAX_ITEMS - filesRef.current.length
     if (usable.length > room) toast.error(t('A message can carry up to 8 files'), { id: 'coding-attachment-limit' })
     for (const original of usable.slice(0, Math.max(0, room))) {
       const file = await shrinkAgentImage(original)
+      if (session.aborted) return
       if (file.size > agentUploadLimit(file)) { toast.error(t('{name} is too large to attach').replace('{name}', () => file.name)); continue }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       const preview = agentFileKind(file) === 'image' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined
       setFiles(items => [...items, { key, name: file.name, contentType: file.type || 'application/octet-stream', size: file.size, preview }])
-      uploadAgentFile(file)
+      uploadAgentFile(file, workspace)
         .then(upload => setFiles(items => items.map(item => item.key === key ? { ...item, url: upload.url, name: upload.name || item.name, contentType: upload.contentType || item.contentType, size: upload.size } : item)))
         .catch(error => {
           setFiles(items => items.map(item => item.key === key ? { ...item, failed: true } : item))
@@ -126,8 +132,9 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const [value, setValue] = useState('')
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const queue = useCodingMessageQueue(data.workspace.urlKey, sessionId)
-  const attachments = useComposerFiles()
+  const viewer = useSyncExternalStore(subscribeLocalViewer, () => localViewer)
+  const queue = useCodingMessageQueue(JSON.stringify([data.workspace.urlKey, data.viewer.id]), sessionId, viewer !== undefined && viewer !== data.viewer.id)
+  const attachments = useComposerFiles(data.workspace.urlKey)
   const flushing = useRef(false)
   const body = value.trim()
   const hasFiles = attachments.ready.length > 0
@@ -152,13 +159,15 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const authUrl = auth?.signalMetadata?.url && /^https?:\/\//i.test(auth.signalMetadata.url) ? auth.signalMetadata.url : undefined
   const provider = auth?.signalMetadata?.providerName || 'GitHub'
 
+  const sendQueued = async (message: QueuedMessage) => {
+    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [])) queue.remove(message.id)
+  }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {
-    if (generating || busy || !canPrompt || request || flushing.current || !queue.messages.length) return
-    const [next] = queue.messages
+    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length) return
     flushing.current = true
-    void onSend(next.text, next.files ?? []).then(sent => { if (sent) queue.remove(next.id) }).finally(() => { flushing.current = false })
-  }, [generating, busy, canPrompt, request, queue.messages]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
+    void sendQueued(queue.messages[0]).finally(() => { flushing.current = false })
+  }, [viewer, data.viewer.id, generating, busy, canPrompt, request, queue.messages]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
 
   const sendNow = async (text: string) => {
     if (await onSend(text, attachments.ready)) { setValue(''); attachments.clear() }
@@ -201,7 +210,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
         <Reply size={16} aria-hidden="true" className="cs-queue-icon"/>
         <span className="cs-queue-text" title={message.text} data-i18n-ignore>{message.text || message.files?.map(file => file.name).join(', ')}</span>
         <span className="cs-queue-actions">
-          <button type="button" className="cs-button is-ghost is-small" title={t('Send immediately (steer)')} disabled={busy || !canPrompt} onClick={() => void onSend(message.text, message.files ?? []).then(sent => { if (sent) queue.remove(message.id) })}>{t('Send')}</button>
+          <button type="button" className="cs-button is-ghost is-small" title={t('Send immediately (steer)')} disabled={busy || !canPrompt || viewer !== data.viewer.id} onClick={() => void sendQueued(message)}>{t('Send')}</button>
           <button type="button" className="coding-session-icon-button" aria-label={t('Remove from queue')} title={t('Remove from queue')} onClick={() => queue.remove(message.id)}><X size={14}/></button>
         </span>
       </li>)}

@@ -137,7 +137,26 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		return apply()
 	}))
 	service := &server{store: repo, uploadPath: t.TempDir()}
-	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handlerFor(t, service, true)
+	database := &scaleDatabase{repo: repo, config: config, key: key, users: []domain.User{user}}
+	handler := database.handlerFor(t, service, true)
+	reader := database.sqlDB(t)
+	defer reader.Close()
+	// Count committed changes, independent of scheduling and rolled-back
+	// attempts. Only the final rename also changes a project resource.
+	versions := func() (docs, linked, other int64) {
+		t.Helper()
+		query := pinnedRequestRebind(config.Driver, `SELECT
+			SUM(CASE WHEN field='documents' THEN version ELSE 0 END),
+			SUM(CASE WHEN field='projects' AND record_key=? THEN version ELSE 0 END),
+			SUM(CASE WHEN field='projects' AND record_key<>? THEN version ELSE 0 END)
+			FROM record_versions WHERE workspace_key=? AND field IN ('documents','projects')`)
+		if err := reader.QueryRowContext(t.Context(), query, project, project, key).Scan(&docs, &linked, &other); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	docsBefore, linkedBefore, otherBefore := versions()
+	clones := store.WorkspaceMetadataClonesForTesting()
 	made, reasonsBefore := scaleResidentStats()
 	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
 	type sample struct {
@@ -211,11 +230,19 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}
 	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
 	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
+	if p50 >= 500*time.Millisecond {
+		t.Errorf("document save p50 = %s, want below 500ms", p50)
+	}
 	checkDocumentSaveBudgetIdle(t, service, key)
-	if after-made != writers*saves || locks.Load() != 0 || p95 >= time.Second ||
+	docs, linked, other := versions()
+	if docs-docsBefore != writers*saves || linked-linkedBefore != 1 || other != otherBefore {
+		t.Errorf("committed changes: documents=%d linked project=%d unrelated projects=%d, want %d/1/0",
+			docs-docsBefore, linked-linkedBefore, other-otherBefore, writers*saves)
+	}
+	if after-made != writers*saves || locks.Load() != 0 || store.WorkspaceMetadataClonesForTesting() != clones ||
 		repo.WorkspaceMetadataDecodes() != decodes || store.ResidentImageStatsForTesting()["builds"] != images || repo.MetadataWorkUsedForTesting() != 0 {
-		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,
-			store.ResidentImageStatsForTesting()["builds"]-images, repo.MetadataWorkUsedForTesting())
+		t.Fatalf("point save budget exceeded: workspace clones=%d decodes=%d image builds=%d retained work=%d",
+			store.WorkspaceMetadataClonesForTesting()-clones, repo.WorkspaceMetadataDecodes()-decodes, store.ResidentImageStatsForTesting()["builds"]-images, repo.MetadataWorkUsedForTesting())
 	}
 	drainPostCommitJobs(t, &server{store: repo})
 	for _, id := range ids {

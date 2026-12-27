@@ -14,6 +14,11 @@ const headPrefix = `${indexPrefix}head:`
 const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
+export let localViewer: string | undefined
+const viewerListeners = new Set<() => void>()
+export const subscribeLocalViewer = (listener: () => void) => { viewerListeners.add(listener); return () => { viewerListeners.delete(listener) } }
+export let viewerConfirmation = 0
+export let verifyViewer: (() => Promise<void>) | undefined
 const disabledKey = `${indexPrefix}disabled`
 const sessionChannelName = 'flow:local-store:session-ended'
 const openPrefix = `${indexPrefix}open:`
@@ -370,6 +375,10 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
 /** A sign-in only ends sessions belonging to a different viewer. */
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
+  if (viewerId && viewerId !== localViewer) window.dispatchEvent(new Event(sessionViewerKey))
+  localViewer = viewerId
+  if (viewerId) viewerConfirmation++
+  for (const listener of viewerListeners) listener()
   try {
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
@@ -385,22 +394,43 @@ export function announceSessionChange(viewerId?: string) {
 }
 
 // Keep this read quiet. The normal request path retries busy reads and announces a 401.
-async function sessionViewerChanged(current: string, signal: AbortSignal) {
+export async function sessionViewerChanged(current: string, signal: AbortSignal) {
   const response = await fetch('/api/auth/session', { cache: 'no-store', signal })
   if (response.status === 401 || response.status === 204) return true
   if (!response.ok) return undefined
   return (await response.json())?.user?.id !== current
 }
 
-export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
+export function requireLogoutViewerCheck(current: string, session: AbortSignal) {
+  let pending: Promise<void> | undefined
+  const check = () => pending ??= sessionViewerChanged(current, AbortSignal.any([session, AbortSignal.timeout(5000)]))
+    .then(changed => {
+      if (verifyViewer !== check || session.aborted || changed === undefined) return
+      if (changed) window.dispatchEvent(new CustomEvent(sessionEndKey, { detail: current }))
+      else verifyViewer = undefined
+    })
+    .catch(() => undefined).finally(() => { pending = undefined })
+  verifyViewer = check
+}
+
+export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined, onSwitch?: () => void) {
   let checking: AbortController | undefined
   let checkAgain = false
-  const ended = () => {
+  const ended = (event?: Event) => {
+    const previous = event instanceof CustomEvent ? event.detail : undefined
+    if (previous && previous !== currentViewer?.()) return
+    if (currentViewer) verifyViewer = undefined
     checking?.abort()
     checking = undefined
-    callback()
+    callback(previous)
+  }
+  const peerEnded = () => {
+    onSwitch?.()
+    ended()
   }
   const changed = async (viewerId: string) => {
+    if (viewerId === localViewer) viewerConfirmation++
+    if (viewerId !== localViewer) onSwitch?.()
     const current = currentViewer?.()
     if (checking) {
       checkAgain = true
@@ -410,38 +440,49 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     const release = holdIssueWrites()
     const check = new AbortController()
     checking = check
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    verifyViewer = () => checking ? pending : changed(viewerId)
+    const timeout = new Promise<undefined>(resolve => check.signal.addEventListener('abort', () => resolve(undefined)))
+    const timer = setTimeout(() => check.abort(), 5000)
     try {
       // Notices during a read share one follow-up under the same write hold.
-      let different = false
+      let different: boolean | undefined
       do {
         checkAgain = false
-        const verdict = await sessionViewerChanged(current, check.signal).catch(() => undefined)
-        if (verdict !== undefined) different = verdict
+        const verdict = await Promise.race([sessionViewerChanged(current, check.signal).catch(() => undefined), timeout])
         if (check.signal.aborted || currentViewer?.() !== current) return
+        if (different !== true || verdict !== undefined) different = verdict
       } while (checkAgain)
+      if (different !== undefined) verifyViewer = undefined
       if (different) callback(current)
     } finally {
+      clearTimeout(timer)
       if (checking === check) checking = undefined
       release()
+      finish()
     }
   }
   const storage = (event: StorageEvent) => {
     if (!event.newValue) return
-    if (event.key === sessionEndKey) ended()
+    if (event.key === sessionEndKey) peerEnded()
     if (event.key === sessionViewerKey) changed(event.newValue)
   }
   const channel = openSessionChannel()
   const message = ({ data }: MessageEvent) => {
     // The sender opens a separate channel, which also reaches this page.
     if (data?.source === sessionSource) return
-    if (data?.type === 'session-ended') ended()
+    if (data?.type === 'session-ended') peerEnded()
     if (data?.type === 'session-viewer') changed(data.viewerId)
   }
+  if (onSwitch) window.addEventListener(sessionViewerKey, onSwitch)
   window.addEventListener(sessionEndKey, ended)
   window.addEventListener('storage', storage)
   channel?.addEventListener('message', message)
   return () => {
     checking?.abort()
+    if (currentViewer) verifyViewer = undefined
+    if (onSwitch) window.removeEventListener(sessionViewerKey, onSwitch)
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
     channel?.removeEventListener('message', message)
@@ -450,6 +491,9 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
 }
 
 registerSessionCacheClearer((viewerId, workspaceKey) => {
+  if (workspaceKey === undefined) {
+    verifyViewer = undefined
+  }
   if (localStoreEnabled()) void clearLocalStores(workspaceKey ? 'authority-changed' : 'session-ended', viewerId, workspaceKey)
 })
 

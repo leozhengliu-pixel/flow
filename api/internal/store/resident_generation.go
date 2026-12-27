@@ -218,10 +218,14 @@ type residentFieldCost struct {
 	bytes    int64
 }
 
-func (b *residentImageBuilds) recordVerdict(key residentImageBudgetKey, budget, bytes int64, fields []residentFieldCost) {
+func (r *metadataResidency) publishVerdict(ctx context.Context, source *metadataLogicalSource, key residentImageBudgetKey, budget, bytes int64, fields []residentFieldCost) {
+	beforeCachePublish(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := &r.residentBuilds
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed || r.logical[key.workspace] != source {
 		return
 	}
 	if b.verdicts == nil {
@@ -789,7 +793,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		}
 		residentImageBuilt.Add(1)
 		residentImageRefusals.Add(1)
-		b.recordVerdict(key, budget, bytes, observe.fields)
+		r.publishVerdict(ctx, source, key, budget, bytes, observe.fields)
 		out.oversize, out.bytes = true, bytes
 		return
 	}
@@ -861,7 +865,7 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 	key := residentImageBudgetKey{workspace: workspace}
 	if image.bytes > budget {
 		residentImageRefusals.Add(1)
-		r.residentBuilds.recordVerdict(key, budget, image.bytes, observe.fields)
+		r.publishVerdict(ctx, source, key, budget, image.bytes, observe.fields)
 		return image, false, ctx.Err()
 	}
 	r.storeColdImage(ctx, workspace, image, nil, false, budget)

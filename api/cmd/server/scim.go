@@ -29,6 +29,7 @@ func (s *server) listSCIMTokens(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createSCIMToken(w http.ResponseWriter, r *http.Request) {
 	if !s.requireWorkspaceAdmin(w, r) {
+		markCreateReceiptRefused(w)
 		return
 	}
 	var input struct {
@@ -43,6 +44,7 @@ func (s *server) createSCIMToken(w http.ResponseWriter, r *http.Request) {
 	}
 	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	item, err := s.store.CreateSCIMToken(r.Context(), data.Workspace.ID, input.Name)

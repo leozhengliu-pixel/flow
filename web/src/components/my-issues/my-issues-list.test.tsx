@@ -1,14 +1,41 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { render, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { MyIssuesList, type MyIssuesGroupData } from './my-issues-list'
+
+describe('MyIssuesList label preview', () => {
+  it('follows the directory count by ID while the issue stays the same', async () => {
+    const user = userEvent.setup()
+    const label = { id: 'bug', name: 'Bug', color: '#eb5757' }
+    const issue = makeIssue({ labels: [{ ...label, issueCount: 0 }] })
+    const groups = [{ id: 'all', label: 'All', issues: [issueToExplorerRow(issue, 'flow')] }]
+    const list = (count?: number) => {
+      const data = makeBootstrap({ issues: [issue], labels: [
+        { ...label, id: 'other', issueCount: 9 },
+        ...(count === undefined ? [] : [{ ...label, name: 'Defect', issueCount: count }]),
+      ] })
+      return <I18nProvider><MyIssuesList groups={groups} propertyOptions={explorerPropertyOptions(data)}/></I18nProvider>
+    }
+    const view = render(list(4))
+    await user.hover(screen.getByText('Bug'))
+    const preview = await screen.findByRole('tooltip')
+    expect(preview).toHaveTextContent('4 labeled issues')
+    view.rerender(list(1))
+    expect(preview).toHaveTextContent('1 labeled issue')
+    view.rerender(list())
+    expect(preview).not.toHaveTextContent('labeled issue')
+  })
+})
 
 describe('MyIssuesList virtualization', () => {
   it('keeps repeated issues in separate groups independently keyed', async () => {

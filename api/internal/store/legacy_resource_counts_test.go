@@ -190,6 +190,7 @@ func TestLegacyResourceCounts(t *testing.T) {
 				if refreshed, found := labels[label.ID]; found {
 					next.Issues[index].Labels[labelIndex] = refreshed
 				}
+				next.Issues[index].Labels[labelIndex].IssueCount = 0
 			}
 		}
 		return next

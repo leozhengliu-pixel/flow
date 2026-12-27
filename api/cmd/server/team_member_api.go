@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -264,6 +263,10 @@ func appendTeamMemberAudit(data *domain.Bootstrap, actor teamMemberAuditActor, n
 // been committed and must not be reported as failed.
 func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, actor teamMemberAuditActor, reason string, changes []domain.TeamMemberChange, extra map[string]any) {
 	if len(changes) == 0 || workspace == "" {
+		// A returning member can already be in the directory and join no new teams.
+		if workspace != "" && reason == teamMemberReasonInvitationAccepted {
+			s.queueApplicationWebhookReconcile(workspace, true)
+		}
 		return
 	}
 	// The change is committed, so it is recorded even when the request has ended.
@@ -271,7 +274,7 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 	names := s.teamMemberNames(ctx, workspace)
 	defer names.closeUnscoped()
 	if names.err != nil {
-		log.Printf("team member audit names workspace=%s: %v", workspace, names.err)
+		s.memberWebhookAuditFailed(workspace, "team member audit names", names.err)
 		return
 	}
 	names.decorate(changes)
@@ -281,7 +284,7 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		appendTeamMemberAudit(&staged, actor, names, reason, changes, extra)
 		if handled, err := s.store.TryRecordTeamMemberAudit(ctx, workspace, actor.committedWorkspaceID, changes[0].TeamID, staged.AuditLog); handled {
 			if err != nil {
-				log.Printf("team member audit workspace=%s: %v", workspace, err)
+				s.memberWebhookAuditFailed(workspace, "team member audit", err)
 			}
 			return
 		}
@@ -291,7 +294,7 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		return nil
 	})
 	if err != nil {
-		log.Printf("team member audit workspace=%s: %v", workspace, err)
+		s.memberWebhookAuditFailed(workspace, "team member audit", err)
 	}
 }
 

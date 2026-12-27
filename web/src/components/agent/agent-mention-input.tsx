@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { FileText, Link2, PanelBottom } from 'lucide-react'
@@ -380,9 +381,11 @@ export function AgentMentionInput({
   type PendingUpload = { kind: BlockKind; name: string; size: number; type: string; preview?: string; produce: () => Promise<File>; remote?: boolean }
 
   const startUpload = useCallback((block: HTMLElement, item: PendingUpload) => {
+    const session = currentWriteSession()
     const run = () => {
       setBlocks(current => current.map(entry => entry.el === block ? { ...entry, failed: false } : entry))
       void item.produce().then(ready => {
+        session.throwIfAborted()
         const limit = agentUploadLimit(ready)
         if (ready.size > limit) throw new Error(withUploadLimit(t("Files over {size} can't be attached"), limit))
         return onUploadFile!(ready)

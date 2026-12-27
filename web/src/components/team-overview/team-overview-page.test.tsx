@@ -168,7 +168,7 @@ describe('team overview', () => {
     const { container } = renderOverview({ documents: [document] });
     await screen.findByText('Plans');
     fireEvent.drop(container.querySelector('.team-resource-section.is-named')!, { dataTransfer: { getData: (type: string) => type === 'application/x-flow-team-resource' ? 'pin-1' : '' } });
-    await waitFor(() => expect(api.updateTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', { sectionId: 'section-1', position: 0 }));
+    await waitFor(() => expect(api.updateTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', { sectionId: 'section-1', position: 0 }, ''));
   });
 
   it('opens every level by hover and pins an existing document to the originating section', async () => {
@@ -192,7 +192,7 @@ describe('team overview', () => {
     await user.hover(screen.getByRole('menuitem', { name: 'Add resources' }));
     fireEvent.pointerMove(await screen.findByRole('menuitem', { name: 'Existing documents' }), { pointerType: 'mouse' });
     fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Roadmap' }));
-    await waitFor(() => expect(api.updateTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', { sectionId: 'section-1' }));
+    await waitFor(() => expect(api.updateTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', { sectionId: 'section-1' }, ''));
     expect(api.pinTeamResource).not.toHaveBeenCalled();
   });
 
@@ -206,7 +206,7 @@ describe('team overview', () => {
     const choice = await screen.findByRole('menuitemcheckbox', { name: 'Roadmap' });
     expect(choice).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(choice);
-    await waitFor(() => expect(api.deleteTeamResource).toHaveBeenCalledWith('team-1', 'pin-1'));
+    await waitFor(() => expect(api.deleteTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', ''));
   });
 
   describe('document rows in team resources', () => {
@@ -245,7 +245,7 @@ describe('team overview', () => {
       expect(at('Move to')).toBe(-1);
       await user.click(within(menu).getByRole('menuitem', { name: 'Unpin from overview' }));
       expect(container.querySelector('.team-resource-row')).toBeNull();
-      await waitFor(() => expect(api.deleteTeamResource).toHaveBeenCalledWith('team-1', 'pin-1'));
+      await waitFor(() => expect(api.deleteTeamResource).toHaveBeenCalledWith('team-1', 'pin-1', ''));
       expect(api.fetchTeamResources).toHaveBeenCalledTimes(1);
     });
 

@@ -51,18 +51,30 @@ func readAllChanges(t *testing.T, f *SQLiteStore, workspaceID, after string) ([]
 	}
 }
 
+// Establish the shared database's automatic mode first. Installed triggers
+// can also belong to a database that already uses application capture.
+func openApplicationFixture(t *testing.T, config DatabaseConfig) *SQLiteStore {
+	t.Helper()
+	repo := openCaptureStore(t, config, RecordJournalCaptureAuto)
+	if repo.RecordJournalCapture() == RecordJournalCaptureApplication {
+		return repo
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
+	return openCaptureStore(t, config, RecordJournalCaptureApplication)
+}
+
 func TestRecordCaptureDeleteRetriesWithCurrentRow(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	if config.Driver != "mysql" {
 		t.Skip("requires MySQL application capture")
 	}
-	repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
+	repo := openApplicationFixture(t, config)
 	wantVersion := "4"
 	if repo.db.captureTriggers.Load() {
-		// In a trigger suite both mechanisms advance the version. Restore
-		// trigger capture for subsequent tests after closing this store.
 		wantVersion = "8"
-		t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
 	}
 	f := seedJournalScaleDatabase(t, repo)
 	if f.RecordJournalCapture() != RecordJournalCaptureApplication {

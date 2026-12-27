@@ -145,11 +145,19 @@ The workflow builds `linux/amd64`, `linux/arm64`, `linux/arm/v7`,
 `linux/ppc64le`, and `linux/s390x`, then verifies that the `latest` package can
 be inspected without registry credentials.
 
+## Upgrading
+
+[Plan downtime](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version)
+before replacing an existing installation. Drain agent workers, stop all servers
+and writers, then back up the database and files together. Start one new server.
+Wait for `/api/health` to return 200 and verify the data before starting the
+other servers and matching workers. Rollback requires the matching backup.
+
 ## Configuration
 
 Flow reads configuration from environment variables passed to the API process.
 Newer settings exist only in the YAML config file (`FLOW_CONFIG_FILE`), such
-as the upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MB
+as the upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MiB
 by default); see [docs/configuration.md](docs/configuration.md).
 
 | Variable | Default | Description |

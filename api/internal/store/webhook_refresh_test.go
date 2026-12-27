@@ -158,6 +158,91 @@ func TestWebhookFailuresShareRetention(t *testing.T) {
 	}
 }
 
+func TestWebhookEditReservesSQLiteWriterOnRetry(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
+		t.Skip("SQLite writer promotion")
+	}
+	f, _, ws := coldIncrementalFixture(t)
+	hook := domain.Webhook{ID: "webhook_retry", Enabled: true, URL: "https://example.test/event", TeamRestriction: "all", CreatorID: f.data.Viewer.ID}
+	seedWebhookHealthForBounds(t, f, ws, hook)
+	editor := coldIncrementalReloadedView(t, f, ws)
+	ctx := t.Context()
+	probe, err := f.db.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if _, err := probe.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
+		t.Fatal(err)
+	}
+	defer probe.ExecContext(ctx, `PRAGMA busy_timeout=5000`)
+
+	// The edit has read its metadata rows before it reads the root.
+	// Commit a failure at that point, then check who owns the next write.
+	failure := domain.WebhookFailureEvent{ID: "failed-once", WebhookID: hook.ID, CreatedAt: time.Now().UTC()}
+	var attempts int
+	var probeErr error
+	var done chan error
+	publish := make(chan struct{})
+	edit := WithSQLStatementObserver(WithColdWork(ctx, "webhook settings"), func(query string) {
+		if query != "SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?" {
+			return
+		}
+		attempts++
+		switch attempts {
+		case 1:
+			// The worker commits before taking writeMu for publication.
+			// Hold it there so event numbering cannot race the probe.
+			committed := make(chan struct{})
+			prior := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+				if tx.metadataWritten {
+					close(committed)
+					<-publish
+				}
+			}})
+			defer f.db.commitHooks.Store(prior)
+			done = make(chan error, 1)
+			go func() {
+				handled, err := editor.tryWebhookFailure(ctx, ws, failure, 503)
+				if !handled {
+					err = fmt.Errorf("failure writer declined: %v", err)
+				}
+				done <- err
+			}()
+			select {
+			case <-committed:
+			case err := <-done:
+				t.Fatalf("failure writer returned before commit: %v", err)
+			}
+		case 2:
+			_, probeErr = probe.ExecContext(ctx, `UPDATE workspace_memberships SET last_seen_at=? WHERE workspace_id=? AND user_id=?`,
+				formatStoredTime(failure.CreatedAt), f.data.Workspace.ID, f.data.Viewer.ID)
+		}
+	})
+	err = editor.MutateWorkspace(edit, ws, "webhook.updated", hook.ID, nil, func(data *domain.Bootstrap) error {
+		data.Webhooks[0].Name = "Edited"
+		return nil
+	})
+	close(publish)
+	if done != nil {
+		if workerErr := <-done; workerErr != nil {
+			t.Fatal(workerErr)
+		}
+	}
+	if err != nil || attempts != 2 || !sqliteBusy(probeErr) {
+		t.Fatalf("edit after %d attempts: %v, competing writer: %v", attempts, err, probeErr)
+	}
+	if updated, err := editor.WebhookForDelivery(ctx, ws, hook.ID); err != nil || updated.Name != "Edited" {
+		t.Fatalf("stored webhook name=%q: %v", updated.Name, err)
+	}
+	if rows := scaleWebhookFailureRows(t, editor, ws, "webhookFailureEvents"); len(rows) != 1 || rows[0][0] != failure.ID {
+		t.Fatal("expected the concurrent failure to be retained once")
+	}
+	if got := webhookHealthCounts(t, f, ws, hook.ID).updates; got != 1 {
+		t.Fatalf("stored webhook edits=%d, want 1", got)
+	}
+}
+
 // A failure recorded after the deletion has read the workspace is deleted
 // with its webhook too, or not recorded.
 func TestWebhookDeletionTakesConcurrentFailure(t *testing.T) {

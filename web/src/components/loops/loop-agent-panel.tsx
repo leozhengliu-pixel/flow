@@ -265,7 +265,7 @@ export function LoopAgentPanel({
         onSendSuggestion={(message) => void submit(message)}
         // The reply runs on the server even without this panel, so Stop ends it there too.
         onStop={() => {
-          void follow.stop();
+          void follow.stop(loading ? streamMessageId : undefined);
           abortRef.current?.abort();
         }}
         onSubmit={() => void submit()}

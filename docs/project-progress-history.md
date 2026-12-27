@@ -22,9 +22,10 @@ the series. A compact project has at most 162 stored samples.
 
 ## Rollout
 
-Upgrade every process that writes the database. Then enable
-`server.projects.compactProgressHistory` in YAML or `projects.compactProgressHistory`
-in Helm on the upgraded writers. The default is off. Existing weekly histories
+[Upgrade all servers and workers](bounded-metadata-activation.md#upgrade-from-an-earlier-version).
+To opt in, set `server.projects.compactProgressHistory` in YAML or
+`projects.compactProgressHistory` in Helm to `true` on all writers.
+The default is off. Existing weekly histories
 and compact histories can coexist. The background worker converts one record
 at a time with a 250 ms pause, and resumes from committed compact markers.
 The `project progress compaction` log reports examined, converted, and deferred
@@ -43,10 +44,11 @@ outstanding project progress updates while this release's workers still run.
 SELECT COUNT(*) FROM post_commit_jobs WHERE kind = 'project_progress';
 ```
 
-Wait for zero to bring the current charts up to date. The previous release
-leaves these jobs pending. Stop every new server and worker before starting
-an older one. Follow the [rollback procedure](bounded-metadata-activation.md#roll-back)
-to restore the matching database and uploads.
+Wait for zero to bring the current charts up to date. These jobs run on the
+API servers. Releases without project progress jobs leave them pending.
+Stop every new server and worker before starting an older one. Follow the
+[rollback procedure](bounded-metadata-activation.md#roll-back) to restore
+the matching database and files.
 
 If the target release predates compact histories and the database needs
 conversion, use the current release's binary with compaction disabled

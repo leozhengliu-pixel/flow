@@ -57,6 +57,22 @@ describe('agent result cards', () => {
     expect(agentChangeEntityKeys({ parts: [part('a', 'save_issue', { action: 'created', entityType: 'issue', entityId: 'issue_203', label: 'DEV-203', undoable: true })] })).toEqual(['issue:issue_203', 'issue:DEV-203'])
   })
 
+  it.each([['undone', '撤销'], ['restored', '恢复']])('translates the warning that a change may already be %s', (state, action) => {
+    expect(agentChangeErrorMessage(`This change may already be ${state}. Check it first.`, translateToChinese)).toBe(`此更改可能已${action}，请先核对。`)
+  })
+
+  it('translates the streaming reply refusal', () => {
+    const message = 'Wait for the reply to finish before using Undo or Restore.'
+    expect(agentChangeErrorMessage(message, translateToChinese)).toBe('请等待回复完成后再撤销或恢复。')
+    expect(agentChangeErrorMessage(message, identity)).toBe(message)
+  })
+
+  it('translates the busy reply refusal', () => {
+    const message = "This reply's changes are being undone or restored; try again"
+    expect(agentChangeErrorMessage(message, translateToChinese)).toBe('正在撤销或恢复此回复中的更改，请稍后再试。')
+    expect(agentChangeErrorMessage(message, identity)).toBe(message)
+  })
+
   it('summarises fields in the viewer’s language', () => {
     expect(agentChangeSummary({ fields: ['description', 'state', 'priority'] }, identity)).toBe('Changed the description, status and priority.')
     expect(agentChangeSummary({ fields: ['description', 'state'] }, translateToChinese, 'zh-CN')).toBe('更改了描述、状态。')
@@ -76,4 +92,9 @@ describe('agent result cards', () => {
     expect(diffMarkdownBlocks('A\n\nB', 'A\n\nC').map(line => line.kind)).toEqual(['same', 'added', 'removed'])
     expect(markdownPlainText('> *quoted* `code`')).toBe('quoted code')
   })
+})
+
+it('describes a failed Restore in the viewer’s language', () => {
+  expect(agentChangeErrorMessage("Title changed after the agent's edit", identity, true)).toBe('This changed since Undo, so nothing was restored.')
+  expect(agentChangeErrorMessage('', translateToChinese, true)).toBe('无法恢复该更改')
 })

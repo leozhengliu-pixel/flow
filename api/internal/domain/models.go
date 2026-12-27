@@ -514,7 +514,7 @@ type IssueLabel struct {
 	Name          string     `json:"name"`
 	Color         string     `json:"color"`
 	Description   string     `json:"description,omitempty"`
-	IssueCount    int        `json:"issueCount,omitempty"`
+	IssueCount    int        `json:"issueCount,omitempty"` // IssueCount is omitted on labels embedded in issues. Use the label directory for counts.
 	Scope         string     `json:"scope,omitempty"`
 	ResourceType  string     `json:"resourceType,omitempty"`
 	GroupID       string     `json:"groupId,omitempty"`
@@ -2725,8 +2725,8 @@ type AuditLogEntry struct {
 	// UserAgent the browser and operating system it reported.
 	IP        string `json:"ip,omitempty"`
 	UserAgent string `json:"userAgent,omitempty"`
-	// Result is success (the default) or failure (for example a refused
-	// sign-in).
+	// Result is success (the default), failure, or unconfirmed when
+	// Flow cannot confirm an agent's deletion in a batch.
 	Result string `json:"result,omitempty"`
 	// Seq numbers the workspace's entries in commit order; Hash chains each
 	// entry to the one before it (GET /api/workspace/audit-log/verify).
@@ -3026,6 +3026,7 @@ type Notification struct {
 	ReadAt          *time.Time `json:"readAt,omitempty"`
 	FavoritedAt     *time.Time `json:"favoritedAt,omitempty"`
 	ArchivedAt      *time.Time `json:"archivedAt,omitempty"`
+	ScheduleArchive bool       `json:"scheduleArchive,omitempty"`
 	DeletedAt       *time.Time `json:"deletedAt,omitempty"`
 	SnoozedUntil    *time.Time `json:"snoozedUntil,omitempty"`
 	Favorite        bool       `json:"favorite"`
@@ -3384,7 +3385,7 @@ type InitiativeMutationInput struct {
 	ContributingTeamIDs  *[]string                    `json:"contributingTeamIds,omitempty"`
 	LabelIDs             *[]string                    `json:"labelIds,omitempty"`
 	ParentInitiativeIDs  *[]string                    `json:"parentInitiativeIds,omitempty"`
-	ProjectIDs           *[]string                    `json:"projectIds,omitempty"`
+	ProjectIDs           *[]string                    `json:"projectIds,omitempty"` // ProjectIDs keeps the first occurrence of each project ID in the order supplied.
 	TargetDate           *string                      `json:"targetDate,omitempty"`
 	TargetDateResolution *string                      `json:"targetDateResolution,omitempty"`
 	Favorite             *bool                        `json:"favorite,omitempty"`
@@ -3679,6 +3680,13 @@ type DomainEvent struct {
 	// realtime payload ({input, entity, deleted}) for webhook deliveries.
 	ActorID  string          `json:"-"`
 	Snapshot json.RawMessage `json:"-"`
+	// Only the publishing transaction can supply this transient journal range.
+	CommentRange *CommentReceiverRange `json:"-"`
+}
+
+type CommentReceiverRange struct {
+	EventID, WorkspaceID string
+	From, Through        int64
 }
 
 const MaxRealtimeLivePayloadBytes = 256 << 10

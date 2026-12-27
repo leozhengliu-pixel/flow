@@ -27,6 +27,38 @@ func ageIssueForActivityTest(t *testing.T, repo *store.SQLiteStore, workspace st
 	return updated
 }
 
+// The first edit after the creator's grace period records the full previous
+// description. It must fit even when the issue also stores the editor copy.
+func TestIssueActivityLargeDescriptionReplacement(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	repo := f.peers.stores[0]
+	body := strings.Repeat("word ", (7<<20)/5)
+	input := domain.IssueUpdateInput{Description: &body}
+	ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+	_, err := repo.UpdateIssueRecord(ctx, f.workspace, f.issue.ID, nil, store.IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+		issue.CreatedAt = issue.CreatedAt.Add(-time.Hour)
+		_, err := applyUpdate(data, issue, input)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.peers.first.URL+"/api/issues/"+f.issue.ID,
+		map[string]string{"title": "After", "description": "short"}, f.workspace, http.StatusOK)
+	if got.Description != "short" || got.DocumentContent == nil || got.DocumentContent.Content != "short" {
+		t.Fatal("the replacement did not reach both copies")
+	}
+	history, err := repo.IssueHistoryPage(t.Context(), f.workspace, f.issue.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(history.Activities, func(event domain.ActivityEvent) bool {
+		return event.Type == "issue.updated" && event.Metadata["descriptionBefore"] == body
+	}) {
+		t.Fatal("missing previous description in issue history")
+	}
+}
+
 func TestIssueActivityPATCHBurstAndGrace(t *testing.T) {
 	config := sqliteFixtureConfig(filepath.Join(t.TempDir(), "activity.db"))
 	repo := openScaleServerTestStore(t, config)

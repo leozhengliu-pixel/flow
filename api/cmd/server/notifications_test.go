@@ -228,7 +228,7 @@ func TestPreferencesDifferential(t *testing.T) {
 		}
 	}
 	// Model a historical row above the request writer's page limit. Keep its
-	// canonical key and order and reload through journal repair.
+	// canonical key and order and load its new value directly from SQL.
 	writeHistoricalPreference := func(preference domain.NotificationPreferences) {
 		t.Helper()
 		query := "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='notificationPreferences' AND record_key=?"
@@ -246,7 +246,7 @@ func TestPreferencesDifferential(t *testing.T) {
 		if count, err := result.RowsAffected(); err != nil || count != 1 {
 			t.Fatalf("historical preference update affected %d rows: %v", count, err)
 		}
-		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+		if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
 	}

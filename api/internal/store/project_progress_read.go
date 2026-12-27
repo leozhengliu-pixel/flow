@@ -225,6 +225,10 @@ var projectProgressJSONFields = [...]string{"issueCountHistory", "scopeHistory",
 // excluded before SQL transfers the rows, including on a cold cache fill.
 func projectRecordWithoutProgressSQL(dialect string) string {
 	fields := append(slices.Clone(projectProgressJSONFields[:]), "_flowProgressCompact")
+	return recordWithoutFieldsSQL(dialect, fields)
+}
+
+func recordWithoutFieldsSQL(dialect string, fields []string) string {
 	paths := func(prefix string) string { return "'" + prefix + strings.Join(fields, "','"+prefix) + "'" }
 	switch dialect {
 	case "mysql":

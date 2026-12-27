@@ -23,7 +23,7 @@
         "server/server.createApplicationAgentTask",
         "server/server.startAgentSessionTitle",
         "server/server.applicationConsentTeams",
-        "server/server.authorizedAgentTask",
+        "server/server.lookupAuthorizedAgentTask",
         "server/server.executeBuiltinApplication",
         "server/server.createInvitation",
         "server/server.invitationPreview",

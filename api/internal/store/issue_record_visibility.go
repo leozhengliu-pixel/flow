@@ -14,6 +14,10 @@ func (s *SQLiteStore) VisibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 }
 
 func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQuery, ids []string, point bool) (map[string]bool, error) {
+	return s.visibleIssueRecordIDsFrom(ctx, s.db, q, ids, point)
+}
+
+func (s *SQLiteStore) visibleIssueRecordIDsFrom(ctx context.Context, reader metadataReader, q IssueRecordQuery, ids []string, point bool) (map[string]bool, error) {
 	result := map[string]bool{}
 	q = relatedIssueVisibilityScope(q)
 	from := "issue_records i"
@@ -32,7 +36,7 @@ func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 		if point {
 			prefix, prefixArgs = issuePointAccessCTE(q, q.Filter.Values)
 		}
-		if err := visitPresenceRows(ctx, s.db, telemetry.PresenceIssueVisibility, prefix+"SELECT i.id FROM "+from+" WHERE "+where, append(prefixArgs, args...), func(rows *sql.Rows) error {
+		if err := visitPresenceRows(ctx, reader, telemetry.PresenceIssueVisibility, prefix+"SELECT i.id FROM "+from+" WHERE "+where, append(prefixArgs, args...), func(rows *sql.Rows) error {
 			for rows.Next() {
 				var id string
 				if err := rows.Scan(&id); err != nil {

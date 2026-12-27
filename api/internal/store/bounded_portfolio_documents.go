@@ -164,7 +164,8 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 			return data, err
 		}
 	}
-	err := scopedImageVisit(ctx, source, "projects", func(ordinal int, node metadataLogicalNode) error {
+	field, _, _ := metadataLogicalField("projects")
+	visit := func(ordinal int, node metadataLogicalNode) error {
 		return owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
 			id := value.Interface().(domain.Project).ID
 			if id == p.ref && p.projectIndex < 0 {
@@ -183,11 +184,24 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 			}
 			return nil
 		})
-	})
-	if err != nil {
+	}
+	if err := source.fields[field].visitProjectIDs(ctx, map[string]bool{p.ref: true}, visit); err != nil {
 		return data, err
 	}
 	if err := p.readInitiatives(ctx, owner, source, &data); err != nil {
+		return data, err
+	}
+	for _, item := range data.Initiatives {
+		if slices.Contains(item.ProjectIDs, p.ref) && !slices.Contains(p.input.Initiatives, item.ID) {
+			for _, id := range item.ProjectIDs {
+				if err := add(id); err != nil {
+					return data, err
+				}
+			}
+		}
+	}
+	delete(wanted, p.ref)
+	if err := source.fields[field].visitProjectIDs(ctx, wanted, visit); err != nil {
 		return data, err
 	}
 	if p.input.UpdateSchedule != nil && p.input.UpdateSchedule.Mode == "never" {

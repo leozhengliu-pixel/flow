@@ -194,6 +194,22 @@ describe('floating agent chat (the reference app toolbar chat)', () => {
     expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled()
   })
 
+  it('keeps a discarded chat draft cleared on unmount', async () => {
+    const view = render(<I18nProvider><AgentChatPanel data={makeBootstrap()} issues={[]} onClose={() => view.unmount()} open/></I18nProvider>)
+    const composer = screen.getByRole('textbox', { name: 'Send a message to Flow Agent' })
+    await waitFor(() => expect(composer).toHaveAttribute('contenteditable', 'true'))
+    vi.useFakeTimers()
+    try {
+      composer.append(document.createTextNode('Discard me'))
+      fireEvent.input(composer)
+      fireEvent.click(screen.getByRole('button', { name: 'Close chat' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      expect(composer).not.toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(localStorage.getItem('flow:agent-draft:toolbar:new:default')).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
   it('asks "Discard draft?" before closing a chat with a draft; Cancel keeps it, Discard closes', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

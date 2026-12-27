@@ -17,7 +17,14 @@ var memberStatusEvents = map[string]string{
 
 // recordMemberStatusTx keeps the event and the membership change atomic.
 func recordMemberStatusTx(ctx context.Context, tx *sqlTx, workspaceID, userID, status string) (domain.DomainEvent, error) {
-	payload, err := json.Marshal(map[string]string{"userId": userID, "status": status})
+	fields := map[string]string{"userId": userID}
+	if status == DepartureRoleErased {
+		// Keep the removal status and mark it for the same realtime policy on replay.
+		status = "removed"
+		fields["erasure"] = "true"
+	}
+	fields["status"] = status
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return domain.DomainEvent{}, err
 	}

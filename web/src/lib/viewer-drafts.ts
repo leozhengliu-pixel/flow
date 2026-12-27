@@ -1,5 +1,9 @@
 import { listDrafts } from '@/lib/api'
-import type { BootstrapData } from '@/types/flow'
+import type { BootstrapData, Draft } from '@/types/flow'
+
+// Local startup loads the viewer’s drafts in the background.
+export const pendingViewerDrafts = new WeakMap<Draft[], { loading?: boolean }>()
+export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.set(data.drafts ??= [], {})
 
 /**
  * Sync surfaces and the local issue store carry no drafts, so the sidebar's Drafts row would be
@@ -12,7 +16,7 @@ export function loadViewerDrafts(workspaceKey: string, signal?: AbortSignal) {
   const drafts = listDrafts(workspaceKey, signal).catch(() => undefined)
   return async (data: BootstrapData): Promise<BootstrapData> => {
     const loaded = await drafts
-    if (loaded) data.drafts = loaded
+    if (Array.isArray(loaded)) data.drafts = loaded.filter(draft => draft.userId === data.viewer.id)
     return data
   }
 }

@@ -1,6 +1,7 @@
+import { registerSessionEditor } from './session-cache-registry'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
-import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector, encodeStateVectorFromUpdate, parseUpdateMeta, type Doc } from 'yjs'
-import { ApiError, realtimeClientId, request } from '@/lib/api-client'
+import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector, encodeStateVectorFromUpdate, parseUpdateMeta, Doc } from 'yjs'
+import { ApiError, currentWriteSession, realtimeClientId, request } from '@/lib/api-client'
 import type { FlowDocument, User } from '@/types/flow'
 import { clearDocumentRecovery, sealDocumentRecovery, stageDocumentRecovery } from '@/components/issue/editor/document-recovery'
 import { base64ToBytes, bytesToBase64 } from '@/components/issue/editor/editor-content'
@@ -52,6 +53,7 @@ export class IssueCollaborationProvider {
   private readonly localUser: { id: string; name: string; color: string }
   private readonly appliedUpdateIds = new Set<string>()
   private readonly pendingUpdates = new Map<string, Uint8Array>()
+  private readonly compactedIds = new Map<string, string>()
   private readonly sentUpdates = new Set<string>()
   private readonly serverClocks = new Map<number, number>()
   private pendingBytes = 0
@@ -62,6 +64,8 @@ export class IssueCollaborationProvider {
   private readonly listeners = new Set<Listener>()
   private readonly accessListeners = new Set<AccessListener>()
   private readonly outboxListeners = new Set<OutboxListener>()
+  private readonly session = currentWriteSession()
+  private unregister?: () => void
   private readonly outboxScope?: string
   private readonly bodySeed?: Uint8Array
   private readonly documentDrafts = new Map<string, { update: Uint8Array; backedUp: Promise<boolean> }>()
@@ -125,7 +129,10 @@ export class IssueCollaborationProvider {
   }
 
   start() {
-    if (this.destroyed || this.started || this.conflicted || this.revoked) return
+    if (this.session.aborted || this.destroyed || this.started || this.conflicted || this.revoked) return
+    this.unregister = registerSessionEditor(async () => {
+      if (this.pendingDocument) await this.flushDocumentOutbox()
+    }, () => this.stop(), () => this.pendingDocument, () => this.pendingDocument)
     this.started = true
     if (!this.awareness.getLocalState()) this.awareness.setLocalStateField('user', this.localUser)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
@@ -144,6 +151,7 @@ export class IssueCollaborationProvider {
 
   stop() {
     if (!this.started) return
+    this.unregister?.()
     this.started = false
     this.suspended = false
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
@@ -226,9 +234,13 @@ export class IssueCollaborationProvider {
     return this.outboxLoading
   }
 
+  private get pendingDocument() {
+    return !!this.outboxScope && (this.pendingUpdates.size > 0 || this.documentDrafts.size > 0)
+  }
+
   private notifyOutbox() {
     if (!this.outboxScope) return
-    const pending = this.pendingUpdates.size > 0 || this.documentDrafts.size > 0
+    const pending = this.pendingDocument
     this.outboxListeners.forEach(listener => listener({
       pending,
       failed: pending && (this.outboxFailed || this.readOnly || !this.synced && navigator.onLine === false),
@@ -617,6 +629,14 @@ export class IssueCollaborationProvider {
   }
 
   private acknowledgeUpdate(id: string) {
+    for (const [original, sent] of this.compactedIds) {
+      if (sent !== id) continue
+      this.compactedIds.delete(original)
+      this.sentUpdates.delete(original)
+      this.recordAppliedUpdate(original)
+      id = original
+      break
+    }
     const update = this.pendingUpdates.get(id)
     if (!update) return
     this.pendingUpdates.delete(id)
@@ -675,7 +695,22 @@ export class IssueCollaborationProvider {
     for (const [updateId, update] of this.pendingUpdates) {
       if (this.sentUpdates.has(updateId)) continue
       if ((this.socket.bufferedAmount ?? 0) > 2 * 1024 * 1024) return
-      const frame = encodeFrame(updateFrame, this.documentId, updateId, update)
+      let frame = encodeFrame(updateFrame, this.documentId, this.compactedIds.get(updateId) ?? updateId, update)
+      if (this.outboxScope && frame.byteLength > MAX_COLLABORATION_FRAME_BYTES) {
+        // Collect deleted text in a copy so the editor keeps its undo history.
+        const copy = new Doc()
+        applyUpdate(copy, encodeStateAsUpdate(this.document))
+        const compact = encodeStateAsUpdate(copy, encodeStateVector(this.serverClocks))
+        copy.destroy()
+        const id = `collab_${crypto.randomUUID()}`
+        frame = encodeFrame(updateFrame, this.documentId, id, compact)
+        if (frame.byteLength <= MAX_COLLABORATION_FRAME_BYTES) {
+          // Retry identical bytes under a fresh ID. Keep the original backup until acknowledgment.
+          this.compactedIds.set(updateId, id)
+          this.pendingUpdates.set(updateId, compact)
+          this.outboxFailed = false
+        }
+      }
       if (frame.byteLength > MAX_COLLABORATION_FRAME_BYTES) {
         if (this.outboxScope) {
           this.outboxFailed = true

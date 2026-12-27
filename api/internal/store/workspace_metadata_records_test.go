@@ -95,7 +95,7 @@ func TestProjectWriterMetadataIdentity(t *testing.T) {
 			var err error
 			switch operation {
 			case "inline":
-				_, err = writeWorkspaceMetadataRecords(ctx, tx, workspace, []byte(`{"projects":[{"id":"p"},{"id":"p"}]}`))
+				_, err = writeWorkspaceMetadataRecords(ctx, tx, workspace, []byte(`{"projects":[{"id":"p"},{"id":"p"}]}`), nil)
 			case "upsert":
 				err = writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{data: []byte(`{"id":"p"}`)}, nil)
 			case "delete":

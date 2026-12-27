@@ -66,7 +66,7 @@ func (s *server) receiveForwardedAgentAnswer(workspace string, event domain.Real
 		}
 	case "stop":
 		if s.agentRunOwnedBy(workspace, answer.SessionID, answer.UserID) {
-			s.stopAgentRun(workspace, answer.SessionID)
+			s.stopAgentRun(workspace, answer.SessionID, answer.ID)
 		}
 	}
 }

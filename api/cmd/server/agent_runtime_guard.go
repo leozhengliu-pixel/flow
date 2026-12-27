@@ -31,7 +31,7 @@ import (
 // the reply); every rule and every text lives here, so both runtimes behave the same.
 
 // workerRunGuardKey is where a run's guard state is kept (agent_run_states, versioned: workerRunGuardOp).
-const workerRunGuardKey = "guard:state"
+const workerRunGuardKey = store.AgentRunGuardKey
 
 // workerRunGuardState is a builtinRunGuard as stored between the worker's calls.
 type workerRunGuardState struct {
@@ -408,7 +408,12 @@ func (s *server) workerRunFinish(r *http.Request, run store.AgentRun, state *wor
 			}
 			return err
 		}
-		execute := func(call domain.AgentToolCall) ([]byte, error) { return s.executeAgentTool(request, data, call) }
+		execute := func(call domain.AgentToolCall) ([]byte, error) {
+			if err := s.markAgentRunWrite(ctx, run); err != nil {
+				return nil, err
+			}
+			return s.executeAgentTool(request, data, call)
+		}
 		coding, ok := s.builtinCodingTransfer(ctx, task, g, state.IssueTitle, reason, execute, appendActivity)
 		if !ok {
 			return "", true

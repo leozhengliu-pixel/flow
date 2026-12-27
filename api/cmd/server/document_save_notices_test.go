@@ -278,6 +278,30 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 			}
 		}
 	}
+
+	// Both readers can see both documents. Repeated subscription IDs keep
+	// their subscriptions inline, with a different reader for each document.
+	d := f.document(t, f.private)
+	id := strings.TrimPrefix(d.path, "/api/documents/")
+	other := strings.TrimPrefix(ways[0].saves.path, "/api/documents/")
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.subscribers", id, nil, func(data *domain.Bootstrap) error {
+		data.Subscriptions = append(data.Subscriptions,
+			domain.Subscription{ID: "repeated", ResourceType: "document", ResourceID: other, UserID: ids["quiet member"]},
+			domain.Subscription{ID: "repeated", ResourceType: "document", ResourceID: id, UserID: ids["member"]})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	storedInline(t, f.initiativeLinkFixture, f.database.sqlDB(t), "subscriptions")
+	check := f.expect(t, false)
+	sign, _ := d.session(f.admin)
+	if w := d.save(t.Context(), sign, `{"title":"Edited","icon":"Document"}`); w.Code != http.StatusOK {
+		t.Fatalf("inline subscriptions: %d %s", w.Code, w.Body)
+	}
+	check("inline subscriptions")
+	if got := f.notices(t, id); len(got) != 1 || got[0].Type != notificationDocumentChanges || got[0].RecipientID != ids["member"] {
+		t.Errorf("expected one change notice for this document's subscriber, got %+v", got)
+	}
 }
 
 // The actor query is the first read of the document snapshot. Make both

@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react'
+import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
+import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react'
 import { ArrowUp, X } from 'lucide-react'
 import { AgentElicitation } from './agent-elicitation'
 import { AgentElicitationResponseQueue } from './agent-elicitation-response-queue'
@@ -65,6 +66,7 @@ export type EntityAgentThreadProps = {
   contextEntities?: AgentContextEntity[]
   /** Entities that were attached when the conversation started; shown as "added to context" under the first message. */
   addedContext?: AgentContextEntity[]
+  cancelDraftRef?: MutableRefObject<(() => void) | null>
   conversationDraftKey: string
   approvalBusy?: string
   onToolApproval?: (call: AgentMessagePart['toolCall'] | undefined, decision: 'approve' | 'reject') => void
@@ -139,6 +141,7 @@ export function EntityAgentThread({
   contextIssues = [],
   contextEntities = [],
   addedContext = [],
+  cancelDraftRef,
   conversationDraftKey,
   approvalBusy,
   onToolApproval,
@@ -186,14 +189,15 @@ export function EntityAgentThread({
     if (draft?.input && !input) onInputChange(draft.input)
   }, [draftKey, input, onInputChange])
 
+  const scheduleDraft = useLocalDraftSave()
+  useImperativeHandle(cancelDraftRef, () => () => scheduleDraft(), [scheduleDraft])
   useEffect(() => {
     if (!hydratedDraft.current) return
-    const timer = window.setTimeout(() => {
+    scheduleDraft(() => {
       if (!input.trim()) clearAgentDraft(draftKey)
       else writeAgentDraft(draftKey, { input })
-    }, 250)
-    return () => window.clearTimeout(timer)
-  }, [draftKey, input])
+    })
+  }, [draftKey, input, scheduleDraft])
 
   useEffect(() => {
     const node = logRef.current
@@ -247,7 +251,7 @@ export function EntityAgentThread({
   }
   const streamWork = streamParts.filter(part => part.type === 'reasoning' || part.type === 'step' || part.type === 'toolCall')
   // Steps render in the work group above (their plan text as markdown), never again as a plain row.
-  const streamOther = streamParts.filter(part => part.type !== 'reasoning' && part.type !== 'step' && part.type !== 'toolCall')
+  const streamOther = streamParts.filter(part => part.type !== 'reasoning' && part.type !== 'step' && part.type !== 'toolCall' && part.type !== 'change')
   // Once the reply has started (its text streams into the last message), its live work goes above that text, like
   // The reference app's "Worked for…" group above the answer — not after it, where text written after the tools ran read first.
   const liveWorkInReply = loading && streamWork.length > 0 && savedMessages.at(-1)?.role === 'assistant' && !renderAssistantBody

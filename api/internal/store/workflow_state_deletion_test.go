@@ -259,3 +259,23 @@ func BenchmarkUnusedWorkflowStateDeletion(b *testing.B) {
 		})
 	}
 }
+
+func TestWorkflowDeletionRefreshesProjectProgress(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	workspace := f.data.Workspace.URLKey
+	settleProjectProgress(t, f.SQLiteStore, workspace)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	replacement := domain.WorkflowState{ID: "p21-completed", Name: "Completed", Type: "completed", TeamID: issue.Team.ID}
+	if err := view.DeleteWorkflowStateRecords(t.Context(), workspace, issue.Team.ID, workflowDeletionPlan(issue.State, replacement)); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := view.IssueRecord(t.Context(), workspace, issue.ID)
+	if err != nil || moved.State.ID != replacement.ID {
+		t.Fatalf("replacement state %q: %v", moved.State.ID, err)
+	}
+	settleProjectProgress(t, view, workspace)
+	points := storedProgress(t, view, workspace, issue.Project.ID)
+	if len(points) == 0 || points[len(points)-1].CompletedIssueCount != 1 || points[len(points)-1].StartedIssueCount != 0 {
+		t.Fatalf("want one completed issue after replacement, got %+v", points)
+	}
+}

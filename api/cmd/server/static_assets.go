@@ -231,17 +231,20 @@ func (s *server) fetchFallbackAsset(ctx context.Context, name string) *fetchedAs
 // remember keeps asset in the cache, evicting the oldest entries past the
 // byte budget. Callers hold f.mu.
 func (f *assetFallback) remember(name string, asset *fetchedAsset) {
-	if len(asset.body) > assetCacheBytes {
+	cost := func(name string, a *fetchedAsset) int {
+		return 256 + len(name) + cap(a.body) + len(a.contentType) + len(a.source)
+	}
+	if cost(name, asset) > assetCacheBytes {
 		return
 	}
 	f.cached[name] = asset
 	f.order = append(f.order, name)
-	f.bytes += len(asset.body)
+	f.bytes += cost(name, asset)
 	for f.bytes > assetCacheBytes && len(f.order) > 0 {
 		oldest := f.order[0]
-		f.order = f.order[1:]
+		f.order[0], f.order = "", f.order[1:]
 		if entry := f.cached[oldest]; entry != nil {
-			f.bytes -= len(entry.body)
+			f.bytes -= cost(oldest, entry)
 			delete(f.cached, oldest)
 		}
 	}

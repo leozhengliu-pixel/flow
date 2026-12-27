@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -269,9 +270,26 @@ func TestDocumentSavesWithInlineTeams(t *testing.T) {
 		if !errors.Is(err, store.ErrBoundedMetadataCoverage) || !strings.Contains(err.Error(), `unsplit field "teams"`) {
 			t.Fatalf("expected team coverage refusal, got %v", err)
 		}
+		for _, want := range []string{`workspace "` + f.key + `"`, `duplicate team ID "team_repeated" occurs 2 times`, "byte-for-byte identical copies", "docs/bounded-metadata-activation.md#duplicate-team-ids"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing %q in %v", want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "Repeated team") {
+			t.Error("team name in coverage error")
+		}
 	}
 	t.Run("reload", func(t *testing.T) {
+		captured := &workspaceCreationRequestLog{}
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(captured, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous) })
 		checkCoverage(t, f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.key))
+		line := captured.String()
+		if !strings.Contains(line, f.key) || !strings.Contains(line, "team_repeated") || !strings.Contains(line, "occurs 2 times") ||
+			!strings.Contains(line, "byte-for-byte identical copies") || !strings.Contains(line, "#duplicate-team-ids") || strings.Contains(line, "Repeated team") {
+			t.Error("expected a duplicate ID diagnostic without team names in the reload log")
+		}
 	})
 	t.Run("open", func(t *testing.T) {
 		reopened, err := store.OpenDatabaseContext(t.Context(), config)

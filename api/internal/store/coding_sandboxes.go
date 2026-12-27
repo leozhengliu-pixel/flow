@@ -505,25 +505,29 @@ func (s *SQLiteStore) BindWarmCodingSandbox(ctx context.Context, size, region, s
 		if c.started > 0 {
 			idle = max(0, (millis(now)-c.started)/1000)
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		bound, err := func() (bool, error) {
+			tx, err := s.db.BeginTx(ctx, nil)
+			if err != nil {
+				return false, err
+			}
+			defer tx.Rollback()
+			result, err := tx.ExecContext(ctx, `UPDATE coding_sandboxes SET session_id=?,workspace_key=?,snapshot_id=?,kind='session',billed_seconds=? WHERE id=? AND kind='warm' AND session_id='' AND desired='running'`, sessionID, workspace, snapshotID, idle, c.id)
+			if err != nil {
+				return false, err
+			}
+			if n, _ := result.RowsAffected(); n != 1 {
+				return false, nil
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE coding_sandbox_tokens SET session_id=?,workspace_key=? WHERE sandbox_id=? AND revoked_at=0`, sessionID, workspace, c.id); err != nil {
+				return false, err
+			}
+			return true, tx.Commit()
+		}()
 		if err != nil {
 			return CodingSandbox{}, err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE coding_sandboxes SET session_id=?,workspace_key=?,snapshot_id=?,kind='session',billed_seconds=? WHERE id=? AND kind='warm' AND session_id='' AND desired='running'`, sessionID, workspace, snapshotID, idle, c.id)
-		if err != nil {
-			tx.Rollback()
-			return CodingSandbox{}, err
-		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			tx.Rollback()
+		if !bound {
 			continue
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE coding_sandbox_tokens SET session_id=?,workspace_key=? WHERE sandbox_id=? AND revoked_at=0`, sessionID, workspace, c.id); err != nil {
-			tx.Rollback()
-			return CodingSandbox{}, err
-		}
-		if err := tx.Commit(); err != nil {
-			return CodingSandbox{}, err
 		}
 		records, err := s.codingSandboxesByID(ctx, []string{c.id})
 		if err != nil || len(records) != 1 {

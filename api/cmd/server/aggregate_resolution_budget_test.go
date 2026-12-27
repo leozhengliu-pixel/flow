@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -38,8 +40,7 @@ func newAggregateBudgetFixture(t *testing.T) *aggregateBudgetFixture {
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "mysql" {
-		restoreTriggerCapture(t, config)
-		config.RecordJournalCapture = store.RecordJournalCaptureApplication
+		setFixtureCapture(t, &config, store.RecordJournalCaptureApplication)
 	}
 	legacy, err := store.OpenDatabase(config)
 	if err != nil {
@@ -198,28 +199,35 @@ func TestScaleTypedAggregateResolution(t *testing.T) {
 	}
 }
 
-// restoreTriggerCapture returns a shared database to its triggers when the
-// test ends. With both kept, each change counts twice in every later test.
-func restoreTriggerCapture(t *testing.T, config store.DatabaseConfig) {
+// Restore both the mode and whether triggers were installed, after peers close.
+func setFixtureCapture(t *testing.T, fixture *store.DatabaseConfig, capture string) {
 	t.Helper()
-	open := func() *store.SQLiteStore {
-		repo, err := store.OpenDatabase(config)
+	config := *fixture
+	fixture.RecordJournalCapture = capture
+	open := func(ctx context.Context) *store.DatabaseMaintenance {
+		repo, err := store.OpenDatabaseForMaintenance(ctx, config)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return repo
 	}
-	repo := open()
-	capture := repo.RecordJournalCapture()
-	if err := repo.Close(); err != nil {
+	repo := open(t.Context())
+	before, err := repo.RecordJournalCaptureStatus(t.Context())
+	if err := errors.Join(err, repo.Close()); err != nil {
 		t.Fatal(err)
 	}
-	if capture != store.RecordJournalCaptureTriggers {
+	if before.Capture == capture {
 		return
 	}
-	config.RecordJournalCapture = capture
+	config.RecordJournalCapture = before.Capture
 	t.Cleanup(func() {
-		if err := open().Close(); err != nil {
+		ctx := context.WithoutCancel(t.Context())
+		restored := open(ctx)
+		after, err := restored.RecordJournalCaptureStatus(ctx)
+		if err == nil && !before.TriggersRecorded && after.TriggersRecorded {
+			err = restored.DropRecordJournalTriggers(ctx)
+		}
+		if err := errors.Join(err, restored.Close()); err != nil {
 			t.Error(err)
 		}
 	})

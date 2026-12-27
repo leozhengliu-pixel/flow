@@ -18,6 +18,10 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 	"flow/api/internal/telemetry"
+
+	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	common "go.opentelemetry.io/proto/otlp/common/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func toolWaitDatabase(t *testing.T) (*store.SQLiteStore, scalePlatformFixture) {
@@ -528,4 +532,58 @@ func TestSQLiteToolSlotBudget(t *testing.T) {
 			t.Fatalf("second wait: %v, %v", time.Since(started), err)
 		}
 	})
+}
+
+func TestToolRequestSlowEvent(t *testing.T) {
+	f := admissionScaleFixture(t)
+	handler := f.host.Config.Handler
+	for _, tc := range []struct {
+		name, kind, category string
+		args                 map[string]any
+	}{
+		{"get_workspace", "get_workspace", "none", nil},
+		{"get_issue", "get_issue", "tool", map[string]any{"id": "private_missing"}},
+		{"save_document", "save_document", "tool", map[string]any{"content": "private_content", "idempotencyKey": "private_key"}},
+		{"save_issue", "save_issue", "invalid", map[string]any{"title": "private_title", "priority": 1.5}},
+		{"private_tool", "other", "invalid", map[string]any{"query": "private_query"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
+			log.request(t.Context(), "/mcp", http.MethodPost, func(ctx context.Context) {
+				response := callMCPReceipt(t, ctx, handler, f.secret, "", tc.name, tc.args)
+				if tc.category == "none" {
+					mcpSuccessfulReceipt(t, response)
+				} else if tc.kind == "other" {
+					if response["error"] == nil {
+						t.Fatal("expected an unknown tool error")
+					}
+				} else {
+					mcpToolErrorText(t, response)
+				}
+			})
+			log.rec.Close(t.Context())
+			var batch logs.ExportLogsServiceRequest
+			if err := proto.Unmarshal(log.body.Bytes(), &batch); err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.ResourceLogs) != 1 || len(batch.ResourceLogs[0].ScopeLogs) != 1 {
+				t.Fatal("expected one batch of slow events")
+			}
+			records := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
+			if len(records) != 1 || records[0].EventName != "flow.request.slow" {
+				t.Fatal("expected one slow event")
+			}
+			values := map[string]*common.AnyValue{}
+			for _, attr := range records[0].Attributes {
+				values[attr.Key] = attr.Value
+			}
+			if values["flow.kind"].GetStringValue() != tc.kind || values["flow.mcp.error"].GetStringValue() != tc.category ||
+				values["flow.mcp.calls"].GetIntValue() != 1 {
+				t.Error("incorrect tool name, error or call count")
+			}
+			if log.has(t, "private_") || log.has(t, f.data.Viewer.ID) || log.has(t, f.data.Workspace.URLKey) {
+				t.Fatal("expected one slow event without request, person or workspace data")
+			}
+		})
+	}
 }

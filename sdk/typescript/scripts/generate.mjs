@@ -176,7 +176,7 @@ const pagingParameters = new Set(['first', 'last', 'after', 'before', 'orderBy',
 const operations = []
 for (const [routePath, item] of Object.entries(spec.paths ?? {})) {
   for (const [method, operation] of Object.entries(item)) {
-    if (!operation || typeof operation !== 'object' || !operation.responses) continue
+    if (!operation || typeof operation !== 'object' || !operation.responses || operation['x-flow-internal']) continue
     if (!operation['x-flow-typed'] && !referencesSchema({ responses: operation.responses, requestBody: operation.requestBody })) continue
     const parameters = (operation.parameters ?? []).map(resolveParameter).filter(Boolean)
     const successes = successResponses(operation)

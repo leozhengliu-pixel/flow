@@ -77,6 +77,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		markCreateReceiptRefused(w)
 		if !writeAuthCheckFailure(w, err) {
 			writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
 		}
@@ -97,6 +98,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkLoopEditor(&data, *loop); err != nil {
+		markCreateReceiptRefused(w)
 		respondLoopMutation(w, err, http.StatusAccepted, nil)
 		return
 	}
@@ -208,7 +210,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: loop.OwnerID, Connectors: slices.Clone(loop.ConnectorIDs)})
 		info := workerLoopRunInfo{LoopRunID: run.ID, LoopID: loop.ID, Trigger: trigger, MaxTurns: limits.MaxTurns, TimeoutMS: limits.Timeout.Milliseconds(), Started: now.UnixMilli(), ReplyID: reply.ID, Skills: skills, History: workerRunPromptMessages(history), MaxContextBytes: limits.MaxContextBytes}
 		payload, _ := json.Marshal(map[string]any{"loop": info})
-		if _, _, err := s.store.EnqueueAgentRun(r.Context(), store.AgentRunInput{ID: agentRunID, WorkspaceKey: workspace, SessionID: run.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-reply:" + reply.ID, Principal: principal, Payload: payload}); err != nil {
+		if _, _, err := s.store.EnqueueAgentRun(r.Context(), store.AgentRunInput{ID: agentRunID, WorkspaceKey: workspace, SessionID: run.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: store.AgentLoopReplyPrefix + reply.ID, Principal: principal, Payload: payload}); err != nil {
 			recorder := &loopRunRecorder{s: s, workspace: workspace, run: run, reply: &reply, leaseOwner: owner}
 			s.finishLoopRunReply(context.Background(), workspace, recorder, &loopRunError{reason: "unavailable", message: "The reply could not be queued for the agent worker.", err: err})
 			writeError(w, http.StatusInternalServerError, "Could not save the reply")
@@ -354,7 +356,7 @@ func (rec *loopRunRecorder) saveReply(events []store.LoopRunEvent) {
 	snapshot := *rec.reply
 	snapshot.Steps = slices.Clone(rec.reply.Steps)
 	snapshot.ToolCalls = slices.Clone(rec.reply.ToolCalls)
-	updated, err := rec.s.store.UpdateLoopRun(context.Background(), rec.workspace, rec.run.ID, events, func(run *domain.LoopRun) error {
+	updated, err := rec.s.store.UpdateLoopRunForAttempt(context.Background(), rec.workspace, rec.run.ID, rec.attempt, events, func(run *domain.LoopRun) error {
 		stored := loopRunReplyByID(run, snapshot.ID)
 		if stored == nil || stored.Status != "running" {
 			return store.ErrNoMutation

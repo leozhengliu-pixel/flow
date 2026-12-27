@@ -157,7 +157,8 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 					}
 					if len(runs) != 7 || runs[5].WorkflowID != scheduledID || runs[5].Trigger != "schedule" ||
 						runs[5].Attempt != 4 || runs[5].Status != firstStatus ||
-						runs[6].WorkflowID != retryID || runs[6].Trigger != "retry" || runs[6].Attempt != 3 || runs[6].Status != "succeeded" {
+						runs[6].WorkflowID != retryID || runs[6].Trigger != "retry" || runs[6].Attempt != 3 || runs[6].Status != "succeeded" ||
+						runs[6].Output["occurrenceId"] != runs[2].ID {
 						t.Fatal("tick changed required action results, controls or prior-run ordering", runs)
 					}
 					afterIssue, err := repo.IssueRecord(t.Context(), workspace, issue.ID)

@@ -89,6 +89,12 @@ func (w *commentWindow) covers(live copyStamp, policy commentCreationPolicy, epo
 				if json.Unmarshal([]byte(key.ID), &pair) != nil || len(pair) != 2 || pair[0] == "" || pair[1] == "" || pair[0] == policy.issue {
 					return false
 				}
+			case issueFieldHistoryKind:
+				var pair []string
+				if json.Unmarshal([]byte(key.ID), &pair) != nil || len(pair) != 2 ||
+					pair[0] == "" || pair[0] != pair[1] || pair[0] == policy.issue {
+					return false
+				}
 			default:
 				return false
 			}

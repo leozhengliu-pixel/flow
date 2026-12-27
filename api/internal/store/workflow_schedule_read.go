@@ -12,7 +12,7 @@ import (
 // definition order followed by native retry order. It is borrowed until visit
 // returns; callers must not retain its strings after that point.
 type WorkflowScheduleItem struct {
-	WorkflowID, Trigger, ResourceType, ResourceID string
+	WorkflowID, Trigger, ResourceType, ResourceID, OccurrenceID string
 }
 
 type WorkflowScheduleRead struct {
@@ -45,9 +45,12 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 		return ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	keys := &ResourceRead{store: r.store}
+	defer keys.Close()
+	latest := map[string]int64{} // Each workflow's newest run, the only one a retry without an occurrence can continue.
 	for _, field := range []string{"workflowDefinitions", "workflowRuns"} {
 		index, _, _ := metadataLogicalField(field)
-		err := r.source.source.fields[index].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+		err := r.source.source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 			scratch := &ResourceRead{store: r.store}
 			defer scratch.Close()
 			if field == "workflowDefinitions" {
@@ -80,7 +83,41 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 				return err
 			}
 			header = value.Interface().(domain.WorkflowRun)
-			return visit(WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID})
+			item := WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID}
+			receipt, err := workflowRunReceipt(ctx, node)
+			if err != nil {
+				return err
+			}
+			if receipt == nil && len(latest) == 0 {
+				if err := r.source.source.fields[index].Children(ctx, func(i reflect.Value, candidate metadataLogicalNode) error {
+					return keys.withHeader(ctx, candidate, []string{"WorkflowID"}, func(value reflect.Value) error {
+						id := value.Interface().(domain.WorkflowRun).WorkflowID
+						if _, seen := latest[id]; !seen {
+							if err := keys.reserve(ctx, uint64(len(id))*2+128); err != nil {
+								return err
+							}
+						}
+						latest[id] = i.Int()
+						return nil
+					})
+				}); err != nil {
+					return err
+				}
+			}
+			if receipt != nil {
+				stored, ok := receipt.(metadataAggregateStoredNode)
+				if !ok {
+					return ErrBoundedMetadataCoverage
+				}
+				id, err := scratch.node(ctx, stored.value, false)
+				if err != nil {
+					return err
+				}
+				item.OccurrenceID = id.String()
+			} else if latest[item.WorkflowID] != ordinal.Int() {
+				return nil
+			}
+			return visit(item)
 		})
 		if err != nil {
 			return err

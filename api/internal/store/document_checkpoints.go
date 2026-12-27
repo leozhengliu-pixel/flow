@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -310,7 +309,7 @@ func (d *sqlDatabase) beginDurableCheckpointTx(ctx context.Context, options *sql
 		resetCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if _, err := conn.ExecContext(resetCtx, `PRAGMA synchronous=NORMAL`); err != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			discardSQLiteConnection(conn)
 		}
 		_ = conn.Close()
 	}
@@ -323,7 +322,7 @@ func (d *sqlDatabase) beginDurableCheckpointTx(ctx context.Context, options *sql
 		reset()
 		return nil, nil, err
 	}
-	return &sqlTx{Tx: tx, dialect: d.dialect, database: d, maxTransactionBytes: d.maxTransactionBytes, ctx: ctx}, reset, nil
+	return &sqlTx{Tx: tx, sqliteConn: conn, dialect: d.dialect, database: d, maxTransactionBytes: d.maxTransactionBytes, ctx: ctx}, reset, nil
 }
 
 func (s *SQLiteStore) beginDocumentCheckpointWrite(ctx context.Context) (*sqlTx, func(), error) {

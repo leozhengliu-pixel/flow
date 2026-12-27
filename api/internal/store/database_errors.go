@@ -93,6 +93,12 @@ func DatabaseWriteContended(err error) bool {
 	return errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, errCommitLockConflict)
 }
 
+// IsDatabaseLockConflict recognizes a driver refusal from a writer without
+// an attempt loop. It does not establish the outcome of earlier writes.
+func IsDatabaseLockConflict(err error) bool {
+	return databaseDeadlock(err) || databaseLockWait(err)
+}
+
 // ErrDatabaseUnavailable marks a connection failure or deadline in a
 // pre-write read. Only callers that know that nothing was committed wrap it.
 var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")
@@ -143,8 +149,13 @@ func databaseConnectionCode(err error) string {
 		return "connection_lost"
 	case pgconn.Timeout(err), errors.As(err, &networkErr) && networkErr.Timeout():
 		return "connection_timeout"
-	case errors.As(err, &mysqlErr) && (mysqlErr.Number == 1040 || mysqlErr.Number == 2006 || mysqlErr.Number == 2013):
-		return "mysql_" + strconv.Itoa(int(mysqlErr.Number))
+	case errors.As(err, &mysqlErr):
+		// Connection limit, shutdown, aborted or interrupted network
+		// reads and writes, killed connection and client disconnects.
+		switch mysqlErr.Number {
+		case 1040, 1053, 1152, 1158, 1159, 1160, 1161, 1927, 2006, 2013:
+			return "mysql_" + strconv.Itoa(int(mysqlErr.Number))
+		}
 	case errors.As(err, &pgErr):
 		switch pgErr.Code {
 		case "08000", "08001", "08003", "08004", "08006", "08007", "08P01", "53300", "57P01", "57P02", "57P03":
@@ -253,6 +264,9 @@ func sqliteBusy(err error) bool {
 // says that it wrote nothing. A lost connection, a shutdown and every error
 // not known to mean that leave the outcome open.
 func commitRolledBack(err error) bool {
+	if MayHaveCommitted(err) {
+		return false
+	}
 	var mysqlErr *mysql.MySQLError
 	var pgErr *pgconn.PgError
 	var sqliteErr *sqlite.Error
@@ -273,8 +287,8 @@ func commitRolledBack(err error) bool {
 		}
 		return false
 	case errors.As(err, &sqliteErr):
-		// SQLITE_BUSY and SQLITE_CONSTRAINT keep the transaction open. The
-		// driver's Commit rolls it back before it returns the connection.
+		// Both codes refuse COMMIT. For SQLITE_BUSY the store discards
+		// the writer connection before reporting the refusal.
 		return sqliteErr.Code()&0xff == 5 || sqliteErr.Code()&0xff == 19
 	}
 	return errors.Is(err, pgx.ErrTxCommitRollback)

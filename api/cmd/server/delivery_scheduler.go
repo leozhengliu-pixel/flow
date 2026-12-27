@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -74,8 +75,132 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 	}
 }
 
+// Check the catalog outside the owner lock and leave replacements alone.
+func pruneAbsent[V comparable](mu *sync.Mutex, entries *map[string]V, absent func(string) bool, remove func(string)) {
+	mu.Lock()
+	candidates := maps.Clone(*entries)
+	mu.Unlock()
+	for key, previous := range candidates {
+		if absent(key) {
+			mu.Lock()
+			if current, ok := (*entries)[key]; ok && current == previous {
+				remove(key)
+			}
+			mu.Unlock()
+		}
+	}
+}
+
+// Every replica retires local state, even when another owns the delivery pass.
+func (s *server) pruneWorkspaceState() {
+	s.deliverySchedulerMu.Lock()
+	for key, value := range s.webhookReconciles.Range {
+		item := value.(*applicationReconcile)
+		if !item.waiting.Load() && time.Since(item.started) >= applicationMemberPause {
+			s.webhookReconciles.Delete(key)
+		}
+	}
+	s.deliverySchedulerMu.Unlock()
+	s.pruneAbsentWorkspaceState(s.store.WorkspaceAbsent)
+}
+
+func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
+	v := &s.workspaceVersions
+	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
+	for key, previous := range s.coverageLogs.Range {
+		if absent(key.([2]string)[1]) {
+			s.coverageLogs.CompareAndDelete(key, previous)
+		}
+	}
+	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
+		for key, previous := range entries.Range {
+			if absent(key.(string)) {
+				entries.CompareAndDelete(key, previous)
+			}
+		}
+	}
+	h := s.realtime
+	if h == nil {
+		return
+	}
+	pruneAbsent(&h.rules.mu, &h.rules.entries, absent, func(key string) {
+		select {
+		case <-h.rules.entries[key].ready:
+			delete(h.rules.entries, key)
+		default:
+		}
+	})
+	now := time.Now()
+	h.presenceMu.Lock()
+	maps.DeleteFunc(h.presenceCleanups, func(_ string, last time.Time) bool { return now.Sub(last) > presenceTTL })
+	maps.DeleteFunc(h.presenceBroadcasts, func(_ string, b *presenceBroadcastState) bool {
+		return b.timer == nil && now.Sub(b.last) > max(presenceTTL, h.presenceInterval)
+	})
+	h.presenceMu.Unlock()
+	pruneAbsent(&h.mu, &h.order, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+			h.clearReplayLocked(key)
+		}
+	})
+	pruneAbsent(&h.mu, &h.presenceSignatures, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 {
+			delete(h.presenceSignatures, key)
+		}
+	})
+	// Active streams expire clients on heartbeat and publish the change.
+	h.mu.Lock()
+	keys := slices.Collect(maps.Keys(h.presence))
+	history := maps.Clone(h.history)
+	h.mu.Unlock()
+	for key, old := range history {
+		if len(old) > 0 && absent(key) {
+			h.mu.Lock()
+			if current := h.history[key]; len(current) == len(old) && &current[0] == &old[0] &&
+				h.order[key] == nil && len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+				h.clearReplayLocked(key)
+			}
+			h.mu.Unlock()
+		}
+	}
+	for _, key := range keys {
+		h.mu.Lock()
+		roster := h.presence[key]
+		if len(h.subscribers[key]) == 0 {
+			maps.DeleteFunc(roster, func(_ string, p domain.Presence) bool { return now.Sub(p.LastSeenAt) > presenceTTL })
+			if len(roster) == 0 {
+				delete(h.presence, key)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+func expireMemberDirectory(key, entry any, now time.Time) {
+	if now.Sub(entry.(*cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+		memberDirectories.CompareAndDelete(key, entry)
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
-	s.applicationGrants.expire(time.Now())
+	now := time.Now()
+	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
+		s.pruneWorkspaceState()
+	}
+	s.applicationGrants.expire(now)
+	for key, entry := range memberDirectories.Range {
+		expireMemberDirectory(key, entry, now)
+	}
+	for key, at := range s.triageUpgrades.Range {
+		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
+			s.triageUpgrades.CompareAndDelete(key, at)
+		}
+	}
+	loopGuards.mu.Lock()
+	maps.DeleteFunc(loopGuards.recent, func(_ string, at time.Time) bool { return !loopEventCooling(true, now, at) })
+	loopGuards.mu.Unlock()
+	chatJSAPITickets.Lock()
+	maps.DeleteFunc(chatJSAPITickets.items, func(_ string, t chatCachedToken) bool { return !now.Before(t.ExpiresAt) })
+	chatJSAPITickets.Unlock()
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()
@@ -84,11 +209,16 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	return err
 }
 
+// Allow time for worker shutdown after the import deadline.
+const importRecoveryTimeout = importTimeout + 5*time.Minute
+
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
-	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
+	minute := now.Unix() / 60
+	lastMinute := s.settingsLastSweep.Swap(minute)
+	sweepSettings := lastMinute != minute
 	s.processDueWebhookDeliveries(ctx, now)
 	if sweepSettings {
-		s.reconcileAllApplicationWebhooks(ctx)
+		s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, true)
 		s.sendDueOnboardingEmails(ctx, now)
 		if err := s.store.PurgeChatHistory(ctx, now); err != nil {
 			log.Printf("Chat history retention: %v", err)
@@ -96,8 +226,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	}
 	var sweepErr error
 	keys := s.store.WorkspaceKeys()
+	var cursors, nextCursors map[string]*store.ImportRecoveryCursor
 	// The first tick after startup also runs the minute pass.
 	if sweepSettings {
+		if current := s.importCursors.Load(); current != nil {
+			cursors = *current
+		}
+		nextCursors = make(map[string]*store.ImportRecoveryCursor)
 		jobs, next, err := s.store.DueExports(ctx, keys, now.Add(-2*time.Minute), s.exportCursor.Load())
 		if err != nil {
 			sweepErr = err
@@ -108,12 +243,24 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			}
 		}
 	}
+	startImports := cursors == nil || lastMinute/10 != minute/10
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			before, next := now.Add(-importRecoveryTimeout), cursors[key]
+			if startImports || next != nil && next.Due(before) {
+				var err error
+				next, err = s.store.FailInterruptedImport(ctx, key, before, next)
+				if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					sweepErr = errors.Join(sweepErr, err)
+				}
+			}
+			if next != nil {
+				nextCursors[key] = next
+			}
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
@@ -169,6 +316,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.coveredWorkspacePassed("Delivery scheduler", key)
 	}
+	if sweepSettings {
+		s.importCursors.Store(&nextCursors)
+	}
 	return sweepErr
 }
 
@@ -197,6 +347,12 @@ func (s *server) runChatWorkerTick(ctx context.Context, tick func(context.Contex
 	if err != nil {
 		return err
 	}
+	s.chatInterrupted.Range(func(key, _ any) bool {
+		if !slices.Contains(keys, key.(string)) {
+			s.chatInterrupted.Delete(key)
+		}
+		return true
+	})
 	s.sweepChatIntegrations(ctx, keys, tick)
 	return nil
 }
@@ -269,6 +425,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 	var snapshot domain.Bootstrap
 	var err error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
 		if readErr != nil {
 			return readErr
@@ -296,7 +453,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 			delivery.Status, delivery.NextAttemptAt, delivery.UpdatedAt = "pending", nil, now
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrMetadataWorkBudget) {
 			return err
 		}
 	}

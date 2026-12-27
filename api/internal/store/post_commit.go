@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
 
@@ -50,6 +52,7 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
+	Revocations    []domain.WebhookDelivery
 	projectDisplay projectDisplayReceipt
 	event          string
 	jobs           []PostCommitJob
@@ -63,6 +66,7 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 }
 
 func (p *PostCommitPlan) Reset() {
+	p.Revocations = nil
 	p.jobs = p.jobs[:0]
 	p.projectDisplay = projectDisplayReceipt{}
 	if p.projectBarrier != nil {
@@ -132,8 +136,34 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 			return err
 		}
 	}
+	if counts := tx.issueCounts; counts != nil && tx.journalToken != "" {
+		switch row.Type {
+		case "workflow_state.updated":
+			// Both scoped and full writes stage the old and new state counts.
+			// A type edit can change earlier samples as well as today's point.
+			// Ignore moves between statuses of the same type.
+			byType := map[issueStatsKey]int64{}
+			for key, delta := range counts.deltas[row.WorkspaceKey] {
+				if key.Scope == "project" && key.ID != "" {
+					key.State = ""
+					byType[key] += delta
+				}
+			}
+			for key, delta := range byType {
+				if delta > 0 {
+					tx.progressJobs = append(tx.progressJobs, key.ID)
+				}
+			}
+		case "team.deleted":
+			if purge := counts.purge; purge != nil && purge.workspace == row.WorkspaceKey {
+				if err := tx.persistTeamProgressJobs(ctx, row, purge); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if len(tx.progressJobs) != 0 {
-		if err := tx.persistProjectProgressJobs(ctx, row); err != nil {
+		if err := tx.persistProjectProgressJobs(ctx, row, tx.progressJobs); err != nil {
 			return err
 		}
 		tx.progressJobs = nil
@@ -142,6 +172,12 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 	if plan == nil || plan.event != row.Type {
 		return nil
 	}
+	for _, d := range plan.Revocations {
+		if d.WorkspaceKey != row.WorkspaceKey || WebhookDeliveryWorkspace(d) != row.WorkspaceID {
+			return ErrResourceAccessChanged
+		}
+	}
+	tx.revocations = plan.Revocations
 	for offset := 0; offset < len(plan.jobs); offset += 100 {
 		batch := plan.jobs[offset:min(offset+100, len(plan.jobs))]
 		values := make([]string, 0, len(batch))
@@ -243,7 +279,7 @@ func confirmPostCommitClaim(result sql.Result, err error) error {
 }
 
 func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommitJob) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
@@ -271,6 +307,16 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 			}
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
+			}
+		}
+		// Older trash jobs omitted the subject. A dated discard can leave newer edits.
+		if job.Subject == "document" || job.Subject == "" && job.Before.IsZero() {
+			// A trash page has up to 200 documents with two collaboration IDs each.
+			for batch := range slices.Chunk(job.IDs, 400) {
+				where, args := bindList("collaboration_id", batch)
+				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending IN (1,2) AND workspace_key=? AND `+where, append([]any{job.Workspace}, args...)...); err != nil {
+					return err
+				}
 			}
 		}
 	default:

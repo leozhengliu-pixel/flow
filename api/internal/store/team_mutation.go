@@ -1543,6 +1543,9 @@ func writeRootCollectionArray(ctx context.Context, tx *sqlTx, workspace, field s
 	if manifest, known := root[metadataCollectionsKey]; known {
 		var shapes map[string]string
 		if json.Unmarshal(manifest, &shapes) == nil {
+			if shapes[field] == "array" && (bytes.Equal(raw, []byte("[]")) || bytes.Equal(raw, []byte("null"))) {
+				return nil
+			}
 			if _, exists := shapes[field]; exists {
 				delete(shapes, field)
 				root[metadataCollectionsKey], _ = json.Marshal(shapes)

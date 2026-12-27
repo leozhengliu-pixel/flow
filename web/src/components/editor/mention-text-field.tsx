@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { Editor } from '@tiptap/react'
+import { Selection } from '@tiptap/pm/state'
 import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
 import type { DescriptionSnapshot } from '@/components/issue/editor/editor-content'
 import type { DescriptionSelectionActions } from '@/components/issue/editor/structured-blocks'
@@ -44,7 +45,15 @@ export function MentionTextField({ value, onChange, state, ariaLabel, placeholde
     editorRef?.(next)
     if (next && autoFocus && !focused.current) {
       focused.current = true
-      window.setTimeout(() => { if (!next.isDestroyed) next.commands.focus('end') }, 0)
+      const previous = document.activeElement
+      requestAnimationFrame(() => {
+        if (next.isDestroyed || editor.current !== next) return
+        // A dialog may take focus while its editor mounts. Respect a move to any other control.
+        const active = document.activeElement
+        if (active !== previous && active !== next.view.dom.closest('[role="dialog"]')) return
+        next.view.dispatch(next.state.tr.setSelection(Selection.atEnd(next.state.doc)).scrollIntoView())
+        next.view.focus()
+      })
     }
   }
   useEffect(() => {

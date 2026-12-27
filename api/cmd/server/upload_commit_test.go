@@ -152,6 +152,12 @@ func TestDocumentUploadCommit(t *testing.T) {
 				if err := s.store.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
+				if s.store.WorkspaceUnpublished(workspace) {
+					t.Fatal("refresh mark left before upload")
+				}
+				// Inspect the new mark before the background worker can clear it.
+				s.store.SetSaveCatchUpSink(func(string) {}, s.copyFollowsPeers)
+				defer s.store.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
 			}
 			s.store.SetWriteCommitForTesting(t, true, before, commit, name == "install")
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)

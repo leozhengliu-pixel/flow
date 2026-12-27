@@ -70,7 +70,7 @@ it('creates an untitled document under the initiative and opens it', async () =>
   const { onReload } = mount({ resources: [], documents: [] })
   await user.click(screen.getByRole('button', { name: /Add document or link/ }))
   await user.click(await screen.findByRole('menuitem', { name: /Create new document/ }))
-  await waitFor(() => expect(api.createInitiativeResource).toHaveBeenCalledWith('init-1', { type: 'document', documentId: 'doc-new' }))
+  await waitFor(() => expect(api.createInitiativeResource).toHaveBeenCalledWith('init-1', { type: 'document', documentId: 'doc-new' }, 'workspace'))
   expect(api.createDocument).toHaveBeenCalledWith(expect.objectContaining({ title: '' }))
   await waitFor(() => expect(onReload).toHaveBeenCalled())
   // Outside a router the navigation falls back to a full page load of the document URL.

@@ -352,8 +352,9 @@ type lostCommitAnswer struct {
 }
 
 func (c *lostCommitAnswer) Err() error {
+	// Row readers call Err from their own goroutine; only the committing one may look at tx.
 	caller, _, _, _ := runtime.Caller(1)
-	if c.tx == nil || !strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*sqlTx).commitChecked") {
+	if !strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*sqlTx).commitChecked") || c.tx == nil {
 		return c.Context.Err()
 	}
 	tx := c.tx
@@ -484,20 +485,20 @@ type firstLoadWindow struct {
 }
 
 func (c *firstLoadWindow) Err() error {
-	if c.armed && c.run != nil {
-		var stack [12]uintptr
-		frames := runtime.CallersFrames(stack[:runtime.Callers(2, stack[:])])
-		for {
-			frame, more := frames.Next()
-			if strings.HasSuffix(frame.Function, ".(*SQLiteStore).reloadResidentWorkspaceLogical") {
-				run := c.run
+	// Row readers call Err from their own goroutine; only the loading one may look at the fields.
+	var stack [12]uintptr
+	frames := runtime.CallersFrames(stack[:runtime.Callers(2, stack[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*SQLiteStore).reloadResidentWorkspaceLogical") {
+			if run := c.run; c.armed && run != nil {
 				c.run = nil
 				run()
-				break
 			}
-			if !more || !strings.HasPrefix(frame.Function, "context.") {
-				break
-			}
+			break
+		}
+		if !more || !strings.HasPrefix(frame.Function, "context.") {
+			break
 		}
 	}
 	return c.Context.Err()

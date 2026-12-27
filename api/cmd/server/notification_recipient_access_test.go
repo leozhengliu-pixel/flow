@@ -33,7 +33,12 @@ func newNoticePeers(t *testing.T) *noticePeers {
 
 func newNoticePeersCapturing(t *testing.T, capture string) *noticePeers {
 	t.Helper()
-	p := &noticePeers{peers: newScalePeerServersCapturing(t, capture)}
+	return newNoticePeersOn(t, newScalePeerServersCapturing(t, capture))
+}
+
+func newNoticePeersOn(t *testing.T, peers peerServers) *noticePeers {
+	t.Helper()
+	p := &noticePeers{peers: peers}
 	for _, service := range p.peers.servers {
 		if err := service.stopDeliveryScheduler(t.Context()); err != nil {
 			t.Fatal(err)
@@ -287,7 +292,7 @@ func TestNotificationDigestLeavesOutUnreadableIssues(t *testing.T) {
 }
 
 // A failed access check sends nothing, retries like any failure and stops
-// after its last attempt. Other failures keep their retry.
+// after its last attempt. Temporary mail failures follow the same limit.
 func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 	p := newNoticePeers(t)
 	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Retry reader", idgen.New("retry-reader")+"@example.com", "member")
@@ -302,8 +307,10 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 		status string
 		last   bool
 	}{
-		{"digest", 0, failure, "digest", false}, {"digest", notificationAccessAttempts - 2, failure, "digest", false}, {"digest", notificationAccessAttempts - 1, failure, "failed", true}, {"digest", notificationAccessAttempts - 1, smtp, "digest", false},
-		{"single", 0, failure, "failed", false}, {"single", notificationAccessAttempts - 2, failure, "failed", false}, {"single", notificationAccessAttempts - 1, failure, "failed", true}, {"single", notificationAccessAttempts - 1, smtp, "failed", false},
+		{"digest", 0, failure, "digest", false}, {"digest", notificationAccessAttempts - 2, failure, "digest", false}, {"digest", notificationAccessAttempts - 1, failure, "failed", true},
+		{"digest", notificationAccessAttempts - 2, smtp, "digest", false}, {"digest", notificationAccessAttempts - 1, smtp, "failed", true},
+		{"single", 0, failure, "failed", false}, {"single", notificationAccessAttempts - 2, failure, "failed", false}, {"single", notificationAccessAttempts - 1, failure, "failed", true},
+		{"single", notificationAccessAttempts - 2, smtp, "failed", false}, {"single", notificationAccessAttempts - 1, smtp, "failed", true},
 	} {
 		notice := p.queue(t, user, tc.mode, issue)[0]
 		delivery := domain.NotificationDelivery{ID: "delivery_" + notice.ID}
@@ -317,11 +324,7 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 		if tc.mode == "digest" {
 			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, tc.err)
 		} else {
-			var accessErr error
-			if tc.err == error(failure) {
-				accessErr = failure
-			}
-			p.peers.servers[0].finishNotificationEmail(t.Context(), p.workspace, delivery, "failed", tc.err.Error(), accessErr)
+			p.peers.servers[0].finishNotificationEmail(t.Context(), p.workspace, delivery, "failed", tc.err.Error(), tc.err)
 		}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
 			if item.Status != tc.status || item.Attempts != tc.attempts+1 || item.Error != tc.err.Error() || (item.NextAttemptAt == nil) != tc.last {

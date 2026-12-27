@@ -50,6 +50,16 @@ func (s *SQLiteStore) ReplaceTeamDefaultFavorites(ctx context.Context, workspace
 	if len(items) > 100 {
 		return nil, fmt.Errorf("a team can have at most 100 default favorites")
 	}
+	var saved []domain.TeamDefaultFavorite
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		var err error
+		saved, err = s.replaceTeamDefaultFavorites(ctx, workspace, teamID, items)
+		return err
+	}, nil)
+	return saved, err
+}
+
+func (s *SQLiteStore) replaceTeamDefaultFavorites(ctx context.Context, workspace, teamID string, items []domain.TeamDefaultFavorite) ([]domain.TeamDefaultFavorite, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

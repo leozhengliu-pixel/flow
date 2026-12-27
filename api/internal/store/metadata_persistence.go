@@ -29,7 +29,7 @@ func writeWorkspaceMetadata(ctx context.Context, tx *sqlTx, key, id string, raw 
 	}
 	var err error
 	records := context.WithValue(ctx, projectWriteRootKey{}, projectWriteRoot{key, id})
-	raw, err = writeWorkspaceMetadataRecords(records, tx, key, raw)
+	raw, err = writeWorkspaceMetadataRecords(records, tx, key, raw, previous)
 	if err != nil {
 		return err
 	}

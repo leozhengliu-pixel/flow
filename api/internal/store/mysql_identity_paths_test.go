@@ -388,7 +388,7 @@ func (f identityPlanFixture) identityDeliveryProbes(full, bounded *SQLiteStore) 
 		{name: "webhook", match: "field='webhooks'", main: planControl(`SELECT data,(SELECT MIN(i.user_id) FROM application_installations i
 			WHERE i.workspace_key=workspace_metadata_records.workspace_key AND i.client_id=NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(workspace_metadata_records.data USING utf8mb4), '$.applicationClientId')), 'null')
 			AND CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(i.data USING utf8mb4), '$.active')), 'null') AS CHAR) IN ('true','1'))
-		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND record_key=CAST(? AS BINARY)`, 1, 2), run: func(ctx context.Context) error {
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND record_key=CAST(? AS BINARY)`, 0, 1), run: func(ctx context.Context) error {
 			_, err := full.WebhookForDelivery(owner(ctx), w, "hook")
 			return err
 		}},

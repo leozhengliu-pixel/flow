@@ -1,3 +1,4 @@
+import { focusNextFrame } from "./focus-next-frame";
 import { useEffect, useMemo, useState } from "react";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -53,13 +54,14 @@ export function ActionDialogHost() {
   const displayRequest = request ?? lastRequest;
 
   useEffect(() => {
-    const sync = () => setRequest(current => current ?? currentActionDialog());
+    const sync = () => setRequest(currentActionDialog());
     const unsubscribe = subscribeActionDialogs(sync);
     sync();
     return unsubscribe;
   }, []);
 
   const finish = (result: Parameters<typeof completeActionDialog>[0]) => {
+    if (request !== currentActionDialog()) return;
     completeActionDialog(result);
     setRequest(undefined);
   };
@@ -141,7 +143,8 @@ export function ActionDialogHost() {
     if (!request) return;
     if (request.kind === "prompt" || request.kind === "stringValidated") {
       event.preventDefault();
-      requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".action-dialog input")?.focus());
+      const dialog = event.currentTarget as HTMLElement;
+      focusNextFrame(() => currentActionDialog() === request ? dialog.querySelector("input") : null);
     } else if (request.kind === "confirm") {
       // Like the reference app's confirm dialog, the action button has focus.
       event.preventDefault();

@@ -198,10 +198,13 @@ func TestResourceReadWhenEpochMoves(t *testing.T) {
 		{name: "document connection", token: key, path: "/api/documents?first=5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if w, _ := f.read(t, reader, tc.token, tc.path, nil); w.Code != http.StatusOK {
+			w, first := f.read(t, reader, tc.token, tc.path, nil)
+			if w.Code != http.StatusOK {
 				t.Fatalf("undisturbed read: %d: %.200s", w.Code, w.Body)
 			}
+			// A late access notice can make either read run twice.
 			_, last := f.read(t, reader, tc.token, tc.path, nil)
+			last = min(first, last)
 			busy, denied := 0, 0
 			for from := 1; from <= last; from++ {
 				w, _ := f.read(t, reader, tc.token, tc.path, func(n int) {
@@ -215,13 +218,18 @@ func TestResourceReadWhenEpochMoves(t *testing.T) {
 				case w.Code != http.StatusOK:
 					t.Errorf("other access changes from check %d of %d on: %d, Retry-After %q: %.200s", from, last, w.Code, w.Header().Get("Retry-After"), w.Body)
 				}
+				suspended := false
 				w, _ = f.read(t, reader, tc.token, tc.path, func(n int) {
 					if n == from {
+						suspended = true
 						if err := f.repo.SuspendMember(t.Context(), f.data.Workspace.ID, viewer.ID); err != nil {
 							t.Error(err)
 						}
 					}
 				})
+				if !suspended {
+					t.Fatalf("the read ended before check %d of %d", from, last)
+				}
 				if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden || w.Code == http.StatusNotFound {
 					denied++
 				} else {

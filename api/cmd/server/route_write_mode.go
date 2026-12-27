@@ -221,8 +221,7 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 			err = authority.CheckDeadline()
 		}
 		if admitted.key == nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil {
-			clearSessionCookie(w, r)
-			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+			writeExpiredAdmission(w, r)
 			return false
 		}
 		if err == nil && answer != nil {
@@ -249,6 +248,15 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	}
 	writeAdmissionDenied(w, r, err)
 	return false
+}
+
+// An inferred workspace governs this request only. Leave the browser's
+// current account session alone even when the admitted session has ended.
+func writeExpiredAdmission(w http.ResponseWriter, r *http.Request) {
+	if !inferredAccountWorkspace(r) {
+		clearSessionCookie(w, r)
+	}
+	writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 }
 
 func writeAdmissionDenied(w http.ResponseWriter, r *http.Request, err error) {

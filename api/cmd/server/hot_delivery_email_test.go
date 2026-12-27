@@ -112,6 +112,16 @@ func TestScaleHotDeliveryEmailDifferential(t *testing.T) {
 					messages = append(messages, []any{message.header.Get("To"), mailSubject(t, message), message.text, message.html})
 				}
 				effects := scaleHotDeliveryEffects(t, repo, workspace)
+				if mode == "immediate" && phase != "no-mailer" {
+					gone := effects["delivery-email-missing"].([]any)
+					if gone[3] != "failed" || gone[4] != 1 || gone[7] != false {
+						t.Fatalf("missing notification should end immediate mail: %v", gone)
+					}
+					recipient := effects["delivery-email-recipient"].([]any)
+					if recipient[3] != "failed" || recipient[8] != 2*time.Minute {
+						t.Fatalf("missing recipient should still back off: %v", recipient)
+					}
+				}
 				if mode == "digest" && phase != "no-mailer" {
 					if phase == "cancel-after-send" {
 						for _, id := range []string{"delivery-email-0", "delivery-email-1", "delivery-email-2", "delivery-email-3", "delivery-email-4", "delivery-email-missing"} {

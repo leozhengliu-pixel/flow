@@ -193,6 +193,12 @@ func DocumentTeamOpen(data domain.Bootstrap, teamID, userID, role string) bool {
 // Only identifiers referenced by this page are returned; never copy project
 // descriptions or label catalogs just to redact a shared issue's references.
 func (s *SQLiteStore) IssueReferenceMetadata(ctx context.Context, query IssueRecordQuery, issues []domain.Issue) (domain.Bootstrap, error) {
+	return s.issueReferenceMetadata(ctx, query, issues, nil)
+}
+
+// Release search needs to distinguish absent projects from hidden ones in
+// the same read. Only the visible IDs belong in the returned metadata.
+func (s *SQLiteStore) issueReferenceMetadata(ctx context.Context, query IssueRecordQuery, issues []domain.Issue, presentProjects map[string]bool) (domain.Bootstrap, error) {
 	projectIDs, labelIDs, cycleIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, issue := range issues {
 		if issue.Project != nil {
@@ -247,7 +253,8 @@ func (s *SQLiteStore) IssueReferenceMetadata(ctx context.Context, query IssueRec
 			keys = append(keys, id)
 		}
 		for start := 0; start < len(keys); start += 200 {
-			where, args := bindList("record_key", keys[start:min(start+200, len(keys))])
+			blobKeys := field == "projects" && presentProjects != nil && s.dialect == "sqlite"
+			where, args := bindBootstrapRecordKeys("record_key", keys[start:min(start+200, len(keys))], blobKeys)
 			args = append([]any{query.Workspace, field}, args...)
 			rows, err := reader.QueryContext(ctx, "SELECT record_key,"+s.jsonText("data", property)+" FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+where, args...)
 			if err != nil {
@@ -261,6 +268,9 @@ func (s *SQLiteStore) IssueReferenceMetadata(ctx context.Context, query IssueRec
 					return result, err
 				}
 				if field == "projects" {
+					if presentProjects != nil {
+						presentProjects[id] = true
+					}
 					var teams []string
 					if value.Valid {
 						if err := json.Unmarshal([]byte(value.String), &teams); err != nil {

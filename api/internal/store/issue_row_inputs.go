@@ -43,6 +43,8 @@ type issueRowInputs struct {
 	shapes         map[string]string
 	rows           map[RecordKey]metadataCacheRow
 	projects       map[string]issueProjectRow
+	stampChecked   bool
+	journalGaps    int
 }
 
 type issueProjectRow struct {
@@ -88,7 +90,9 @@ func (r *issueRowInputs) retainInstalled(ctx context.Context) (domain.Bootstrap,
 // Check the retained generation only after locking the referenced rows.
 func (r *issueRowInputs) matchesInstalled(ctx context.Context, workspaceID string, src *metadataLogicalSource) (bool, error) {
 	stamp, err := readMetadataStampWithCoverage(ctx, r.tx, r.workspace)
+	r.stampChecked = true
 	if errors.Is(err, ErrRecordJournalCoverage) {
+		r.journalGaps = 1
 		return false, nil
 	}
 	if err != nil {
@@ -105,8 +109,14 @@ func (r *issueRowInputs) load(ctx context.Context) error {
 	size := metadataByteLength(r.tx.dialect, "data")
 	var length int64
 	var raw []byte
-	err := r.tx.QueryRowContext(ctx, `SELECT workspace_id,`+size+`,CASE WHEN `+size+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`,
-		MetadataRecordPageMaxBytes, r.workspace).Scan(&r.workspaceID, &length, &raw)
+	// Missing references or an absent copy can skip the stamp check.
+	columns, params, dest := "", []any{}, []any{}
+	if !r.stampChecked {
+		coverage, args := recordJournalCoverageSQL(r.tx, r.workspace)
+		columns, params, dest = "("+coverage+"),", args, []any{&r.journalGaps}
+	}
+	err := r.tx.QueryRowContext(ctx, `SELECT `+columns+`workspace_id,`+size+`,CASE WHEN `+size+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`,
+		append(params, MetadataRecordPageMaxBytes, r.workspace)...).Scan(append(dest, &r.workspaceID, &length, &raw)...)
 	if err != nil {
 		return err
 	}
@@ -174,11 +184,57 @@ func (r *issueRowInputs) refresh(ctx context.Context, keys []RecordKey) error {
 	return nil
 }
 
+func (r *issueRowInputs) readGapNotices(ctx context.Context, field, relation string, values []string) error {
+	var cost uint64
+	for _, id := range values {
+		cost += uint64(len(id))*8 + 256
+	}
+	if err := r.reserve(ctx, cost); err != nil {
+		return err
+	}
+	values = slices.DeleteFunc(slices.Clone(values), func(id string) bool { return !utf8.ValidString(id) || strings.IndexByte(id, 0) >= 0 })
+	if len(values) == 0 {
+		return nil
+	}
+	list, args, err := textListSelection(r.tx.dialect, values)
+	if err != nil {
+		return err
+	}
+	size := metadataByteLength(r.tx.dialect, "data")
+	rows, err := r.tx.QueryContext(ctx, `SELECT record_key,collection_order,CASE WHEN `+size+`<=? THEN data END
+		FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+recordJournalIdentity(r.tx, r.store.writeNameSQL(relation))+` IN (`+list+`)`,
+		append([]any{MetadataRecordPageMaxBytes, r.workspace, field}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row := metadataCacheRow{Field: field}
+		var raw sql.RawBytes
+		if err := rows.Scan(&row.Key, &row.Order, &raw); err != nil {
+			return err
+		}
+		if raw == nil {
+			return ErrIssueWriteShape
+		}
+		if err := r.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
+			return err
+		}
+		row.Data = slices.Clone(raw)
+		r.rows[RecordKey{field, row.Key}] = row
+	}
+	return errors.Join(rows.Err(), rows.Close())
+}
+
 // related returns the keys of the records whose relation names one of values.
+// During gaps it loads notice rows directly, leaving no notice keys to refresh.
 // The caller filters the decoded records again.
 func (r *issueRowInputs) related(ctx context.Context, field, relation string, values []string) ([]RecordKey, error) {
 	if len(values) == 0 {
 		return nil, nil
+	}
+	if r.journalGaps != 0 && (field == "pushSubscriptions" || field == "issueSlas") {
+		return nil, r.readGapNotices(ctx, field, relation, values)
 	}
 	complete, err := labelCatalogCollectionComplete(ctx, r.store, r.tx, r.workspace, field)
 	if err != nil {

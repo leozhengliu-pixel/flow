@@ -2150,7 +2150,7 @@ export class FlowApi {
   /**
    * `GET /api/releases`
    * List releases
-   * Connection with pagination arguments; otherwise the legacy array.
+   * Connection with pagination arguments; otherwise the legacy array. Both list and count only issues visible to the caller.
    * Returns the connection form; `getReleasesLegacy` returns the original response.
    */
   getReleases(request?: GetReleasesRequest, options?: RequestOptions): Promise<ReleaseConnection> {
@@ -2160,7 +2160,7 @@ export class FlowApi {
   /**
    * `GET /api/releases`
    * List releases
-   * Connection with pagination arguments; otherwise the legacy array.
+   * Connection with pagination arguments; otherwise the legacy array. Both list and count only issues visible to the caller.
    * Returns the original response (no pagination arguments); `getReleases` returns the connection form.
    */
   getReleasesLegacy(request?: GetReleasesLegacyRequest, options?: RequestOptions): Promise<Release[]> {

@@ -26,7 +26,7 @@ import styles from './agent-change-cards.module.css'
 
 type CardsProps = {
   data?: BootstrapData
-  message: Pick<AgentMessage, 'id' | 'parts'>
+  message: Pick<AgentMessage, 'id' | 'parts' | 'status'>
   /** The saved chat; without it (or for a reply still being written) Undo is unavailable. */
   sessionId?: string
   onSessionChange?: (session: AgentSession) => void
@@ -39,34 +39,63 @@ type CardsProps = {
 export function AgentChangeCards({ data, message, sessionId, onSessionChange }: CardsProps) {
   // Changes returned by Undo / Restore, shown right away even where the surface does not take the updated chat.
   const [local, setLocal] = useState<Record<string, AgentChange>>({})
+  const [outcomes, setOutcomes] = useState<Record<string, { label: string; reason?: string }>>({})
   const merged = useMemo(() => ({
     parts: (message.parts ?? []).map(part => part.toolCall && local[part.id] ? { ...part, toolCall: { ...part.toolCall, change: local[part.id] } } : part),
   }), [message.parts, local])
-  const cards = useMemo(() => groupCreatedIssues(agentChangeCards(merged)), [merged])
+  const cards = useMemo(() => groupCreatedIssues(agentChangeCards(merged, true)), [merged])
   if (!cards.length) return null
+  const steps = merged.parts.filter(part => part.toolCall?.change)
+  const partial = cards.some(card => card.undone) && cards.some(card => !card.undone)
   const persisted = Boolean(sessionId) && !message.id.startsWith('pending-') && !message.id.startsWith('awaiting-')
   const act = async (card: AgentChangeCard, undo: boolean) => {
+    let conflict: Error | undefined
     const session = await (undo ? undoAgentMessageChanges : restoreAgentMessageChanges)(sessionId!, message.id, card.partIds)
+      .catch(error => {
+        if (!error.current?.outcomes) throw error
+        if (Object.values(error.current.outcomes).includes('Conflict')) conflict = error
+        return error.current as AgentSession
+      })
+    setOutcomes(current => {
+      const results = { ...current }
+      for (const [id, label] of Object.entries(session.outcomes ?? {})) results[id] = { label, reason: session.conflictReasons?.[id] }
+      return results
+    })
     const reply = session.messages.find(item => item.id === message.id)
     const next: Record<string, AgentChange> = {}
     for (const part of reply?.parts ?? []) if (part.toolCall?.change && card.partIds.includes(part.id)) next[part.id] = part.toolCall.change
     setLocal(current => ({ ...current, ...next }))
     onSessionChange?.(session)
-    return Object.values(next).flatMap(change => change.skipped ?? [])
+    if (conflict) throw conflict
+    return Object.entries(next).flatMap(([id, change]) => {
+      if (session.outcomes && !session.outcomes[id]?.startsWith('Partially ')) return []
+      return change.skipped ?? []
+    })
   }
   return (
     <div className={styles.changes} data-agent-changes="">
-      {cards.map(card => <AgentChangeCardView card={card} data={data} key={card.key} onAction={persisted ? undo => act(card, undo) : undefined}/>)}
+      {cards.map(card => {
+        const notes = steps.flatMap(({ id, toolCall }, index) => {
+          const note = toolCall?.change?.note
+          const state = partial ? (card.undone ? 'Undone' : 'Applied') : ''
+          const label = outcomes[id]?.label ?? (note?.startsWith('This change may') ? note : state)
+          const skipped = label.startsWith('Partially ') || (!outcomes[id] && !note?.startsWith('This change may')) ? toolCall?.change?.skipped : undefined
+          const result = skipped?.length ? (card.undone ? 'Partially undone' : 'Partially restored') : label
+          return result && card.partIds.includes(id) ? [{ number: index + 1, label: result, skipped, reason: outcomes[id]?.reason }] : []
+        })
+        const available = persisted && !notes.some(note => note.label.startsWith('This change may'))
+        return <AgentChangeCardView card={{ ...card, notes }} data={data} key={card.key} streaming={message.status === 'streaming'} onAction={available ? undo => act(card, undo) : undefined}/>
+      })}
     </div>
   )
 }
 
-type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[] }
+type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[]; notes?: { number: number; label: string; skipped?: string[]; reason?: string }[] }
 
 /** Two or more issues created in one reply read as one list ("Created 3 issues")'s issue-list card. */
 function groupCreatedIssues(cards: AgentChangeCard[]): GroupedCard[] {
   const created = cards.filter(card => card.entityType === 'issue' && card.action === 'created')
-  if (created.length < 2) return cards
+  if (created.length < 2 || created.some(card => card.undone !== created[0].undone)) return cards
   const group: GroupedCard = {
     ...created[0],
     key: `issues:${created[0].key}`,
@@ -85,25 +114,25 @@ function groupCreatedIssues(cards: AgentChangeCard[]): GroupedCard[] {
   return result
 }
 
-function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data?: BootstrapData; onAction?: (undo: boolean) => Promise<string[]> }) {
+function AgentChangeCardView({ card, data, streaming, onAction }: { card: GroupedCard; streaming: boolean; data?: BootstrapData; onAction?: (undo: boolean) => Promise<string[]> }) {
   const { locale, t } = useI18n()
   const [busy, setBusy] = useState(false)
   const header = card.issues ? t('Created {count} issues').replace('{count}', () => card.label) : agentChangeHeader(card, t)
   const summary = card.action === 'updated' ? agentChangeSummary(card, t, locale) : ''
   const run = async () => {
-    if (!onAction || busy) return
+    if (!onAction || streaming || busy) return
     setBusy(true)
     try {
       const skipped = await onAction(!card.undone)
       if (skipped.length) toast(agentChangeSkippedNote(skipped, t, locale))
     } catch (error) {
-      toast.error(agentChangeErrorMessage(error instanceof Error ? error.message : '', t))
+      toast.error(agentChangeErrorMessage(error instanceof Error ? error.message : '', t, card.undone))
     } finally {
       setBusy(false)
     }
   }
   const undoLabel = card.undone ? t('Restore') : t('Undo')
-  const undoHint = card.undone ? t('Re-apply the agent’s changes. Overrides current changes.') : card.action === 'created' ? t('Remove what the agent created') : t('Revert the agent’s changes')
+  const undoHint = card.undone ? t('Restore the changes you undid. Keep newer edits.') : card.action === 'created' ? t('Remove what the agent created') : t('Revert the agent’s changes')
   return (
     <section aria-label={header} className={styles.change} data-action={card.action} data-agent-change={card.entityType} data-state={card.undone ? 'undone' : undefined}>
       <div className={styles.header} data-i18n-ignore>{header}</div>
@@ -111,14 +140,18 @@ function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data
         {card.issues
           ? <ul aria-label={t('Created issues')} className={answerStyles.references} style={{ margin: 0 }}>{card.issues.map(issue => <CreatedIssueRow card={issue} data={data} key={issue.key}/>)}</ul>
           : <ChangeEntity card={card} data={data}/>}
+        {card.notes?.map(({ number, label, skipped, reason }) => <p className={styles.note} key={number}>
+          {t(`Step {number} · ${label}`).replace('{number}', () => String(number))}
+          {reason && ` · ${agentChangeErrorMessage(reason, t, card.undone, true)}`}
+          {skipped && ` · ${agentChangeSkippedNote(skipped, t, locale)}`}
+        </p>)}
         {summary && <p className={styles.summary}>{summary}</p>}
-        {card.skipped && <p className={styles.note}>{agentChangeSkippedNote(card.skipped, t, locale)}</p>}
         {card.finalNote && <p className={styles.note}>{t('Deleted permanently. It can’t be restored.')}</p>}
         {(card.text || (card.undoable && onAction)) && (
           <ChangeFooter card={card}>
             {card.undoable && onAction && (
               <FlowTooltip label={undoHint}>
-                <button aria-label={undoLabel} className={styles.undo} disabled={busy} onClick={() => void run()} type="button">
+                <button aria-label={undoLabel} className={styles.undo} disabled={streaming || busy} onClick={() => void run()} type="button">
                   {card.undone ? <Redo2 aria-hidden="true"/> : <Undo2 aria-hidden="true"/>}
                   <span>{undoLabel}</span>
                 </button>

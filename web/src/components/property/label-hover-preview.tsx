@@ -1,8 +1,9 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { Building2, Copy } from 'lucide-react'
-import type { ReactElement } from 'react'
+import { useContext, type ReactElement } from 'react'
 import { useI18n } from '@/i18n/i18n'
-import type { LabelResourceType } from '@/types/flow'
+import { EntityStoreContext } from '@/store/application-store-contexts'
+import type { IssueLabel, LabelResourceType } from '@/types/flow'
 
 export interface LabelHoverPreviewData {
   name: string
@@ -13,24 +14,34 @@ export interface LabelHoverPreviewData {
   resourceType?: LabelResourceType
 }
 
-export function LabelHoverPreview({ label, children, side='left', align='start' }: { label: LabelHoverPreviewData; children: ReactElement; side?:'top'|'right'|'bottom'|'left'; align?:'start'|'center'|'end' }) {
+type LabelPreviewProps =
+  | { label: LabelHoverPreviewData; directory?: undefined }
+  | { label: LabelHoverPreviewData & { id: string }; directory: readonly Pick<IssueLabel, 'id' | 'issueCount'>[] }
+
+export function LabelHoverPreview(props: LabelPreviewProps & { children: ReactElement; side?:'top'|'right'|'bottom'|'left'; align?:'start'|'center'|'end' }) {
+  const { children, side = 'left', align = 'start' } = props
   return <Tooltip.Provider delayDuration={450} skipDelayDuration={400}>
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content data-flow-motion="tooltip" className="label-hover-preview" side={side} align={align} sideOffset={5} collisionPadding={8}>
-          <LabelHoverPreviewContent label={label}/>
+          <LabelHoverPreviewContent {...props}/>
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
   </Tooltip.Provider>
 }
 
-export function LabelHoverPreviewContent({ label }: { label: LabelHoverPreviewData }) {
+export function LabelHoverPreviewContent({ label, directory }: LabelPreviewProps) {
   const { t } = useI18n()
-  const issueCount = label.issueCount
+  // Only mounted previews look up embedded labels. Standalone pickers use their own directory.
+  const store = useContext(EntityStoreContext)
+  const issueCount = directory
+    ? (store ? store.entities.label.get(label.id) : directory.find(item => item.id === label.id))?.issueCount
+    : label.issueCount
   const resource = label.resourceType === 'project' ? 'project' : label.resourceType === 'initiative' ? 'initiative' : 'issue'
-  const issueCountLabel = issueCount === undefined ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
+  const unverifiedZero = directory && resource === 'issue' && issueCount === 0 && (!store?.data || store.data.issueCollectionPaged)
+  const issueCountLabel = issueCount === undefined || unverifiedZero ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
   return <div className="label-hover-preview-inner">
             <div className="label-hover-preview-summary">
               <div className="label-hover-preview-title"><i style={{ backgroundColor: label.color }}/><strong data-i18n-ignore>{label.name}</strong></div>

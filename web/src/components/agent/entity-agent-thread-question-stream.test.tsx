@@ -44,3 +44,9 @@ describe('EntityAgentThread streaming question', () => {
     expect(reply.closest('article')).toContainElement(work as HTMLElement)
   })
 })
+
+it('keeps the last agent thread input on leave', () => {
+  const view = render(<I18nProvider><EntityAgentThread messages={[]} conversationDraftKey="thread" input="Last" onInputChange={vi.fn()} onSubmit={vi.fn()}/></I18nProvider>)
+  view.unmount()
+  expect(JSON.parse(localStorage.getItem('flow:agent-draft:thread') ?? 'null')).toMatchObject({ input: 'Last' })
+})

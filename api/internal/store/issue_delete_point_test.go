@@ -268,6 +268,26 @@ func TestIssueDeleteSessionInstallFailure(t *testing.T) {
 	f.check(t, 1, 1)
 }
 
+func TestIssueDeleteScopedReleaseFailure(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), f.data.Viewer), f.selection.ID)
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		if err := run(); err != nil {
+			return err
+		}
+		return errors.New("release failed")
+	}))
+	refused := errors.New("delete refused")
+	if err := f.remove(ctx, func(*domain.Bootstrap) error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("delete failure = %v, want callback error", err)
+	}
+	f.check(t, 1, 0)
+	if err := f.remove(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 2, 1)
+}
+
 func TestIssueDeleteSessionReleaseFailure(t *testing.T) {
 	f := newIssueDeleteFixture(t, nil)
 	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {

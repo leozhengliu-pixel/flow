@@ -479,6 +479,49 @@ func (s *SQLiteStore) UpdateCodingSession(ctx context.Context, workspaceKey, id 
 	return domain.CodingSession{}, ErrCodingVersionConflict
 }
 
+// RestartCodingSession takes the inbox before the session, as workspace rename does.
+// The first statement is a write on SQLite. An empty item keeps the pending turn.
+func (s *SQLiteStore) RestartCodingSession(ctx context.Context, next domain.CodingSession, item CodingInboxItem) (domain.CodingSession, error) {
+	next.Version, next.UpdatedAt = next.Version+1, time.Now().UTC()
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return next, err
+	}
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return next, err
+	}
+	defer tx.Rollback()
+	var result sql.Result
+	if item.Kind == "turn" {
+		if item.Seq == 0 {
+			result, err = tx.ExecContext(ctx, `INSERT INTO coding_session_inbox(session_id,seq,workspace_key,kind,payload,created_at,delivered_at)
+				SELECT ?,COALESCE(MAX(seq),0)+1,?,'turn',?,?,0 FROM coding_session_inbox WHERE session_id=?`, next.ID, next.WorkspaceKey, item.Payload, millis(next.UpdatedAt), next.ID)
+		} else {
+			result, err = tx.ExecContext(ctx, `UPDATE coding_session_inbox SET payload=? WHERE workspace_key=? AND session_id=? AND seq=? AND kind='turn' AND delivered_at=0`, item.Payload, next.WorkspaceKey, next.ID, item.Seq)
+		}
+		if isCodingUniqueViolation(err) || err == nil && rowsAffected(result) != 1 {
+			return next, ErrCodingVersionConflict
+		}
+		if err != nil {
+			return next, err
+		}
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE coding_sessions SET state=?,phase=?,phase_started_at=?,phase_deadline=?,attempts=0,stop_requested=0,error_code='',ended_at=0,
+		version=?,data=?,updated_at=?,next_reconcile_at=? WHERE workspace_key=? AND id=? AND version=? AND phase='done'`,
+		string(next.State), string(next.Phase), millis(next.PhaseStartedAt), codingOptionalMillis(next.PhaseDeadline), next.Version, raw, millis(next.UpdatedAt), millis(next.NextReconcileAt), next.WorkspaceKey, next.ID, next.Version-1)
+	if err != nil {
+		return next, err
+	} else if rowsAffected(result) != 1 {
+		return next, ErrCodingVersionConflict
+	}
+	if err = tx.Commit(); err != nil {
+		return next, err
+	}
+	s.publishCodingSessionUpdate(next.WorkspaceKey, "coding_session.updated", next)
+	return next, nil
+}
+
 // sameCodingSessionDocument reports whether mutated serializes to the stored
 // document once the write-time fields (version, updated_at) are put back.
 func sameCodingSessionDocument(beforeRaw []byte, mutated domain.CodingSession, version int64, updatedAt time.Time) (bool, error) {
@@ -638,6 +681,10 @@ func (s *SQLiteStore) EnqueueCodingInbox(ctx context.Context, workspaceKey, sess
 	}
 	turnID := codingInboxTurnID(payload)
 	for attempt := 0; attempt < 8; attempt++ {
+		var seq int64
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM coding_session_inbox WHERE session_id=?`, sessionID).Scan(&seq); err != nil {
+			return 0, err
+		}
 		// A turn is enqueued once per Turn.ID (retried webhooks, trigger
 		// redeliveries): the existing item's seq is returned. Two concurrent
 		// inserts collide on the seq primary key, and the retry sees the winner.
@@ -645,10 +692,6 @@ func (s *SQLiteStore) EnqueueCodingInbox(ctx context.Context, workspaceKey, sess
 			if seq, found, err := s.codingInboxTurnSeq(ctx, sessionID, kind, turnID); err != nil || found {
 				return seq, err
 			}
-		}
-		var seq int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM coding_session_inbox WHERE session_id=?`, sessionID).Scan(&seq); err != nil {
-			return 0, err
 		}
 		_, err := s.db.ExecContext(ctx, `INSERT INTO coding_session_inbox(session_id,seq,workspace_key,kind,payload,created_at,delivered_at) VALUES(?,?,?,?,?,?,0)`, sessionID, seq, workspaceKey, kind, payload, millis(time.Now()))
 		if err == nil {
@@ -715,6 +758,10 @@ func (s *SQLiteStore) readCodingInbox(ctx context.Context, query string, args ..
 // CodingInbox lists items after a sequence number.
 func (s *SQLiteStore) CodingInbox(ctx context.Context, sessionID string, after int64) ([]CodingInboxItem, error) {
 	return s.readCodingInbox(ctx, `SELECT seq,kind,payload FROM coding_session_inbox WHERE session_id=? AND seq>? ORDER BY seq LIMIT 200`, sessionID, after)
+}
+
+func (s *SQLiteStore) LatestCodingTurn(ctx context.Context, sessionID string) ([]CodingInboxItem, error) {
+	return s.readCodingInbox(ctx, `SELECT seq,kind,payload FROM coding_session_inbox WHERE session_id=? AND kind='turn' ORDER BY seq DESC LIMIT 1`, sessionID)
 }
 
 // UndeliveredCodingInbox lists undelivered items, oldest first.

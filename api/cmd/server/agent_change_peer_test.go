@@ -18,6 +18,16 @@ import (
 // first and then finds nothing left to undo, instead of both reverting the
 // same change.
 func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
+	// The first Undo pauses after it chose what to revert.
+	paused, release := make(chan struct{}), make(chan struct{})
+	var entered atomic.Int32
+	agentChangeTargetsHook = func() {
+		if entered.Add(1) == 1 {
+			close(paused)
+			<-release
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
 	peers := newPeerServers(t)
 	admin := peerAdmin(t, peers.first.URL)
 	repository := peers.stores[0]
@@ -35,7 +45,7 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 		next.Projects[index].Description = "Agent plan"
 		now := time.Now().UTC()
 		change := &domain.AgentChange{Action: "updated", EntityType: "project", EntityID: projectID, Label: next.Projects[index].Name, Fields: []string{"description"}, Before: json.RawMessage(`{"description":"Original plan"}`), After: json.RawMessage(`{"description":"Agent plan"}`), Undoable: true}
-		next.AgentSessions = append(slices.Clone(next.AgentSessions), domain.AgentSession{ID: sessionID, SlugID: sessionID, UserID: userID, Title: "Peer undo", Location: "page", IssueIDs: []string{}, CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{
+		next.AgentSessions = append(slices.Clone(next.AgentSessions), domain.AgentSession{ID: sessionID, SlugID: "peer-slug", UserID: userID, Title: "Peer undo", Location: "page", IssueIDs: []string{}, CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{
 			{ID: "agent_peer_undo_question", Role: "user", Content: "Edit the plan", CreatedAt: now},
 			{ID: messageID, Role: "assistant", Content: "Done.", CreatedAt: now, Parts: []domain.AgentMessagePart{{ID: "agent_peer_undo_part", Type: "tool", ToolCall: &domain.AgentToolCall{ID: "call_1", Name: "save_project", Change: change}}}},
 		}})
@@ -49,20 +59,10 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The first Undo pauses after it chose what to revert.
-	paused, release := make(chan struct{}), make(chan struct{})
-	var entered atomic.Int32
-	agentChangeTargetsHook = func() {
-		if entered.Add(1) == 1 {
-			close(paused)
-			<-release
-		}
-	}
-	t.Cleanup(func() { agentChangeTargetsHook = nil })
-	undo := func(baseURL string) <-chan int {
+	undo := func(baseURL, ref string) <-chan int {
 		done := make(chan int, 1)
 		go func() {
-			request, _ := http.NewRequest(http.MethodPost, baseURL+"/api/agent/sessions/"+sessionID+"/messages/"+messageID+"/undo", strings.NewReader("{}"))
+			request, _ := http.NewRequest(http.MethodPost, baseURL+"/api/agent/sessions/"+ref+"/messages/"+messageID+"/undo", strings.NewReader("{}"))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Workspace-Key", workspace)
 			response, err := admin.Do(request)
@@ -76,13 +76,13 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 		}()
 		return done
 	}
-	first := undo(peers.first.URL)
+	first := undo(peers.first.URL, sessionID)
 	select {
 	case <-paused:
 	case <-time.After(10 * time.Second):
 		t.Fatal("first undo never chose its changes")
 	}
-	second := undo(peers.second.URL)
+	second := undo(peers.second.URL, "peer-slug")
 	select {
 	case status := <-second:
 		close(release)
@@ -94,8 +94,8 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 	if status := <-first; status != http.StatusOK {
 		t.Fatalf("first undo status %d, want 200", status)
 	}
-	if status := <-second; status != http.StatusConflict {
-		t.Fatalf("second undo status %d, want 409 (nothing left to undo)", status)
+	if status := <-second; status != http.StatusOK {
+		t.Fatalf("second undo status %d, want 200 for the saved undo", status)
 	}
 	if entered.Load() != 1 {
 		t.Fatalf("%d undos chose changes to revert, want 1", entered.Load())

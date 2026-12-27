@@ -1,8 +1,9 @@
-import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { drainSessionWrites, endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import { toast } from '@/lib/toast'
 
 import type { BootstrapData, Favorite } from '@/types/flow'
 
+import { deferNewWrite, sessionWrite } from './api-client'
 import { addFavorite, removeFavorite } from './api'
 
 export const FAVORITES_CHANGED = 'flow-favorites-changed'
@@ -30,18 +31,14 @@ type FavoriteDelta = {
 
 const pendingIntents = new Map<string, FavoriteIntent>()
 const pendingRequests = new Map<string, Promise<unknown>>()
-// Bumped when the session ends: favorite requests still waiting behind an earlier one are not sent for the next viewer.
-let sessionEpoch = 0
 const CONFIRMED_INTENT_TTL_MS = 30_000
 
 function serializeFavoriteRequest<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const deferred = deferNewWrite(() => serializeFavoriteRequest(key, operation))
+  if (deferred) return deferred
   const previous = pendingRequests.get(key)
-  const epoch = sessionEpoch
-  const request = (async () => {
-    if (previous) await previous.catch(() => undefined)
-    if (epoch !== sessionEpoch) throw new Error('The session ended before the favorite was sent')
-    return operation()
-  })()
+  const send = sessionWrite(operation, undefined, true)
+  const request = previous ? previous.then(send, send) : send()
   pendingRequests.set(key, request)
   void request.then(() => { if (pendingRequests.get(key) === request) pendingRequests.delete(key) }, () => { if (pendingRequests.get(key) === request) pendingRequests.delete(key) })
   return request
@@ -176,7 +173,7 @@ export function toggleFavorite(input: {
     const favorite = optimisticFavorite(input.userId, input.resourceType, input.resourceId, input.position ?? 0, tab)
     pendingIntents.set(key, { ...base, action: 'add', favorite })
     emitFavoriteDelta({ ...target, favorite })
-    return serializeFavoriteRequest(key, () => tab ? addFavorite(input.resourceType, input.resourceId, tab) : addFavorite(input.resourceType, input.resourceId)).then(created => {
+    return serializeFavoriteRequest(key, () => addFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(created => {
       if (pendingIntents.get(key)?.generation !== generation) return created
       if (created) {
         pendingIntents.set(key, { ...base, action: 'add', favorite: created, confirmedAt: Date.now() })
@@ -197,7 +194,7 @@ export function toggleFavorite(input: {
   const previous = input.existing ?? (pending?.action === 'add' ? pending.favorite : null)
   pendingIntents.set(key, { ...base, action: 'remove', favorite: previous })
   emitFavoriteDelta({ ...target, favorite: null })
-  return serializeFavoriteRequest(key, () => tab ? removeFavorite(input.resourceType, input.resourceId, tab) : removeFavorite(input.resourceType, input.resourceId)).then(() => {
+  return serializeFavoriteRequest(key, () => removeFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(() => {
     if (pendingIntents.get(key)?.generation === generation) pendingIntents.set(key, { ...base, action: 'remove', favorite: previous, confirmedAt: Date.now() })
   }).catch(error => {
     if (pendingIntents.get(key)?.generation === generation) {
@@ -242,11 +239,7 @@ export function resetFavoriteIntents() {
 
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
-  sessionEpoch++
-  pendingIntents.clear()
-  pendingRequests.clear()
+  resetFavoriteIntents()
 })
 
-registerSessionFlusher(async () => {
-  while (pendingRequests.size) await Promise.allSettled([...pendingRequests.values()])
-})
+registerSessionFlusher(signal => drainSessionWrites(signal, pendingRequests))

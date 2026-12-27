@@ -154,8 +154,13 @@ server with the file, line and key:
   http(s) or carry credentials;
 - a key set twice, more than one YAML document, or `version` other than `1`.
 
-An empty value (`key:` or `key: ~`) keeps the default, which is convenient for
-templated files.
+Omit a setting or use YAML null (`key:`, `key: ~` or `key: null`) to keep the
+default. This also works for individual variables under `server.env`.
+
+A quoted `""` is an empty string. You can use it under `server.env` or for
+free text such as `server.staticPath`. Numbers, booleans, durations, URLs
+and settings with a fixed list of choices require a valid value. For example,
+leave `maxOpenConns:` and `recordJournalCapture:` blank to use their defaults.
 
 ### Secrets stay out of the file
 
@@ -274,7 +279,7 @@ Every key is optional. This is
 # /etc/flow/config.yaml from a Kubernetes ConfigMap.
 #
 # Precedence: built-in default < this file < environment variable.
-# Every key is optional; leave a key out (or empty) to keep the default.
+# Omit a key or use YAML null to keep the default.
 # Unknown keys, wrong types and values outside the allowed set stop the
 # server at startup with the file, line and key. Secrets (passwords, API
 # keys, tokens, client secrets, database and Redis URLs) are refused here:
@@ -292,13 +297,14 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
-    # Run server metadata-prepare on an isolated restore or after stopping
-    # every older server and writer. It can replace journal triggers.
+    # Startup prepares the database. For an optional full scan, run
+    # /app/flow-api metadata-prepare only on a copy or with all writers stopped.
+    # Check MySQL triggers first. See docs/bounded-metadata-activation.md.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
-    maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
+    # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
     # metadataSpoolBytes: 4294967296         # disk quota in bytes (Helm: database.metadataSpoolBytes)
@@ -613,9 +619,12 @@ server:
 
 ### File-only settings
 
-New server settings exist only in the config file: they have no environment
-variable, so `server.env` and the process environment neither set nor
-override them. The settings above keep their variables.
+These keys have no environment variables. Nest them under `server:` in YAML.
+Helm supports all eight at the same paths without `server.`. Empty or null
+chart values keep the server defaults. A key in `config.file.server` wins.
+With `config.fileConfigMap.name`, set overrides in the external file instead.
+The [example](#full-example) shows a subset. [Telemetry](#telemetry) has
+its own YAML and Helm reference.
 
 | Key under `server:` | Type | Default |
 | --- | --- | --- |
@@ -624,18 +633,20 @@ override them. The settings above keep their variables.
 | `database.metadataSpoolBytes` | integer bytes greater than 16 MiB | `4294967296` (4 GiB) |
 | `database.authorizationStatementTimeoutMs` | integer milliseconds from 1 to 60000 | `2000` |
 | `documents.requestBodyMaxBytes` | number: 1048576 to 1073741824 | derived from the metadata work budget, at least 16 MiB |
+| `documents.checkpoints` | boolean | MySQL and PostgreSQL `true`, SQLite `false`. Acceptance requires [writer confirmation](document-checkpoints.md#rollout-and-rollback). |
+| `documents.teamRestrictions` | boolean | `true` |
+| `projects.compactProgressHistory` | boolean | `false`. [Enable after upgrading all writers](project-progress-history.md#rollout). |
 
 #### Record journal capture (MySQL)
 
 `server.database.recordJournalCapture` decides how MySQL records the changes
-behind bounded metadata and Sync V2. `auto` keeps database triggers where the
-database account may create them, and otherwise records the changes in the
-application, in the same transaction as each write, without any trigger DDL.
-`triggers` requires trigger authority and refuses startup when it is missing.
-`application` never creates triggers. PostgreSQL and
-SQLite always use triggers. With the Helm chart, set
-`database.recordJournalCapture`. See the
-[activation runbook](bounded-metadata-activation.md#mysql-without-trigger-authority)
+behind bounded metadata and Sync V2. With `auto`, Flow keeps an earlier choice
+of application capture. Otherwise it tries triggers and can switch to recording
+changes itself if permission is denied. Old triggers may still be present.
+`triggers` requires permission to create triggers. `application` records changes
+in the same transaction as each write. PostgreSQL and SQLite always use triggers.
+With Helm, set `database.recordJournalCapture`. See the
+[MySQL instructions](bounded-metadata-activation.md#mysql-without-trigger-authority)
 for switching an existing database and for the way back.
 
 #### Metadata spool size
@@ -664,7 +675,7 @@ history is enabled in Performance Schema and the database user can read it.
 
 #### Upload size limit
 
-The upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MB
+The upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MiB
 by default) is the largest file Flow stores from one upload, in plain bytes:
 
 ```yaml
@@ -742,7 +753,7 @@ must accept bodies this large.
 and `false` on SQLite when omitted. In Helm, leave `documents.checkpoints`
 at `null` for the database default. Set `true` to opt in or `false` on every
 writer for a flag rollback. With `config.fileConfigMap`, set it in that file.
-Existing databases wait for writer rollout confirmation before accepting
+Databases without writer rollout confirmation wait for it before accepting
 checkpoints. SQLite databases upgrading from migration 38 retain large
 full-save packing with checkpoints off. See [Document checkpoints](document-checkpoints.md)
 for the rollout, prerequisites, and binary downgrade procedure.
@@ -832,23 +843,24 @@ automatically at startup for all three drivers.
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. See [all tier overrides](bounded-metadata.md#tuning). |
 
+Use `server.env` in YAML or `config.env` in Helm for these variables. Quote
+`"on"` and `"off"`. See [file-only settings](#file-only-settings) for the
+separate disk budget and MySQL capture mode.
+
 Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
 `FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
 and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env` and Helm
 environment entries. Startup on all three databases requires journal capture,
-record hydration and a complete catalog. On MySQL, use the YAML setting
-`server.database.recordJournalCapture` with `auto` or `application` if the
-database account cannot create triggers. Run `server metadata-prepare` on a
-restored backup and check for `ready: true` before upgrading. On the live
-database, stop every older server and writer first. For MySQL application
-capture, [remove older journal triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
-before preparation. Follow the [upgrade and rollback runbook](bounded-metadata-activation.md).
+record hydration and a complete catalog. Follow
+[Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
+for the optional full scan and required MySQL trigger checks.
 
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
 process environments, `server.env` in YAML, and Helm environment entries. Flow
 ignores these overrides. Sync V2 needs a ready journal and a current
-authorization epoch. Project and initiative query windows also need a shared
-cursor-signing key. Resource windows need record hydration. Clients use the
+authorization epoch. Project and initiative query windows also need the same
+`FLOW_CONNECTOR_SECRET_KEY` on all servers to protect saved list positions.
+Resource windows need record hydration. Clients use the
 compatibility reads when the server lacks the required capability. Replace
 `FLOW_RECORD_PEER_SYNC=shadow` with `off` before upgrading.
 
@@ -856,7 +868,7 @@ Servers that start at the same time on one database take turns with the
 startup work (schema migrations, index backfills, seed rows, built-in
 applications). PostgreSQL uses a session advisory lock, MySQL a `GET_LOCK`
 named after the database, and SQLite a `flock` on `<database>.startup-lock`
-next to the file. Each lock is held on its own connection. A server that
+next to the file. MySQL and PostgreSQL use a separate connection for the lock. A server that
 waited reads `schema_migrations` again once it holds the lock and skips the
 work the first server did. While it waits it logs which server holds the lock
 (PostgreSQL: backend pid and `flow <host> pid <pid>`; MySQL: connection id and
@@ -875,11 +887,11 @@ client host).
 | `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized workspace state size. Mutations fail before exceeding this limit. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
-Budget `max_connections` for the sum of the pools across replicas, a separate
-connection per replica during startup, and other database clients. Each MySQL
-replica can also open two connections to interrupt canceled authorization
-statements and read their timing diagnostics. Requests
-waiting for a full local pool use their context deadline. On MySQL, error 1040
+On MySQL and PostgreSQL, allow for each server's main pool, eight extra
+connections for session and account reads and one startup lock connection.
+MySQL can use two more per server to interrupt canceled checks and read
+their timings. Include maintenance and other clients in `max_connections`.
+Requests waiting for a full local pool use their context deadline. On MySQL, error 1040
 indicates the server connection limit. A refused TCP dial indicates an
 unreachable listener, and an EOF during packet reads indicates a dropped
 connection. Check database uptime and container lifecycle logs when those
@@ -1162,9 +1174,11 @@ replica, and one that arrives later than that is replaced by
 `workspace.resync_required`. Each replica keeps its own replay window, so with
 Redis enabled the stream's `id:` is `<event id>~<replica tag>` and resuming it
 on another replica answers `workspace.resync_required`; sticky sessions keep
-reconnects cheap. Redis pub/sub does not keep messages: after a replica's
-subscription is restored it reloads every workspace and sends
-`workspace.resync_required` to its subscribers.
+reconnects cheap. Redis does not retain published messages. When a subscription
+reconnects, the default mode checks the workspace list and refreshes workspaces
+from the database as needed. With `FLOW_RECORD_PEER_SYNC=on`, Flow wakes
+the journal readers. Both modes send `workspace.resync_required` to tell
+connected clients to fetch fresh data.
 
 Redis does not replace the primary database. Multi-instance mode requires
 PostgreSQL or MySQL; startup rejects Redis with SQLite because a local SQLite
@@ -1197,7 +1211,7 @@ Awareness messages, and workspace entity events.
 | `FLOW_REDIS_DIAL_TIMEOUT` | `5s` | Connection dial timeout. |
 | `FLOW_REDIS_READ_TIMEOUT` | `3s` | Command read timeout. |
 | `FLOW_REDIS_WRITE_TIMEOUT` | `3s` | Command write timeout. |
-| `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Startup probe deadline. |
+| `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Time to connect to Redis at startup before Flow exits. |
 | `FLOW_REDIS_LOCK_TTL` | `30s` | Renewable lease for workspace, operation and leader locks. |
 | `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait for a workspace or operation lock. |
 | `FLOW_REDIS_CACHE` | `off` | The shared result tier was slower in mixed load. Set `on` to opt in for repeated metadata search results. See [Redis cache measurements](redis-cache.md#measurements). |
@@ -1627,13 +1641,17 @@ text. Set `FLOW_CONNECTOR_SECRET_KEY` before upgrading:
    the old one to `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS` (newest first when
    there are several). If `FLOW_CODING_SECRET_KEY` is unset, first set it to
    the old key: coding secrets are not re-encrypted by the rotation.
-2. Restart every replica. Reads try the current key, then the previous ones,
-   so all replicas keep working during a rolling restart.
+2. With one server, restart it. With several, every replica must be able to read
+   both keys before any of them writes with the new one. First keep the old key as
+   `FLOW_CONNECTOR_SECRET_KEY`, add the new key to `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS`
+   and restart every replica. Then swap them as in step 1 and restart again.
+   Reads try the current key, then the previous ones.
 3. At startup each replica re-encrypts everything an old key encrypted, in the
    background, with a compare-and-swap per row (replicas running it at once,
    or a concurrent token refresh, never lose a write). The log reports
    "sealed N stored secrets under the current FLOW_CONNECTOR_SECRET_KEY".
-4. After every replica has started once with the new key, remove the old key
+4. Keep the old key until every replica runs with the new key, one has logged that
+   count and none has logged `resealing stored secrets failed`. Then remove the old key
    from `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS` and restart. A secret that no
    configured key decrypts is reported at startup ("N stored secrets cannot be
    decrypted") and is never overwritten; add its key back to decrypt it.
@@ -1759,9 +1777,12 @@ Flow implements SCIM 2.0 (RFC 7643/7644) for user and group provisioning.
   then Groups by `displayName`, unless `sortBy` orders them across both).
   Password changes are not supported. Responses use
   `application/scim+json`; errors, including unknown paths (404) and methods
-  (405), are SCIM error bodies with `status` as a string and `scimType`
+  (405), are SCIM error bodies with `status` as a string and an optional `scimType`
   (`invalidFilter`, `invalidValue`, `invalidSyntax`, `invalidPath`,
   `noTarget`, `uniqueness`, `tooMany`, `mutability`).
+  A temporary database failure or concurrent write can return 503 with
+  `Retry-After` in seconds. If Flow cannot confirm a write, the 503 omits
+  that header. Read the user or group before retrying.
 - **User attributes:** `userName` (use the work email; unique per workspace,
   compared case-insensitively), `externalId` (case-exact; it can be changed or
   removed, and must stay unique), `name` (`formatted`, `givenName`,
@@ -1904,8 +1925,9 @@ credentials to the browser.
 | `FLOW_AGENT_MODEL` | `gpt-5-mini` | Provider model identifier. |
 | `FLOW_AGENT_TIMEOUT` | `60s` | Provider request timeout: how long a request may wait for the provider's first byte, or between two chunks of a streamed answer. A streamed answer may run longer than this as long as the provider keeps sending. |
 | `FLOW_AGENT_MAX_OUTPUT_TOKENS` | `4096` | Maximum output tokens per provider turn. |
-| `FLOW_AGENT_MAX_TOOL_TURNS` | `40` | Model turns with tool calls one Agent chat reply or built-in agent thread run may take (4–200). When a reply reaches it, the Agent stops calling tools and answers with what it did and what is left; saying "Continue" picks up from there. Chat replies on the agent worker (`FLOW_AGENT_RUNTIME=worker`) get this budget and `FLOW_AGENT_MAX_TOOL_CALLS` from Flow; other agent-worker runs keep their own `FLOW_WORKER_MAX_TURNS`. |
+| `FLOW_AGENT_MAX_TOOL_TURNS` | `40` | Model turns with tool calls one Agent chat reply or built-in agent thread run may take (4–200). When a reply reaches it, the Agent stops calling tools and answers with what it did and what is left; saying "Continue" picks up from there. Chat replies on the agent worker (`FLOW_AGENT_RUNTIME=worker`) get this budget and `FLOW_AGENT_MAX_TOOL_CALLS` from Flow, and so do built-in agent thread runs. Loop runs use `FLOW_LOOP_MAX_TURNS`. |
 | `FLOW_AGENT_MAX_TOOL_CALLS` | `150` | Tool calls one Agent chat reply or built-in agent thread run may run across all its turns (at least `FLOW_AGENT_MAX_TOOL_TURNS`, at most 2000), so a model that sends many calls per turn stops at the same kind of summary. Identical calls that already failed are not run again, and a reply that keeps repeating them stops early. |
+| `FLOW_AGENT_RUNTIME` | `inprocess` | Set `worker` for separately deployed agent queue workers. Set `FLOW_AGENT_WORKER_SECRET` on the API and the matching `FLOW_WORKER_SECRET` on the workers, at least 32 characters. [Upgrade both together](bounded-metadata-activation.md#what-to-stop). |
 | `FLOW_AGENT_WORKER_CLAIM_TIMEOUT` | `2m` | With `FLOW_AGENT_RUNTIME=worker`: how long a chat reply waits for an agent worker to take its run (10s–24h). When no worker took it in that time (none is running, or all are busy), the run is cancelled and the reply ends with "No agent worker is available; try again or contact your admin". It also applies to the run that continues a reply after its approvals. Calls waiting for approval are rejected after 30 minutes, as in-process, and the reply goes on without them. |
 | `FLOW_AGENT_ANTHROPIC_VERSION` | `2023-06-01` | Anthropic API version header. |
 | `FLOW_AGENT_TOOLS_ENABLED` | `true` | Expose Flow MCP read tools to the Agent. |
@@ -2987,11 +3009,29 @@ docker compose -f docker-compose.yml -f deploy/egress-proxy/compose.coding.yml -
 
 Workspace security preferences are enforced by the API, including session authentication methods, second-factor requirements, guest Agent access and file types. Passkeys can satisfy the second-factor challenge. A positive authenticator ceremony still needs verification on each deployment's origin/RP configuration.
 
+New sign-ins start with 30 days or the longest session duration among the
+account's active workspaces, whichever is longer. Each workspace enforces
+its own shorter limit. When a provider sign-in creates a Flow account, the
+first session starts with 30 days, before the first membership is granted. Existing sessions
+keep their expiry. If membership checks are unavailable, retry sign-in.
+
+If an identity provider changes during verification,
+`POST /api/identity-providers/{id}/verify` returns 409. Review the new settings
+and verify again. A 409 when revoking or resending an invitation or suspending
+or resuming a member can mean the status changed. Refresh the list first.
+
 Database migration 4 adds per-session authentication context for existing installations. New password sessions write this context atomically; external callbacks replace it with the verified provider context before issuing a cookie. Legacy sessions with an unknown authentication method must sign in again when method restrictions apply. MFA checks also apply before an interactive OAuth grant is issued for a workspace.
 
 `reviewThirdPartyApplications` gates incoming OAuth applications. An authorization attempt creates an approval request without issuing a code. Administrators review it in Security settings. Approval binds the client ID and its scopes; requesting additional scopes requires another decision. Rejecting or removing approval blocks existing access tokens and refresh tokens while the policy is enabled. A delegated API key needs the `admin` scope to approve applications.
 
 `GET/PUT /api/application-policies` and `DELETE /api/application-policies/{id}` manage application decisions and external Agent MCP connectors. A connector has a server URL, owner, personal/workspace scope and pending/approved/rejected status. Personal connectors are available only to their owner. When `allowedMcpConnectors` is `approved`, discovery and execution require approval; rejected connectors are always blocked. Turning MCP connectors off (`mcpConnectors: false`; they are on until an admin does, and HIPAA mode forces them off) also blocks tools from already-open Agent conversations.
+
+When registering an MCP connector from an interactive session, you can include
+`headers` in `PUT /api/application-policies`. Supply up to 16 authentication
+headers as name and value pairs. A successful save with headers returns
+`headersSaved: true`. After an interrupted registration, retry with the same
+connector ID and settings. To change headers separately, use
+`PUT /api/application-policies/{id}/headers`.
 
 External MCP connectors support Streamable HTTP initialization, JSON/SSE responses, paginated `tools/list` and `tools/call`. They require both `FLOW_AGENT_TOOLS_ENABLED` and `FLOW_AGENT_WRITE_TOOLS`. In chat, comment threads and delegated issues, Flow Agent runs connector tools without asking, and records each call (connector, tool, arguments and a truncated result) in the conversation or the issue's agent activity. Tool annotations such as `destructiveHint` do not change this. It asks first only when the connector is set to always ask: `"toolApproval": "always"` on the connector (**Ask before running tools** in its settings row; workspace admins for workspace connectors, owners for personal ones). That is the only approval Flow Agent asks for: its own writes, deletes and status updates included, run at once. Loops run connector tools unattended. Discovery is bounded to 30 seconds, 10 pages per server and 128 tools total. Every call checks current membership and workspace policy again before it runs, so a connector removed, rejected or revoked since discovery is refused. Redirects and non-public production endpoints are rejected, unless the operator trusts the host (see [Trusted private endpoints](#trusted-private-endpoints)).
 
@@ -3076,8 +3116,9 @@ The API stores issues in `issue_records`, with separate indexed label,
 subscriber, permission, and activity references. Comments, activity events,
 notifications, and notification deliveries use entity records instead of the
 workspace JSON. Existing workspace collections migrate when the API opens the
-database. Back up the database and stop older API instances before upgrading;
-mixed old/new binaries are not supported. Rollback requires restoring the backup.
+database. [Stop older servers and workers](bounded-metadata-activation.md#what-to-stop)
+and back up the database and files together before upgrading. Rollback
+requires restoring the matching backup.
 
 The bounded API is `/api/issue-records`, including `/groups`, `/bootstrap`,
 `/{id}/context`, and the issue mutation subroutes. Cursors are tied to their

@@ -1,210 +1,313 @@
 # Bounded metadata activation
 
-SQLite, MySQL, and PostgreSQL require bounded metadata, record hydration and
-journal capture. Startup repairs journal coverage and completes the metadata
-catalog before serving. Rehearse the upgrade and rollback on a restored
-copy. Record route status and latency, realtime lag and resyncs, database
-pool waits, background work, and RSS per replica. Keep a database backup
-from before the upgrade.
+## Upgrade from an earlier version
+
+Plan downtime on all three databases, even if the schema is current.
+Use the same stop and start order for each version.
+
+| Starting version | What to expect |
+| --- | --- |
+| v0.1.0 | Flow decodes all workspaces in memory, applies the [pending migrations](#prerequisites), builds the record journal and catalog, and fills in missing project histories. Leave room above the peak memory use measured in rehearsal. |
+| `main` on 26 December 2026 (`dab04ae08`) | No new numbered migrations. The server now checks for [duplicate team IDs](#duplicate-team-ids) before migrations. New sign-ins honor longer workspace sessions. |
+
+If you run **`main` from 26 December**, follow the checklist below and skip
+the v0.1.0 migration instructions. If the journal and catalog are current,
+go straight from the checks in step 3 to starting one server in step 5.
+Keep the backup from step 2. You need it to [go back](#roll-back), even
+with the same migration numbers.
+
+1. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
+   Rehearse on an [isolated copy](#backup-and-recovery). Ask users to finish
+   saves and, if upgrading from the old shared queue, copy any
+   [waiting coding messages](#what-users-notice).
+2. Pause incoming traffic and scheduled jobs. [Drain the workers and stop every old server](#what-to-stop).
+   Back up the database, uploads and offloaded content together. If the
+   database or uploads live in storage that is deleted with the container
+   or Pod, stop traffic and take the backup before you remove it.
+3. On MySQL, check [permissions and triggers](#mysql-without-trigger-authority) before migration.
+   From v0.1.0, run the trigger query there and defer `record-journal-capture status`
+   until step 6. Newer databases already have the journal table.
+4. Startup applies pending migrations and repairs gaps in the journal (change log)
+   and catalog (record index). It reuses completed collections.
+   If a [renamed workspace](operations.md#repairing-earlier-renames) has offloaded document
+   history or agent replies, skip `metadata-prepare`. Let the first server copy the files.
+   Otherwise, for an optional [full scan](bounded-metadata.md#preparing-a-database) including completed collections,
+   run `/app/flow-api metadata-prepare`. Require exit 0 and `"ready": true`.
+5. Start one new server with `/app/flow-api`. For [Helm](operations.md#rolling-updates-and-web-assets), add
+   `--set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false` to `helm upgrade`.
+6. Wait for `GET /api/health` to return 200. [Check the database](#verify), sign in,
+   edit a workspace and check attachments and older document versions. Keep SQLite at one server.
+   For multiple servers, start the rest, check readiness on each and [check updates between them](#check-updates-between-servers).
+7. Start only matching workers and jobs. In worker mode, check that an agent reply
+   is claimed and completed. Once all writers are upgraded, [confirm document checkpoints](document-checkpoints.md#rollout-and-rollback)
+   if the database is still unconfirmed. Run `/app/flow-api documents confirm-rollout`
+   once and expect `document checkpoint writer rollout confirmed`. Restore traffic and autoscaling.
+8. If a check fails, keep traffic off and old servers stopped. Follow
+   [recovery](#backup-and-recovery) or [restore the matching backup](#roll-back).
+
+### What to stop
+
+- Drain every agent queue worker, including sidecars and separate deployments
+  (`FLOW_AGENT_RUNTIME=worker`). Send `SIGTERM` and keep the old API reachable
+  until workers finish and exit. Old workers can still claim runs. The new
+  worker sends `Flow-Run-Attempt` and the new API checks it against the
+  current lease. Older workers and servers ignore this check and are not
+  refused automatically. Keep them stopped and upgrade both together. The default (`inprocess`) runs
+  the agent in the server.
+- Stop every API replica, including idle replicas. This also stops their
+  schedulers, delivery and database workers. Stop other writers and prevent
+  old jobs from restarting. Pre-journal writers can invalidate the catalog
+  or miss collection counters.
+  With Helm, disable autoscaling, scale to zero and wait for Pods to exit.
+  Without `storage.persistence.enabled`, SQLite files and local uploads are deleted
+  with the Pod. Back them up first.
+  The chart does not manage separate agent workers.
+
+### What users notice
+
+The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
+for each viewer. It cannot send messages from a queue that viewers shared in
+the same browser, so copy that waiting text before reloading or signing out.
+Versions with a separate queue keep sending waiting messages when the agent
+is idle. Going back has the same limit. The old page cannot send messages
+queued by the new one, and signing out on the old page deletes them. Before
+going back, copy waiting text and keep the original
+files. Afterwards, check both the conversation and the waiting queue. Resend
+a message with its files only if it appears in neither place.
+
+Sign in again if a workspace's session limit has expired. Longer limits
+(such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider
+starts with 30 days. Shorter workspace limits still apply. If Flow cannot check
+memberships, retry sign-in when the service recovers.
+After upgrading, restart any unfinished two-factor confirmation.
 
 ## Prerequisites
 
-- Let startup finish catalog migration 25 and the journal migrations.
-  Journal identity uses migration 29, coverage uses 33 and collection
-  counters use 53.
-- Migration 54 adds `domain_events.aggregate_field` to identify the type of
-  record a new event refers to, leaving existing events unchanged.
-- Migration 55 adds `post_commit_jobs.source_seq` and creates
-  `project_progress_coverage` to track which changes each project chart includes.
-- On MySQL, migration 58 updates the account and session triggers to process
-  affected workspaces in order of workspace ID.
-- On PostgreSQL, the first start builds an index of the documents each project
-  links to, so that document saves find those projects faster. Startup spends
-  at most two minutes on it and tries again at the next start if it could not
-  finish. If the migration role cannot create the index, Flow logs a warning
-  and document saves use a slower search.
-- For multiple replicas, use one writable MySQL or PostgreSQL database and
+- When upgrading from v0.1.0 (schema migration 10), allow time for the intervening
+  migrations. Flow updates document access and edit metadata, encrypts integration
+  tokens [when configured](#upgrade-settings), repairs earlier workspace renames
+  and moves audit entries and coding environments into separate tables.
+  Migration 54 adds `domain_events.aggregate_field` for new
+  events. Existing events stay unchanged. Migration 55 adds `post_commit_jobs.source_seq`
+  and creates `project_progress_coverage` to track which changes each chart includes.
+  Both table changes can wait for locks and block writes. Next, migration 53
+  adds collection counters in `metadata_field_versions`. On MySQL with triggers,
+  migration 58 makes account and session changes update workspaces in ID order.
+- On PostgreSQL, the first start after v0.1.0 rewrites search data once, resumes
+  after an interruption and takes longer with many issues.
+- On PostgreSQL, only the index that speeds up searches for projects linking to
+  a document is optional. A server start or maintenance command that runs
+  migrations can spend up to two minutes on each attempt, including cleanup.
+  Flow holds the startup lock during the concurrent build. Other queries can run.
+  The rest of startup can take longer. If the account cannot create the index,
+  look for `PostgreSQL project link index maintenance incomplete`
+  with `using_index=false`. Saves scan projects until a later attempt succeeds.
+- For multiple servers (replicas), use one writable MySQL or PostgreSQL database and
   shared Redis coordination. Check subscription delivery and distributed
-  locks on every replica. Use the same `FLOW_REDIS_PREFIX` for the fleet and
-  an environment-specific prefix. SQLite is for single-replica deployments.
+  locks on every replica. Use one `FLOW_REDIS_PREFIX` per environment and
+  share it across all replicas there. SQLite is for single-replica deployments.
   See [Redis coordination](configuration.md#redis-coordination-and-cluster-mode).
-- The bundled MySQL configurations allow the migration role to create the
-  journal triggers. On external MySQL 8.4 with binary logging enabled, have
-  the DBA verify `TRIGGER` privileges and `log_bin_trust_function_creators`
-  before the change. Keep the existing
-  collation and binlog durability settings. Check `max_allowed_packet`
-  against the largest metadata statements in the rehearsal. Allow room for
-  redo, binlogs and temporary data.
-- On PostgreSQL, grant the migration role the DDL permissions for the
-  application schema and journal trigger functions. Install `pg_trgm`
+- On PostgreSQL, grant the migration role permission to change the
+  application schema and create journal triggers and their functions. Every
+  start replaces these functions, so use the role that owns them. The optional
+  project link index also needs the owner of `workspace_metadata_records`. Install `pg_trgm`
   ahead of startup where the role cannot create it. Keep production
-  synchronous commit settings. On either engine, budget connections for
-  the sum of `FLOW_DATABASE_MAX_OPEN_CONNS` across replicas plus maintenance
-  connections. Test with the production pool settings.
-- The automatic memory target uses available RAM and honors a lower
-  `GOMEMLIMIT`. Provision temporary space for the installed metadata
-  sources. The production image provides `/tmp` for the spool. With a
-  read-only root filesystem, mount temporary storage writable by the API
-  user at `/tmp` or the path set by `TMPDIR`. Rehearse startup on the copy
-  with the same memory and disk limits. [Memory tuning](bounded-metadata.md#tuning)
+  synchronous commit settings.
+- Check the [connection budget](configuration.md#metadata-and-sync) for MySQL
+  and PostgreSQL. Each server can use eight connections for account and
+  session checks and one for the startup lock beyond the main pool. MySQL
+  can use two more per server. Leave room for maintenance.
+- Rehearse with the same memory and disk limits, including for `metadata-prepare`.
+  [Normal memory targets](bounded-metadata.md#tuning) do not cap the initial
+  migration. Give the server writable space in `/tmp` or `TMPDIR`.
 
-## Upgrade
+### Planning the maintenance window
 
-For the first upgrade to this release on SQLite, MySQL or PostgreSQL, plan
-for downtime. Stop every older server and background writer before running
-this release's maintenance commands or starting a new server on that database.
-`server record-journal-capture status` only inspects the database and can run
-in advance. `server metadata-prepare` applies migrations and can replace
-triggers. Rehearse it on an isolated restore, then run it in production only
-during the outage, before starting the first new server.
+Time the full upgrade to readiness on a restored copy. Check `journal_ms` and
+`catalog_ms` in the startup log and `workspace store opened` for slow stages.
+These measurements cover separate steps and cannot predict total downtime.
+
+| Measured step | Size | Elapsed time |
+| --- | --- | --- |
+| [MySQL migration 16, table copy](operations.md#large-event-and-identity-values-mysql) | About 200 MB | 2 s |
+| [Team tree index](operations.md#team-tree-index-on-issues) | 75,000 issues | MySQL 0.2 s, PostgreSQL 0.12 s |
+| [SQLite full preparation](bounded-metadata.md#preparing-a-database) | 2,520 small workspaces, 25,200 collections | Journal repair 30 s, catalog scan 44 s |
+| [SQLite bounded startup](bounded-metadata.md#tuning) | 2,520 small workspaces | 83 s |
+
+## Upgrade settings
+
+Run commands in the new image with the deployment environment and volumes,
+including the SQLite database file. Use `FLOW_CONFIG_FILE` or append `--config`
+and the file path. Helm mounts the configuration at `/etc/flow/config.yaml`.
+Outside the image, substitute the new binary's path for `/app/flow-api`.
+The startup lock makes new servers take turns. It does not stop existing writers.
+
+Review the [YAML and Helm defaults](configuration.md#file-only-settings) and
+[remove retired overrides](configuration.md#metadata-and-sync). Move any
+`FLOW_METADATA_SOURCE_DISK_BYTES` override to `server.database.metadataSpoolBytes`
+(Helm `database.metadataSpoolBytes`).
+Keep `FLOW_RECORD_PEER_SYNC` at `off` (the default) during the upgrade.
+Switch all servers together if you later use `on` for smaller change messages.
+Set the same [`FLOW_CONNECTOR_SECRET_KEY`](configuration.md#secrets-at-rest)
+for maintenance and serving before upgrading, and check that it decodes to
+exactly 32 bytes. A maintenance command does not refuse a malformed key.
+Without a valid key, migration 1025 removes old integration tokens and
+affected integrations need reconnecting.
 
 ### Backup and recovery
 
-1. Before upgrading, take a consistent backup of the whole database and the
-   corresponding upload storage. Record the binary version, deployment
-   configuration and cursor-signing key used by the backup. Keep secrets in
-   your usual secret store. Use a consistent database snapshot or native backup.
+1. Use a consistent database backup. Include files under `FLOW_S3_CONTENT_PREFIX`
+   (default `content`) alongside uploads. Keep the matching server and worker
+   images, configuration and secrets, including `FLOW_CONNECTOR_SECRET_KEY`
+   and any `FLOW_CODING_SECRET_KEY`, in secure storage.
    For SQLite, use the online backup command or stop all writers and checkpoint
-   the WAL before copying the database file.
-2. Restore the backup into an isolated database with its own upload and Redis
-   configuration. For MySQL application capture, follow the
-   [trigger removal steps](#mysql-without-trigger-authority) on the copy first.
-   Run `server metadata-prepare --config config.yaml` on the copy and require
-   `ready: true` and exit 0. Verify the workspace counts,
-   recent writes, private resource visibility and a reconnect from a saved cursor.
-3. If startup fails, read its error and run `server record-journal-capture
-   status --config config.yaml`. Resume an interrupted journal or catalog pass
-   with `server metadata-prepare`. If MySQL application capture missed direct
-   SQL writes, drain the writers, run `server record-journal-capture resync
-   --config config.yaml`, then run `server metadata-prepare --config config.yaml`
-   and require `ready: true` before restarting. Resync invalidates existing
-   cursors and authorization snapshots.
+   the write-ahead log (WAL) before copying the database file.
+2. Rehearse the same steps with separate database, file storage and Redis
+   settings. Only the server opens object storage to copy document versions
+   and agent replies from earlier workspace names. A maintenance command
+   that runs migrations can mark migration 1040 complete without copying them.
+3. If startup fails, fix the reported error and restart to resume. Once the
+   journal exists, use [the status check](#verify) to identify gaps.
+   If MySQL missed direct SQL writes while Flow was recording changes itself,
+   stop writers and run
+   `/app/flow-api record-journal-capture resync`. This invalidates saved cursors
+   and cached permissions. It schedules repair. Run `/app/flow-api metadata-prepare`
+   and require exit 0 and `"ready": true` before restarting.
 4. To restore a backup in production, stop all replicas and background writers
-   first. Restore the matching database and uploads, restart one server with
-   the recorded configuration and verify readiness. Account for writes made
-   after the backup before returning traffic. To go back to an earlier
-   release, follow the [rollback procedure](#roll-back).
+   first. Restore the database and all matching files. On PostgreSQL, use
+   an empty database. [Clear cached data](#caches-after-a-restore), then
+   restart one server with the recorded configuration. Verify readiness
+   and account for later writes before returning traffic. To return to an
+   earlier release, follow the [rollback procedure](#roll-back).
 
-Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
-`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
-and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env`, and
-Helm environment entries, including custom `extraEnv` and `extraEnvFrom`. Use
-`server metadata-prepare` for a readiness report before serving traffic.
+### Caches after a restore
 
-Startup uses the database's existing startup lock to serialize journal
-installation and catalog preparation across replicas.
-Repair and backfill persist checkpoints as they progress. Later starts
-reuse completed checkpoints. If preparation or admission fails, startup
-exits with an error. The `server metadata-prepare` command reports remaining
-gaps and resumes repair.
-Run it before starting the fleet, since the command also revisits completed
-collections.
+Cached data can be newer than the restored database.
 
-After the rehearsal and backup, upgrade the production database as follows.
+- Before starting any server, give all replicas the same unused
+  `FLOW_REDIS_PREFIX` if you use Redis. This starts Flow with an empty
+  cache and leaves other applications’ keys alone.
+- Before reconnecting, ask users to copy unsent edits and drafts, then close
+  all Flow tabs on each device. Clear site data for the Flow origin,
+  including IndexedDB, localStorage and cached files. This removes local
+  drafts and pending changes. Once the service is back, reopen Flow and
+  sign in again.
 
-1. Stop every older server and writer. With Helm, use
-   `updateStrategy: {type: Recreate}` for this upgrade, set `replicaCount: 1`
-   and disable autoscaling until the first server is ready.
-2. For MySQL application capture, complete the
-   [trigger removal steps](#mysql-without-trigger-authority) below.
-3. Run `server metadata-prepare --config config.yaml` with the new binary
-   and the deployment configuration. Require exit 0 and `ready: true`.
-   For MySQL application capture, repeat the status check below before
-   starting the server.
-4. Start one new server. Wait for `/api/health` to return 200 before starting
-   the others or restoring the usual replica count and autoscaling. Keep
-   SQLite at one server. Later restarts within this release can use the
-   usual deployment strategy.
+### Duplicate team IDs
 
-`FLOW_RECORD_PEER_SYNC` defaults to `off` and keeps the existing Redis event
-envelopes during the upgrade. Before upgrading, move replicas using
-`on` to `off` together and replace any `shadow` values with `off`. Enable
-compact peer sync in a separate fleet-wide switch. Stop catalog shadow workers
-on older replicas before starting bounded replicas because a shadow revisit
-resets completed checkpoints.
-Drop `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
-deployment environments. Clients use the capabilities advertised for their
-workspace and viewer. Keep journal coverage and the same cursor-signing key
-on each replica to serve project and initiative windows. `FLOW_LOCAL_STORE`
-continues to control authority for the browser issue store. The shared Redis
-result tier remains opt-in.
+If Flow reports `duplicate team ID`, two or more entries in the stored team
+list share an ID. The message gives the workspace key, ID, count and whether
+all entries for that ID are byte-for-byte identical. Server startup checks
+before migrations. Maintenance commands skip this check. A running server also refuses to load that workspace again.
+Flow does not repair the list.
+
+Use a read-only connection and replace `my-workspace` with the reported key.
+Keep the results private. SQL tools can change the formatting when displaying JSON.
+
+```sql
+-- SQLite
+SELECT json_extract(CAST(data AS TEXT), '$.teams')
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+
+-- MySQL
+SELECT JSON_EXTRACT(CONVERT(data USING utf8mb4), '$.teams')
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+
+-- PostgreSQL
+SELECT convert_from(data, 'UTF8')::json -> 'teams'
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+```
+
+For a single workspace from before `workspace_states`, use
+`FROM workspace_state WHERE id = 1` instead.
+
+Stop all writers and keep an untouched backup. Make corrections on a restored
+copy. Check every reference to the ID, including memberships, permissions,
+issues, projects and documents. Keep distinct teams separate. Even identical
+entries need review. Verify that each team has its own record and that the
+workspace lists `teams` in `_flowCollections`. Test startup and access on the
+copy before putting it into service.
 
 ### MySQL without trigger authority
 
-On external MySQL, a database account without the `TRIGGER` grant, or
-without `SUPER` while binary logging is on and
-`log_bin_trust_function_creators=0` (MySQL error 1419), cannot install the
-journal triggers. With the default `server.database.recordJournalCapture:
-auto`, such a start records journal changes in the application instead:
-every write to a canonical table records its record versions, deletion
-tombstones, authorization epoch changes and event markers in the same
-transaction, so a rolled-back write leaves nothing and committed writes are
-read in cursor order. Bounded metadata and Sync V2 then run as with
-triggers. Explicit application mode skips trigger installation. Startup logs
-`record journal captures changes in the application` at info level. The
-database remembers the choice, so later automatic starts keep it.
+Have the database administrator (DBA) check the upgrade account on the Flow
+database. Allow `SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+`CREATE`, `ALTER`, `DROP`, `INDEX`, `REFERENCES` and `CREATE TEMPORARY TABLES`.
 
-**First upgrade with MySQL application capture.** Older triggers and the
-new application code lock rows in different orders. Remove the older
-journal triggers before the first new server starts, including when `auto`
-would select application capture. Use the new binary for these steps.
+The upgrade from v0.1.0 rebuilds two full-text search indexes once. Each
+build reads the whole table (`issue_search_documents` or `metadata_search_documents`)
+and blocks writes to it. Allow space for temporary files and logs.
+Check `max_allowed_packet` during rehearsal. If the log says `full-text index not rebuilt`,
+grant `INDEX` and restart.
 
-1. Run `server record-journal-capture status --config config.yaml` against
-   the database you are upgrading. Check `status.triggersRecorded`, even
-   when `status.persisted` is already `application`. The flag records
-   installation history. If it is false and no journal triggers remain,
-   skip step 3. Ask a DBA to check if you are unsure, since a restricted
-   account may not see installed triggers.
-2. Stop all servers and writers. Set
-   `server.database.recordJournalCapture: application` in `config.yaml`
-   for both maintenance and serving. A privileged account using `auto`
-   can select trigger mode instead. In Helm, use
-   `database.recordJournalCapture: application` unless you supply the
-   setting in the server configuration file.
-3. If triggers are recorded or still present, have a DBA run
-   `server record-journal-capture drop-triggers --config config.yaml`.
-   For this command only, have the DBA supply `FLOW_DATABASE_URL` through
-   the usual secret mechanism. Use the same database and an account with
-   migration permissions and `TRIGGER` on the affected tables. The command
-   runs migrations, selects application capture and removes the triggers
-   without starting a server. Require exit 0 and check the report for
-   `"persisted": "application"` and `"triggersRecorded": false`.
-   Even if a DBA already removed the triggers manually, a recorded
-   installation still needs this command with `TRIGGER`. It executes
-   `DROP TRIGGER IF EXISTS`, which MySQL refuses without the grant even
-   when no trigger remains. If the command fails, keep servers stopped,
-   correct the error and rerun it.
-4. Return to the preparation step above. Run `server metadata-prepare`
-   with the deployment account to finish pending migrations, including
-   53 and 58. The usual migration permissions suffice without `TRIGGER`.
-   After preparation, repeat the status command from step 1.
-   Verify `"persisted": "application"` and `"triggersRecorded": false`
-   before starting the first server.
+Journal triggers (database rules that record changes) need `TRIGGER` and,
+if binary logging is on and `log_bin_trust_function_creators=0`, `SUPER`.
+With a MySQL account that cannot create triggers, Flow starts without a
+capture setting and records changes itself, but refuses to start with `triggers`.
+The default (`auto`) remembers this choice, called application capture.
+Look for `record journal captures changes in the application` in the log.
+
+Have a DBA select the target database and run this query. A restricted
+account may miss triggers.
+
+```sql
+SELECT TRIGGER_NAME FROM information_schema.TRIGGERS
+WHERE TRIGGER_SCHEMA = DATABASE() AND LEFT(TRIGGER_NAME, 8) = 'flow_rj_';
+```
+
+v0.1.0 has no `record_journal_mode` table or journal triggers. Expect no rows.
+If you see any, check the database name and whether a later release has already run.
+
+**If Flow will record changes itself**, check for old triggers before startup.
+
+1. From v0.1.0 with no matching triggers, skip removal. On databases with
+   a journal, run `/app/flow-api record-journal-capture status`. Skip removal
+   only if `status.triggersRecorded` is false and the query returned no rows.
+2. To choose application capture explicitly, use this server configuration.
+   Use it for maintenance and serving when removing triggers, since a
+   privileged account using `auto` may select triggers.
+
+   ```yaml
+   server:
+     database:
+       recordJournalCapture: application
+   ```
+
+   With Helm, use `--set database.recordJournalCapture=application`.
+   A value in `config.file` takes precedence. With `config.fileConfigMap.name`,
+   edit the external file instead of using the flag.
+3. If triggers are recorded or still present, keep writers stopped and have a DBA run
+   `/app/flow-api record-journal-capture drop-triggers`.
+   Use the same database with migration rights and `TRIGGER`. For this
+   command only, change `FLOW_DATABASE_URL_FILE` or unset it and supply
+   `FLOW_DATABASE_URL` securely. A readable file takes precedence.
+   The command runs migrations and clears the installation record even
+   if triggers were removed manually. On failure keep writers stopped,
+   fix the error and retry.
+4. Use the deployment account for [the rest of the upgrade](#upgrade-from-an-earlier-version).
+   After migration run the status check and repeat the DBA query. Require
+   `"persisted": "application"`, `"triggersRecorded": false` and no matching triggers.
 
 The new writers check collection counters for `teams`, `users`, `states`,
 `labels`, `workspaceSettings`, `teamSettings` and `projectStatuses`.
 Older application writers do not advance these counters. Document saves,
 issue creation and archiving, project edits, OAuth grants and workflow
 notifications depend on them.
-Change canonical tables only through Flow. After editing them with SQL
-outside the application, run `server record-journal-capture resync` so
-every workspace is repaired and clients resynchronize. A write Flow cannot
-analyse also schedules that repair automatically, in its own transaction.
+In application capture mode, write to the database only through Flow. After direct SQL changes, follow
+[recovery](#backup-and-recovery) to schedule and complete repair.
 
-Explicit `server.database.recordJournalCapture: triggers` requires trigger
-authority. On permission denial the server exits before serving requests.
-Grant the account `TRIGGER` and the required binary logging authority, or
-follow the application capture steps above before restarting.
+MySQL commits each trigger replacement statement separately. If interrupted,
+keep writers stopped and retry the interrupted command with the same capture setting.
 
 **Switching capture modes within this release.** Once all replicas and
 triggers are on this release, you can switch from triggers to application
-capture by setting `recordJournalCapture: application` and restarting the
+capture by applying the YAML above and restarting the
 replicas in turn. Leave the current triggers in place until every replica
 logs `record journal captures changes in the application`. Then have a DBA
 run the drop command above with the same explicit capture setting and
 verify its report.
 
-To switch back to triggers, set `recordJournalCapture: triggers` and restart
+To switch back, change `application` to `triggers` in the example and restart
 with an account that can create them. Startup reinstalls the triggers.
 Replicas still using application capture without recorded triggers may
 cause a resync while the journal repairs affected workspaces.
@@ -279,20 +382,31 @@ consumers keep their epoch and cursor checks for queued data.
 
 ## Verify
 
+Use [`/api/live` for liveness](operations.md#health-and-readiness). It can
+return 200 during migrations. The image health check uses it by default. Check
+`/api/health` for readiness and use the checks below to verify the data.
 Look for `startup metadata preparation` with `ready=true`,
 `workspaces_uncovered=0` and `collections_incomplete=0`, followed by the
 `bounded metadata memory` log. The readiness endpoint serves HTTP 503 until
 startup completes.
-Treat `Peer sync disabled`, `Peer apply`, `Redis event subscriber`,
+Treat `Peer sync disabled`, `peer apply failed`, `Redis event subscriber`,
 `bounded metadata coverage is incomplete`, and
 `record journal deferred to bounded repair` as investigation signals.
 Use structured log counts by message and status. Exclude workspace and
 record identifiers, keys and bodies from exported reports.
 
-Before and after load, check that each SQL count is zero. A bounded replica
-also checks catalog rows and record versions when it admits a workspace.
+Run `/app/flow-api record-journal-capture status`. Require `status.enabled`
+to be true and `status.uncoveredWorkspaces` to be zero. The counts below miss
+pending events and journal entries that have neither a sequence number nor
+a job to assign one.
+
+Expect versions 53, 54 and 55 on all three databases, plus 58 on MySQL.
+On MySQL, missing 53 or 58 can mean old journal triggers remain. Each
+count should be zero.
 
 ```sql
+SELECT version FROM schema_migrations WHERE version IN (53,54,55,58) ORDER BY version;
+
 SELECT COUNT(*) FROM (
   SELECT r.workspace_key, r.field
   FROM (
@@ -309,15 +423,19 @@ SELECT COUNT(*) FROM record_journal_coverage;
 SELECT COUNT(*) FROM record_journal_dirty;
 ```
 
-Use the same credentials against both replica addresses. Write a project or
-document on the first, read it and its new value on the second, then reverse
-the roles. Check both an authorized reader and a reader outside the resource's
+### Check updates between servers
+
+Use the same account on both servers. Edit a project or document on the first.
+Read the new value on the second, then reverse the roles. Check both an authorized reader and a reader outside the resource's
 scope. Subscribe to `/api/realtime/events` and check that peer state is visible
 when the event arrives. Reconnect and verify catch-up or
 `workspace.resync_required` followed by a fresh snapshot. Compare
 `/api/sync/changes` pages for the same cursor and viewer across replicas,
 including a Pulse change. Keep realtime and journal cursors separate.
 
+### Load checks on isolated copies
+
+Check the SQL counts before and after load.
 Run the same workload against fresh copies of one prepared seed for each
 flag set. Compare 5xx and transport errors separately, plus p95/p99,
 realtime and sync success, and peak and late-window RSS per replica. Watch
@@ -331,24 +449,15 @@ Watch `Delivery scheduler` and `Loop run reconcile` errors. Hold the rollout
 for new 5xx, persistent lag, mismatched responses or visibility, catalog
 gaps, growing RSS, or stalled background work.
 
-For the load rig, start the baseline with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` and the candidate with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"`. Use the same memory setting for both
-and real Redis. Both variants require a completed catalog. See
-[Load rig options](bounded-metadata.md#pre-production-check-the-load-rig).
+For [load tests](bounded-metadata.md#pre-production-check-the-load-rig), prefix the
+`start` command with `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` for the baseline
+and `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"` for the comparison. Use Redis
+and the same memory limits for both.
 
-For a rehearsal with unprepared data, restore a backup from the release
-being upgraded and run `server metadata-prepare` on that copy. The load rig
-seeds through required startup. Drop `LOADRIG_UPGRADE_SEED`,
-`FLOW_LOADRIG_UPGRADE_SEED`, `FLOW_LOADRIG_SEED_WRITER`, and `FLOW_LOADRIG_FLAG`
-from test environments.
-
-Run `bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
-command lock. It uses SQLite by default. Set `FLOW_TEST_DATABASE_DRIVER` and
-`FLOW_TEST_DATABASE_URL` to a disposable MySQL or PostgreSQL database to
-exercise that dialect. The replica activation fixtures seed through the
-serving store and then open replicas on the same database to verify
-compact peer replay and startup admission.
+From the repository root, `bash scripts/ci/go-test-bounded-activation.sh`
+runs the activation checks. Leave `FLOW_TEST_DATABASE_DRIVER` and
+`FLOW_TEST_DATABASE_URL` unset for SQLite. For a disposable MySQL or
+PostgreSQL database, set the driver to `mysql` or `postgres` and supply its URL.
 
 ## Roll Back
 
@@ -360,30 +469,34 @@ recovery on the restarted replica before restoring traffic.
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
 
-To return to the previous release on SQLite, MySQL or PostgreSQL, use the
-pre-upgrade backup. A restore returns data to the time of the backup.
-Account for later writes before proceeding.
+Returning to an earlier release on SQLite, MySQL or PostgreSQL requires
+the matching pre-upgrade backup. Do not start the old server on the upgraded
+database. Without that backup, keep the current release and follow
+[recovery](#backup-and-recovery).
 
-1. Stop incoming writes. With the current workers still running, check
+Restoring loses every change since the backup, including edits and uploads.
+If the new release ran for an hour after the backup, that hour of work is
+lost. Save anything you need to reapply and copy
+[queued coding messages](#what-users-notice) before restoring.
+
+1. Stop incoming writes and drain agent workers while the new API is still up.
+   If the servers are running, let their background workers finish
    [pending project progress jobs](project-progress-history.md#rollback).
-   Older workers leave them pending. Draining them updates the current
-   database only. The backup remains unchanged.
+   Wait for zero. This updates the current database only. The backup remains unchanged.
 2. Stop **every** server and worker of this release before restoring the
-   database or starting any older server. With Helm, use `Recreate` again.
+   database or starting any older server. With Helm, disable autoscaling,
+   scale to zero and wait for all Pods to exit. Use `Recreate` again.
    A manifest rollback alone does not restore data or guarantee this order.
-3. Restore the pre-upgrade database and matching object storage. Check
+3. Restore the pre-upgrade database, uploads and offloaded content. On PostgreSQL,
+   restore into an empty database so newer triggers and functions cannot remain. Check
    [document checkpoints](document-checkpoints.md#rollout-and-rollback) and
    [project progress history](project-progress-history.md#rollback) if the
    target version predates those formats.
-4. Start one server with the matching older binary and configuration.
-   Wait for `/api/health` to return 200 before starting the others.
-
-An in-place PostgreSQL downgrade is unsupported. The previous release
-replaces its own journal triggers but leaves five `flow_rjf_*` triggers and
-their functions installed. Three run on inserts, updates and deletes of
-`workspace_metadata_records`, and two on inserts and updates of
-`workspace_states`. Both sets can then update the same access counters.
-Restore the matching backup to recover the previous trigger definitions.
+4. [Clear cached data](#caches-after-a-restore) in Redis and browsers.
+5. Start one server with the matching older binary and configuration.
+   Restore its probes too. v0.1.0 has no `/api/live`. Wait for `/api/health`
+   to return 200 and check sign-in and files before starting the remaining
+   servers and matching older workers. Verify a write before reopening traffic.
 
 ## Rehearsal evidence
 
@@ -459,7 +572,7 @@ credential events. It waits up to two poll intervals for Redis client
 correlation. A missing hint after that wait signals recovery. The durable
 change feed retains the event and later correlated events can still reach
 live streams.
-`TestScaleActivationRealtimeDifferential` checks delivery order,
+`TestScaleActivationRealtimeReplaysDelayedAndMissingHints` checks order,
 deduplication, client correlation and durable replay after a lost hint.
 The issue-write, Pulse and realtime differentials passed on SQLite,
 MySQL 8.4.13 and PostgreSQL 17.12 in off, current and full profiles.

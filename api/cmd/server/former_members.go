@@ -68,7 +68,7 @@ func (formerMemberMentionError) Unwrap() error { return errInvalid }
 
 // refuseNewFormerMemberMentions refuses editor content (after) that adds a
 // mention node of a former member. Mentions the content already had (before)
-// stay, so history and an edit that keeps them render and save as they are;
+// keep their IDs and use the deleted label for erased people, and
 // a plain-text @handle is text and never refused.
 func refuseNewFormerMemberMentions(data *domain.Bootstrap, before, after any) error {
 	mentioned := []string{}
@@ -78,9 +78,31 @@ func refuseNewFormerMemberMentions(data *domain.Bootstrap, before, after any) er
 	}
 	kept := []string{}
 	collectMentionIDs(before, &kept)
+	return checkRetainedMentions(data, after, mentioned, kept)
+}
+
+func checkRetainedMentions(data *domain.Bootstrap, after any, mentioned, kept []string, description ...*string) error {
+	erased := map[string]bool{}
 	for _, id := range mentioned {
-		if !slices.Contains(kept, id) && formerMember(data, id) {
+		if !formerMember(data, id) {
+			continue
+		}
+		if !slices.Contains(kept, id) {
 			return errFormerMemberMention
+		}
+		if workspaceIdentityErased(data, id) {
+			erased[id] = true
+		}
+	}
+	if len(erased) > 0 {
+		changed := false
+		visitUserMentions(after, func(fields map[string]any, id string) {
+			if erased[id] && fields["label"] != domain.DeletedUserDisplayName {
+				fields["label"], changed = domain.DeletedUserDisplayName, true
+			}
+		})
+		if changed && len(description) > 0 {
+			*description[0] = string(jsonSnapshot(after))
 		}
 	}
 	return nil
@@ -167,7 +189,7 @@ func refuseNewFormerMemberDescriptionMentions(data *domain.Bootstrap, issue *dom
 	if input.DescriptionState != nil {
 		var document any
 		if json.Unmarshal([]byte(*input.DescriptionState), &document) == nil {
-			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID); err != nil {
+			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID, input.DescriptionState); err != nil {
 				return err
 			}
 		}

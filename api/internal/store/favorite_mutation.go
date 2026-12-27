@@ -84,7 +84,7 @@ func (s *SQLiteStore) mutateStandaloneFavorite(ctx context.Context, workspace, e
 	}
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
-	apply := func() error {
+	apply := func(ctx context.Context) error {
 		if s.coldWrite != nil {
 			if err := s.writeMu.LockContext(ctx); err != nil {
 				return err
@@ -202,13 +202,8 @@ func (s *SQLiteStore) mutateStandaloneFavorite(ctx context.Context, workspace, e
 		s.lastWorkspaceKey = workspace
 		return nil
 	}
-	var err error
-	if s.coordinator != nil {
-		err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	} else {
-		err = apply()
-	}
-	if errors.Is(err, ErrNoMutation) {
+	err := s.workspaceMutationAttempts(ctx, workspace, apply)
+	if !MayHaveCommitted(err) && errors.Is(err, ErrNoMutation) {
 		return nil
 	}
 	if err != nil {

@@ -42,7 +42,8 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 	if coordinated && key == "" {
 		key = s.store.DefaultWorkspaceKey()
 	}
-	if coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned || coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
 		var read *store.AccountCollectionRead
 		read, ok, err = s.store.BeginSavedSettingsRead(r.Context(), key, id)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -62,7 +63,7 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, settings)
+	s.writeIssueRead(w, r, settings)
 }
 
 // Older settings can omit the theme or store an empty string for System.
@@ -70,7 +71,7 @@ func normalizedInterfaceTheme(theme string) string {
 	switch value := strings.ToLower(theme); value {
 	case "", "system", "system preference":
 		return "system"
-	case "light", "dark":
+	case "light", "dark", "follow system":
 		return value
 	default:
 		return ""
@@ -201,8 +202,7 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if admitted != nil && !store.MayHaveCommitted(err) && errors.Is(err, store.ErrAuthExpired) {
-		clearSessionCookie(w, r)
-		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+		writeExpiredAdmission(w, r)
 		return
 	}
 	if admitted != nil && errors.Is(err, store.ErrResourceAccessChanged) {
@@ -225,13 +225,20 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := requestActor(s, r)
+	key := workspaceKey(r)
+	if !s.authDisabled && key == "" {
+		// Handles and job titles belong to a workspace.
+		user, err := s.store.UpdateProfile(r.Context(), actor.ID, input.DisplayName, actor.Name, input.AvatarURL)
+		respondMutation(w, err, http.StatusOK, user)
+		return
+	}
 	input.Username = normalizeUsernameInput(input.Username)
 	if !validUsername(input.Username) {
 		writeError(w, http.StatusBadRequest, "Usernames can only contain lowercase letters, numbers, periods, underscores and hyphens")
 		return
 	}
 	// Usernames live in workspace metadata; do not load every issue to check one.
-	if data, ok := s.store.WorkspaceMetadata(workspaceKey(r)); ok && usernameTaken(data, actor.ID, input.Username) {
+	if data, ok := s.store.WorkspaceMetadata(key); ok && usernameTaken(data, actor.ID, input.Username) {
 		writeError(w, http.StatusConflict, errUsernameTaken.Error())
 		return
 	}
@@ -248,7 +255,7 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		user.DisplayName, user.AvatarURL = input.DisplayName, input.AvatarURL
 	}
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(r.Context(), key, "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
 		if workspaceIdentityErased(data, actor.ID) {
 			return store.ErrAuthForbidden
 		}
@@ -440,7 +447,7 @@ func (s *server) updateWorkspacePreferences(w http.ResponseWriter, r *http.Reque
 		for index := range input.AllowedDomains {
 			input.AllowedDomains[index] = strings.ToLower(strings.TrimPrefix(input.AllowedDomains[index], "@"))
 			if !strings.Contains(input.AllowedDomains[index], ".") {
-				return errInvalid
+				return invalidField("Approved domains must include a dot.")
 			}
 		}
 		if input.FeatureFlags == nil {
@@ -743,6 +750,7 @@ func labelScopeIsWorkspace(scope string) bool {
 }
 
 func cascadeLabel(data *domain.Bootstrap, label domain.IssueLabel) {
+	label.IssueCount = 0
 	for issueIndex := range data.Issues {
 		for labelIndex := range data.Issues[issueIndex].Labels {
 			if data.Issues[issueIndex].Labels[labelIndex].ID == label.ID {

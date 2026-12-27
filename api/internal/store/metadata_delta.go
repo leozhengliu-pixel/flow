@@ -207,6 +207,115 @@ func metadataValueEqual(a, b reflect.Value) bool {
 	}
 }
 
+type releaseOrderEntry struct {
+	pipeline string
+	position float64
+	archived bool
+}
+
+type releaseOrderCheck struct {
+	previous  map[string]releaseOrderEntry
+	pipelines map[string]bool
+}
+
+// Capture the callback's order before the per-record merge can replace its
+// preimages. A new release can take a position even in an empty collection.
+func changedReleaseOrder(before, after *domain.Bootstrap, field string) *releaseOrderCheck {
+	entries := func(data *domain.Bootstrap) map[string]releaseOrderEntry {
+		result := map[string]releaseOrderEntry{}
+		if field == "releases" {
+			for i := range data.Releases {
+				r := &data.Releases[i]
+				result[r.ID] = releaseOrderEntry{r.PipelineID, r.Position, r.ArchivedAt != nil}
+			}
+		} else {
+			for i := range data.ReleasePipelines {
+				p := &data.ReleasePipelines[i]
+				result[p.ID] = releaseOrderEntry{position: p.Position}
+			}
+		}
+		return result
+	}
+	check := &releaseOrderCheck{previous: entries(before), pipelines: map[string]bool{}}
+	for id, entry := range entries(after) {
+		if old, ok := check.previous[id]; !ok || old != entry {
+			// A move changes both orders. The empty ID is the unassigned list.
+			check.pipelines[entry.pipeline] = true
+			if ok {
+				check.pipelines[old.pipeline] = true
+			}
+		}
+	}
+	if len(check.pipelines) == 0 {
+		return nil
+	}
+	return check
+}
+
+// Serialize allocations on the collection's own counter. Check the live
+// ordering columns after the wait, including rows added by another writer.
+func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspace, field string, check *releaseOrderCheck) error {
+	previous := check.previous
+	// Inline lists use the root comparison.
+	if len(previous) > 0 {
+		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]())
+		if err != nil || !backed {
+			return err
+		}
+	}
+	if tx.dialect != "sqlite" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version", workspace, field); err != nil {
+			return err
+		}
+	}
+	columns := "COALESCE(" + s.jsonText("data", "position") + ",'0')"
+	where, params := "workspace_key=? AND field=?", []any{workspace, field}
+	if field == "releases" {
+		pipeline := "COALESCE(" + s.jsonText("data", "pipelineId") + ",'')"
+		columns += "," + pipeline + ",CASE WHEN " + s.jsonText("data", "archivedAt") + " IS NULL THEN 0 ELSE 1 END"
+		clause, ids := bindList(pipeline, sortedKeys(check.pipelines))
+		where += " AND " + clause
+		params = append(params, ids...)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+columns+" FROM workspace_metadata_records WHERE "+where, params...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var conflicts []metadataRecordKey
+	for rows.Next() {
+		var id string
+		var live releaseOrderEntry
+		args := []any{&id, &live.position}
+		if field == "releases" {
+			args = append(args, &live.pipeline, &live.archived)
+		}
+		if err := rows.Scan(args...); err != nil {
+			return err
+		}
+		// SQL collations can also match a differently cased pipeline ID.
+		if !check.pipelines[live.pipeline] {
+			continue
+		}
+		if old, ok := previous[id]; !ok || old != live {
+			conflicts = append(conflicts, metadataRecordKey{field, id})
+		}
+		delete(previous, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, old := range previous {
+		if check.pipelines[old.pipeline] {
+			conflicts = append(conflicts, metadataRecordKey{field, id})
+		}
+	}
+	if len(conflicts) > 0 {
+		return &metadataConflictError{keys: conflicts}
+	}
+	return nil
+}
+
 // writeWorkspaceMetadataDelta persists target as the workspace metadata when
 // before is the state it was changed from. It produces the same rows and
 // root document as writeWorkspaceMetadata(target) but only encodes, reads and
@@ -232,8 +341,8 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			lockRoot = true
 		}
 	}
-	// A nil collection and a collection without unique row keys change
-	// the root manifest even if no record has an individual edit.
+	// Decide conservatively before reading the stored shapes. Inline
+	// values and nil collections can require a root patch.
 	if !lockRoot && tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 {
 		for _, field := range changed {
 			if field.name == "workspace" || field.name == "viewer" ||
@@ -273,6 +382,24 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 				keys = append(keys, RecordKey{r.field, r.key})
 				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
 			}
+			// Relative moves can renumber even rows whose payloads and
+			// logical positions stayed the same. Include the surviving group
+			// in the existing sorted lock pass. End insertions keep old orders.
+			if tx.dialect != "sqlite" {
+				for _, field := range changed {
+					old := reflect.ValueOf(&before).Elem().Field(field.index)
+					next := reflect.ValueOf(&after).Elem().Field(field.index)
+					if old.Kind() != reflect.Slice || !splitDeltaField(old) || !splitDeltaField(next) {
+						continue
+					}
+					positions := newMetadataCollection(field, old).ids
+					if metadataArrayReordered(positions, next) {
+						for id := range positions {
+							keys = append(keys, RecordKey{field.name, id})
+						}
+					}
+				}
+			}
 			for _, id := range initiativeLinkBasisFrom(ctx).records()["projects"] {
 				keys = append(keys, RecordKey{"projects", id})
 			}
@@ -283,9 +410,24 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
 		basis := initiativeLinkBasisFrom(ctx)
+		var releases, pipelines *releaseOrderCheck
+		for _, field := range changed {
+			switch field.name {
+			case "releases":
+				releases = changedReleaseOrder(&before, &after, field.name)
+			case "releasePipelines":
+				pipelines = changedReleaseOrder(&before, &after, field.name)
+			}
+		}
 		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, basis.records())
 		if err == nil {
 			err = basis.check(after.Projects)
+		}
+		if err == nil && pipelines != nil {
+			err = s.checkReleaseOrder(ctx, tx, workspace, "releasePipelines", pipelines)
+		}
+		if err == nil && releases != nil {
+			err = s.checkReleaseOrder(ctx, tx, workspace, "releases", releases)
 		}
 		if err == nil {
 			err = tx.holdExpectedAuthzEpoch(ctx)
@@ -399,7 +541,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			shapes[name] = shape
 		}
 	}
-	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, partRoot, wanted, names, knownRecords); err != nil {
 		return false, err
 	}
 	patchRoot := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {
@@ -489,14 +631,34 @@ func splitDeltaField(value reflect.Value) bool {
 	}
 }
 
+// A row-backed list keeps its [] placeholder even when the encoder emits
+// null or omits the empty slice. Only the rows change. A nonempty list with
+// unusable IDs still needs the ordinary conversion to inline storage.
+func keepEmptyMetadataArray(name, prior string, root map[string]json.RawMessage, shapes map[string]string) {
+	if prior != "array" || shapes[name] != "" || (root[name] != nil && !bytes.Equal(root[name], []byte("null"))) {
+		return
+	}
+	// A raw JSON setting can also have held an array.
+	field, ok := metadataFieldByName(name)
+	if !ok {
+		return
+	}
+	kind := reflect.TypeFor[domain.Bootstrap]().Field(field.index).Type
+	if kind.Kind() == reflect.Slice && kind.Elem().Kind() == reflect.Struct {
+		root[name] = json.RawMessage("[]")
+		shapes[name] = "array"
+	}
+}
+
 type inlinePreimageKey struct{}
 
 // A conversion removes every stored row. Lock them without retaining
 // payloads, then check the revision of the image the callback read.
 // Defaults and packed data have no byte-for-byte SQL counterpart.
-func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
+func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, root map[string]json.RawMessage, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
 	var moving []string
 	for _, name := range names {
+		keepEmptyMetadataArray(name, prior[name], root, shapes)
 		if prior[name] != "" && shapes[name] == "" {
 			moving = append(moving, name)
 		}

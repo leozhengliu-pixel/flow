@@ -70,9 +70,9 @@ func refuseFormerMemberStateMentions(data *domain.Bootstrap, beforeData any, bef
 	return refuseFormerMemberRichMentions(data, beforeData, beforeState, collaborationMentionDocument(after), documentID)
 }
 
-func refuseFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, beforeState string, after any, documentID string) error {
+func refuseFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, beforeState string, after any, documentID string, description ...*string) error {
 	if data.CollaborationWork != nil {
-		return refuseBoundedFormerMemberRichMentions(data, beforeData, beforeState, after, documentID)
+		return refuseBoundedFormerMemberRichMentions(data, beforeData, beforeState, after, documentID, description...)
 	}
 	mentioned := []string{}
 	collectMentionIDs(after, &mentioned)
@@ -100,7 +100,9 @@ func refuseFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, befo
 		}
 	}
 	beforeData = []any{beforeData, collaborationMentionDocument(before)}
-	return refuseNewFormerMemberMentions(data, beforeData, after)
+	var kept []string
+	collectMentionIDs(beforeData, &kept)
+	return checkRetainedMentions(data, after, mentioned, kept, description...)
 }
 
 func (s *server) refuseFormerMemberCollaborationUpdate(r *http.Request, client *realtimeSocketClient, documentID string, update []byte) error {

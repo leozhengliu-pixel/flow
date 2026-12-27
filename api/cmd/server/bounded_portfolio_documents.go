@@ -122,6 +122,7 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 		viewer, err = s.requestTemplateAccess(r)
 		policy.End()
 		if err != nil {
+			markCreateReceiptRefused(w)
 			respondMutation(w, err, http.StatusCreated, nil)
 			return
 		}
@@ -249,7 +250,7 @@ func (s *server) restoreBoundedTrashDocument(w http.ResponseWriter, r *http.Requ
 	if !s.store.BoundedMetadataEnabled() {
 		return false
 	}
-	workspace := workspaceKey(r)
+	workspace := firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey())
 	if documentTrashRestoreID(r) != id || id == "" {
 		// Direct calls (including development and agent routes) can bypass the
 		// HTTP dispatch probe. The mutation still applies the same policy.
@@ -286,7 +287,7 @@ func (s *server) restoreBoundedTrashDocument(w http.ResponseWriter, r *http.Requ
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
-	respondMutation(w, err, http.StatusOK, restored)
+	s.respondRestore(w, r, err, restored)
 	return true
 }
 

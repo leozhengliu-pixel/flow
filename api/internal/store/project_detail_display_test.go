@@ -117,6 +117,31 @@ func TestProjectDetailDisplayInstalledOwnership(t *testing.T) {
 	}
 }
 
+func TestPostgresProjectDisplayNUL(t *testing.T) {
+	s := projectLinkRecords(t)
+	tx, err := s.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	const ws = "display"
+	for _, id := range []string{"lead", "creator"} {
+		journalScalePut(t, tx, ws, "users", id, domain.User{ID: id, DisplayName: "current"})
+	}
+	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: s.db, workspace: ws, reader: tx})
+	r := &ResourceRead{store: s}
+	defer r.Close()
+	p := domain.Project{Lead: &domain.User{ID: "le\x00ad", DisplayName: "embedded"}, Creator: &domain.User{ID: "creator"}}
+	if err := r.overlaySQLProjectDetail(ctx, tx, ws, &p); err != nil || p.Lead.DisplayName != "embedded" || p.Creator.DisplayName != "current" {
+		t.Errorf("detail display: %v", err)
+	}
+	var found []string
+	err = r.projectPageUsers(ctx, tx, ws, projectDetailUserIDs(&p), func(user domain.User) error { found = append(found, user.ID); return nil })
+	if err != nil || !slices.Equal(found, []string{"creator"}) {
+		t.Errorf("directory IDs %q err=%v", found, err)
+	}
+}
+
 func TestProjectDetailDisplaySQLBatch(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws := f.data.Workspace.URLKey

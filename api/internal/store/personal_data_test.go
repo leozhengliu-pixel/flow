@@ -84,12 +84,12 @@ func TestPersonalDataExportJobsAreRateLimited(t *testing.T) {
 		t.Fatal("another account read the export")
 	}
 	// Expired downloads are found for purging, then marked expired.
-	expired, err := repository.ExpiredPersonalDataExports(ctx, now.Add(2*time.Hour), 10)
+	expired, err := repository.ExpiredPersonalDataExports(ctx, now.Add(2*time.Hour), "", 10)
 	if err != nil || len(expired) != 1 || expired[0].ID != first.ID || expired[0].ObjectKey == "" {
 		t.Fatalf("expired = %+v %v", expired, err)
 	}
-	if err := repository.ExpirePersonalDataExport(ctx, first.ID); err != nil {
-		t.Fatal(err)
+	if matched, err := repository.ExpirePersonalDataExport(ctx, expired[0]); err != nil || !matched {
+		t.Fatal("expire export", matched, err)
 	}
 	if item, _ := repository.PersonalDataExport(ctx, "usr_admin", first.ID); item.Status != PersonalDataExportExpired || item.ObjectKey != "" {
 		t.Fatalf("after purge = %+v", item)
@@ -269,5 +269,103 @@ func TestMemberErasureDeletesInvitationsBeforeMemberships(t *testing.T) {
 	}
 	if err := f.EraseAccount(ctx, u.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChatCleanupUsesSessionKeys(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range resourceAccessScaleStores(t) {
+		ws := repo.data.Workspace.URLKey
+		enqueue := func(session, user string) AgentRun {
+			t.Helper()
+			run, created, err := repo.EnqueueAgentRun(ctx, AgentRunInput{
+				WorkspaceKey: ws, SessionID: session, Kind: AgentRunKindChat,
+				Principal: mustMarshal(t, map[string]string{"mode": "user", "userId": user}), NotBefore: time.Now().Add(time.Hour),
+			})
+			if err != nil || !created {
+				t.Fatalf("enqueue: created=%v err=%v", created, err)
+			}
+			return run
+		}
+		suspend := func(run AgentRun) {
+			t.Helper()
+			if err := repo.SaveAgentSessionState(ctx, AgentSessionState{WorkspaceKey: ws, SessionID: run.SessionID, RunID: run.ID, Data: []byte("waiting")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Two pages of runs and one suspension without a run.
+		suspend(AgentRun{SessionID: "no-run"})
+		sessions := []string{"no-run"}
+		for i := range 33 {
+			run := enqueue(idgen.New("session-"), "owner")
+			sessions = append(sessions, run.SessionID)
+			if i == 0 || i == 32 {
+				suspend(run)
+			}
+		}
+		orphan := enqueue("orphan", "owner")
+		suspend(orphan)
+		enqueue("shared", "owner")
+		current := enqueue("shared", "other")
+		suspend(current)
+
+		var deletes []string
+		pages := 0
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "DELETE FROM agent_session_states ") {
+				deletes = append(deletes, q)
+			}
+			if strings.HasPrefix(q, "DELETE FROM agent_runs ") {
+				pages++
+			}
+		})
+		if err := repo.DeleteAgentSessionRuns(observed, ws, sessions); err != nil {
+			t.Fatal(err)
+		}
+		if pages != 2 || len(deletes) != 1 || !strings.Contains(deletes[0], "session_id") || strings.Contains(deletes[0], "run_id") {
+			t.Errorf("whole sessions: got %d run pages and %v, want two pages and one delete by session", pages, deletes)
+		}
+		states := func(want ...string) {
+			t.Helper()
+			got, err := queryStrings(ctx, repo.db, "SELECT session_id FROM agent_session_states WHERE workspace_key=? ORDER BY session_id", ws)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("suspended sessions = %v, want %v, err=%v", got, want, err)
+			}
+		}
+		states("orphan", "shared")
+
+		// Stop after the first batch statement. Erasure must still be able to
+		// finish the run cleanup without the purged session ID.
+		purged := enqueue("purged", "owner")
+		suspend(purged)
+		interrupted, cancel := context.WithCancel(ctx)
+		statements := 0
+		interrupted = WithSQLStatementObserver(interrupted, func(string) {
+			statements++
+			if statements == 2 {
+				cancel()
+			}
+		})
+		err := repo.DeleteAgentSessionRuns(interrupted, ws, []string{purged.SessionID})
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted purge: %v", err)
+		}
+		states("orphan", "shared")
+		if _, err := repo.AgentRun(ctx, purged.ID); err != nil {
+			t.Fatalf("run before erasure: %v", err)
+		}
+
+		deletes, pages = nil, 0
+		if err := repo.DeleteUserChatRuns(observed, ws, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if pages != 1 || len(deletes) != 1 || !strings.Contains(deletes[0], "session_id") || !strings.Contains(deletes[0], "run_id") {
+			t.Errorf("orphan runs: got %d run pages and %v, want one page and one delete by session and run", pages, deletes)
+		}
+		states("shared")
+		if runs, err := queryStrings(ctx, repo.db, "SELECT id FROM agent_runs WHERE workspace_key=?", ws); err != nil || !slices.Equal(runs, []string{current.ID}) {
+			t.Errorf("remaining runs = %v, want %s, err=%v", runs, current.ID, err)
+		}
 	}
 }

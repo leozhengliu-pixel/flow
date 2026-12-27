@@ -109,19 +109,30 @@ func TestPinnedCommitRaces(t *testing.T) {
 					})
 					w := d.save(ctx, sign, kind.body(t, "Must roll back"))
 					restore()
+					application := f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication
 					want := http.StatusForbidden
+					message := "You don't have permission to perform this action"
+					var code string
 					if change == "logout" {
 						want = http.StatusUnauthorized
-					}
-					message := "You don't have permission to perform this action"
-					if change == "logout" {
 						message = "Your workspace session has expired"
+					} else if application {
+						// Retrying the pinned grant reruns admission and returns the sign-in policy's refusal.
+						switch change {
+						case "role":
+							message, code = "Sign in using an authentication method allowed by this workspace", "authentication_method_required"
+						case "mfa", "factor":
+							message, code = "Verify a second authentication factor to access this workspace", "mfa_required"
+						}
 					}
-					var answer struct{ Error string }
+					var answer struct{ Error, Code string }
 					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || answer.Error != message {
 						t.Errorf("got %q want %q", answer.Error, message)
 					}
-					if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
+					if code != "" && answer.Code != code {
+						t.Errorf("got code %q want %q", answer.Code, code)
+					}
+					if !changed.Load() || w.Code != want || granted.Load() != application {
 						t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
 					}
 					db := (&scaleDatabase{config: f.config}).sqlDB(t)
@@ -237,40 +248,47 @@ func TestPinnedCommitRaces(t *testing.T) {
 		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/projects/" + f.project.ID}
 		editorSign, _ := d.session(editorClient)
 
-		// (a) Session expires on wall clock between lockActor and end-of-commit check.
-		db := (&scaleDatabase{config: f.config}).sqlDB(t)
-		defer db.Close()
-		q := func(s string) string { return pinnedRequestRebind(f.config.Driver, s) }
-		expires := time.Now().Add(900 * time.Millisecond).UTC().Format(time.RFC3339Nano)
-		if _, err := db.ExecContext(t.Context(), q(`UPDATE auth_sessions SET expires_at=? WHERE user_id=?`), expires, editorUser.ID); err != nil {
-			t.Fatal(err)
-		}
-		// Raw SQL auth_sessions updates leave a tx_id='' dirty marker via triggers;
-		// clear it so write admission stays on the TryProjectSummary fast path.
-		if _, err := db.ExecContext(t.Context(), q(`DELETE FROM record_journal_dirty WHERE tx_id='' AND workspace_key=? AND field='@authz' AND record_key=?`), ws, editorUser.ID); err != nil {
-			t.Fatal(err)
-		}
-		var locks int
-		var slept atomic.Bool
-		var mu sync.Mutex
-		expCtx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-			if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
-				mu.Lock()
-				locks++
-				mu.Unlock()
+		// (a) Cross session expiry between the actor lock and the commit check.
+		withSessionClock(t, f.config, func(t *testing.T, handler http.Handler) {
+			db := (&scaleDatabase{config: f.config}).sqlDB(t)
+			defer db.Close()
+			q := func(s string) string { return pinnedRequestRebind(f.config.Driver, s) }
+			expires := time.Now().Add(900 * time.Millisecond)
+			setFixtureSessionExpiry(t, db, f.config.Driver, ws, editorUser.ID, expires)
+			var locks int
+			var slept atomic.Bool
+			var mu sync.Mutex
+			expCtx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+					mu.Lock()
+					locks++
+					mu.Unlock()
+				}
+				if strings.Contains(query, "INSERT INTO domain_events") && !slept.Swap(true) {
+					if !time.Now().Before(expires) {
+						t.Error("session expired before the event insert")
+					}
+					time.Sleep(time.Until(expires) + 100*time.Millisecond)
+				}
+			})
+			// respondMutation maps ErrAuthExpired from authority.CheckDeadline to 400
+			// (and ErrAuthForbidden from check() to 403); both refuse the edit without writing.
+			if w := d.saveThrough(handler, expCtx, editorSign, `{"summary":"Expired clock"}`); w.Code != http.StatusBadRequest && w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+				t.Fatalf("expired clock edit returned %d, want 400/401/403 (%s)", w.Code, w.Body.String())
 			}
-			if strings.Contains(query, "INSERT INTO domain_events") && !slept.Swap(true) {
-				time.Sleep(1000 * time.Millisecond)
+			if locks != 1 || !slept.Load() {
+				t.Fatalf("locks=%d slept=%t, want 1/true", locks, slept.Load())
+			}
+			// Read the row directly since the other request has its own installed copy.
+			var raw []byte
+			if err := db.QueryRowContext(t.Context(), q(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`), ws, f.project.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var project domain.Project
+			if err := json.Unmarshal(raw, &project); err != nil || project.Summary != f.project.Summary {
+				t.Fatalf("summary after session expiry=%q err=%v", project.Summary, err)
 			}
 		})
-		// respondMutation maps ErrAuthExpired from authority.CheckDeadline to 400
-		// (and ErrAuthForbidden from check() to 403); both refuse the edit without writing.
-		if w := d.save(expCtx, editorSign, `{"summary":"Expired clock"}`); w.Code != http.StatusBadRequest && w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
-			t.Fatalf("expired clock edit returned %d, want 400/401/403 (%s)", w.Code, w.Body.String())
-		}
-		if locks != 1 || !slept.Load() {
-			t.Fatalf("locks=%d slept=%t, want 1/true", locks, slept.Load())
-		}
 
 		// (b) Session logged out between preparation and lockActor -> refused.
 		editor2Client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "ProjEd2", idgen.New("proj-ed2-")+"@example.test", "admin", f.teamID)
@@ -654,7 +672,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					if !stale.loaded || stale.epoch == epoch {
 						t.Fatal("expected directory from before membership")
 					}
-					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
+					memberDirectories.Store(key, &cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
 				}
 				var changed, observed, pinned atomic.Bool
 				var evidence atomic.Int32
@@ -758,7 +776,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					want, message = http.StatusNotFound, "workspace not found"
 				case "directory":
 					cached, ok := memberDirectories.Load(key)
-					if w.Code != http.StatusOK || !ok || cached.(cachedMemberDirectory).directory.epoch != epoch || cached.(cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
+					if w.Code != http.StatusOK || !ok || cached.(*cachedMemberDirectory).directory.epoch != epoch || cached.(*cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
 						t.Fatalf("directory not refreshed, status=%d", w.Code)
 					}
 					return

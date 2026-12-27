@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { zhCN } from './translations'
 
 // The new issue dialog passes its messages through t(); every key needs zh-CN with the same placeholders.
-const source = Object.values(import.meta.glob('../components/create-issue/create-issue-dialog.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)[0]
+const source = Object.values(import.meta.glob(['../components/create-issue/create-issue-dialog.tsx', '../lib/issue-uploads.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>).join('\n')
 
 const PATTERNS = [
   /\bt\('((?:[^'\\]|\\.)+)'\)/g,

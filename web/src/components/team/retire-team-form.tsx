@@ -170,7 +170,7 @@ export function RetireTeamForm({
       for (let index = 0; index < ids.length; index += chunkSize) {
         const chunk = ids.slice(index, index + chunkSize);
         try {
-          await batchUpdateIssues(chunk, { stateId: canceled.id });
+          await batchUpdateIssues(chunk, { stateId: canceled.id }, data.workspace.urlKey);
           success += chunk.length;
         } catch {
           failed += chunk.length;
@@ -186,7 +186,7 @@ export function RetireTeamForm({
       for (let index = 0; index < ids.length; index += chunkSize) {
         const chunk = ids.slice(index, index + chunkSize);
         try {
-          await batchUpdateIssues(chunk, { teamId: targetTeamId });
+          await batchUpdateIssues(chunk, { teamId: targetTeamId }, data.workspace.urlKey);
           success += chunk.length;
         } catch {
           failed += chunk.length;

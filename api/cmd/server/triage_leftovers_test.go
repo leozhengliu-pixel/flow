@@ -286,10 +286,7 @@ func triageLeftoversSeed(t *testing.T, f *scaleIssueUpdateFixture, ids []string,
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repository.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.repository.ReloadWorkspace(ctx, workspace); err != nil {
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(ctx, workspace); err != nil {
 		t.Fatal(err)
 	}
 	full, ok = f.repository.BootstrapFor(workspace)

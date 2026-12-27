@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,15 +18,25 @@ func TestStandaloneCommentOverlap(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
 		t.Skip("SQLite journal snapshots")
 	}
-	for _, change := range []string{"summary", "document", "both"} {
+	for _, change := range []string{"summary", "document", "both", "history"} {
 		for _, when := range []string{"prepare", "commit", "both"} {
 			t.Run(change+"/"+when, func(t *testing.T) {
 				f, d, target := commentRestartFixture(t, false)
+				other := target
+				if change == "history" {
+					other.ID, other.Identifier, other.Number, other.Project = idgen.New("issue_"), "DISC-2", 2, nil
+					if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{other}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
 				saves := keptIndexFixture{scaleFixture: f.scaleFixture, ws: f.ws, view: peer}
 				write := func(phase string) {
 					if when != phase && when != "both" {
 						return
+					}
+					if change == "history" {
+						editCommentPeerTitle(t, f, peer, other.ID, phase)
 					}
 					if change != "document" {
 						ctx := WithProjectResourceSession(summaryEditContext(f.actor(t), d.actor), f.token, allowProjectFixtureMethod)
@@ -33,7 +44,7 @@ func TestStandaloneCommentOverlap(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if change != "summary" {
+					if change == "document" || change == "both" {
 						saves.save(t, t.Context(), peer, "ci-doc-2", false)
 					}
 				}
@@ -49,9 +60,72 @@ func TestStandaloneCommentOverlap(t *testing.T) {
 				if err != nil || calls != 1 || pauses != 0 || reload.DeltaAttempts != 0 || reload.FullAttempts != 0 || reload.BuildID != 0 {
 					t.Fatalf("callbacks=%d pauses=%d reload=%+v err=%v", calls, pauses, reload, err)
 				}
+				checkRestartComment(t, f, target.ID)
 			})
 		}
 	}
+}
+
+func editCommentPeerTitle(t *testing.T, f standaloneFixture, peer *SQLiteStore, id, title string) {
+	t.Helper()
+	head, err := f.RecordJournalHead(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}
+	if _, err := peer.UpdateIssueRecord(f.actor(t), f.ws, id, nil, scope, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		issue.Title = title
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changes, _ := readAllChanges(t, peer, f.data.Workspace.ID, head)
+	pair, err := json.Marshal([]string{id, id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range changes {
+		var issue, history bool
+		for _, delta := range change.Records {
+			if !delta.Deleted {
+				issue = issue || delta.Key == (RecordKey{"issues", id})
+				history = history || delta.Key == (RecordKey{issueFieldHistoryKind, string(pair)})
+			}
+		}
+		if issue && history {
+			return
+		}
+	}
+	t.Fatal("missing issue and history pair in title edit")
+}
+
+func checkRestartComment(t *testing.T, f standaloneFixture, id string) {
+	t.Helper()
+	var comments, events int
+	err := f.db.QueryRowContext(t.Context(), `SELECT
+        (SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?),
+        (SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='comment.created' AND aggregate_id=?)`,
+		f.ws, id, f.data.Workspace.ID, id).Scan(&comments, &events)
+	if err != nil || comments != 1 || events != 1 {
+		t.Fatalf("comments=%d events=%d err=%v", comments, events, err)
+	}
+}
+
+func TestStandaloneCommentTargetEdit(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
+		t.Skip("SQLite journal snapshots")
+	}
+	f, d, target := commentRestartFixture(t, false)
+	peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	calls, err := runRestartComment(t, f.actor(t), d, target, func(phase string) {
+		if phase == "commit" {
+			editCommentPeerTitle(t, f, peer, target.ID, "Renamed")
+		}
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("callbacks=%d err=%v", calls, err)
+	}
+	checkRestartComment(t, f, target.ID)
 }
 
 func commentRestartFixture(t *testing.T, multi bool) (standaloneFixture, *discussionWriteFixture, domain.Issue) {
@@ -103,7 +177,8 @@ func runRestartComment(t *testing.T, ctx context.Context, d *discussionWriteFixt
 		id, at := idgen.New("comment_"), time.Now().UTC()
 		payload["commentId"] = id
 		data.Comments[target.ID] = []domain.Comment{{ID: id, Version: 1, Body: input.Body, User: data.Viewer, CreatedAt: at}}
-		d.activity(data, data.Issues[0], "comment.created", id, at)
+		RecordIssueActivity(data, target.ID, domain.ActivityEvent{ID: idgen.New("activity_"), Type: "comment.created",
+			Actor: data.Viewer, Metadata: map[string]string{"commentId": id}, CreatedAt: at})
 		return nil
 	})
 	return calls, err
@@ -243,6 +318,21 @@ func TestCommentJournalRange(t *testing.T) {
 		{"comments", `["other","reply"]`, true}, {"activities", `["other","activity"]`, true}, {"notifications", `["other","notice"]`, true},
 		{"comments", `["target","reply"]`, false}, {"activities", "other", false}, {"notifications", `["","unknown"]`, false},
 		{"notificationDeliveries", `["","delivery"]`, false}, {"threadSubscriptions", "subscription", false},
+		{"webhooks", "hook", false}, {"integrationConnections", "connection", false}, {"loops", "loop", false},
+		{"oauthApplications", "app", false}, {"subscriptions", "subscription", false}, {"pushSubscriptions", "push", false},
+		{issueFieldHistoryKind, `["other","other"]`, true},
+		{issueFieldHistoryKind, `["target","target"]`, false},
+		{issueFieldHistoryKind, `["target","other"]`, false},
+		{issueFieldHistoryKind, `["other","target"]`, false},
+		{issueFieldHistoryKind, `["other","different"]`, false},
+		{issueFieldHistoryKind, `["",""]`, false},
+		{issueFieldHistoryKind, `[null,null]`, false},
+		{issueFieldHistoryKind, `null`, false},
+		{issueFieldHistoryKind, `[]`, false},
+		{issueFieldHistoryKind, `["other"]`, false},
+		{issueFieldHistoryKind, `["other","other","other"]`, false},
+		{issueFieldHistoryKind, `[1,1]`, false},
+		{issueFieldHistoryKind, `["other","other"`, false},
 		{"documents", "", false}, {"unknown", "other", false},
 	} {
 		t.Run(tc.kind+"/"+tc.id, func(t *testing.T) {
@@ -264,12 +354,14 @@ func TestCommentJournalRange(t *testing.T) {
 		})
 	}
 
-	for _, scenario := range []string{"mixed", "missing", "duplicate", "overflow", "workspace", "generation", "revision", "invalidated", "pruned"} {
+	for _, scenario := range []string{"mixed", "history-first", "history-last", "history-mixed", "history-refused", "history-revision", "missing", "duplicate", "overflow", "workspace", "generation", "revision", "invalidated", "pruned"} {
 		t.Run(scenario, func(t *testing.T) {
 			w := commentWindow{start: commentCursor{stamp: copyStamp{workspaceID: policy.workspaceID, revision: 10}, head: 20}, head: 22}
 			n := 2
 			end := live
 			switch scenario {
+			case "history-mixed":
+				n, w.head = 1, 21
 			case "missing":
 				n = 1
 			case "overflow":
@@ -277,7 +369,7 @@ func TestCommentJournalRange(t *testing.T) {
 				w.head = 29
 			case "workspace":
 				w.start.stamp.workspaceID = "different"
-			case "revision":
+			case "revision", "history-revision":
 				end.revision++
 			}
 			var entries []map[string]any
@@ -287,10 +379,19 @@ func TestCommentJournalRange(t *testing.T) {
 					seq = 21
 				}
 				delta := RecordDelta{Key: RecordKey{"issues", "other"}, Version: "1"}
-				if i == 0 {
+				if i == 0 && scenario != "history-first" || i == 1 && scenario == "history-first" {
 					delta.Key = RecordKey{"documents", "doc"}
 				}
 				change := CommittedChange{TxID: idgen.New("entry_"), AuthzEpoch: policy.epoch, Invalidations: []string{}, Records: []RecordDelta{delta}}
+				if scenario == "history-mixed" {
+					change.Records = append(change.Records, RecordDelta{Key: RecordKey{"issues", "other"}, Version: "1"})
+				}
+				if strings.HasPrefix(scenario, "history-") && (delta.Key.Kind == "issues" || scenario == "history-mixed") {
+					change.Records = append(change.Records, RecordDelta{Key: RecordKey{issueFieldHistoryKind, `["other","other"]`}, Version: "1"})
+					if scenario == "history-refused" {
+						change.Records = append(change.Records, RecordDelta{Key: RecordKey{"users", "viewer"}, Version: "1"})
+					}
+				}
 				if i == 1 && scenario == "invalidated" {
 					change.Invalidations = []string{"workspace"}
 				}
@@ -310,7 +411,8 @@ func TestCommentJournalRange(t *testing.T) {
 			if scenario != "pruned" {
 				w.rows = raw
 			}
-			if w.covers(end, policy, policy.epoch) != (scenario == "mixed") {
+			want := scenario == "mixed" || scenario == "history-first" || scenario == "history-last" || scenario == "history-mixed"
+			if w.covers(end, policy, policy.epoch) != want {
 				t.Fatal("unexpected journal decision")
 			}
 		})

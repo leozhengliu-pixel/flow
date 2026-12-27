@@ -138,25 +138,33 @@ func (id *workflowNotifyID) UnmarshalJSON(raw []byte) error {
 
 // The first logical ID need not be the row stored under that key in old
 // imports. Check the complete small definition set, never a truncated page.
+// An empty ID requests only the ordered keys and versions for commit.
 func (a *smallRecordAttempt) readNotifyDefinitions(ctx context.Context, id string, result *workflowNotifyInputs) error {
 	work := &ResourceRead{store: a.store}
 	defer work.Close()
-	if err := work.reserve(ctx, 4*MetadataRecordPageMaxBytes+64<<10); err != nil {
+	body := "NULL"
+	budget := uint64(64 << 10)
+	args := []any{a.workspace, MetadataRecordBatchMaxKeys + 1}
+	if id != "" {
+		body = "CASE WHEN " + work.byteLength("d.data") + "<=? THEN d.data END"
+		budget += 4 * MetadataRecordPageMaxBytes
+		args = append([]any{MetadataRecordPageMaxBytes}, args...)
+	}
+	if err := work.reserve(ctx, budget); err != nil {
 		return err
 	}
 	key := "CASE WHEN " + work.byteLength("d.record_key") + "<=191 THEN d.record_key END"
 	if a.tx.dialect == "sqlite" {
 		key = "CASE WHEN typeof(d.record_key)='text' THEN " + key + " END"
 	}
-	args := []any{MetadataRecordPageMaxBytes, a.workspace, MetadataRecordBatchMaxKeys + 1}
 	if a.tx.dialect == "mysql" {
 		// Keep the indexed predicate. A differently spelled field would
 		// shift all subsequent ordinals relative to canonical recovery.
 		key = "CASE WHEN CAST(d.field AS BINARY)=CAST('workflowDefinitions' AS BINARY) AND CAST(d.workspace_key AS BINARY)=CAST(? AS BINARY) THEN " + key + " END"
 		args = append([]any{a.workspace}, args...)
 	}
-	rows, err := a.tx.QueryContext(ctx, "SELECT "+key+",d.collection_order,COALESCE(v.version,-1),CASE WHEN "+
-		work.byteLength("d.data")+`<=? THEN d.data END FROM workspace_metadata_records d
+	rows, err := a.tx.QueryContext(ctx, "SELECT "+key+",d.collection_order,COALESCE(v.version,-1),"+body+`
+		FROM workspace_metadata_records d
 		LEFT JOIN record_versions v ON v.workspace_key=d.workspace_key AND v.field=d.field AND v.record_key=d.record_key AND v.deleted=0
 		WHERE d.workspace_key=? AND d.field='workflowDefinitions' ORDER BY d.collection_order LIMIT ?`,
 		args...)
@@ -182,6 +190,10 @@ func (a *smallRecordAttempt) readNotifyDefinitions(ctx context.Context, id strin
 		if n > 0 && row.order <= result.definitions[n-1].order {
 			return ErrBoundedMetadataCoverage
 		}
+		result.definitions = append(result.definitions, row)
+		if id == "" {
+			continue
+		}
 		if raw == nil {
 			return ErrMetadataPageBudget
 		}
@@ -194,7 +206,6 @@ func (a *smallRecordAttempt) readNotifyDefinitions(ctx context.Context, id strin
 		if string(identity.ID) != row.id {
 			return ErrBoundedMetadataCoverage
 		}
-		result.definitions = append(result.definitions, row)
 		if row.id != id {
 			continue
 		}

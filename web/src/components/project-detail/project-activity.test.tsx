@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,6 +11,7 @@ import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { beginSessionFlush } from '@/lib/session-cache-registry'
 
 // Every case renders the same project; each starts from a fresh page, with no draft (autosave or local copy) left from the
 // case before: leaving the page saves what is still waiting for the autosave delay.
@@ -219,7 +220,111 @@ describe('ProjectActivity', () => {
     }
   })
 
-  it('turns the submit primary with a Cancel that clears the composer once it has content', async () => {
+  it('deletes the posted project update draft before sign-out', async ({ onTestFinished }) => {
+    window.history.replaceState(null, '', '/workspace/project/project-one/activity')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    const props = activityProps()
+    const draft = { id: 'draft-posting', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Shipped', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '' }
+    let posted!: (update: ProjectUpdate) => void
+    const post = () => new Promise<ProjectUpdate>(resolve => { posted = resolve })
+    render(<I18nProvider><ProjectActivity {...props} drafts={[draft]} onCreateUpdate={post}/></I18nProvider>)
+    await screen.findByRole('textbox', { name: 'Project update' })
+    apiMocks.deleteDraft.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+    const logout = beginSessionFlush()
+    try {
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+      expect(apiMocks.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release() }
+  })
+
+  it.each(['success', 'failure'])('keeps identical text in the other project composer on post %s', async outcome => {
+    let finish!: () => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>((resolve, reject) => {
+      finish = () => outcome === 'failure' ? reject(new Error('post failed')) : resolve({ id: 'update' } as ProjectUpdate)
+    }))
+    render(<I18nProvider><ProjectActivity {...activityProps()} onCreateUpdate={post}/></I18nProvider>)
+    const write = async (name: string) => {
+      const box = await screen.findByRole('textbox', { name }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+      act(() => { box.editor.commands.setContent('<p>Shipped</p>') })
+    }
+    await write('Project update')
+    fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(post).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    await write('Project comment')
+    await act(async () => { finish() })
+    expect(screen.getByRole('textbox', { name: 'Project comment' })).toHaveTextContent('Shipped')
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
+  it.each(['posting', 'recovering'])('keeps the next update typed while %s the previous one', async phase => {
+    const props = activityProps()
+    let posted!: (update: ProjectUpdate) => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { posted = resolve }))
+    const view = render(<I18nProvider><ProjectActivity {...props} onCreateUpdate={post}/></I18nProvider>)
+    await screen.findByRole('textbox', { name: 'Project update' })
+    const write = (text: string) => act(() => {
+      const box = screen.getByRole('textbox', { name: 'Project update' }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+      box.editor.commands.setContent('<p>' + text + '</p>')
+    })
+    const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    vi.useFakeTimers()
+    try {
+      apiMocks.createDraft.mockClear().mockRejectedValueOnce(new TypeError('lost')).mockRejectedValueOnce(new TypeError('offline'))
+      write('Posted')
+      await tick(350)
+      expect(apiMocks.createDraft).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+      expect(post).toHaveBeenCalledWith(props.project.id, expect.objectContaining({ body: 'Posted' }))
+      if (phase === 'posting') write('Next update')
+      await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+      await tick(0)
+      expect(apiMocks.createDraft).toHaveBeenCalledTimes(2)
+      if (phase === 'recovering') write('Next update')
+      await tick(2_000)
+      expect(screen.getByRole('textbox', { name: 'Project update' })).toHaveTextContent('Next update')
+      expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ body: 'Next update' }), expect.any(String))
+    } finally { view.unmount(); vi.useRealTimers() }
+  })
+
+  it('opens and discards the linked draft alongside another update and comment', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '/workspace/project/project-one/activity?draftId=chosen')
+    const props = activityProps()
+    const update = { id: 'other', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Other', metadata: { resourceType: 'project' }, createdAt: '', updatedAt: '' }
+    const drafts = [update, { ...update, id: 'comment', type: 'comment' }, { ...update, id: 'chosen', body: 'Chosen' }]
+    render(<I18nProvider><ProjectActivity {...props} drafts={drafts}/></I18nProvider>)
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Chosen')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
+  })
+
+  it('keeps edits to the linked draft when the composer switches tabs and back', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '/workspace/project/project-one/activity?draftId=linked-edit')
+    const props = activityProps()
+    const linked = { id: 'linked-edit', type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First version', metadata: { resourceType: 'project' }, updatedAt: '2026-09-27T12:00:00.000Z' }
+    const activity = (body: string) => <I18nProvider><ProjectActivity {...props} drafts={[{ ...linked, body }] as never}/></I18nProvider>
+    const { rerender } = render(activity('First version'))
+    const box = screen.getByLabelText('Project update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
+    act(() => { box.editor.commands.setContent('<p>Second version</p>') })
+    await waitFor(() => expect(apiMocks.updateDraft).toHaveBeenCalledWith('linked-edit', expect.objectContaining({ body: 'Second version' }), expect.any(String)))
+    rerender(activity('Second version'))
+    apiMocks.updateDraft.mockClear()
+    await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Second version')
+    expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+  })
+
+  it('turns the submit primary with a Cancel that clears the composer once it has content', async ({ onTestFinished }) => {
+    window.history.replaceState(null, '', '/workspace/project/project-one/activity')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
     const props = activityProps()
     const draft = { id: 'draft-update', type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Shipped the beta', metadata: { resourceType: 'project', health: 'atRisk' }, createdAt: '2026-09-27T12:00:00.000Z', updatedAt: '2026-09-27T12:00:00.000Z' }
     const { container } = render(<I18nProvider><ProjectActivity {...props} drafts={[draft] as never} /></I18nProvider>)
@@ -231,7 +336,7 @@ describe('ProjectActivity', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Post update' })).not.toHaveClass('is-primary'))
     expect(screen.getByRole('button', { name: 'Post update' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
-    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('draft-update')
+    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('draft-update', 'workspace')
   })
 
   it('applies the same neutral/primary + Cancel behaviour to the comment submit', () => {
@@ -283,6 +388,24 @@ describe('ProjectActivity', () => {
     // Comment-mode files are embedded in the body, not queued as update attachments.
     expect(composer.querySelector('.project-activity__files')).toBeNull()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled())
+  })
+
+  it.each([true, false])('keeps files picked during a project upload (failure=%s)', async fail => {
+    let finish!: () => void
+    const upload = vi.fn(() => new Promise<ProjectUpdate>((resolve, reject) => {
+      finish = () => fail ? reject(new Error('upload failed')) : resolve({ id: 'update' } as ProjectUpdate)
+    }))
+    const { container } = render(<I18nProvider><ProjectActivity {...activityProps()} onUploadProjectUpdateAttachment={upload}/></I18nProvider>)
+    const box = await screen.findByRole('textbox', { name: 'Project update' }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+    act(() => { box.editor.commands.setContent('<p>Shipped</p>') })
+    const input = container.querySelector<HTMLInputElement>('.project-activity__composer input[type=file]')!
+    await userEvent.upload(input, new File(['one'], 'one.txt'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Post update' })) })
+    expect(upload).toHaveBeenCalledOnce()
+    await userEvent.upload(input, new File(['two'], 'two.txt'))
+    await act(async () => { finish() })
+    expect(screen.queryByText('one.txt')).toBeNull()
+    expect(screen.getByText('two.txt')).toBeInTheDocument()
   })
 
   it('keeps queuing Update-mode files as update attachments', async () => {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,6 +38,8 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	keep := r.URL.Query().Get("subIssues") == "keep"
 	records := store.UsesIssueRecordMutations(ctx)
 	var trashed, documentIDs []string
+	batch, _ := ctx.Value(issueBatchKey{}).(*batchDeleteResult)
+	var receipts map[string]map[string]any
 	payload := map[string]any{"id": id}
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.deleted")
 	mutate := func(data *domain.Bootstrap, descendants []string) error {
@@ -65,6 +68,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		// Each retry captures the audience and cleanup from its own preimage.
 		trashed, documentIDs = nil, nil
+		if batch != nil {
+			receipts = batch.issueReceipts(*data, id, descendants)
+		}
 		delete(payload, "issueIds")
 		delete(payload, "issueAccess")
 		access := deletedIssueAccessEntries(data, append([]string{id}, descendants...))
@@ -138,6 +144,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
+	}
+	if batch != nil {
+		maps.Copy(batch.confirmed, receipts)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

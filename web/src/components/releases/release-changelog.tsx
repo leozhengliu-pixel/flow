@@ -13,6 +13,8 @@ import { ScopedFlowTooltip } from '@/components/ui/tooltip'
 import { AppLink } from '@/components/ui/app-link'
 import { canCreateReleasePipeline } from '@/lib/settings-access'
 import { updateRelease, updateReleaseNote } from '@/lib/api'
+import { currentWriteSession } from '@/lib/api-client'
+import { continueSessionWrite } from '@/lib/session-cache-registry'
 import { releasePath, releasePipelineSettingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import type { BootstrapData, Release, ReleasePipeline } from '@/types/flow'
@@ -60,10 +62,12 @@ export function ReleaseChangelog({ data, pipeline, onCreate, onNavigate, onReloa
   const currentYear = useCurrentTime(0).getFullYear()
   const shortDate = (value: string) => formatDate(value, new Date(value).getFullYear() === currentYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' })
   const clearNotes = async (article: Article) => {
+    const session = currentWriteSession()
     const note = data.releaseNotes?.find(item => item.releaseId === article.release.id)
     try {
-      if (note) await updateReleaseNote(article.release.id, note.id, { body: '', title: '' })
-      await updateRelease(article.release.id, { releaseNotes: '' })
+      if (note) await updateReleaseNote(article.release.id, note.id, { body: '', title: '' }, workspace)
+      await continueSessionWrite(session, () => updateRelease(article.release.id, { releaseNotes: '' }, workspace))
+      if (session.aborted) return
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }

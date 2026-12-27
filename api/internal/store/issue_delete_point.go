@@ -203,7 +203,3 @@ func (b issueDeleteSession) lockDelete(ctx context.Context, a *smallRecordAttemp
 	}
 	return nil
 }
-
-func (b issueDeleteSession) releaseFailure(ctx context.Context, err error) {
-	slog.WarnContext(ctx, "issue deletion committed before coordinator release failure", "workspace", b.workspace, "error", err)
-}

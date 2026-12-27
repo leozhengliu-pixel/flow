@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import * as Tooltip from '@radix-ui/react-tooltip'
@@ -330,7 +331,7 @@ function LabelGroupOption({ group, open, selectedIds, listboxId, onOpenChange, o
     if (!next) return
     setQuery('')
     setActiveId(group.options.find(option => selectedIds.has(option.id))?.id ?? group.options[0]?.id)
-    requestAnimationFrame(() => inputRef.current?.focus())
+    focusNextFrame(() => inputRef.current)
   }
   // Choosing a label of a single-select group closes the whole picker, as in the reference; a multi-select group toggles
   // the label and stays open.
@@ -401,7 +402,7 @@ function OptionSubmenuRow({ option, submenu, active, checked, listboxId, multi, 
     if (!open) return
     setQuery('')
     setActiveId(submenu.selectedId || submenu.options[0]?.id)
-    requestAnimationFrame(() => (submenu.bare ? listRef.current : inputRef.current)?.focus())
+    return focusNextFrame(() => submenu.bare ? listRef.current : inputRef.current)
     // Opening resets the search and highlights the current choice.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])

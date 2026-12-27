@@ -666,12 +666,14 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 	if webhook.ManagedBy == "application" {
 		// The check needs to know if the application is installed.
 		if current, err = s.store.WebhookForDelivery(r.Context(), original.WorkspaceKey, webhook.ID); err != nil {
+			markCreateReceiptRefused(w)
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}
 	}
 	reason, err := s.webhookDeliveryRejection(r.Context(), current, original)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
@@ -689,6 +691,7 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 		delivery.MaxAttempts = 1
 	}
 	if err := s.projectWebhookDelivery(r.Context(), &delivery); err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}

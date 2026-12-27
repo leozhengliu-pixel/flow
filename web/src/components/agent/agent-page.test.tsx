@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -20,12 +20,56 @@ import { pushAgentSession } from './use-agent-reply-follow'
 import { finishedReplySession, runningReplySession } from '@/test/agent-running-reply'
 
 describe('agent page composer', () => {
+  afterEach(() => localStorage.removeItem(`flow:agent-draft:${makeBootstrap().workspace.id}`))
+
   beforeEach(() => {
     Object.values(api).forEach(mock => mock.mockReset())
     Object.values(streams).forEach(mock => mock.mockReset())
     api.fetchAgentStatus.mockResolvedValue({ enabled: false, model: '' })
     api.getAgentSession.mockRejectedValue(new Error('not stubbed'))
     api.stopAgentSession.mockResolvedValue(undefined)
+  })
+
+  it('does not restore a sent draft when starting a new chat', async () => {
+    const session = finishedReplySession(runningReplySession({ location: 'page' }))
+    const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
+    const key = `flow:agent-draft:${data.workspace.id}`
+    localStorage.setItem(key, JSON.stringify({ input: 'Ready to send' }))
+    api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
+    api.getAgentSession.mockResolvedValue(session)
+    streams.streamNewAgentSession.mockImplementation(async (_input, onEvent) => {
+      onEvent({ type: 'session.started', session, messageId: 'a' })
+      onEvent({ type: 'session.completed', session })
+      return session
+    })
+    const page = (chatSlug?: string) => <I18nProvider><AgentPage chatSlug={chatSlug} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>
+    const view = render(page())
+    const editor = () => screen.getByRole('textbox', { name: 'Send a message to Flow AI' })
+    await waitFor(() => expect(editor()).toHaveTextContent('Ready to send'))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(streams.streamNewAgentSession).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBeNull()
+    view.rerender(page(session.slugId))
+    await user.click(screen.getByRole('button', { name: 'Switch agent chat' }))
+    await user.click(screen.getByRole('option', { name: 'New chat' }))
+    view.rerender(page())
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    expect(editor()).not.toHaveTextContent('Ready to send')
+  })
+
+  it('keeps the last agent page input on leave', async () => {
+    const data = makeBootstrap({ agentSessions: [], agentSkills: [] })
+    const view = render(<I18nProvider><AgentPage data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
+    const editor = await screen.findByRole('textbox', { name: 'Send a message to Flow AI' })
+    vi.useFakeTimers()
+    try {
+      editor.textContent = 'Last'
+      fireEvent.input(editor)
+      expect(editor).toHaveTextContent('Last')
+      view.unmount()
+      expect(JSON.parse(localStorage.getItem(`flow:agent-draft:${data.workspace.id}`) ?? 'null')).toMatchObject({ input: 'Last' })
+    } finally { vi.useRealTimers() }
   })
 
   it('accepts draft input even when the Agent backend is not configured', async () => {
@@ -187,7 +231,7 @@ describe('agent page composer', () => {
       render(<I18nProvider><AgentPage chatSlug="live" data={makeBootstrap({ agentSessions: [{ ...liveSession, messages: liveSession.messages.slice(0, 1) }], agentSkills: [] })} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
       expect(await screen.findByText(/Cycles are time boxes/)).toBeVisible()
       await userEvent.click(screen.getByRole('button', { name: 'Stop responding' }))
-      expect(api.stopAgentSession).toHaveBeenCalledWith('session-live')
+      expect(api.stopAgentSession).toHaveBeenCalledWith('session-live', 'a')
     } finally {
       clearLiveAgentSession('session-live')
     }
@@ -258,7 +302,7 @@ describe('agent page composer', () => {
     expect(await screen.findByRole('button', { name: 'Approve tool' })).toBeEnabled()
     expect(screen.getByRole('region', { name: 'Local tools requests information' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Stop responding' }))
-    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live')
+    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live', 'a')
     // The floating chat answered the approval and the question; the realtime push shows it here at once.
     const finished = finishedReplySession(running)
     act(() => pushAgentSession(finished))

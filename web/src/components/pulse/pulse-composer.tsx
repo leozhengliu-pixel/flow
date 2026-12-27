@@ -1,3 +1,5 @@
+import { currentWriteSession } from '@/lib/api-client'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as Dialog from '@radix-ui/react-dialog'
 import { matchesSearch } from '@/lib/search-match'
@@ -14,12 +16,13 @@ import { HEALTH_LABELS } from './pulse-card-model'
 
 type Source = { kind: 'project'; entity: Project } | { kind: 'initiative'; entity: Initiative }
 
-export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject, onUploadInitiativeAttachment, onUploadProjectAttachment, onOpenChange, open, projects, users }: {
+export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject, onCreated, onUploadInitiativeAttachment, onUploadProjectAttachment, onOpenChange, open, projects, users }: {
   initiatives: Initiative[]
   onCreateInitiative: (id: string, input: { body: string;bodyData?:Record<string,unknown>;health?: Project['health'] }) => Promise<InitiativeUpdate>
   onCreateProject: (id: string, input: { body: string;bodyData?:Record<string,unknown>;health?: Project['health'] }) => Promise<ProjectUpdate>
   onUploadInitiativeAttachment:(id:string,updateId:string,file:File)=>Promise<InitiativeUpdate>
   onUploadProjectAttachment:(id:string,updateId:string,file:File)=>Promise<ProjectUpdate>
+  onCreated: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
   projects: Project[]
@@ -31,18 +34,30 @@ export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject
   const [body, setBody] = useState<DescriptionSnapshot>()
   const [files,setFiles]=useState<File[]>([])
   const [saving, setSaving] = useState(false)
+  const [opening, setOpening] = useState(0)
+  const latest = useLatestRef({ opening, body, files })
   const fileRef=useRef<HTMLInputElement>(null)
   if (open && !source && sources[0]) setSource(sources[0])
-  useResetOnChange([open], () => { if (!open) { setBody(undefined);setFiles([]);setSaving(false) } })
+  useResetOnChange([open], () => { if (!open) { setOpening(n => n + 1);setBody(undefined);setFiles([]);setSaving(false) } })
   const submit = async () => {
     if (!source || !body?.markdown.trim() || saving) return
+    const owner = currentWriteSession()
     setSaving(true)
     try {
       const input={body:body.markdown.trim(),bodyData:body.document as Record<string,unknown>,health}
-      if (source.kind === 'project') { const update=await onCreateProject(source.entity.id,input);for(const file of files)await onUploadProjectAttachment(source.entity.id,update.id,file) }
-      else { const update=await onCreateInitiative(source.entity.id,input);for(const file of files)await onUploadInitiativeAttachment(source.entity.id,update.id,file) }
-      onOpenChange(false)
-    } finally { setSaving(false) }
+      // App reports post and upload failures separately.
+      const update = await (source.kind === 'project' ? onCreateProject : onCreateInitiative)(source.entity.id, input).catch(() => undefined)
+      if (!update || owner.aborted) return
+      onCreated()
+      const upload = source.kind === 'project' ? onUploadProjectAttachment : onUploadInitiativeAttachment
+      for (let i = 0; i < files.length && !owner.aborted; i++) await upload(source.entity.id, update.id, files[i]).catch(() => undefined)
+      if (owner.aborted || latest.current.opening !== opening) return
+      if (latest.current.body === body && latest.current.files === files) onOpenChange(false)
+      else {
+        if (latest.current.body === body) setBody(undefined)
+        if (latest.current.files === files) setFiles([])
+      }
+    } finally { if (latest.current.opening === opening) setSaving(false) }
   }
   return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="pulse-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} aria-label={`Create ${source?.kind ?? ''} update`} className="pulse-composer">
     <header>

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"testing"
 
 	"flow/api/internal/telemetry"
 )
@@ -60,14 +61,8 @@ func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, 
 		fit = demand.active == budget.used
 		demand.mu.Unlock()
 	}
-	if probe := budget.eventWork; probe != nil && ctx.Value(documentEventWorkKey{}) == probe.documentID {
-		probe.requested, probe.used, probe.limit = bytes, budget.used, budget.limit
-		probe.refused = !fitsAlone || !fit
-		if demand != nil {
-			demand.mu.Lock()
-			probe.active = demand.active
-			demand.mu.Unlock()
-		}
+	if testing.Testing() && budget.observeAdmission != nil {
+		(*budget.observeAdmission)(ctx, bytes, !fitsAlone || !fit)
 	}
 	if !fitsAlone || !fit {
 		if optional {

@@ -245,6 +245,7 @@ func (s *server) createApplicationDeveloperToken(w http.ResponseWriter, r *http.
 	}
 	data, app, ok := s.developerTokenApplication(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	if input.Actor == "" {

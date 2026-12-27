@@ -30,10 +30,10 @@
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
-      "temperatureReason": "HOT by reach: the delivery scheduler tick (processDueDeliveries -> reconcileAllApplicationWebhooks, every minute) and dispatchWebhookEvent on application, OAuth and team lifecycle events reach it.",
+      "temperatureReason": "HOT by reach: the delivery scheduler tick (processDueDeliveries -> reconcileApplicationWebhookBatch, every minute) and dispatchWebhookEvent on application, OAuth and team lifecycle events reach it.",
       "callers": [
         "server/application_webhooks.go:applicationWebhookClients -> oauthApplicationsByClient",
-        "processDueDeliveries -> reconcileAllApplicationWebhooks -> applicationWebhookClients",
+        "processDueDeliveries -> reconcileApplicationWebhookBatch -> applicationWebhookClients",
         "dispatchWebhookEvent -> reconcileApplicationWebhooks -> applicationWebhookClients"
       ],
       "reason": "Off mode retains the literal per-workspace WorkspaceMetadataFields(oauthApplications) index. Bounded, applicationWebhookClients takes BeginApplicationWebhookClientsRead: WorkspaceKeys order, each installed oauthApplications collection in order through the reviewed WebhookDeliveryRead owner, projecting only ID/ClientID/Name/WebhookEnabled/WebhookURL/WebhookResourceTypes (the fields the reconcile reads), so a client ID in several workspaces (or twice in one) maps to the last exactly as before; the owned index is held until the reconcile batch ends and a refused admission skips the reconcile instead of hydrating. TestApplicationWebhookClients compares legacy, warm and SQL-reloaded indexes (missing, duplicate, multi-workspace and secret/description-bearing apps) with zero retained work; TestApplicationWebhookReconcileDifferential runs it under every reconcile."
@@ -55,9 +55,9 @@
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
-      "temperatureReason": "HOT by reach: every-minute delivery tick (processDueDeliveries -> reconcileAllApplicationWebhooks) and dispatchWebhookEvent on application, OAuth, team and workspace member lifecycle events.",
+      "temperatureReason": "HOT by reach: every-minute delivery tick (processDueDeliveries -> reconcileApplicationWebhookBatch) and dispatchWebhookEvent on application, OAuth, team and workspace member lifecycle events.",
       "callers": [
-        "processDueDeliveries -> reconcileAllApplicationWebhooks -> reconcileApplicationWebhooksWith",
+        "processDueDeliveries -> reconcileApplicationWebhookBatch -> reconcileApplicationWebhooksWith",
         "dispatchWebhookEvent -> reconcileApplicationWebhooks -> reconcileApplicationWebhooksWith",
         "server/application_uninstall.go -> reconcileApplicationWebhooks",
         "server/settings_features.go -> reconcileApplicationWebhooks"

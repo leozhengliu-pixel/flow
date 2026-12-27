@@ -1,5 +1,9 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
+import { ApiError } from '@/lib/api-client'
+import { flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import type { Editor } from '@tiptap/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -63,4 +67,152 @@ describe('issue detail feature gates',()=>{
     const assignee=screen.getAllByRole('combobox',{name:/^Change assignee/})[0]
     expect(assignee).toHaveTextContent('Flow')
   })
+})
+
+function titlePane() {
+  const data=makeBootstrap({cycleSettings:{},teamSettings:{},documents:[],members:[],drafts:[],reviews:[],favorites:[],customers:[],teamMembers:[],userSettings:{},projectTemplates:[],agentSkills:[],customerRequests:[],issueSlas:[],slaRules:[]})
+  data.workspaceSettings={...data.workspaceSettings,featureFlags:{releases:false,'customer-requests':false,'triage-intelligence':false}}
+  const props={issue:data.issues[0],data,comments:[],activities:[],onClose:vi.fn(),onUpdate:vi.fn(),onDelete:vi.fn(),onCreateSubIssue:vi.fn(),onReactIssue:vi.fn(),onComment:vi.fn(),onEditComment:vi.fn(),onDeleteComment:vi.fn(),onReactComment:vi.fn(),onRelation:vi.fn(),onDeleteRelation:vi.fn(),onUpload:vi.fn(),onDeleteAttachment:vi.fn()} as ComponentProps<typeof DetailPane>
+  const view=(issue=props.issue)=><MemoryRouter><I18nProvider><TooltipProvider><DetailPane {...props} issue={issue}/></TooltipProvider></I18nProvider></MemoryRouter>
+  const key = titleRecoveryKey(data.viewer.id, data.workspace.id, props.issue.id)
+  localStorage.clear()
+  return { props, view, key }
+}
+
+it('offers the refused title for download and leaves the newer title alone on logout', async () => {
+  const { props, view } = titlePane()
+  const newer = { ...props.issue, title: 'Latest title', version: props.issue.version + 1 }
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', newer))
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.editor.commands.setContent('My refused title') })
+  await act(async () => { await flushBeforeSessionEnd() })
+  rerender(view(newer))
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'My refused title' })
+  expect(field).toHaveTextContent('Latest title')
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20refused%20title')
+})
+
+it('removes a recovery when the issue matches it and after saving a new title', async () => {
+  const { props, view, key } = titlePane()
+  keepTitleRecovery(key, 'same title')
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  expect(screen.getByText('Unsaved local changes are available to download.')).toBeVisible()
+  rerender(view({ ...props.issue, title: 'same title' }))
+  expect(readTitleRecovery(key)).toBeUndefined()
+  act(() => keepTitleRecovery(key, 'a different draft'))
+  vi.mocked(props.onUpdate).mockResolvedValue(undefined)
+  act(() => { field.editor.commands.setContent('final title') })
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(readTitleRecovery(key)).toBeUndefined()
+  expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
+  expect(screen.getByText('Saved')).toBeVisible()
+})
+
+it('shows the server title and offers the refused text after leaving a focused title conflict', async () => {
+  const { props, view, key } = titlePane()
+  const other = { ...props.issue, title: 'Other tab' }
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', other))
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  vi.useFakeTimers()
+  try {
+    act(() => { field.focus(); field.editor.commands.setContent('My edit') })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+  } finally { vi.useRealTimers() }
+  rerender(view(other))
+  expect(field).toHaveTextContent('My edit')
+  expect(readTitleRecovery(key)).toBe('My edit')
+  await act(async () => { field.blur() })
+  expect(field).toHaveTextContent('Other tab')
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20edit')
+  expect(props.onUpdate).toHaveBeenCalledOnce()
+})
+
+it('offers the edit when the save on blur conflicts without a server title change', async () => {
+  const { props, view } = titlePane()
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', props.issue))
+  render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.setContent('My edit') })
+  await act(async () => { field.blur() })
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'My edit' })
+  expect(field).toHaveTextContent(props.issue.title)
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20edit')
+})
+
+it('keeps saving continued typing in the focused editor through a title conflict without a notice', async () => {
+  const { props, view, key } = titlePane()
+  const other = { ...props.issue, title: 'Other tab' }
+  let refuse!: () => void
+  vi.mocked(props.onUpdate).mockImplementationOnce(() => new Promise((_, reject) => {
+    refuse = () => reject(new ApiError('Conflict', 409, 'VERSION_CONFLICT', other))
+  })).mockResolvedValue(undefined)
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  vi.useFakeTimers()
+  try {
+    act(() => { field.focus(); field.editor.commands.setContent('first edit') })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    act(() => { field.editor.commands.setContent('first edit continued') })
+    await act(async () => { refuse() })
+    expect(props.onUpdate).toHaveBeenCalledOnce()
+    rerender(view(other))
+    expect(field).toHaveTextContent('first edit continued')
+    expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(props.onUpdate).toHaveBeenLastCalledWith({ title: 'first edit continued' })
+    expect(readTitleRecovery(key)).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+it('removes the recovery notice when another tab saves the title', async () => {
+  const { view, key } = titlePane()
+  keepTitleRecovery(key, 'old draft')
+  render(view())
+  expect(await screen.findByText('Unsaved local changes are available to download.')).toBeVisible()
+  localStorage.removeItem(key)
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'old draft' })) })
+  expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
+  expect(screen.queryByText('Unsaved')).toBeNull()
+})
+
+it('keeps a refused sub-issue editable', async () => {
+  const { props, view } = titlePane()
+  vi.mocked(props.onCreateSubIssue).mockRejectedValueOnce(new Error('Creation failed')).mockResolvedValueOnce(undefined)
+  render(view())
+  fireEvent.click(screen.getByRole('button', { name: 'Create new sub-issue' }))
+  const editor = within(screen.getByLabelText('Discard sub-issue').closest('form')!)
+  const title = await editor.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { title.editor.commands.setContent('New child') })
+  const submit = () => act(async () => { fireEvent.click(editor.getByRole('button', { name: 'Create' })) })
+  await submit()
+  expect(props.onCreateSubIssue).toHaveBeenCalledOnce()
+  expect(title).toHaveTextContent('New child')
+  await submit()
+  expect(props.onCreateSubIssue).toHaveBeenCalledTimes(2)
+  expect(title).not.toBeInTheDocument()
+})
+
+it('protects the pending sub-issue', async () => {
+  const { props, view } = titlePane()
+  let fail!: (error: Error) => void
+  vi.mocked(props.onCreateSubIssue).mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject }))
+  render(view())
+  fireEvent.click(screen.getByRole('button', { name: 'Create new sub-issue' }))
+  const form = screen.getByLabelText('Discard sub-issue').closest('form')!
+  const editor = within(form)
+  const title = await editor.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { title.editor.commands.setContent('Child') })
+  fireEvent.click(editor.getByRole('button', { name: 'Create' }))
+  expect(title).toHaveAttribute('contenteditable', 'false')
+  expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'true')
+  expect(form.querySelector('input[type=file]')).toBeDisabled()
+  await act(async () => { fail(new Error('Creation failed')) })
+  expect(title).toHaveTextContent('Child')
+  expect(title).toHaveAttribute('contenteditable', 'true')
+  expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'false')
+  expect(form.querySelector('input[type=file]')).toBeEnabled()
 })

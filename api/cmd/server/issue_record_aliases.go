@@ -443,6 +443,7 @@ func (s *server) issueRecordAlias(handler http.HandlerFunc) http.HandlerFunc {
 		}
 		data, err := s.issueRecordAuthorizationData(r)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			if !writeAuthorizationBodyError(w, r) && (!errors.Is(err, errIssueAuthorizationProjectionRefused) || !writeProjectionRefusal(w, r)) {
 				issueRecordsError(w, err)
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -151,10 +152,22 @@ func (r *ResourceRead) inlineProjectPageUsers(ctx context.Context, tx *sqlTx, wo
 	return ctx.Err()
 }
 
+// PostgreSQL text keys cannot contain NUL. Keep such references embedded
+// and preserve the caller's original IDs for inline JSON directories.
+func projectUserKeys(dialect string, ids []string) (string, []any) {
+	if dialect == "postgres" {
+		invalid := func(id string) bool { return strings.IndexByte(id, 0) >= 0 }
+		if slices.ContainsFunc(ids, invalid) {
+			ids = slices.DeleteFunc(slices.Clone(ids), invalid)
+		}
+	}
+	return bindBootstrapRecordKeys("record_key", ids, dialect == "sqlite")
+}
+
 // Keep preflight and extraction on the page transaction, including when
 // BeginProjectDirectoryQueryWithAccess borrowed it from its caller.
 func (r *ResourceRead) projectPageUsers(ctx context.Context, tx *sqlTx, workspace string, ids []string, apply func(domain.User) error) error {
-	clause, args := bindBootstrapRecordKeys("record_key", ids, r.store.dialect == "sqlite")
+	clause, args := projectUserKeys(r.store.dialect, ids)
 	args = append([]any{workspace}, args...)
 	from := " FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND " + clause
 	var size, count int64

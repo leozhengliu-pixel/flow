@@ -1,8 +1,10 @@
+import { ClientStorage } from './client-storage'
+import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
-import { ApiError, currentWorkspaceKey } from '@/lib/api-client'
-import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
-import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
+import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
+import { composerDraft, composerDraftKey, readLocalComposerDrafts, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
 
 /**
  * Autosave for a composer's server draft: one owner per editing context (workspace, draft type, parent resource,
@@ -12,7 +14,7 @@ import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '
  *   content waiting to go, so the latest content is what ends up on the server and a second create can never start while
  *   the first one is pending.
  * - A failed update whose outcome is unknown (network error, timeout, 408/425/429, 5xx, a 404 that is not the API's own)
- *   is retried on the same draft. Only the API's "not found" answer for the draft makes it create a new one, and only
+ *   is retried on the same draft. Only the API's "resource not found" answer for the draft makes it create a new one, and only
  *   while the context is still being edited.
  * - Every create carries a key generated for this draft, so a create that is retried after a lost response gets the
  *   draft the server already made back instead of a copy.
@@ -45,23 +47,27 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
+  prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
 
 /** A draft generation taken off the composer (it is being sent): delete it once sent, or give it back if the send failed. */
 export interface DetachedDraft {
-  discard: () => Promise<void>
+  trackPost<T>(sentBody: string, post: Promise<T>): Promise<T>
+  discard: (sentBody?: string) => Promise<boolean>
   /** Makes the draft the context's draft again; false when the context already has another one. */
   restore: () => boolean
 }
 
 interface Generation {
+  sent?: (body: string) => void
   id?: string
   clientKey: string
-  wanted?: { input: DraftSaveInput; fingerprint: string }
+  wanted?: { input: DraftSaveInput; fingerprint: string; admitted?: boolean }
   /** The content the server is known to hold. */
   confirmed?: string
   /** Content the server refused for good, or gave up retrying; waits for different content. */
   parked?: string
+  parkedForRetry?: boolean
   /** The input of a create whose outcome is unknown: the server may hold it under clientKey. */
   uncertainCreate?: DraftSaveInput
   inflight?: Promise<void>
@@ -74,9 +80,9 @@ type Failure = 'missing' | 'retry' | 'final'
 
 function failureOf(error: unknown): Failure {
   if (error instanceof ApiError) {
-    // The API answers a draft the user does not have with its own JSON "not found"; any other 404 (a proxy, a route
+    // The API answers a draft the user does not have with its own JSON "resource not found"; any other 404 (a proxy, a route
     // being deployed) says nothing about the draft.
-    if (error.status === 404) return error.code === 'not found' ? 'missing' : 'retry'
+    if (error.status === 404) return error.code === 'resource not found' ? 'missing' : 'retry'
     if (error.status === 0 || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500) return 'retry'
     return 'final'
   }
@@ -110,7 +116,18 @@ function freshGeneration(): Generation {
 
 const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
+async function retryCleanup<T>(write: () => Promise<T>) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await write() } catch (error) {
+      if (failureOf(error) !== 'retry' || attempt >= DELETE_ATTEMPTS) throw error
+      await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** (attempt - 1)))
+    }
+  }
+}
+
 export class DraftAutosave {
+  private readonly session = currentWriteSession()
+  private readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private debounce?: ReturnType<typeof setTimeout>
@@ -123,10 +140,13 @@ export class DraftAutosave {
     return this.pending ?? this.generation.wanted?.input
   }
 
+  get draftId() { return this.generation.id }
+  get pristine() { return pristine(this.generation) && this.pending === undefined }
+
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
   seed(seed?: DraftSeed) {
     const generation = this.generation
-    if (!seed?.id || discardedDraftIds.has(seed.id) || !pristine(generation) || this.pending !== undefined) return
+    if (!seed?.id || discardedDraftIds.has(seed.id) || !this.pristine) return
     generation.id = seed.id
     if (seed.clientKey) generation.clientKey = seed.clientKey
     if (seed.input) {
@@ -151,6 +171,8 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
+    // Keep newer input pending until the edit admitted by settle has finished.
+    if (this.generation.wanted?.admitted) return
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -167,13 +189,22 @@ export class DraftAutosave {
   detach(): DetachedDraft {
     this.cancelPending()
     const generation = this.generation
+    generation.sent = this.hooks.prepareSent?.(generation.id, generation.confirmed)
     this.close(generation)
     this.generation = freshGeneration()
     return {
-      discard: () => this.discardGeneration(generation),
+      trackPost: (sentBody, post) => {
+        const cleanup = post.then(sessionWrite(() => this.discardGeneration(generation, sentBody), this.session)).catch(() => false)
+        void cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
+        return post
+      },
+      discard: sentBody => {
+        const cleanup = this.discardGeneration(generation, sentBody)
+        return cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
+      },
       restore: () => {
         if (this.generation === generation) return true
-        if (!pristine(this.generation) || this.pending !== undefined) return false
+        if (!this.pristine) return false
         generation.open = true
         generation.retries = 0
         this.generation = generation
@@ -195,8 +226,28 @@ export class DraftAutosave {
 
   /** Sends what is waiting for the autosave delay and resolves once no request of this context is in flight or due. */
   async settle() {
+    // Sign-out has already collected the editors it will wait for, so join this discard here.
+    if (this.pending === null && !this.generation.wanted?.admitted) {
+      return await this.discard() && !this.dirty
+    }
     this.flush()
+    // Only the edit queued at sign-out may follow an in-flight save through the hold.
+    const wanted = this.generation.wanted
+    if (wanted) wanted.admitted = true
+    clearTimeout(this.generation.retryTimer)
+    this.generation.retryTimer = undefined
+    if (this.generation.parkedForRetry) this.generation.parked = undefined
+    this.pump(this.generation)
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    if (wanted) wanted.admitted = false
+    if (this.pending !== undefined && this.debounce === undefined) this.flush()
+    return !this.dirty
+  }
+
+  get needsViewerCheck() { return Boolean(this.generation.uncertainCreate) && this.dirty }
+
+  get dirty() {
+    return this.pending !== undefined || this.generation.wanted?.fingerprint !== this.generation.confirmed
   }
 
   /** Deletes the context's draft, after whatever request it has in flight. */
@@ -231,7 +282,7 @@ export class DraftAutosave {
   }
 
   private pump(generation: Generation) {
-    if (!generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
+    if (this.session.aborted || !generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
     const { input, fingerprint } = generation.wanted
     if (fingerprint === generation.confirmed || fingerprint === generation.parked) return
     generation.inflight = this.send(generation, input, fingerprint).finally(() => {
@@ -244,7 +295,9 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      const saved = generation.id ? await updateDraft(generation.id, body) : await createDraft(body)
+      const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
+        this.session, generation.wanted?.admitted)
+      const saved = await write()
       generation.id = saved.id
       generation.confirmed = fingerprint
       generation.parked = undefined
@@ -253,6 +306,7 @@ export class DraftAutosave {
       if (generation.open && generation === this.generation) this.hooks.saved?.(saved, input)
     } catch (error) {
       const failure = failureOf(error)
+      if (failure !== 'retry' || generation.retries >= RETRY_ATTEMPTS) generation.parkedForRetry = failure === 'retry'
       if (failure === 'missing' && !creating) {
         // The server has no such draft (deleted elsewhere): the next pump creates one, if the context is still edited.
         generation.id = undefined
@@ -283,13 +337,17 @@ export class DraftAutosave {
     }, delay)
   }
 
-  private async discardGeneration(generation: Generation) {
+  private async discardGeneration(generation: Generation, sentBody?: string) {
+    if (sentBody !== undefined && !this.session.aborted) generation.sent?.(sentBody)
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
+    const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
+    const remove = sessionWrite(() => deleteDraft(id!, this.workspace), this.session)
     while (generation.inflight) await generation.inflight
+    if (this.session.aborted) return false
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
-      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey })).id } catch { /* nothing was made, or it cannot be found now */ }
+      try { generation.id = (await retryCleanup(recover)).id } catch { return false }
       generation.uncertainCreate = undefined
     }
     const id = generation.id
@@ -297,24 +355,19 @@ export class DraftAutosave {
     generation.wanted = undefined
     if (id) {
       discardedDraftIds.add(id)
-      for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
-        try { await deleteDraft(id); break } catch (error) {
-          if (failureOf(error) !== 'retry') break
-          await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
-        }
+      if (sentBody !== undefined) ClientStorage.setEphemeralSession(JSON.stringify(['sent-draft', localViewer, this.workspace, id]), true)
+      try { await retryCleanup(remove) } catch (error) {
+        if (failureOf(error) !== 'missing') return false
       }
     }
-    if (pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (this.session.aborted) return false
+    if (sentBody === undefined && this.pristine) this.hooks.cleared?.()
+    return true
   }
 }
 
 const autosaves = new Map<string, DraftAutosave>()
 const discardedDraftIds = new Set<string>()
-
-/** The editing context's key: one draft per workspace, draft type, parent resource and composer role. */
-export function draftContextKey(type: string, resourceType: string, resourceId: string, role = 'top-level') {
-  return [currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
-}
 
 /** The autosave for an editing context, created on first use and shared by every mount of its composer. */
 export function draftAutosaveFor(key: string, seed?: DraftSeed) {
@@ -324,23 +377,52 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
   return autosave
 }
 
+export function linkedDraft(drafts: Draft[], resourceId: string, workspaceId: string | undefined, ...types: ComposerDraftType[]) {
+  const id = new URLSearchParams(window.location.search).get('draftId')
+  if (!id || wasDiscardedDraft(id)) return
+  const matches = (draft: Draft) => draft.resourceId === resourceId && types.some(type => draft.type === type) && (serverDraftId(draft) ?? draft.id) === id
+  const draft = drafts.find(matches) ?? (localViewer && workspaceId ? readLocalComposerDrafts(localViewer, workspaceId).find(matches) : undefined)
+  return draft && { ...draft, linkedId: id }
+}
 /**
  * The autosave of a comment/update composer's draft, mirrored to the local copy, adopting the saved draft (from the drafts
  * list or the local copy) when the context has none yet.
  */
-export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }) {
-  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId))
-  autosave.hooks = {
-    saved: (saved, input) => writeComposerDraft({ id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }),
-    cleared: () => clearComposerDraft(type, resourceId),
-  }
+export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; linkedId?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
   const id = serverDraftId(persisted)
+  const userId = localViewer
+  const key = [userId, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, 'top-level'].join('|')
+  const current = (id && autosaves.get(key + '|' + id)) || draftAutosaveFor(key)
+  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
+  // An explicit selection may replace a previous clean draft, including with an empty composer.
+  if (select && !autosave.dirty) autosave.abandon()
+  const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
+  autosave.hooks = {
+    saved: (saved, input) => {
+      if (!local || userId !== saved.userId) return
+      writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, workspaceId)
+      local.retire()
+    },
+    cleared: () => local && local.clear(),
+    prepareSent: local ? (sentId, confirmed) => {
+      // The final edit may still be waiting for autosave. Only retire the copy present at submission.
+      const key = composerDraftKey(type, resourceId, userId, workspaceId)
+      const raw = ClientStorage.getString(key)
+      const saved = ClientStorage.get<StoredComposerDraft>(key)
+      return body => {
+        if (saved && (!saved.id || saved.id === sentId) && (saved.body === body || draftFingerprint(saved) === confirmed)
+          && ClientStorage.getString(key) === raw) local.clear()
+        else local.retire()
+      }
+    } : undefined,
+  }
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })
   return autosave
 }
 
-/** Forgets every context's autosave, as a page load does: tests that render one project or issue in several cases. */
+/** Stop outstanding retries while keeping saved drafts with their owner. */
 export function resetDraftAutosaves() {
+  for (const autosave of autosaves.values()) autosave.abandon()
   autosaves.clear()
   discardedDraftIds.clear()
 }
@@ -354,7 +436,7 @@ export function forgetDraft(id?: string) {
 
 /** A draft this page deleted (its comment was sent or it was discarded); a stale copy of it must not come back. */
 export function wasDiscardedDraft(id?: string) {
-  return Boolean(id && discardedDraftIds.has(id))
+  return Boolean(id && (discardedDraftIds.has(id) || ClientStorage.getEphemeralSession(JSON.stringify(['sent-draft', localViewer, currentWorkspaceKey(), id]))))
 }
 
 /** The server draft behind a draft entry: a local copy names it in metadata.remoteId. */
@@ -365,13 +447,8 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-// Logout flushes nothing, and its cookie is gone before this runs, so a save still waiting would be sent as the next
-// viewer (a draft they would then own). Waiting and retrying saves are dropped instead; saved drafts are untouched.
-registerSessionCacheClearer((_viewerId, workspaceKey) => {
-  if (!endsSession(workspaceKey)) return
-  for (const autosave of autosaves.values()) autosave.abandon()
-  autosaves.clear()
-  discardedDraftIds.clear()
-})
-
-registerSessionFlusher(() => Promise.all([...autosaves.values()].map(autosave => autosave.settle())))
+registerSessionEditor(
+  () => allSaved([...autosaves.values()].map(autosave => autosave.settle())),
+  resetDraftAutosaves, undefined, () => [...autosaves.values()].some(autosave => autosave.dirty),
+  () => [...autosaves.values()].some(autosave => autosave.needsViewerCheck),
+)

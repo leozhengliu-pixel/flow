@@ -61,7 +61,7 @@ func (s *server) recordSCIMAudit(r *http.Request, workspaceKey string, entries [
 		return nil
 	})
 	if err != nil {
-		log.Printf("SCIM audit workspace=%s: %v", workspaceKey, err)
+		s.memberWebhookAuditFailed(workspaceKey, "SCIM audit", err)
 	}
 }
 

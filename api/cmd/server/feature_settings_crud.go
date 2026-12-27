@@ -202,6 +202,7 @@ func (s *server) createReleasePipeline(w http.ResponseWriter, r *http.Request) {
 	// The reference app canCreateReleasePipeline: any non-guest workspace member.
 	role, _, ok := s.requestWorkspaceRole(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	if role != "member" && !workspaceAdminRole(role) {

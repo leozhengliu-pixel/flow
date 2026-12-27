@@ -242,7 +242,9 @@ func newScalePeerServersCapturing(t *testing.T, capture string) peerServers {
 	t.Helper()
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	config.RecordJournalCapture = capture
+	if capture != "" {
+		setFixtureCapture(t, &config, capture)
+	}
 	redisServer := miniredis.RunT(t)
 	prefix := fmt.Sprintf("scale-p03-%d", time.Now().UnixNano())
 	uploads := t.TempDir()

@@ -100,6 +100,11 @@ directory page) unless a pagination argument (`first`, `last`, `after`,
 `before` or `orderBy`) or `connection=1` is present. The OpenAPI document
 describes both shapes (`oneOf`, and `x-flow-response-shapes` for generators).
 
+With a team-restricted key, both forms of `GET /api/releases` list and count
+only issues the key can read. Labels embedded in issues omit `issueCount`.
+Use `GET /api/issue-labels` for counts. When creating or editing an initiative,
+`projectIds` keeps the first occurrence of each ID in the supplied order.
+
 Issues are queried with `GET /api/issue-records`, an indexed keyset query of at
 most 100 issues per page. With `first`/`after`, `last`/`before`, `orderBy`
 (`createdAt` default, `updatedAt`, `priority`, `title`, `sortOrder`),
@@ -111,7 +116,9 @@ both directions (`totalCount` with `includeTotal=true`); `last` without
 or `all`; `includeArchived=true` means `all`. `filter` takes the view filter
 tree used by saved views (`IssueFilter` in the OpenAPI document). A cursor is
 bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
-accepts an id or an identifier such as `ENG-123`.
+accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
+`is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
+nonempty checks also use the ID, even when a display name remains.
 
 ### Single records
 
@@ -202,8 +209,8 @@ parameter; an unknown field or comparator is an `INVALID_INPUT` error.
 
 ## Errors
 
-Every error under `/api/` and `/uploads/` uses one envelope; all values are
-strings:
+REST errors under `/api/` and `/uploads/` share these string fields.
+Some responses include additional data, such as the current record.
 
 ```json
 { "error": "issue not found", "code": "NOT_FOUND", "type": "NOT_FOUND", "requestId": "5f0c…" }
@@ -227,11 +234,18 @@ more specific (for example `VERSION_CONFLICT` with the current resource in
 include it when reporting a problem. OAuth endpoints (`/oauth/*`) keep RFC 6749
 errors (`error`, `error_description`) and MCP keeps JSON-RPC errors.
 
-A write refused before commit returns HTTP 503 with `Retry-After`. Wait that
+If another write conflicts with yours, HTTP 409 means you should check the
+current record before editing again. If Flow is temporarily unable to check
+access or save a change, it can return HTTP 503 with `Retry-After`. Wait that
 many seconds before retrying. HTTP 503 with `code: "write_unconfirmed"` and
 no `Retry-After` means the change may have committed. Read the resource before
-repeating the change. For creates that support replay, reuse the original
-`Idempotency-Key`.
+repeating the change.
+
+On create routes that accept `Idempotency-Key`, use a unique key of up to
+160 bytes for each submission. Reuse it for retries of that same request.
+A 503 with `Retry-After` can also mean the original create is still running
+or Flow temporarily cannot check access to its saved result. Wait and retry
+with the same key. A 403 means the result is no longer accessible.
 
 ## Updates that change nothing
 
@@ -313,7 +327,15 @@ A person whose account was deleted, or whose personal data a workspace admin
 erased, stays on what they authored as the pseudonymous **Deleted user**: the
 same `id`, `displayName` `"Deleted user"`, a `deleted-user-…` `name`, an empty
 `email`, no `avatarUrl` and `"deleted": true`. They count as former members
-(the rules above apply). See [Privacy and data subject rights](privacy.md).
+(the rules above apply). For new erasures, only workspace admins and owners
+receive the member ID in the realtime erasure and accompanying removal
+events. Other members receive anonymous refresh signals, including on replay.
+Guests still receive membership events only about themselves.
+
+Names written in documents and comments stay in the text. People with access,
+including those using shared links or API clients, can still read those names
+until someone edits them out. Names can remain in saved history, copies and
+downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
 ## Personal data
 
@@ -400,7 +422,10 @@ curl -X PUT --data-binary @screenshot.png -H 'Content-Type: image/png' "$UPLOAD_
 Pending uploads are stored in the database, so the prepare call, the PUT and
 later downloads may reach different API instances. Workspace upload policies
 (restricted file types) are enforced on the PUT; a size mismatch returns 400
-and the upload can be retried with the same URL.
+and the upload can be retried with the same URL. A concurrent PUT with the
+same token returns 409. If Flow cannot confirm that the upload finished,
+it keeps the file and returns 503 with `write_unconfirmed`. Check the asset
+before uploading again.
 
 ### Downloads and signed URLs
 
@@ -610,7 +635,7 @@ and now also:
 | `actorId` | The credential that acted: the user, API key, OAuth client, SCIM token or agent session/run id |
 | `ip` | Client address. By default the last IPv4 octet is zeroed and IPv6 keeps its /48 (`FLOW_AUDIT_LOG_IP`) |
 | `userAgent` | The browser and operating system it reported ("Chrome on macOS"), not the raw header |
-| `result` | `success`, or `failure` for a refused attempt (sign-in, second factor, password change) |
+| `result` | `success`, `failure` for a refused attempt, or `unconfirmed` when Flow cannot confirm a deletion in an agent batch. In that case `metadata.status` is also `unconfirmed`. Check the item before retrying. |
 | `seq`, `hash` | The entry's number in the workspace's log and its chain hash |
 
 The log is an append-only table: entries are never edited, and only retention
@@ -735,6 +760,17 @@ The read/write inventory contains 98 tools, including `list_comment_actions`
 `status`: `accepted` or `dismissed`). Both enforce issue permissions and personal
 suggestion settings; resolution applies an accepted proposal at most once.
 See [suggested actions on comments](comment-actions.md) for lifecycle details.
+
+Check `isError` in each tool result, even on HTTP 200. Delete tools that take
+`id` also accept `ids` for a batch of up to 50 items. A partial success returns
+the confirmed count in `deleted`, receipts in `items` and failures in `errors`
+with `id` and `error`. If nothing is confirmed, the tool returns an error.
+Check unconfirmed items before retrying. For `delete_issue`, a requested
+sub-issue deleted with its parent counts once.
+
+For `delete_document`, a title starting with `document_` must be unique and
+must not match a live or deleted document ID. Use the deleted document ID
+for `restore_document` if a live document matches its slug or title.
 
 | Client | Setup |
 | --- | --- |

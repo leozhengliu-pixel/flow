@@ -622,6 +622,10 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
 // starts its first attempt. Return work contention to the event router.
 func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) error {
+	pass, _ := ctx.Value(webhookPassKey{}).(*webhookPass)
+	if pass != nil && pass.only != nil && !pass.only[delivery.ID] {
+		return nil
+	}
 	if delivery.Kind == domain.WebhookDeliveryKindEvent {
 		if webhook.PublicTeamsOnly() {
 			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
@@ -655,6 +659,14 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery)
 	if err != nil {
 		log.Printf("Flow webhook enqueue id=%s event=%s: %v", webhook.ID, delivery.EventID, err)
+		// Finish the other receivers before returning the refused IDs to the router.
+		if pass != nil && (storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) ||
+			errors.Is(err, store.ErrConcurrentWrite) || store.MayHaveCommitted(err)) {
+			if pass.retry == nil {
+				pass.retry = make(map[string]bool)
+			}
+			pass.retry[delivery.ID] = true
+		}
 		return nil
 	}
 	if inserted {
@@ -1009,7 +1021,10 @@ func (s *server) projectWebhookIssueLabels(ctx context.Context, workspace string
 		return false, err
 	}
 	changed := false
-	if len(issues[0].Labels) != len(refs.Labels) {
+	if len(issues[0].Labels) != len(refs.Labels) || slices.ContainsFunc(issues[0].Labels, func(label domain.IssueLabel) bool { return label.IssueCount != 0 }) {
+		for i := range issues[0].Labels {
+			issues[0].Labels[i].IssueCount = 0
+		}
 		entity["labels"] = issues[0].Labels
 		changed = true
 	}
@@ -1055,7 +1070,7 @@ func (s *server) webhookCycleDocument(ctx context.Context, workspace, id string)
 
 func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.WebhookDelivery) error {
 	kind, _ := canonicalWebhookResourceType(delivery.EventType)
-	if (kind != "issues" && kind != "cycles") || len(delivery.Payload) == 0 {
+	if (kind != "issues" && kind != "issue_sla" && kind != "cycles") || len(delivery.Payload) == 0 {
 		return nil
 	}
 	// Retries and redeliveries check the current access to old snapshots.
@@ -1074,7 +1089,7 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 		}
 		return allowed[id]
 	}
-	for _, key := range []string{"data", "previousValues", "updatedFrom"} {
+	for _, key := range []string{"data", "previousValues", "updatedFrom", "issueData"} {
 		entity, _ := envelope[key].(map[string]any)
 		if kind == "cycles" {
 			if resources, ok := entity["resources"].([]any); ok {
@@ -1102,6 +1117,35 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 				return readErr
 			}
 			continue
+		}
+		if kind == "issue_sla" && key == "issueData" {
+			for _, field := range []string{"creator", "assignee"} {
+				id := webhookScopeText(objectArg(entity, field), "id")
+				if id == "" {
+					continue
+				}
+				owner, _ := envelope["organizationId"].(string)
+				owner = firstNonEmpty(owner, store.DeliveryWorkspaceID(ctx))
+				erased, err := s.store.ErasedFromWorkspace(ctx, owner, id)
+				if err == nil && !erased {
+					erased, err = s.store.WorkspaceErasureStarted(ctx, owner, id)
+				}
+				if err != nil {
+					return err
+				}
+				if erased {
+					entity[field] = domain.DeletedUserIdentity(id)
+					changed = true
+				}
+			}
+		}
+		// Version one comment actions carry the issue inside the event data.
+		if nested, ok := entity["issue"].(map[string]any); ok && kind == "issues" && key == "data" {
+			updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, nested)
+			if err != nil {
+				return err
+			}
+			changed = changed || updated
 		}
 		updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, entity)
 		if err != nil {
@@ -1327,7 +1371,7 @@ func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.Webhook
 	ctx = store.WithDeliveryWorkspace(ctx, owner)
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
-		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
+		item, err := s.store.WebhookForAttempt(ctx, &delivery)
 		if errors.Is(err, sql.ErrNoRows) {
 			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
@@ -1612,7 +1656,7 @@ func (s *server) recordWebhookFailure(workspace string, webhook domain.Webhook, 
 		ExecutionID:     envelope.ID,
 		URL:             webhook.URL,
 		HTTPStatus:      statusPtr,
-		ResponseOrError: truncateWebhookFailureText(responseOrError, 4096),
+		ResponseOrError: store.DeliveryErrorText(responseOrError, 4096),
 		CreatedAt:       now,
 	}
 	if s.store.BoundedMetadataEnabled() {
@@ -1657,13 +1701,6 @@ func trimWebhookFailures(events []domain.WebhookFailureEvent, webhookID string, 
 	}
 	slices.Reverse(kept)
 	return kept
-}
-
-func truncateWebhookFailureText(value string, limit int) string {
-	if limit <= 0 || len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
 
 func containsString(values []string, needle string) bool {

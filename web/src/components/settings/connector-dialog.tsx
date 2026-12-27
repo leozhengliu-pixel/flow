@@ -4,7 +4,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { usePropertyCommand } from "@/components/property/use-property-command";
 import { useOptionalTranslate } from "@/i18n/i18n";
-import { jsonRequest, request } from "@/lib/api-client";
+import { ApiError, jsonRequest, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
 import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import { authorizeConnector, connectConnector, removeConnectorPolicy } from "./connector-api";
@@ -261,6 +261,7 @@ export function ConnectorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
+  const registration = useRef<{ id: string; sentHeaders: boolean; key: string } | null>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -277,28 +278,50 @@ export function ConnectorDialog({
     setBusy(true);
     setError("");
     try {
+      const configuredHeaders = Object.fromEntries(
+        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
+      );
+      const withHeaders = Object.keys(configuredHeaders).length > 0;
+      const policyName = name.trim() || new URL(target).hostname;
+      const key = JSON.stringify([target, policyName, shared, admin, withHeaders]);
+      if (!savedID && registration.current && registration.current.key !== key) {
+        if (!withHeaders && registration.current.sentHeaders) await saveHeaders(registration.current.id).catch(error => {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+        });
+        registration.current = null;
+      }
+      const fresh = !registration.current;
+      // Keep the same ID if the response to a registration is lost.
+      const attempt = registration.current ??= { id: `mcp_${crypto.randomUUID()}`, sentHeaders: false, key };
+      attempt.sentHeaders ||= withHeaders;
       const policy = savedID
-        ? { id: savedID }
-        : await request<{ id: string }>(
+        ? { id: savedID, headersSaved: false }
+        : await request<{ id: string; headersSaved?: boolean }>(
             "/api/application-policies",
             jsonRequest("PUT", {
-              id: "",
-              name: name.trim() || new URL(target).hostname,
+              id: attempt.id,
+              name: policyName,
               url: target,
               kind: "mcp",
               shared,
               status: admin ? "approved" : "pending",
+              headers: withHeaders ? configuredHeaders : undefined,
             }),
-          );
+          ).catch(error => {
+            if (fresh && error instanceof ApiError && ([400, 401, 403, 422].includes(error.status) ||
+              (error.status === 503 && error.message === "Connector credential encryption is not configured"))) registration.current = null;
+            throw error;
+          });
       setSavedID(policy.id);
-      const configuredHeaders = Object.fromEntries(
-        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
-      );
-      if (Object.keys(configuredHeaders).length)
-        await request(
-          `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
+      // Older servers save headers only through the separate endpoint.
+      if (attempt.sentHeaders && policy.headersSaved !== true) await saveHeaders(policy.id);
+      async function saveHeaders(id: string) {
+        const result = await request<{ saved: boolean }>(
+          `/api/application-policies/${encodeURIComponent(id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
         );
+        if (result?.saved !== true) throw new Error(t("Could not save connector headers"));
+      }
       if (connect) {
         // Personal connectors are checked right away: a server that needs
         // sign-in starts authorization, one that cannot be reached is not kept.
@@ -311,6 +334,7 @@ export function ConnectorDialog({
         }
         if (!result.connected) {
           await removeConnectorPolicy(policy.id);
+          registration.current = null;
           setSavedID("");
           setError(result.error || t("Could not connect to the MCP server"));
           return;

@@ -1,4 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beginSessionFlush } from '@/lib/session-cache-registry'
+import { announceSessionChange } from '@/lib/local-store-db'
+import { clearComposerDraft, writeComposerDraft } from '@/lib/composer-drafts'
+import { ClientStorage } from '@/lib/client-storage'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,6 +35,7 @@ beforeEach(() => {
   api.createDraft.mockResolvedValue({ id: 'draft-1', updatedAt: '2026-10-01T00:00:00Z' })
   api.updateDraft.mockResolvedValue({ id: 'draft-1', updatedAt: '2026-10-01T00:00:00Z' })
   api.deleteDraft.mockResolvedValue(undefined)
+  resetDraftAutosaves()
   localStorage.clear()
   resetAgentRecordCache()
   stubEditorEnvironment()
@@ -48,6 +54,182 @@ async function mention(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe('initiative activity composer', () => {
+  const update = (id: string, body: string, updatedAt: string) => ({
+    id, body, updatedAt, type: 'initiative_update', resourceId: initiative.id, title: initiative.name,
+    metadata: { resourceType: 'initiative', health: 'onTrack' },
+  })
+  const first = update('first', 'Shown', '2026-09-01')
+  const next = update('next', 'Elsewhere', '2026-10-01')
+  const activity = (drafts: typeof first[], onCreateUpdate = vi.fn()) =>
+    <MentionShell data={data}><InitiativeActivity {...activityProps({ data, drafts, onCreateUpdate })}/></MentionShell>
+
+  it('keeps the composer intact while editing a published update', async () => {
+    const props = activityProps({ drafts: [first], initiativeUpdates: [{ id: 'published', body: 'Old', health: 'onTrack', createdAt: '2026-10-01', user: viewer }] })
+    render(<MentionShell data={data}><InitiativeActivity {...props}/></MentionShell>)
+    await userEvent.click(screen.getByRole('button', { name: 'Update actions' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit update' }))
+    expect(screen.getByLabelText('Edit initiative update')).toHaveTextContent('Old')
+    expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+  })
+
+  it('opens the linked draft before a newer initiative update', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=first')
+    render(activity([next, first]))
+    expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+  })
+
+  it.each(['saved', undefined])('opens the linked local comment alongside an update (server ID %s)', async (id) => {
+    const original = location.href
+    announceSessionChange(viewer.id)
+    try {
+      const local = { userId: viewer.id, type: 'comment', resourceId: initiative.id, id, body: 'Local note', updatedAt: '2026-10-02' } as const
+      writeComposerDraft(local, data.workspace.id)
+      history.replaceState(null, '', '?draftId=' + encodeURIComponent(id ?? 'local:comment:' + initiative.id))
+      render(activity([next]))
+      expect(screen.getByLabelText('Initiative comment')).toHaveTextContent(local.body)
+    } finally { history.replaceState(null, '', original); announceSessionChange() }
+  })
+
+  it('does not look up or save drafts again while showing an untouched update', async () => {
+    announceSessionChange(viewer.id)
+    const view = render(activity([first]))
+    const keys = vi.spyOn(ClientStorage, 'getKeys')
+    try {
+      view.rerender(activity([first, next]))
+      expect.soft(keys).not.toHaveBeenCalled()
+      expect.soft(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+      view.unmount()
+      expect(api.updateDraft).not.toHaveBeenCalled()
+      expect(api.createDraft).not.toHaveBeenCalled()
+    } finally { keys.mockRestore(); announceSessionChange() }
+  })
+
+  it('posts the focused text even when another tab changes the draft', async () => {
+    const post = vi.fn().mockResolvedValue({})
+    const view = render(activity([{ ...first, id: 'focused' }], post))
+    const field = screen.getByLabelText('Initiative update')
+    await userEvent.click(field)
+    view.rerender(activity([{ ...next, id: 'focused' }], post))
+    expect(field).toHaveTextContent('Shown')
+    await userEvent.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(post).toHaveBeenCalledWith(initiative.id, expect.objectContaining({ body: 'Shown' }))
+  })
+
+  it('binds the newest update on switching back and only saves local edits to its ID', async () => {
+    const user = userEvent.setup()
+    const view = render(activity([first]))
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    view.rerender(activity([first, next]))
+    await user.click(screen.getByRole('tab', { name: 'Update' }))
+    const field = screen.getByLabelText('Initiative update')
+    expect(field).toHaveTextContent('Elsewhere')
+    await user.click(field)
+    await user.keyboard('!')
+    view.unmount()
+    expect(api.updateDraft).toHaveBeenCalledExactlyOnceWith('next', expect.objectContaining({ body: expect.stringContaining('!') }), expect.any(String))
+  })
+
+  it('follows drafts changed elsewhere on tab switch until edited here', async () => {
+    const user = userEvent.setup()
+    const activity = (body?: string) => {
+      const draft = { type: 'comment', resourceId: initiative.id, metadata: { resourceType: 'initiative' } }
+      const drafts = body ? [{ ...draft, id: 'older', body: 'Older', updatedAt: '2026-09-01' }, { ...draft, id: 'elsewhere', body, updatedAt: '2026-10-01' }] : []
+      return <MentionShell data={data}><InitiativeActivity {...activityProps({ drafts })}/></MentionShell>
+    }
+    const view = render(activity('Earlier'))
+    const tab = (name: string) => user.click(screen.getByRole('tab', { name }))
+    const comment = () => screen.getByRole('textbox', { name: 'Initiative comment' })
+    expect(comment()).toHaveTextContent('Earlier')
+    await tab('Update')
+    view.rerender(activity())
+    await tab('Comment')
+    expect(comment()).not.toHaveTextContent('Earlier')
+    await tab('Update')
+    view.rerender(activity('Later'))
+    await tab('Comment')
+    expect(comment()).toHaveTextContent('Later')
+    await user.click(comment())
+    await user.keyboard('Mine')
+    await tab('Update')
+    view.rerender(activity('Newest'))
+    await tab('Comment')
+    expect(comment()).toHaveTextContent('Mine')
+  })
+
+  it('reads a local update written and discarded between tab switches', async () => {
+    const user = userEvent.setup()
+    announceSessionChange(viewer.id)
+    try {
+      render(<MentionShell data={data}><InitiativeActivity {...activityProps({ data, drafts: [] })}/></MentionShell>)
+      const tab = (name: string) => user.click(screen.getByRole('tab', { name }))
+      await tab('Comment')
+      writeComposerDraft({ userId: viewer.id, type: 'initiative_update', resourceId: initiative.id, body: 'New update', updatedAt: '2026-10-01' }, data.workspace.id)
+      await tab('Update')
+      expect(screen.getByLabelText('Initiative update')).toHaveTextContent('New update')
+      await tab('Comment')
+      clearComposerDraft('initiative_update', initiative.id, viewer.id, data.workspace.id)
+      await tab('Update')
+      expect(screen.getByLabelText('Initiative update')).not.toHaveTextContent('New update')
+    } finally { resetDraftAutosaves(); announceSessionChange() }
+  })
+
+  it('keeps an initiative comment across tab switches while posting an update', async () => {
+    const user = userEvent.setup()
+    let posted!: () => void
+    const onCreateUpdate = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    render(<MentionShell data={data}><InitiativeActivity {...activityProps({ onCreateUpdate })}/></MentionShell>)
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative update' }))
+    await user.keyboard('Shipped')
+    await user.click(screen.getByRole('button', { name: 'Post update' }))
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative comment' }))
+    await user.keyboard('Follow up')
+    await user.click(screen.getByRole('tab', { name: 'Update' }))
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    await act(async () => { posted() })
+    expect(screen.getByRole('textbox', { name: 'Initiative comment' })).toHaveTextContent('Follow up')
+    await user.click(screen.getByRole('tab', { name: 'Update' }))
+    expect(screen.getByRole('textbox', { name: 'Initiative update' })).not.toHaveTextContent('Shipped')
+  })
+
+  it('keeps an identical initiative comment while an update posts', async () => {
+    const user = userEvent.setup()
+    let posted!: () => void
+    const onCreateUpdate = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    render(<MentionShell data={data}><InitiativeActivity {...activityProps({ onCreateUpdate })}/></MentionShell>)
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative update' }))
+    await user.keyboard('Shipped')
+    await user.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(onCreateUpdate).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    const comment = await screen.findByRole('textbox', { name: 'Initiative comment' })
+    await user.click(comment)
+    await user.keyboard('Shipped')
+    await act(async () => { posted() })
+    expect(comment).toHaveTextContent('Shipped')
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
+  it.each(['comment', 'update'])('deletes the posted initiative %s draft before sign-out', async (kind) => {
+    resetDraftAutosaves()
+    const draft = { id: 'posted-' + kind, type: kind === 'comment' ? 'comment' : 'initiative_update', resourceId: initiative.id, title: initiative.name, body: 'Shipped', metadata: { resourceType: 'initiative' } }
+    let posted!: () => void
+    const post = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    const props = activityProps({ drafts: [draft], onComment: post, onCreateUpdate: post })
+    render(<MentionShell data={data}><InitiativeActivity {...props}/></MentionShell>)
+    fireEvent.click(screen.getByRole('button', { name: kind === 'comment' ? 'Comment' : 'Post update' }))
+    expect(post).toHaveBeenCalledOnce()
+    const logout = beginSessionFlush()
+    try {
+      expect(api.deleteDraft).not.toHaveBeenCalled()
+      await act(async () => { posted() })
+      expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, expect.any(String))
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release(); resetDraftAutosaves() }
+  })
+
   it('posts an update with mentions as markdown links', async () => {
     const user = userEvent.setup()
     const onCreateUpdate = vi.fn().mockResolvedValue({})

@@ -42,6 +42,13 @@ describe('ClientStorage (LS-0109)', () => {
     expect(ClientStorage.getEphemeralSession('temp')).toBeUndefined()
   })
 
+  it('clears all coding queues on sign-out without a known viewer', () => {
+    const keys = ['workspace', '["workspace","viewer"]'].map(scope => `flow:coding-sessions:queue:${scope}:cs-1`)
+    for (const key of keys) localStorage.setItem(key, '[]')
+    ClientStorage.clearAllNonAuthData()
+    for (const key of keys) expect(localStorage.getItem(key)).toBeNull()
+  })
+
   it('clearAllNonAuthData keeps auth shell keys and drops prefs', () => {
     localStorage.setItem('clientId', '"keep"')
     localStorage.setItem('FeatureFlags', '{"x":1}')

@@ -953,6 +953,7 @@ func (p fileParser) envMap(node *yaml.Node, path string) error {
 	if node.Kind != yaml.MappingNode {
 		return p.errorf(node, path, "must be a mapping of FLOW_* variable names to values (got %s)", describe(node))
 	}
+	seen := map[string]bool{}
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		keyNode, valueNode := node.Content[index], node.Content[index+1]
 		name := keyNode.Value
@@ -966,10 +967,17 @@ func (p fileParser) envMap(node *yaml.Node, path string) error {
 		if SecretEnvName(name) {
 			return p.errorf(keyNode, key, "is a secret and is not read from the config file; set %s (or %s_FILE) from a Kubernetes Secret or the environment", name, name)
 		}
+		if seen[name] {
+			return p.errorf(keyNode, key, "is set twice")
+		}
+		seen[name] = true
+		if isNull(valueNode) {
+			continue
+		}
 		if _, dup := p.file.Env[name]; dup {
 			return p.errorf(keyNode, key, "is already set by another key of the file")
 		}
-		if valueNode.Kind != yaml.ScalarNode || isNull(valueNode) {
+		if valueNode.Kind != yaml.ScalarNode {
 			return p.errorf(valueNode, key, "must be a single value (got %s)", describe(valueNode))
 		}
 		p.file.Env[name] = valueNode.Value

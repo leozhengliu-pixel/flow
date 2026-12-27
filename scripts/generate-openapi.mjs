@@ -84,11 +84,137 @@ for (const routePath of createRoutes) {
   operation.parameters = [...(operation.parameters ?? []), { $ref: '#/components/parameters/idempotencyKey' }]
 }
 
+const jsonBody = schema => ({ 'application/json': { schema } })
+const objectBody = properties => ({ content: jsonBody({ type: 'object', properties }) })
+const retryHeaders = { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }
+const unavailable = { $ref: '#/components/responses/Unavailable' }
+const restError = description => ({ description, content: jsonBody({ $ref: '#/components/schemas/Error' }) })
+
+for (const path of ['/api/issues/{id}', '/api/issues/{id}/comments/{commentId}', '/api/documents/{id}', '/api/projects/{id}', '/api/initiatives/{id}']) {
+  paths[path].patch.responses[409] = restError('Concurrent change. Check the current record before submitting another edit.')
+}
+
+paths['/api/issues/{id}/comment-actions/{actionId}'].post.responses[409] = restError('The proposal is stale or was resolved differently.')
+paths['/api/files/uploads/{token}'].put.responses[409] = restError('Another upload is using this token or the upload could not be completed.')
+paths['/api/webhooks/{id}/deliveries/{deliveryId}/redeliver'].post.responses[409] = restError('This delivery cannot be retried in its current state.')
+for (const method of ['put', 'delete']) {
+  paths['/api/teams/{id}/members/{userId}'][method].responses[409] = restError('The membership or team policy prevents this change.')
+}
+paths['/api/documents/{id}/checkpoint'].patch.responses = {
+  202: { description: 'Checkpoint committed.', ...objectBody({ receipt: { type: 'string' } }) },
+  409: restError('The document checkpoint changed. Refresh the base before saving.'),
+  422: restError('Checkpoint unavailable or invalid. Send a full snapshot.'),
+  503: unavailable, default: errorResponse,
+}
+
+// These controls remain internal. Describe the fields clients use to select and confirm changes.
+const chat = '/api/agent/sessions/{id}'
+const stop = paths[chat + '/stop'].post
+stop.parameters.push({ name: 'messageId', in: 'query', description: 'Stop only this assistant reply. Omit to stop the running reply in this chat.', schema: { type: 'string' } })
+stop.responses = { 204: { description: 'Stop requested, or no matching reply is running.' }, 503: unavailable, default: errorResponse }
+for (const action of ['undo', 'restore']) {
+  const operation = paths[chat + '/messages/{messageId}/' + action].post
+  operation.requestBody = objectBody({
+    partIds: { type: 'array', items: { type: 'string' }, description: 'Tool-call parts on the card. Omit or send an empty list for all eligible changes in the reply.' },
+  })
+  const session = { type: 'object', properties: {
+    outcomes: { type: 'object', additionalProperties: { type: 'string' }, description: 'Result by part ID. Check each step, including skipped fields and changes that could not be confirmed.' },
+  }, required: ['outcomes'] }
+  operation.responses = {
+    200: { description: 'Updated session. Some steps may have failed.', content: jsonBody(session) },
+    409: { description: 'The reply is still running, another action is in progress or no step succeeded. Check current.outcomes when present.', content: jsonBody({ allOf: [{ $ref: '#/components/schemas/Error' }], properties: { current: session } }) },
+    503: unavailable, default: errorResponse,
+  }
+}
+
+const workspace = '/api/workspaces/{workspaceKey}'
+const invitation = workspace + '/invitations/{invitationId}'
+const invitationConflict = restError('The invitation is no longer pending. Refresh the list.')
+paths[invitation].delete.responses[409] = invitationConflict
+paths[invitation + '/resend'].post.responses[409] = invitationConflict
+for (const action of ['suspend', 'resume']) {
+  paths[workspace + '/members/{userId}/' + action].post.responses[409] = restError('Member status changed. Refresh the list.')
+}
+paths['/api/identity-providers/{id}/verify'].post.responses[409] = restError('The provider changed during verification. Verify it again.')
+const workflowRun = { type: 'object', properties: {
+  attempt: { type: 'integer', description: 'A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number.' },
+  output: { type: 'object', additionalProperties: { type: 'string' }, properties: {
+    occurrenceId: { type: 'string', description: 'Groups retries of the same occurrence. Older runs can omit this field.' },
+    occurrenceAttempt: { type: 'string', description: 'Attempt number for this occurrence on failure, starting at 1.' },
+  } },
+} }
+paths['/api/workflow-runs'].get.responses = {
+  200: { description: 'Workflow history.', content: jsonBody({ type: 'array', items: workflowRun }) },
+  503: unavailable, default: errorResponse,
+}
+paths['/api/workflow-runs/{runId}/retry'].post.responses = {
+  202: { description: 'Retry of this occurrence.', content: jsonBody(workflowRun) },
+  409: restError('This run or a retry for the same occurrence already succeeded.'),
+  503: unavailable, default: errorResponse,
+}
+paths['/api/notifications'].get.responses = {
+  200: { description: 'Notification page.', ...objectBody({
+    notifications: { type: 'array', items: { type: 'object', properties: {
+      scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
+    } } },
+    unreadCount: { type: 'integer' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
+  }) },
+  503: unavailable, default: errorResponse,
+}
+paths['/api/account/settings'].patch.requestBody = objectBody({
+  interfaceTheme: { type: 'string', description: 'Follow system records an explicit choice. System preference is the default.' },
+  expectedInterfaceTheme: { type: 'string', description: 'Send the previously saved theme, including Follow system. A mismatch returns the saved settings without applying the patch.' },
+})
+const policy = paths['/api/application-policies'].put
+policy.requestBody = objectBody({
+  id: { type: 'string', description: 'Reuse the connector ID on retries.' },
+  kind: { type: 'string', enum: ['mcp', 'oauth'] }, name: { type: 'string' }, url: { type: 'string' },
+  headers: { type: 'object', writeOnly: true, maxProperties: 16, additionalProperties: { type: 'string' }, description: 'Authentication headers for a new MCP connector. Requires an interactive session. Retry the same registration with the same ID.' },
+})
+policy.responses = {
+  200: { description: 'Saved application policy.', ...objectBody({ id: { type: 'string' }, headersSaved: { type: 'boolean', description: 'True when Flow saved the supplied nonempty set of headers.' } }) },
+  409: restError('The connector settings differ from the existing registration.'),
+  503: unavailable, default: errorResponse,
+}
+const environment = paths['/api/coding/environments'].post
+environment.requestBody = objectBody({
+  repository: { type: 'string' },
+  secrets: { type: 'array', writeOnly: true, maxItems: 100, description: 'Saved together with the environment. Each name must be unique.', items: {
+    type: 'object', properties: { name: { type: 'string' }, value: { type: 'string' } }, required: ['name', 'value'],
+  } },
+})
+environment.responses = {
+  201: { description: 'Created environment. Secret values are never returned.', ...objectBody({
+    secrets: { type: 'array', items: { type: 'object', properties: {
+      name: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' }, createdBy: { type: 'string' },
+    } } },
+  }) },
+  409: restError('The repository already has an active environment or a secret name is in use.'),
+  503: unavailable, default: errorResponse,
+}
+
+for (const [path, operations] of Object.entries(paths)) {
+  if (path.startsWith('/internal/agent-runtime/runs/{id}/')) {
+    for (const operation of Object.values(operations)) {
+      operation.parameters.push({ $ref: '#/components/parameters/runAttempt' })
+      operation.responses[409] = { $ref: '#/components/responses/RunConflict' }
+      operation.responses[503] = { $ref: '#/components/responses/RunUnavailable' }
+    }
+  }
+  if (!path.startsWith('/scim/v2/')) continue
+  for (const operation of Object.values(operations)) {
+    operation.responses[503] = { $ref: '#/components/responses/ScimUnavailable' }
+    operation.responses.default = { $ref: '#/components/responses/ScimError' }
+  }
+}
+
 const tokenResponse = { type: 'object', properties: {
   access_token: { type: 'string' }, token_type: { const: 'Bearer' }, expires_in: { type: 'integer' },
   scope: { type: 'string' }, refresh_token: { type: 'string' }, actor: { enum: ['app', 'user'] }, subject_user_id: { type: 'string' }, app_user_id: { type: 'string' },
 }, required: ['access_token', 'token_type', 'expires_in', 'scope'] }
 const oauthError = { description: 'OAuth error (RFC 6749): `error` is the code, `error_description` the message.', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, error_description: { type: 'string' } }, required: ['error'] } } } }
+const oauthUnavailable = { ...oauthError, description: 'Temporary failure (temporarily_unavailable). Respect Retry-After when present. Without it the exchange may have completed.', headers: retryHeaders }
+paths['/oauth/register'].post.responses[503] = oauthUnavailable
 for (const tokenPath of ['/oauth/token', '/api/oauth/token']) {
   const operation = paths[tokenPath]?.post
   if (!operation) continue
@@ -102,7 +228,7 @@ for (const tokenPath of ['/oauth/token', '/api/oauth/token']) {
       code: { type: 'string' }, redirect_uri: { type: 'string', format: 'uri' }, code_verifier: { type: 'string', writeOnly: true }, refresh_token: { type: 'string', writeOnly: true }, scope: { type: 'string' },
     },
   } } } }
-  operation.responses = { 200: { description: 'OAuth token response. Access tokens are secrets and should not be logged.', content: { 'application/json': { schema: tokenResponse } } }, 400: oauthError, 401: oauthError, 429: { $ref: '#/components/responses/RateLimited' } }
+  operation.responses = { 200: { description: 'OAuth token response. Access tokens are secrets and should not be logged.', content: jsonBody(tokenResponse) }, 400: oauthError, 401: oauthError, 429: { $ref: '#/components/responses/RateLimited' }, 503: oauthUnavailable }
 }
 if (paths['/api/oauth/token']?.post) {
   paths['/api/oauth/token'].post.deprecated = true
@@ -143,6 +269,9 @@ for (const mcpPath of ['/mcp', '/mcp/readonly']) {
 const rateLimitHeader = (description, format) => ({ description, schema: { type: 'integer', ...(format ? { format } : {}) } })
 const errorContent = { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
 const errorResponseFor = (description, extraHeaders = {}) => ({ description, headers: extraHeaders, content: errorContent })
+const scimErrorContent = { 'application/scim+json': { schema: { type: 'object', properties: {
+  schemas: { type: 'array', items: { type: 'string' } }, status: { type: 'string' }, detail: { type: 'string' }, scimType: { type: 'string' },
+}, required: ['schemas', 'status', 'detail'] } } }
 const scopes = contract.scopes
 
 const document = {
@@ -158,7 +287,7 @@ const document = {
       'Team-restricted credentials intersect the owner\'s access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner\'s access.',
       'Lists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.',
       'Routes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.',
-      'Errors use one envelope (`error`, `code`, `type`, `requestId`). A write refused before commit returns 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
+      'REST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
       'The API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.',
     ].join('\n'),
     license: { name: 'Proprietary' },
@@ -180,7 +309,8 @@ const document = {
   components: {
     schemas: contract.schemas,
     parameters: {
-      idempotencyKey: { name: 'Idempotency-Key', in: 'header', description: 'Use one unique key per create submission. Reuse it on retries to return the same entity. Public create receipts are retained for 24 hours.', schema: { type: 'string', minLength: 1, maxLength: 160 } },
+      runAttempt: { name: 'Flow-Run-Attempt', in: 'header', description: 'Send the attempts value from the current worker claim. Earlier workers may omit it.', schema: { type: 'integer', minimum: 1 } },
+      idempotencyKey: { name: 'Idempotency-Key', in: 'header', description: 'Use one unique key of up to 160 bytes per create submission. A 503 with Retry-After can mean the original request is still running or its result is temporarily unavailable. Wait and retry with the same key. Public create receipts are retained for 24 hours.', schema: { type: 'string', minLength: 1, maxLength: 160 } },
       first: { name: 'first', in: 'query', description: 'Page size counting forward from `after` (1-250, default 50). Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
       after: { name: 'after', in: 'query', description: 'Return nodes after this cursor (pageInfo.endCursor). Alias: cursor.', schema: { type: 'string' } },
       last: { name: 'last', in: 'query', description: 'Page size counting backward from `before` (1-250).', schema: { type: 'integer', minimum: 1, maximum: 250 } },
@@ -200,12 +330,16 @@ const document = {
     },
     responses: {
       Error: errorResponseFor('Error envelope.'),
+      RunUnavailable: { description: 'Temporary worker request failure. Wait the indicated number of seconds when Retry-After is present.', headers: retryHeaders, ...objectBody({ error: { type: 'string' } }) },
+      RunConflict: { description: 'The worker no longer holds this attempt or the run no longer accepts the operation.', ...objectBody({ error: { type: 'string' } }) },
+      ScimError: { description: 'SCIM error.', content: scimErrorContent },
+      ScimUnavailable: { description: 'Wait for Retry-After when present. If the write is unconfirmed, check the resource before retrying.', headers: retryHeaders, content: scimErrorContent },
       InvalidInput: errorResponseFor('INVALID_INPUT: the request was malformed or failed validation.'),
       AuthenticationError: errorResponseFor('AUTHENTICATION_ERROR: missing, invalid or expired credentials.'),
       Forbidden: errorResponseFor('FORBIDDEN or FEATURE_NOT_ACCESSIBLE: the caller may not access this resource.'),
       NotFound: errorResponseFor('NOT_FOUND: the resource does not exist or is not visible to the caller.'),
-      Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }),
-      RateLimited: errorResponseFor('RATELIMITED: a request, complexity or endpoint budget is exhausted.', { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }),
+      Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', retryHeaders),
+      RateLimited: errorResponseFor('RATELIMITED: a request, complexity or endpoint budget is exhausted.', retryHeaders),
     },
     securitySchemes: {
       sessionCookie: { type: 'apiKey', in: 'cookie', name: 'flow_clone_session', description: 'First-party browser session (send X-Workspace-Key).' },

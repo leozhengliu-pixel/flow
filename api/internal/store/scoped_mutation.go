@@ -388,7 +388,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		readers := s.newIssueReadersLookup(ctx, tx, workspaceKey, stored)
 		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
-		aggregateID, err := tx.mutateWithIssueInbox(&next, s.documentSubscriberCallback(ctx, tx, mutate))
+		aggregateID, err := tx.mutateWithIssueInbox(&next, s.releaseLinkCallback(ctx, tx, s.documentSubscriberCallback(ctx, tx, mutate)))
 		next.CollaborationUpdates = nil
 		if len(fields) > 0 {
 			restoreUnlistedMetadata(&current, stored, fields)

@@ -72,6 +72,10 @@ func (s *SQLiteStore) UserDrafts(ctx context.Context, access AccessContext) ([]d
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// The check below reads the live policy on a connection of its own. Give
+	// this one back first, or readers can fill the pool waiting for each other.
+	_ = rows.Close()
+	_ = tx.Rollback()
 	if err := s.ValidateAccess(ctx, access); err != nil {
 		return nil, err
 	}
