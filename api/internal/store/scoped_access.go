@@ -201,7 +201,9 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 	err := s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
-	if event == "customer.merged" && !MayHaveCommitted(err) && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery)) {
+	reviewPage := errors.Is(err, ErrMetadataPageBudget) && slices.Contains([]string{"review.submitted", "review.commented", "review.thread_resolved", "review.written_back"}, event)
+	merge := event == "customer.merged" && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery))
+	if (reviewPage || merge) && !MayHaveCommitted(err) {
 		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
 	}
 	return err

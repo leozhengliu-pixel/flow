@@ -5,11 +5,11 @@
     "writeBackReviewChange": {
       "owner": "P21",
       "status": "reviewed",
-      "accessors": ["WorkspaceMetadataFieldsScoped", "MutateWorkspaceScoped"],
+      "accessors": ["WorkspaceMetadataFieldsScoped", "WorkspaceMetadataFieldsContext", "MutateWorkspaceScoped"],
       "temperature": "cold",
       "temperatureReason": "Only comment and thread actions on connected reviews write back.",
       "callers": ["server/server.commentOnReview", "server/server.resolveReviewThread"],
-      "reason": "Read the requested review before pushing pending events and apply results to that review in a separate scoped mutation. TestReviewWriteBackToGitHub checks comments and thread resolution."
+      "reason": "TestReviewLargeSyncedDiscussion checks the review field fallback before pushing pending events and the local result write by exact ID. TestReviewWriteBackToGitHub checks comments and thread resolution."
     }
   }
 }

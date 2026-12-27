@@ -389,16 +389,20 @@ func applyReviewPushResults(review *domain.CodeReview, provider string, results 
 func (s *server) writeBackReviewChange(ctx context.Context, workspace string, remote reviewRemote, reviewID string, eventIDs ...string) (domain.CodeReview, error) {
 	scope := reviewWriteScope(reviewID)
 	data, ok, err := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, scope, "reviews")
+	if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery) || err == nil && ok && len(data.Reviews) == 0 {
+		data, ok, err = s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "reviews")
+	}
 	if err != nil {
 		return domain.CodeReview{}, err
 	}
 	if !ok {
 		return domain.CodeReview{}, errNotFound
 	}
-	review, err := reviewByID(data, reviewID)
-	if err != nil {
-		return review, err
+	index := reviewIDIndex(data, reviewID)
+	if index < 0 {
+		return domain.CodeReview{}, errNotFound
 	}
+	review := data.Reviews[index]
 	pending := review
 	pending.Events = slices.Clone(review.Events)
 	for index := range pending.Events {
@@ -412,7 +416,7 @@ func (s *server) writeBackReviewChange(ctx context.Context, workspace string, re
 	results := pushPendingReviewChanges(pushCtx, sameReviewWriter(remote), pending)
 	var updated domain.CodeReview
 	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "review.written_back", review.ID, map[string]any{"events": eventIDs}, scope, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, review.ID)
+		index := reviewIDIndex(*data, review.ID)
 		if index < 0 {
 			return errNotFound
 		}

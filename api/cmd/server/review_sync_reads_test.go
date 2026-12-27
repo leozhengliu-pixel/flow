@@ -14,7 +14,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func connectReviewFixture(t *testing.T, f scalePlatformFixture, links ...string) {
+func connectReviewFixture(t *testing.T, f scalePlatformFixture, links ...string) *fakeReviewGitHub {
 	t.Helper()
 	host := newFakeReviewGitHub(t)
 	t.Setenv("FLOW_INTEGRATION_GITHUB_API_URL", host.server.URL)
@@ -30,6 +30,7 @@ func connectReviewFixture(t *testing.T, f scalePlatformFixture, links ...string)
 		t.Fatal(err)
 	}
 	seedIntegrationOAuthTokens(t, f.repository, ws, "review-host", "local-test-token", "")
+	return host
 }
 
 func TestReviewSyncAndPreviewSkipUnrelatedIssues(t *testing.T) {

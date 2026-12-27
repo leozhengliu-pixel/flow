@@ -413,10 +413,11 @@ func (s *server) syncReview(ctx context.Context, workspace, reviewID string, for
 }
 
 func (s *server) syncStoredReview(ctx context.Context, workspace string, data domain.Bootstrap, reviewID string, force bool) (domain.CodeReview, error) {
-	review, err := reviewByID(data, reviewID)
-	if err != nil {
-		return review, err
+	index := reviewIDIndex(data, reviewID)
+	if index < 0 {
+		return domain.CodeReview{}, errNotFound
 	}
+	review := data.Reviews[index]
 	if !force && review.SyncedAt != nil && time.Since(*review.SyncedAt) < reviewSyncFreshness {
 		return review, nil
 	}
@@ -444,7 +445,7 @@ func (s *server) syncStoredReview(ctx context.Context, workspace string, data do
 	var updated domain.CodeReview
 	scope := store.WithMutationScope(ctx, store.MutationScope{Resources: []string{review.ID}})
 	mutateErr := s.store.MutateWorkspace(scope, workspace, "review.synced", review.ID, map[string]any{"provider": review.Provider, "force": force}, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, review.ID)
+		index := reviewIDIndex(*data, review.ID)
 		if index < 0 {
 			return errNotFound
 		}

@@ -397,7 +397,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated domain.CodeReview
 	mutate := func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == current.ID })
+		index := reviewIDIndex(*data, current.ID)
 		if index < 0 {
 			return errNotFound
 		}
@@ -473,8 +473,8 @@ func (s *server) commentOnReview(w http.ResponseWriter, r *http.Request) {
 	var updated domain.CodeReview
 	var eventID string
 	scope := reviewWriteScope(current.ID)
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.commented", id, input, scope, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, id)
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.commented", current.ID, input, scope, func(data *domain.Bootstrap) error {
+		index := reviewIDIndex(*data, current.ID)
 		if index < 0 {
 			return errNotFound
 		}
@@ -567,8 +567,8 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 	var rootID string
 	var push bool
 	scope := reviewWriteScope(current.ID)
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.thread_resolved", id, input, scope, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, id)
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.thread_resolved", current.ID, input, scope, func(data *domain.Bootstrap) error {
+		index := reviewIDIndex(*data, current.ID)
 		if index < 0 {
 			return errNotFound
 		}
@@ -577,7 +577,7 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 		if root < 0 {
 			return errNotFound
 		}
-		rootID = review.Events[root].ID
+		rootID, push = review.Events[root].ID, false
 		review.Events = slices.Clone(review.Events)
 		changed := false
 		for i := range review.Events {
@@ -638,6 +638,10 @@ func reviewCommentEvent(event domain.ReviewEvent) bool {
 		return true
 	}
 	return event.Path != ""
+}
+
+func reviewIDIndex(data domain.Bootstrap, id string) int {
+	return slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == id })
 }
 
 func reviewIndex(data domain.Bootstrap, id string) int {

@@ -48,7 +48,7 @@
       "accessors": [
         "MutateWorkspace"
       ],
-      "reason": "Shared scoped adapter with legacy dispatch when residency is off, explicit selection, bounded admission and canonical writes. Customer merges also use the original writer for explicit authorization fences or an unsupported selection before commit. TestCustomerMergeDifferential checks both writers."
+      "reason": "Shared scoped adapter with legacy dispatch when residency is off, explicit selection, bounded admission and canonical writes. Customer merges also use the original writer for explicit authorization fences or an unsupported selection before commit. TestCustomerMergeDifferential checks both writers. TestReviewApprovalEventPageBudget and TestReviewLargeSyncedDiscussion check that a precommit page refusal uses the full local review writer."
     },
     "MutateWorkspaceScopedWithAggregate": {
       "owner": "P21",

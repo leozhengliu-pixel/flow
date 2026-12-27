@@ -148,3 +148,119 @@ func TestReviewDetailInlineFavorites(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewSyncExactID(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	connectReviewFixture(t, f.scalePlatformFixture)
+	seedReviewAction(t, f, func(data *domain.Bootstrap) {
+		data.Reviews = append([]domain.CodeReview{{ID: "first", SlugID: "connected", Status: "open"}}, data.Reviews...)
+	})
+	for _, large := range []bool{false, true} {
+		if large {
+			seedReviewAction(t, f, func(data *domain.Bootstrap) {
+				data.Reviews[1].Description = strings.Repeat("x", 300<<10)
+				data.Reviews[1].Files = nil
+			})
+		}
+		got := authRequest[domain.CodeReview](t, f.admin, http.MethodPost, f.host.URL+"/api/reviews/connected-slug/sync", map[string]bool{"force": true}, f.key, http.StatusOK)
+		data, ok := f.repository.BootstrapFor(f.key)
+		if !ok || got.ID != "connected" || len(got.Files) != 3 || data.Reviews[0].SyncedAt != nil || len(data.Reviews[0].Files) != 0 || data.Reviews[1].ID != got.ID || len(data.Reviews[1].Files) != 3 {
+			t.Fatalf("sync did not update only the selected review (large=%t)", large)
+		}
+	}
+}
+
+func TestReviewApprovalEventPageBudget(t *testing.T) {
+	f, host, target := connectedDecisionFixture(t)
+	target.Description = strings.Repeat("x", 220<<10)
+	seedReviewAction(t, f, func(data *domain.Bootstrap) { data.Reviews = []domain.CodeReview{target} })
+	scope := reviewWriteScope(target.ID)
+	scope.Read = []store.RecordKey{{Kind: "userSettings", ID: f.data.Viewer.ID}, {Kind: "users", ID: f.data.Viewer.ID}}
+	if _, ok, err := f.repository.WorkspaceMetadataFieldsScoped(t.Context(), f.key, scope, "workspace"); err != nil || !ok {
+		t.Fatalf("preflight ok=%t err=%v", ok, err)
+	}
+	body := strings.Repeat("b", 48<<10)
+	w := f.serve(t.Context(), f.admin, "", http.MethodPost, "/api/reviews/target/submit", `{"decision":"approve","body":"`+body+`"}`)
+	if calls := host.snapshot(); len(calls) != 1 || !strings.HasPrefix(calls[0], "POST /repos/owner/repo/pulls/5/reviews ") {
+		t.Fatalf("expected one approval, got %d calls", len(calls))
+	}
+	data, ok := f.repository.BootstrapFor(f.key)
+	if w.Code != http.StatusOK || !ok || len(data.Reviews) != 1 || data.Reviews[0].Status != "approved" || len(data.Reviews[0].Events) != 1 || data.Reviews[0].Events[0].Body != body {
+		t.Fatalf("expected one stored approval with its body, HTTP %d", w.Code)
+	}
+}
+
+func TestReviewLargeSyncedDiscussion(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	host := connectReviewFixture(t, f.scalePlatformFixture)
+	host.mu.Lock()
+	for i := range 10 {
+		host.files["7"] = append(host.files["7"], map[string]any{"filename": fmt.Sprintf("part-%d", i), "status": "modified", "patch": strings.Repeat("x", 30<<10)})
+	}
+	host.mu.Unlock()
+	base := f.host.URL + "/api/reviews/connected"
+	review := authRequest[domain.CodeReview](t, f.admin, http.MethodPost, base+"/sync", map[string]bool{"force": true}, f.key, http.StatusOK)
+	if len(review.Files) != 10 || len(review.Files[0].Patch) != 30<<10 {
+		t.Fatal("expected 300 KiB of synced patches")
+	}
+	root := slices.IndexFunc(review.Events, func(e domain.ReviewEvent) bool {
+		return e.ParentID == "" && !e.Resolved && e.Remote != nil && e.Remote.ThreadID != "" && e.Path != ""
+	})
+	if root < 0 {
+		t.Fatal("missing open thread")
+	}
+	thread := review.Events[root].ID
+	for _, action := range []string{"comment", "resolve", "reopen"} {
+		t.Run(action, func(t *testing.T) {
+			before := len(host.writes())
+			method, path, body, status := http.MethodPost, base+"/comments", map[string]any{"body": "Confirmed"}, http.StatusCreated
+			if action != "comment" {
+				method, path, body, status = http.MethodPatch, path+"/"+thread, map[string]any{"resolved": action == "resolve"}, http.StatusOK
+			}
+			got := authRequest[domain.CodeReview](t, f.admin, method, path, body, f.key, status)
+			if len(host.writes()) != before+1 {
+				t.Fatal("expected exactly one host write")
+			}
+			stored := authRequest[domain.CodeReview](t, f.admin, http.MethodGet, base, nil, f.key, http.StatusOK)
+			for _, row := range []domain.CodeReview{got, stored} {
+				event := findReviewEvent(t, row, thread)
+				if action == "comment" {
+					event = row.Events[len(row.Events)-1]
+					if event.Body != "Confirmed" || len(row.Events) != len(review.Events)+1 {
+						t.Fatal("expected one new comment")
+					}
+				} else if event.Resolved != (action == "resolve") {
+					t.Fatal("unexpected thread state")
+				}
+				if event.Remote == nil || event.Sync != nil {
+					t.Fatal("expected confirmed write-back")
+				}
+			}
+		})
+	}
+	t.Run("write-back", func(t *testing.T) {
+		const id = "pending-comment"
+		seedReviewAction(t, f, func(data *domain.Bootstrap) {
+			index := slices.IndexFunc(data.Reviews, func(row domain.CodeReview) bool { return row.ID == review.ID })
+			data.Reviews[index].Events = append(data.Reviews[index].Events, domain.ReviewEvent{
+				ID: id, Type: "commented", Body: "Ready", Actor: f.data.Viewer, Sync: &domain.ReviewEventSync{State: "pending", Op: "create"},
+			})
+		})
+		data, ok := f.repository.BootstrapFor(f.key)
+		remote, err := f.service.reviewRemoteFor(t.Context(), data, review, false)
+		if !ok || err != nil || remote == nil {
+			t.Fatal("missing connected review host")
+		}
+		before := len(host.writes())
+		got, err := f.service.writeBackReviewChange(t.Context(), f.key, remote, review.ID, id)
+		if err != nil || len(host.writes()) != before+1 {
+			t.Fatalf("expected one write-back, err=%v", err)
+		}
+		stored := authRequest[domain.CodeReview](t, f.admin, http.MethodGet, base, nil, f.key, http.StatusOK)
+		for _, row := range []domain.CodeReview{got, stored} {
+			if event := findReviewEvent(t, row, id); event.Sync != nil || event.Remote == nil {
+				t.Fatal("missing write-back result")
+			}
+		}
+	})
+}
