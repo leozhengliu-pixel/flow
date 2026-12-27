@@ -230,6 +230,83 @@ func (w *lookupWorkspace) lookupCases(ctx context.Context, t *testing.T, f *SQLi
 
 const sharedLookupStep = "CROSS JOIN issue_records child WHERE child.workspace_key=? AND child.parent_id=parent.id"
 
+func TestSharedIssueLookupStatement(t *testing.T) {
+	prefix, args := issueAccessCTE(IssueRecordQuery{
+		Workspace: "key",
+		Access:    &IssueRecordAccess{UserID: "member", WorkspaceID: "workspace", VisibleTeamIDs: []string{"a", "b"}},
+	})
+	want := `WITH RECURSIVE shared_issues(id) AS (
+	 SELECT p.issue_id FROM issue_permission_records p WHERE p.workspace_key=? AND (
+	 (p.subject_type='user' AND p.subject_id=?) OR
+	 (p.subject_type='workspace' AND p.subject_id IN ('',?,?)) OR
+	 (p.subject_type='team' AND p.subject_id IN (?,?)))
+	 UNION SELECT child.id FROM shared_issues parent ` + sharedLookupStep + `
+	) SELECT id FROM shared_issues`
+	if !slices.Equal(args, []any{"key", "member", "workspace", "key", "a", "b", "key"}) {
+		t.Fatalf("shared issue bindings: %v", args)
+	}
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		expected := want
+		switch dialect {
+		case "mysql":
+			expected = strings.Replace(expected, "issue_records child", "issue_records child FORCE INDEX (issue_records_parent_idx)", 1)
+		case "postgres":
+			for i := range args {
+				expected = strings.Replace(expected, "?", "$"+strconv.Itoa(i+1), 1)
+			}
+		}
+		if got := rewriteSQL(prefix+"SELECT id FROM shared_issues", dialect); got != expected {
+			t.Errorf("%s: got %q, want %q", dialect, got, expected)
+		}
+	}
+}
+
+func TestSharedIssueLookupAnswers(t *testing.T) {
+	fixture := journalScaleDatabase(t)
+	f, key := fixture.SQLiteStore, fixture.data.Workspace.URLKey
+	issues := issueSearchProjectionIssues(fixture.data, 9)
+	issues[1].ParentID, issues[2].ParentID = &issues[0].ID, &issues[1].ID
+	issues[3].ArchivedAt = &issues[3].CreatedAt
+	issues[4].ParentID = &issues[3].ID
+	issues[5].ParentID, issues[6].ParentID = &issues[6].ID, &issues[5].ID
+	issues[8].ParentID = &issues[7].ID
+	insertLookupIssues(t, f, key, issues)
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM issue_records WHERE workspace_key=? AND id=?", key, issues[7].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		// The first ID is the grant, including when the parent is gone.
+		want []int
+	}{
+		{"no share", nil},
+		{"one share", []int{1, 2}},
+		{"archived parent", []int{3, 4}},
+		{"cycle", []int{5, 6}},
+		{"three levels", []int{0, 1, 2}},
+		{"deleted parent", []int{7, 8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want []string
+			for _, i := range tc.want {
+				want = append(want, issues[i].ID)
+			}
+			if len(want) != 0 {
+				if _, err := f.db.ExecContext(t.Context(), "INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,?,?,?)", key, want[0], "user", tc.name, "viewer"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prefix, args := issueAccessCTE(IssueRecordQuery{Workspace: key, Access: &IssueRecordAccess{UserID: tc.name, WorkspaceID: fixture.data.Workspace.ID}})
+			for _, statement := range sharedLookupStatements(t, f, prefix+"SELECT id FROM shared_issues ORDER BY id") {
+				got, err := sharedLookupRows(t.Context(), f, statement, args)
+				if err != nil || !slices.Equal(got, want) {
+					t.Fatalf("%s: got %v, want %v: %v", statement, got, want, err)
+				}
+			}
+		})
+	}
+}
+
 func sharedLookupStatements(t *testing.T, f *SQLiteStore, product string) [2]string {
 	t.Helper()
 	if strings.Count(product, sharedLookupStep) != 1 {
@@ -254,15 +331,7 @@ func (w *lookupWorkspace) checkEdges(t *testing.T, f *SQLiteStore) {
 	issues[1].ID, issues[1].ParentID = b, &a
 	issues[1].ArchivedAt = &issues[1].CreatedAt
 	issues[2].ParentID, issues[3].ParentID = &b, &missing
-	for _, issue := range issues {
-		args, err := issueRecordValues(key, issue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.db.ExecContext(t.Context(), issueRecordInsert+issueRecordValuesSQL, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	insertLookupIssues(t, f, key, issues)
 	for _, id := range []string{a, missing} {
 		if _, err := f.db.ExecContext(t.Context(), "INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,?,?,?)", key, id, "user", "member", "viewer"); err != nil {
 			t.Fatal(err)
@@ -276,6 +345,19 @@ func (w *lookupWorkspace) checkEdges(t *testing.T, f *SQLiteStore) {
 		slices.Sort(got)
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("shared closure: %v, %v", got, err)
+		}
+	}
+}
+
+func insertLookupIssues(t *testing.T, f *SQLiteStore, key string, issues []domain.Issue) {
+	t.Helper()
+	for _, issue := range issues {
+		args, err := issueRecordValues(key, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(t.Context(), issueRecordInsert+issueRecordValuesSQL, args...); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

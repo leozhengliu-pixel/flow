@@ -4286,8 +4286,10 @@ dialect	./internal/store	TestSettingsPropertiesSelection
 dialect	./internal/store	TestSettingsRetrySelection
 dialect	./internal/store	TestSharedBlockCache
 dialect	./internal/store	TestSharedIssueCancellationStages
+dialect	./internal/store	TestSharedIssueLookupAnswers
 dialect	./internal/store	TestSharedIssueLookupCost
 dialect	./internal/store	TestSharedIssueLookupPlans
+dialect	./internal/store	TestSharedIssueLookupStatement
 dialect	./internal/store	TestSharedIssueSourcesAndLargeOwnership
 dialect	./internal/store	TestSharedRetryFramingAdversaries
 dialect	./internal/store	TestSharedSavedViewReadsThroughRevisionChurn
