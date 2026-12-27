@@ -557,6 +557,7 @@ dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentFavoriteWithSelectedTeamKey
+dialect	./cmd/server	TestDocumentHistoryAfterCheckpointFold
 dialect	./cmd/server	TestDocumentHistoryCheckpointDuringPeerLag
 dialect	./cmd/server	TestDocumentHistoryDuringPeerLag
 dialect	./cmd/server	TestDocumentHistoryRetryWork
@@ -588,6 +589,7 @@ dialect	./cmd/server	TestDocumentRequestsStatementCount
 dialect	./cmd/server	TestDocumentRestoreAsksForPresentTeam
 dialect	./cmd/server	TestDocumentRetiredTeamAccess
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
+dialect	./cmd/server	TestDocumentRevisionPanicReleasesWork
 dialect	./cmd/server	TestDocumentSaveBudgetAfterRefresh
 dialect	./cmd/server	TestDocumentSaveCatchUpKeyInterval
 dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
@@ -735,6 +737,7 @@ dialect	./cmd/server	TestInitiativeEditTeamAccessChange
 dialect	./cmd/server	TestInitiativeEditWithoutAccess
 dialect	./cmd/server	TestInitiativeHistoryDuringPeerLag
 dialect	./cmd/server	TestInitiativeHistorySlugDuringPeerLag
+dialect	./cmd/server	TestInitiativeInstalledPolicyDelivery
 dialect	./cmd/server	TestInitiativeLinkAccessChangeInsideWrite
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
@@ -746,6 +749,7 @@ dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
+dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential

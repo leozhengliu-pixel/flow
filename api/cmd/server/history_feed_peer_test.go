@@ -375,7 +375,8 @@ func TestBrowserResourceAuthorizationRetry(t *testing.T) {
 	}
 }
 
-func TestInitiativeHistorySlugDuringPeerLag(t *testing.T) {
+func seedInitiativeSlugs(t *testing.T) (syncChangesPair, string, string) {
+	t.Helper()
 	p := newBrowserPeer(t)
 	seedForwardInitiative(t, p, p.data.Viewer)
 	const slug, former = "current-123456789abc", "former-abcdef123456"
@@ -388,6 +389,11 @@ func TestInitiativeHistorySlugDuringPeerLag(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return p, slug, former
+}
+
+func TestInitiativeHistorySlugDuringPeerLag(t *testing.T) {
+	p, slug, former := seedInitiativeSlugs(t)
 	if err := p.repository.AppendAuditEntries(t.Context(), p.data.Workspace.ID, domain.AuditLogEntry{ID: idgen.New("audit-"), Actor: p.data.Viewer, Action: "updated", ResourceType: "initiative", ResourceID: "panel-initiative", Metadata: map[string]any{"title": "Earlier name"}, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -406,4 +412,149 @@ func TestInitiativeHistorySlugDuringPeerLag(t *testing.T) {
 		}
 	}
 	p.assertBehind(t)
+}
+
+func TestInitiativeInstalledPolicyDelivery(t *testing.T) {
+	scaleOptions(t)
+	for _, tail := range []string{"", "/updates", "/updates?window=1&limit=20"} {
+		t.Run("detail"+tail, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			_, other := peerReaders(t, p)
+			seedForwardInitiative(t, p, other)
+			seedBulkProjectChange(t, p)
+			mux := http.NewServeMux()
+			dispatched := false
+			for pattern, handle := range map[string]http.HandlerFunc{
+				"GET /api/initiatives/{id}":         p.peer.getInitiativeRecord,
+				"GET /api/initiatives/{id}/updates": p.peer.listInitiativeUpdates,
+			} {
+				mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+					anchor, _ := r.Context().Value(installedAnchorKey{}).(*store.IssueReadSnapshot)
+					if anchor == nil || r.Context().Value(issueReadSnapshotKey{}) != nil {
+						t.Fatal("expected installed retry")
+					}
+					_, epoch := anchor.Authority()
+					access, ok := requestPointResourceAuthority(r, "initiatives", r.PathValue("id"))
+					if tail == "" {
+						detail, _ := r.Context().Value(resourceReadHandoffKey{}).(*resourceReadHandoff)
+						if detail == nil {
+							t.Fatal("missing detail authority")
+						}
+						access = detail.access
+					} else if !ok {
+						t.Fatal("missing updates authority")
+					}
+					if access.AuthzEpoch == "" || access.AuthzEpoch == epoch {
+						t.Fatal("expected resource authorization under the new policy")
+					}
+					dispatched = true
+					handle(w, r)
+				})
+			}
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			anchored, changed := false, false
+			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+					// The installed retry checks workspace identity after reading its epoch.
+					if strings.HasPrefix(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+						anchored = true
+					}
+					if anchored && !changed && strings.HasPrefix(q, "SELECT workspace_id FROM workspace_states WHERE ") {
+						changed = true
+						if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, other.ID, "admin"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+				handler.ServeHTTP(w, r.WithContext(ctx))
+			})
+			w := browserInstallGET(t, p, observe, p.admin, "/api/initiatives/panel-initiative"+tail)
+			if !changed || !dispatched || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("policy changed=%t reached handler=%t status=%d", changed, dispatched, w.Code)
+			}
+		})
+	}
+}
+
+func TestInitiativeUpdatesSlugDuringPeerLag(t *testing.T) {
+	scaleOptions(t)
+	t.Run("installed retry", func(t *testing.T) {
+		p, slug, _ := seedInitiativeSlugs(t)
+		seedBulkProjectChange(t, p)
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/initiatives/{id}/updates", p.peer.listInitiativeUpdates)
+		handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+		got := browserInstallGET(t, p, handler, p.admin, "/api/initiatives/"+slug+"/updates")
+		if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "panel-update-00") {
+			t.Fatalf("installed updates by slug returned %d", got.Code)
+		}
+	})
+	p, slug, former := seedInitiativeSlugs(t)
+	handler := holdBrowserPeer(t, p)
+	want := browserPeerGET(t, p, p.host.Config.Handler, p.admin, "/api/initiatives/panel-initiative/updates")
+	if want.Code != http.StatusOK || !strings.Contains(want.Body.String(), "panel-update-00") {
+		t.Fatal("missing initiative updates by ID")
+	}
+	for _, ref := range []string{slug, former, "123456789abc"} {
+		path := "/api/initiatives/" + ref + "/updates"
+		for _, h := range []http.Handler{handler, p.host.Config.Handler} {
+			got := browserPeerGET(t, p, h, p.admin, path)
+			if got.Code != http.StatusOK || !sameBrowserPeerBody(t, got, want) {
+				t.Errorf("updates for %s differ from ID, status=%d", ref, got.Code)
+			}
+			page := decodeRecorder[scaleUpdatePage](t, browserPeerGET(t, p, h, p.admin, path+"?window=1&limit=20"), 200)
+			if page.Total != 31 || !page.HasMore || page.NextCursor == "" {
+				t.Errorf("missing updates continuation for %s", ref)
+			}
+		}
+	}
+	p.assertBehind(t)
+}
+
+type panicHistoryWriter struct{ http.ResponseWriter }
+
+func (panicHistoryWriter) WriteHeader(status int) { panic(status) }
+
+func TestDocumentRevisionPanicReleasesWork(t *testing.T) {
+	for _, mode := range []string{"installed", "pinned"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			seedDocumentPanels(t, p, p.data.Viewer.ID)
+			installBrowserPrincipals(t, p)
+			if mode == "pinned" {
+				holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/documents/{id}/history/{revisionId}", func(w http.ResponseWriter, r *http.Request) {
+				if (r.Context().Value(issueReadSnapshotKey{}) != nil) != (mode == "pinned") {
+					t.Fatal("unexpected history source")
+				}
+				p.peer.scaleRevision(panicHistoryWriter{w}, r)
+			})
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			before := p.peer.store.MetadataWorkUsedForTesting()
+			func() {
+				defer func() {
+					if got := recover(); got != http.StatusNotFound {
+						t.Fatalf("expected panic writing missing document, got %v", got)
+					}
+				}()
+				browserPeerGET(t, p, handler, p.admin, "/api/documents/missing/history/panel-revision")
+			}()
+			if after := p.peer.store.MetadataWorkUsedForTesting(); after != before {
+				t.Fatalf("work before panic=%d after=%d", before, after)
+			}
+		})
+	}
+}
+
+func TestDocumentHistoryAfterCheckpointFold(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc, _ := f.seed(t, "Full history checkpoint")
+	page := authRequest[struct {
+		Nodes []domain.DocumentRevision `json:"nodes"`
+	}](t, f.owner, http.MethodGet, f.path(doc.ID)+"/history?limit=200", nil, f.db.key, http.StatusOK)
+	if len(page.Nodes) == 0 || page.Nodes[0].Content != checkpointHTTPBase+" first" {
+		t.Fatal("full history is missing the folded revision")
+	}
 }
