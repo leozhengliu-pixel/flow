@@ -60,7 +60,7 @@
     "listApplicationInstallations": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Direct projection only supplies Workspace.URLKey to unchanged ListApplications; empty projected scope retains live identity and exact off accessor. installed viewer and team lifecycle application tests compare successful empty lists, exact identity inputs, full principal/key matrix, development stored viewer, foreign workspace, queued membership revocation and cancellation with unrelated bodies excluded. ListApplications/resolveApplicationAccess remain separately inventoried; this does not certify general installation output or endpoint readiness.",
+      "reason": "For a browser snapshot, ListApplications borrows the authorized transaction for installations, team grants and registration details. Delivery checks the session and policy epoch. Otherwise the projection supplies Workspace.URLKey to ListApplications, and the empty projected scope retains live identity and exact off accessor. installed viewer and team lifecycle application tests compare successful empty lists, exact identity inputs, full principal/key matrix, development stored viewer, foreign workspace, queued membership revocation and cancellation with unrelated bodies excluded. ListApplications/resolveApplicationAccess remain separately inventoried; this does not certify general installation output or endpoint readiness.",
       "accessors": [
         "workspaceData"
       ]

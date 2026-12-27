@@ -385,3 +385,55 @@ func TestFilteredSemanticSearchWaitsDuringPeerLag(t *testing.T) {
 	}
 	p.assertBehind(t)
 }
+
+// Change the policy after admission, while the handler still owns its snapshot.
+func checkBrowserPanelDelivery(t *testing.T, pattern string, setup func(*testing.T, syncChangesPair) (string, http.HandlerFunc)) {
+	t.Helper()
+	for _, change := range []string{"retry", "logout", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			key := p.data.Workspace.URLKey
+			f := initiativeLinkFixture{scalePlatformFixture: p.scalePlatformFixture, key: key}
+			_, other := f.join(t, "Other", "member", p.data.Teams[0].ID)
+			installBrowserPrincipals(t, p)
+			path, handle := setup(t, p)
+			newHandler(p.peer)
+			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			holdRouteRefresh(t, p.peer, key)
+			calls := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Context().Value(issueReadSnapshotKey{}) == nil {
+					t.Fatal("missing browser snapshot")
+				}
+				if calls == 1 {
+					if change == "logout" {
+						if err := p.repository.Logout(t.Context(), sessionTokenOf(t, p.admin, p.host.URL)); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, other.ID, "admin"); err != nil {
+							t.Fatal(err)
+						}
+						if change == "replacement" {
+							replacePeerWorkspace(t, f)
+						}
+					}
+				}
+				handle(w, r)
+			})
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			w := browserPeerGET(t, p, handler, p.admin, path)
+			if change == "retry" {
+				if calls != 2 || w.Code != http.StatusOK {
+					t.Fatalf("retry calls=%d status=%d", calls, w.Code)
+				}
+			} else if calls != 1 || w.Code != http.StatusForbidden {
+				t.Fatalf("delivery calls=%d status=%d", calls, w.Code)
+			}
+		})
+	}
+}

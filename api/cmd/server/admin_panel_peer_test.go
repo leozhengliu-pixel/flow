@@ -48,27 +48,17 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 			seedAdminPanels(t, p)
 			if tc.path == "/api/application-installations" {
 				key := p.data.Workspace.URLKey
-				app, err := p.repository.InstallApplication(workspaceFixtureContext(t.Context()), key, domain.ApplicationInstallation{ClientID: idgen.New("panel-"), Name: tc.want, InstalledBy: p.data.Viewer.ID, Active: true, AllPublicTeams: true, Scopes: []string{"read"}}, "")
+				app, err := p.repository.InstallApplication(workspaceFixtureContext(t.Context()), key, domain.ApplicationInstallation{ClientID: idgen.New("panel-"), Name: "Original name", InstalledBy: p.data.Viewer.ID, Active: true, AllPublicTeams: true, Scopes: []string{"read"}}, "")
 				if err != nil {
 					t.Fatal(err)
 				}
 				p.resources.appUsers = append(p.resources.appUsers, struct{ workspace, id string }{key, app.UserID})
-				handler := newHandler(p.peer)
-				if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.registration", app.ClientID, nil, func(data *domain.Bootstrap) error {
+					data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: idgen.New("registration-"), ClientID: app.ClientID, Name: tc.want, Scopes: []string{"read"}})
+					return nil
+				}); err != nil {
 					t.Fatal(err)
 				}
-				w := browserInstallGET(t, p, handler, admin, tc.path)
-				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.want) {
-					t.Fatalf("installation list status=%d", w.Code)
-				}
-				comparePeerDetails(t, p, handler, append(clients, admin), tc.path)
-				if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, user.ID, "member"); err != nil {
-					t.Fatal(err)
-				}
-				if w := browserPeerGET(t, p, handler, admin, tc.path); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), tc.want) {
-					t.Fatalf("installation list after role change: %d", w.Code)
-				}
-				return
 			}
 			handler := holdBrowserPeer(t, p)
 			checkBrowserPeerPage(t, p, handler, admin, tc.path, tc.want)
@@ -77,5 +67,25 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 				return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, user.ID, "member")
 			})
 		})
+	}
+}
+
+func TestApplicationListDeliveryDuringPeerLag(t *testing.T) {
+	const path = "/api/application-installations"
+	checkBrowserPanelDelivery(t, path, func(t *testing.T, p syncChangesPair) (string, http.HandlerFunc) {
+		return path, p.peer.listApplicationInstallations
+	})
+}
+
+func TestApplicationListExtraQueryWaitsForInstallation(t *testing.T) {
+	p := newBrowserPeer(t)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seedAdminPanels(t, p)
+	w := browserInstallGET(t, p, handler, p.admin, "/api/application-installations?extra=1")
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "[") {
+		t.Fatalf("installation list status=%d", w.Code)
 	}
 }

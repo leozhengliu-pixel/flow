@@ -21,11 +21,15 @@ import (
 )
 
 func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
-	if !ok {
-		return
+	workspace := workspaceKey(r)
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !pinned {
+		data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
+		if !ok {
+			return
+		}
+		workspace = data.Workspace.URLKey
 	}
-	items, err := s.store.ListApplications(r.Context(), data.Workspace.URLKey)
+	items, err := s.store.ListApplications(r.Context(), workspace)
 	if err != nil {
 		respondMutation(w, err, 200, nil)
 		return
@@ -37,7 +41,7 @@ func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Req
 			items[index].AvatarURL = ""
 		}
 	}
-	writeJSON(w, 200, items)
+	s.writeIssueRead(w, r, items)
 }
 
 func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http.Request) {

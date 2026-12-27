@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Administrators can load installed apps in a signed-in browser during a workspace refresh.
 - Pulse uses less memory to load pages in workspaces with long update histories.
 - As you scroll through up to 100 updates in Pulse, Popular and For me append newly ranked updates without moving open threads or clearing drafts.
 - While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
