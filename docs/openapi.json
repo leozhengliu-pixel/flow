@@ -18053,6 +18053,7 @@
     },
     "/api/issues/{id}": {
       "delete": {
+        "description": "Moves the issue and editable sub-issues to trash. Use subIssues=keep to detach direct children instead. For a selection, the web app sends expectedVersions to the internal POST /api/issue-records/batch/delete route. A version mismatch returns 409 and leaves the whole selection intact.",
         "operationId": "delete_issues_id",
         "parameters": [
           {
