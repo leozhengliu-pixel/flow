@@ -34,7 +34,7 @@ interface Loop {
   creator: User
   lastRunAt?: string
   nextRunAt?: string           // schedule loops only
-  runCount30d: number          // (new) computed: runs started in the last 30 days (from retained history, max 50 per loop)
+  runCount30d: number          // retained runs started in the last 30 days, excluding bulk skips
   createdAt: string
   updatedAt: string
   publishedAt?: string         // (new)
@@ -86,19 +86,6 @@ Event semantics (all fire only for issues in scope; issues created by a loop run
 | comment | a new comment was posted | – |
 | customerRequest | a customer request was linked to the issue (created with the issue or moved onto it) | – |
 
-Bulk edits match each loop once using the values before and after the committed edit.
-Only changed, selected issues in scope and visible to the loop owner count. This includes a selected
-child closed by its parent in the same edit. Retries keep the original matches. A missing or trashed
-issue cannot start a run.
-
-Up to 25 matches per loop go through the usual cooldown and run limits. More than 25 matches start
-no runs for that loop. History shows one skipped entry with `triggerReason: "bulk_limit"` and the
-match count in `triggerValue`. This entry follows normal history retention and does not count toward
-usage, cooldown or run limits.
-
-Single and bulk edits hand off loop starts in memory. A server restart can lose pending starts.
-If the trigger snapshots exceed 2 MiB, the server logs the omission and starts no loops for that edit.
-
 `filters` are evaluated on the issue after the change. Filter values: status = state id/name/type or `triage`;
 priority = number or label; assignee/creator = user id (`null` = none); label = label id or name; project = project
 id (`null` = none); team = team id.
@@ -121,15 +108,35 @@ Legacy configs (`{action: "created" | "created or updated", filter, filterField,
 mapped on read: `action: "created"` → `event: "created"`, otherwise `event: "updated"`; the single filter becomes
 `filters[0]`.
 
+### Bulk issue edits
+
+After a [batch update](../domain-model.md#6-implemented-issue-aggregate) commits, Flow compares
+the before and after values of each changed, selected issue. Each issue counts at most once per
+loop and must be in scope and visible to the loop owner. A child closed by its parent counts
+only if it was also selected. Retries keep the original matches and retry only unfinished starts.
+A missing or trashed issue cannot start a run.
+
+With up to 25 matches for one loop, each match goes through the usual cooldown and run limits.
+With more than 25, that loop starts no runs for the batch. History shows one entry with
+`status: "completed"`, `summary.status: "skipped"`, `triggerReason: "bulk_limit"` and the match
+count as a string in `triggerValue`. The entry takes a history slot but does not count toward
+usage, cooldown or run limits. Other loops evaluate the same batch independently.
+
+Single and bulk edits hand off loop starts in memory. A server restart can lose pending starts.
+If the batch exceeds the 2 MiB trigger snapshot budget or the queue cannot accept it, the server
+logs the omission. The issue changes stay saved.
+
 ## Loop run
 
 ```ts
 interface LoopRun {
   id: string
   loopId: string
-  status: "running" | "completed" | "failed"
+  status: "running" | "completed" | "failed" | "needs_review" | "cancelled" | "interrupted"
   trigger: "manual" | "schedule" | "event"
-  triggerLabel: string         // (new) "Manual run" | "Scheduled run" | "Triggered by DEV-14 status → Triage" …
+  triggerReason?: string       // "bulk_limit" for a skipped batch
+  triggerValue?: string        // number of matches for "bulk_limit"
+  triggerLabel?: string        // (new) "Manual run" | "Scheduled run" | "Triggered by DEV-14 status → Triage" …
   eventType?: string           // domain event, e.g. "issue.updated"
   entityType?: "issue" | "project" | "initiative" | "release" | "team" | "cycle"
   entityId?: string
@@ -197,7 +204,16 @@ interface LoopTemplate {
 
 ## Agent (loop builder)
 
-- `GET /api/agent/sessions?cursor=` returns `{items, nextCursor}` for the viewer's active chats, newest update first, then descending ID. Pages contain up to 200 chats and can end earlier at the byte limit. Records up to 8 KiB without offloaded content stay complete. Larger or offloaded chats omit messages and feedback and set `messagesOmitted: true`. Pass back the nonempty cursor to continue. Open a chat with `GET /api/agent/sessions/{id}`. Without the cursor parameter the response is an array of all active chats in stored order and keeps inline messages.
+- Start with `GET /api/agent/sessions?cursor=`. The response contains `items` and `nextCursor`.
+  Pass each nonempty `nextCursor` as `cursor`. Pages contain up to 200 of the viewer's active chats,
+  ordered by descending update time and then descending ID. The byte limit can end a page earlier.
+- Stored records up to 8 KiB without offloaded content stay complete. Larger or offloaded chats
+  return an empty message list, omit feedback and set `messagesOmitted: true`. Open a chat with
+  `GET /api/agent/sessions/{id}`. Omitting `cursor` returns an array of all active chats in stored
+  order and keeps inline messages for chats without offloaded content.
+- Opening chat history loads successive pages automatically. Retry resumes at the failed page.
+  The loop builder checks for an existing conversation before starting one. If the lookup fails,
+  reopen the panel to try again.
 - Agent session create (`POST /api/agent/sessions[/stream]`) and follow-up messages accept `loopIds: string[]`
   (stored on the session as `loopIds`). When a loop in `loopIds` is a draft, the agent gets a loop-builder system
   prompt section and a `ask_question` tool.

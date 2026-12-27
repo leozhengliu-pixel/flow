@@ -985,10 +985,10 @@ Flow keeps history it no longer serves out of the database, or bounded:
   webhook payloads and the event log's previous values), opening an agent
   conversation, and the history an agent reply is generated from. Bodies that
   retained domain events refer to are kept until those events are pruned.
-  The workspace data and conversation lists
-  carry older versions without their bodies (`_offloaded` names them) and
-  partly offloaded conversations without their messages; the app loads them
-  when a history or a conversation is opened.
+  Workspace data omits the bodies of older versions (`_offloaded` names
+  them). [Chat history pages](api.md#agent-chat-history) return an empty
+  message list and omit feedback for chats with offloaded content or stored records over 8 KiB.
+  The app loads the full conversation when you open it.
 - **Search.** Changing `FLOW_SEARCH_INDEX_MAX_CHARS` takes effect at the next
   start: lowering it truncates stored search text, raising it re-indexes.
 
@@ -2020,6 +2020,12 @@ Triage Intelligence's Behavior rows (assignee, project, label and team) take per
 values keep the row's action.
 
 ### Loop runs
+
+For each committed bulk issue edit, a loop can start for up to 25 matching
+issues, subject to the usual run limits. With more matches, that loop starts
+no runs for the batch. Its history shows one skipped entry with the count.
+See [bulk issue edits](verification/loops-api-contract.md#bulk-issue-edits)
+for matching rules and delivery limits.
 
 Loop runs are stored in their own tables (`loop_run_records` for each run's
 state, `loop_run_events` for its append-only log); recording progress never
