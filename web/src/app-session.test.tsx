@@ -33,13 +33,15 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
+  const { AuthPage } = await import('./components/auth/auth-page')
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
     CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
       ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
-    AuthPage: () => <div>Signed out</div>,
+    AuthPage: (props: Parameters<typeof AuthPage>[0]) => useLocation().pathname.startsWith('/invite/') ? <AuthPage {...props}/> : <div>Signed out</div>,
+    WorkspaceOnboarding: () => <div>Create workspace</div>,
     MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
       data: ReturnType<typeof makeBootstrap>
       onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
@@ -820,4 +822,28 @@ it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async ac
   await finish()
   expect(screen.getByText(action === 'switch' ? /other Test issue/ : 'Signed out')).toBeVisible()
   expect(screen.queryByText(saved.body, { exact: false })).toBeNull()
+})
+
+it('opens the first workspace from a mail invitation after sign-in', async () => {
+  const data = makeBootstrap({ userSettings: {} })
+  const membership = { workspace: data.workspace, role: 'Member' }
+  let joined = false
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: joined ? [membership] : [] })
+    if (url === '/api/auth/providers') return Response.json({ email: true, providers: [] })
+    if (url === '/api/invitations/preview/mail') return Response.json({ ...membership, email: viewer.email, role: 'member' })
+    if (url === '/api/invitations/accept') {
+      joined = JSON.parse(String(init.body)).token === 'mail'
+      return Response.json(membership)
+    }
+    if (joined && url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/invite/mail']}><I18nProvider><Location/><App/></I18nProvider></MemoryRouter>)
+  })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Join workspace' })) })
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues/assigned')
+  expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
 })
