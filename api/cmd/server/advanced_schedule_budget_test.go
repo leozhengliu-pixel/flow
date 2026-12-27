@@ -60,12 +60,18 @@ func scheduleBudgetFixture(t *testing.T, members int, maintenance bool) (*server
 func TestAdvancedScheduleContention(t *testing.T) {
 	svc, workspace, now, _ := scheduleBudgetFixture(t, 6144, true)
 	defer store.SetMetadataWorkRetryWaitForTesting(0)()
+	// The reminder attempt rolls back. The SLA pass commits and numbers
+	// its event in a separate transaction on MySQL and PostgreSQL.
+	writerStarts := int64(2)
+	if platformDatabaseFixtureScaleDatabaseConfig(t).Driver != "sqlite" {
+		writerStarts++
+	}
 	for _, tc := range []struct {
 		name   string
 		room   int
-		writes int64
+		starts int64
 		status string
-	}{{"preflight", 0, 0, "active"}, {"writer", 8 << 20, 2, "breached"}} {
+	}{{"preflight", 0, 0, "active"}, {"writer", 8 << 20, writerStarts, "breached"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Leave the write reserve intact. The reminders fit an idle budget.
 			release, err := svc.store.HoldMetadataReadWorkForTesting(svc.store.MetadataWorkReadRoomForTesting() - tc.room)
@@ -77,8 +83,8 @@ func TestAdvancedScheduleContention(t *testing.T) {
 			var starts atomic.Int64
 			ctx := store.WithSQLTransactionCountForTesting(store.WithColdWork(t.Context(), "delivery-scheduler"), &starts)
 			err = svc.maintainAdvancedSchedulesAt(ctx, workspace, now)
-			if !store.MetadataWorkContended(err) || starts.Load() != tc.writes {
-				t.Fatalf("got %v and %d transactions, want contention and %d", err, starts.Load(), tc.writes)
+			if !store.MetadataWorkContended(err) || starts.Load() != tc.starts {
+				t.Fatalf("got %v (contended=%t) and %d transactions, want contention and %d", err, store.MetadataWorkContended(err), starts.Load(), tc.starts)
 			}
 			release()
 			if got := advancedScheduleNative(t, svc.store, workspace).IssueSLAs[0].Status; got != tc.status {
