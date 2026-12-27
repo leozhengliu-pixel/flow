@@ -122,17 +122,14 @@ func (s *server) syncManifest(w http.ResponseWriter, r *http.Request) {
 		AuthzEpoch: access.AuthzEpoch, Head: strconv.FormatInt(head, 10),
 		Capabilities: []string{}, Core: core, Collections: map[string]syncManifestCollection{},
 	}
-	collectionsReady := true
-	for _, kind := range []string{"projects", "initiatives"} {
-		status, err := s.store.ReadRecordStatus(r.Context(), access, kind)
-		if err != nil {
-			writeSyncError(w, err)
-			return
-		}
-		collectionsReady = collectionsReady && status.Ready
-		result.Collections[kind] = syncManifestCollection{Ready: status.Ready, Revision: status.Revision}
+	projects, initiatives, err := s.store.ReadManifestStatuses(r.Context(), access)
+	if err != nil {
+		writeSyncError(w, err)
+		return
 	}
-	if collectionsReady && journalReady && journalHead != "" && len(core.Omitted) == 0 {
+	result.Collections["projects"] = syncManifestCollection{Ready: projects.Ready, Revision: projects.Revision}
+	result.Collections["initiatives"] = syncManifestCollection{Ready: initiatives.Ready, Revision: initiatives.Revision}
+	if projects.Ready && initiatives.Ready && journalReady && journalHead != "" && len(core.Omitted) == 0 {
 		result.Head = journalHead
 		result.Capabilities = []string{"sync-v2"}
 	}

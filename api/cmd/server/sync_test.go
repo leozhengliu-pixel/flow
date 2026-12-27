@@ -16,6 +16,44 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestSyncManifestStatusSnapshot(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	workspace := f.data.Workspace.URLKey
+	for _, kind := range []string{"projects", "initiatives"} {
+		if _, err := repo.BackfillMetadataCatalog(t.Context(), workspace, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := rtSQL(t, config)
+	defer db.Close()
+	setPair := func(revision string) {
+		t.Helper()
+		query := `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field IN ('projects','initiatives')`
+		if _, err := db.ExecContext(t.Context(), pinnedRequestRebind(config.Driver, query), revision, workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPair("before")
+	req := scaleSmallReadRequest(f, "/api/sync/manifest")
+	reads := 0
+	ctx := store.WithSQLStatementObserver(req.Context(), func(query string) {
+		if strings.Contains(query, "SELECT phase,revision,omissions FROM metadata_catalog_collections") {
+			reads++
+			if reads == 2 {
+				setPair("after")
+			}
+		}
+	})
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, req.WithContext(ctx))
+	got := decodeRecorder[syncManifestResponse](t, w, http.StatusOK)
+	if reads != 2 || got.Collections["projects"].Revision != "before" || got.Collections["initiatives"].Revision != "before" {
+		t.Fatalf("catalog reads=%d, collections=%v", reads, got.Collections)
+	}
+}
+
 func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 	scaleOptions(t)
 	for driver, repo := range scaleServerTestStores(t) {
