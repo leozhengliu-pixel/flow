@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-types'
@@ -510,6 +511,20 @@ it('refuses any overlap with a pending deletion and allows disjoint issues and l
   } finally { finish(); await first }
   await start('two')
   expect(remove).toHaveBeenLastCalledWith(['two'], { two: 1 })
+})
+
+it.each([1, 2])('explains trash retention before deleting a selection of %i', async count => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(false)
+  const remove = vi.fn()
+  const rows = [makeIssue({ id: 'one', identifier: 'ISS-1' }), makeIssue({ id: 'two' })].slice(0, count)
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: rows.map(row => row.id), data: makeBootstrap(),
+      issuesById: new Map(rows.map(row => [row.id, row])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: remove })
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(count === 1 ? 'Delete ISS-1?' : 'Delete 2 issues?', {
+      description: issueDeleteDescription(), confirmLabel: 'Delete',
+    })
+    expect(remove).not.toHaveBeenCalled()
+  } finally { confirm.mockRestore() }
 })
 
 it('refuses an oversized deletion before reading or writing any issue', async () => {

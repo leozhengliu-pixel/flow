@@ -24,6 +24,7 @@ import { statusGroupIndex, type StatusGroupIndex } from '@/lib/status-groups'
 import { milestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { buildIssueGroups, groupMoveUpdate, nestIssueRows } from './issue-grouping'
 import { confirmAction } from '@/components/ui/action-dialog-service'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { AGENT_SESSION_STATE_FILTERS, agentSessionStatesFor, agentsAvailable, assigneeCandidates, assigneeUpdate, isAssignableAgent } from '@/lib/agent-members'
 import { CUSTOMER_NUMBER_PREFIXES, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues } from './customer-filter'
 import { countTriageSuggestions, emptyTriageCounts, matchesTriageIntelligence, triageIntelligenceFilterOptions } from './triage-intelligence-filter'
@@ -503,7 +504,7 @@ export async function deleteIssueSelection(rows: { id: string; version?: number;
   confirming.add(session)
   let accepted: boolean
   try {
-    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
+    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: issueDeleteDescription(), confirmLabel: 'Delete' }))
   } finally { confirming.delete(session) }
   if (!accepted || session.aborted) return null
   const ids = [...versions.keys()]
