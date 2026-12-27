@@ -6,6 +6,8 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import * as panels from '@/components/issue-explorer/saved-view-panels'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
+import { MyIssuesRow } from './my-issues-list'
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import * as bulk from './my-issues-bulk-action-bar'
 import * as surface from './my-issues-surface'
@@ -15,6 +17,37 @@ import { MyIssuesPage } from './my-issues-page'
 import { myIssuesMembership } from './use-my-issues-controller'
 
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => true }))
+
+it('keeps the team status choices of a mounted My issues row across page edits', () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {}, issueSlas: [], slaRules: [] })
+  const row = issueToExplorerRow(makeIssue(), data.workspace.urlKey)
+  let reads = 0
+  const watched = { ...row, get title() { reads++; return row.title } }
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+    <MyIssuesRow issue={watched} propertyOptions={propertyOptions}/>)
+  onTestFinished(() => list.mockRestore())
+  const view = (next: typeof data) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <ApplicationStoreContext.Provider value={{ data: next, session: null, account: null, userSettings: undefined, workspaceSettings: next.workspaceSettings }}>
+      <MyIssuesPage data={next} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/>
+    </ApplicationStoreContext.Provider>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view(data))
+  const props = () => list.mock.calls.at(-1)![0]
+  const other = makeIssue({ id: 'other' })
+  act(() => props().onLoadedIssuesChange!([makeIssue(), other]))
+  expect(reads).toBeGreaterThan(0)
+  const initial = props().propertyOptions!.status
+  reads = 0
+  const edited = { ...other, title: 'Updated' }
+  rerender(view({ ...data, issues: [edited] }))
+  act(() => props().onLoadedIssuesChange!([makeIssue(), edited]))
+  expect(props().propertyOptions!.status).toBe(initial)
+  expect(reads).toBe(0)
+  rerender(view({ ...data, states: [{ ...other.state, name: 'New status' }] }))
+  expect(reads).toBeGreaterThan(0)
+  expect(props().propertyOptions!.status[0].label).toBe('New status')
+})
 
 it.each(['success', 'conflict', 'disabled', 'moved'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
   localStorage.clear()

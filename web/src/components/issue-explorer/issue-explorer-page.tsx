@@ -1,3 +1,4 @@
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
@@ -231,6 +232,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const issueRecords = scopedDisplay ? scopedDisplayResult.issues : pagedIssues
   const issuesById = useMemo(() => new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue])), [data.issues, issueRecords])
   const rowOptions = useMemo(() => explorerPropertyOptions(data, scopedIssues), [data, scopedIssues])
+  const pickerOptions = useRowPickerOptions(data, rowOptions)
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
@@ -783,7 +785,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}
         nestedSubIssues={display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={selection.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
         keyboardPreview={split}
@@ -810,7 +812,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}
         nestedSubIssues={display.nestedSubIssues}
         emptyState={viewEmptyState}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         mutationErrors={mutationErrors}
         onCreateIssue={group => { const stateId = stateIdForExplorerGroup(group, data); const context = group.createContext ?? (stateId ? { stateId } : undefined); onCreateIssue?.(scope.kind === 'team' ? { ...context, teamId: scope.team.id } : context) }}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
@@ -825,7 +827,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         showEmptyGroups={display.showEmptyGroups}
         hiddenGroupIds={display.hiddenGroupIds}
         properties={display.properties}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={selection.selectedIds}
         onCreateIssue={group => { const stateId = stateIdForExplorerGroup(group, data); const context = group.createContext ?? (stateId ? { stateId } : undefined); onCreateIssue?.(scope.kind === 'team' ? { ...context, teamId: scope.team.id } : context) }}
         onHideGroup={groupId => changeDisplay({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, groupId])] })}

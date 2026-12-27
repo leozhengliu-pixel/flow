@@ -1,3 +1,4 @@
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
@@ -121,6 +122,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
   const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
   const rowOptions = useMemo(() => explorerPropertyOptions(data, issueRecords), [data, issueRecords])
+  const pickerOptions = useRowPickerOptions(data, rowOptions)
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
@@ -316,7 +318,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (controller.detailsOpen && previewIssueId) ? splitProperties : controller.display.properties}
         nestedSubIssues={controller.display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={controller.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
         keyboardPreview={split}
@@ -335,7 +337,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         showEmptyGroups={controller.display.showEmptyGroups}
         hiddenGroupIds={controller.display.hiddenGroupIds}
         properties={controller.display.properties}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={controller.selectedIds}
         onCreateIssue={group => onCreateIssue?.(group.createContext ?? (stateIdForGroup(group, data) ? { stateId: stateIdForGroup(group, data) } : undefined))}
         onHideGroup={groupId => controller.changeDisplay({ ...controller.display, hiddenGroupIds: [...new Set([...controller.display.hiddenGroupIds, groupId])] })}
@@ -355,7 +357,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (controller.detailsOpen && previewIssueId) ? splitProperties : controller.display.properties}
         nestedSubIssues={controller.display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         mutationErrors={mutationErrors}
         onClearError={!error && controller.scopedDisplay.error ? controller.scopedDisplay.retry : onClearError}
         onCreateIssue={group => onCreateIssue?.(group.createContext ?? (stateIdForGroup(group, data) ? { stateId: stateIdForGroup(group, data) } : undefined))}

@@ -1,3 +1,4 @@
+import { agentsAvailable } from "@/lib/agent-members";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { REMOVE_ALL_LABELS } from "@/lib/labels";
@@ -399,12 +400,13 @@ export function ProjectIssues({
     () => scopedDisplay ? scoped.issues : applyExplorerFilters(projectIssues, filters, issueData),
     [scopedDisplay, scoped.issues, filters, issueData, projectIssues],
   );
+  const sourceStates = useMemo(() => workflowStates ?? issues.map((issue) => issue.state), [workflowStates, issues]);
   const allStates = useMemo(
     () =>
-      uniqueById(workflowStates ?? issues.map((issue) => issue.state)).filter(state => !state.teamId || project.teamIds.includes(state.teamId)).sort(
+      uniqueById(sourceStates).filter(state => !state.teamId || project.teamIds.includes(state.teamId)).sort(
         (left, right) => left.position - right.position,
       ),
-    [issues, workflowStates, project.teamIds],
+    [sourceStates, project.teamIds],
   );
   const allGroups = useMemo(() => {
     const cycleNames = new Map((cycles ?? []).map(cycle => [cycle.id, cycle.name]));
@@ -436,7 +438,10 @@ export function ProjectIssues({
       ),
     [labelGroups],
   );
-  const propertyOptions = useMemo<MyIssuesRowPropertyOptions>(
+  const dueDate = dueDateOptions();
+  const propertyOptions = useDepsSnapshot<MyIssuesRowPropertyOptions>(
+    [allStates, cycles, labelGroupNames, labelGroups, labels, projects, users, dueDate[1].id,
+      issueData?.viewerRole, issueData?.workspaceSettings?.invitePermission, issueData?.workspaceSettings?.preventGuestAgents, issueData?.sync?.authzEpoch],
     () => ({
       status: allStates.map((state) => ({
         id: state.id,
@@ -452,8 +457,8 @@ export function ProjectIssues({
         kind: "priority" as const,
         priority: priority as 0 | 1 | 2 | 3 | 4,
       })),
-      assignee: assigneeContextOptions(users.filter((user) => user.active)),
-      dueDate: dueDateOptions(),
+      assignee: assigneeContextOptions(users.filter((user) => user.active), { allowAgents: !issueData || agentsAvailable(issueData) }),
+      dueDate,
       cycle: [{ id: '', label: 'No cycle', kind: 'cycle' as const }, ...(cycles ?? []).map(cycle => ({ id: cycle.id, teamId: cycle.teamId, label: cycle.name, kind: 'cycle' as const }))],
       labels: labels.map((label) => ({
         id: label.id,
@@ -482,7 +487,6 @@ export function ProjectIssues({
         })),
       ],
     }),
-    [allStates, cycles, labelGroupNames, labelGroups, labels, projects, users],
   );
   const changeProperty = async (
     row: MyIssuesRowData,
