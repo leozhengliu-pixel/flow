@@ -531,6 +531,7 @@ type workerChatReply struct {
 	run   store.AgentRun
 	info  workerChatRunInfo
 	owner domain.User
+	retry int
 }
 
 // workerChatGapWait is how long applying waits for a missing activity (a post that has not arrived yet) before it
@@ -642,8 +643,10 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 	}
 	stored, streaming, err := c.s.workerChatStoredReply(ctx, c.run.WorkspaceKey, c.run.SessionID, c.owner.ID, c.info.MessageID)
 	if err != nil {
-		if !final && change == nil && ctx.Err() == nil {
-			c.updateLater("save", agentLiveSaveInterval)
+		if !final && change == nil && ctx.Err() == nil && c.retry < 3 {
+			next := *c
+			next.retry++
+			next.updateLater("save", agentLiveSaveInterval<<c.retry)
 		}
 		return false, err
 	}

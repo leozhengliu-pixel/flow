@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -219,5 +220,55 @@ func TestWorkerChatRecoveredPayload(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestWorkerChatDelayedReadRetries(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		reply, err := s.workerChatReplyFor(t.Context(), run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restore := s.store.SetMetadataWorkLimitForTesting(1)
+		defer restore()
+		synctest.Test(t, func(t *testing.T) {
+			// Keep shutdown and the timers on the same clock.
+			local := &server{}
+			bg := local.backgroundWork()
+			defer func() { <-bg.stop() }()
+			local.store = s.store
+			reply.s = local
+			if done, err := reply.update(t.Context(), false, nil); done || !errors.Is(err, store.ErrMetadataWorkBudget) {
+				t.Fatalf("update done=%t err=%v", done, err)
+			}
+			key := info.MessageID + "\x00save"
+			for i, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+				synctest.Wait()
+				if _, ok := workerChatLater.Load(key); !ok {
+					t.Fatalf("retry %d missing", i+1)
+				}
+				// A firing timer removes its entry before scheduling the next one.
+				workerChatLater.Store(key, i)
+				time.Sleep(delay - time.Nanosecond)
+				synctest.Wait()
+				if marker, _ := workerChatLater.Load(key); marker != i {
+					t.Fatalf("retry %d before %s", i+1, delay)
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if marker, _ := workerChatLater.Load(key); marker == i {
+					t.Fatalf("retry %d after %s", i+1, delay)
+				}
+			}
+			if _, scheduled := workerChatLater.Load(key); scheduled {
+				t.Fatal("retry still scheduled after three refusals")
+			}
+		})
+		restore()
+		postWorkerAnswer(t, s, run, info, false, 200)
+		postWorkerAnswer(t, s, run, info, true, 200)
+		checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Ready.")
 	}
 }
