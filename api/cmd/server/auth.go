@@ -1230,7 +1230,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
-	if streamRead || snapshot && (r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
+	if streamRead || snapshot && (r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {

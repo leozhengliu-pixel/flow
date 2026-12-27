@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 35, waitSettings.reason: 65,
+		waitEvents.reason:    7, waitResources.reason: 35, waitSettings.reason: 65,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -58,7 +58,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"notifications", "notifications/state", "drafts", "pulse/unread", "pulse/capabilities"} {
+	for _, path := range []string{"notifications", "notifications/state", "sync/manifest", "drafts", "pulse/unread", "pulse/capabilities"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
 			t.Errorf("%s needs browser snapshot admission", path)
 		}
@@ -88,7 +88,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
 		"GET /api/initiatives", "GET /api/teams", "GET /api/users", "GET /api/workflow-states", "GET /api/issue-labels",
-		"GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
+		"GET /api/sync/manifest", "GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
 	} {
 		mux.Handle(pattern, http.NotFoundHandler())
 	}
@@ -157,6 +157,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/issue-records/bootstrap", nil, installedWait},
 		{"/api/issue-records/custom", nil, installedWait},
 		{"/api/missing", nil, installedWait},
+		{"/api/sync/manifest", &app, installedWait},
+		{"/api/sync/manifest", &selected, installedWait},
 		{"/api/sync/changes", nil, snapshotOnly},
 		{"/api/sync/changes", &selected, snapshotOnly},
 		{"/api/sync/changes", &app, installedWait},

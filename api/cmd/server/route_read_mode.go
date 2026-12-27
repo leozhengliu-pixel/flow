@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -61,6 +62,13 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r)) {
 		return waitForInstall("personal snapshots require a browser session")
+	}
+	if pattern == "GET /api/sync/manifest" {
+		issues := "surface=local-store&mode=issues&workspaceId=" + r.URL.Query().Get("workspaceId")
+		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1"}
+		if r.Header.Get("X-Workspace-Key") != workspace || !slices.Contains(forms, r.URL.RawQuery) || !s.store.HasWorkspace(workspace) {
+			return waitEvents
+		}
 	}
 	if rule.waitIf != nil {
 		if reason := rule.waitIf(s, r); reason != "" {
@@ -186,7 +194,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/realtime/events":   waitEvents,
 	"GET /api/realtime/presence": waitEvents,
 	"GET /api/realtime/socket":   waitEvents,
-	"GET /api/sync/manifest":     waitEvents,
+	"GET /api/sync/manifest":     {mode: snapshotOnly, cookie: true, early: true},
 	"GET /api/sync/records":      waitEvents,
 
 	"GET /api/attachments":                           waitResources,

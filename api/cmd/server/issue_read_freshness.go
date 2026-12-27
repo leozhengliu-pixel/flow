@@ -78,7 +78,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 			return false
 		}
 	}
-	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r)) {
+	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r) || r.URL.Path == "/api/sync/manifest") {
 		outer.read.workspaceID, _ = read.Authority()
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
