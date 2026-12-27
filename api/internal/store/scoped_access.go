@@ -529,6 +529,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err != nil {
 				return err
 			}
+			if merge && tx.dialect != "sqlite" {
+				// Match project edits by locking the selection before the account write.
+				keys := append(slices.Clone(scope.Read), scope.Write...)
+				if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+					return err
+				}
+			}
 			ctx = WithMetadataRecords(ctx, scope)
 			// This callback owns no issue/content inputs. Preserve the
 			// untouched SQL root with the existing streamed delta writer,
