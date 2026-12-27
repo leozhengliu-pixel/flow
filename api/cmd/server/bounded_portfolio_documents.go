@@ -94,8 +94,14 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 			return edit(data)
 		}
 	}
-	s.answerProjectEdit(w, r, id, input, &updated, func(_ func(string) bool, _ string) error {
+	s.answerProjectEdit(w, r, id, input, &updated, func(_ func(string) bool, epoch string) error {
 		err := s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
+		if len(input.MemberIDs) != 0 && errors.Is(err, store.ErrMetadataPageBudget) && !store.MayHaveCommitted(err) {
+			// The selected users fit by count. Let the portfolio writer own their full records.
+			fallback, closeOutputs := beginMetadataOutputReads(ctx)
+			defer closeOutputs()
+			err = s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(fallback, epoch), workspace, id, input, mutate)
+		}
 		if err == nil {
 			if viewer != "" {
 				s.writeProjectBarrier(w, r, postCommit)

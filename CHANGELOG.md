@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project member lists can be saved when the selected profiles span multiple pages.
 - Loop and coding settings, project display defaults, audit streams, app webhooks and chat disconnections can be saved with larger settings collections.
 - Personal API keys can be restricted to larger sets of teams.
 - Invitation links work in larger workspaces with an empty member list.

@@ -99,6 +99,35 @@ func projectChildRows(t *testing.T, db *scaleDatabase) []json.RawMessage {
 }
 
 func TestProjectChildMemberCounts(t *testing.T) {
+	t.Run("project members", func(t *testing.T) {
+		collectionPageCases(t, func(t *testing.T, size int) {
+			db := projectMemberFixture(t, 45)
+			ids := make([]string, 40)
+			err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.seed", "", nil, func(data *domain.Bootstrap) error {
+				users := data.Users[len(data.Users)-len(ids):]
+				for i := range users {
+					ids[i] = users[i].ID
+				}
+				if size != 0 {
+					padding := collectionPadding(t, size, users)
+					for i := range users {
+						users[i].Name += padding[i*len(padding)/len(users) : (i+1)*len(padding)/len(users)]
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := db.handler(t, true)
+			db.repo.SetWebhookSink(nil)
+			got := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/project_children", map[string]any{"memberIds": ids}, 200)
+			var saved domain.Project
+			if err := json.Unmarshal(projectChildRows(t, db)[1], &saved); err != nil || !slices.Equal(saved.MemberIDs, ids) || !slices.Equal(got.MemberIDs, ids) {
+				t.Fatal("incomplete project member list")
+			}
+		})
+	})
 	type action struct {
 		event, method, path string
 		body                any
