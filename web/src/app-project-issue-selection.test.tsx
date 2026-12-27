@@ -863,8 +863,11 @@ it('stops when a project reread still has no version', async () => {
   expect(screen.getByText('2 selected')).toBeVisible()
 })
 
-it.each(['conflict', 'missing'])('prunes only the offscreen row after a %s during deletion', async kind => {
-  filterHighPriority()
+it.each(['priority conflict', 'estimate conflict', 'missing'])('prunes only the offscreen row (%s during deletion)', async kind => {
+  if (kind === 'estimate conflict') localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'points', field: 'estimate', fieldLabel: 'Estimate', value: '3', valueLabel: '3', operator: 'is' },
+  ]))
+  else filterHighPriority()
   const { issues, deletes, patches } = await openProject(false, undefined, undefined, 'offscreen')
   const error = vi.spyOn(toast, 'error').mockReturnValue(0)
   vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
@@ -872,9 +875,9 @@ it.each(['conflict', 'missing'])('prunes only the offscreen row after a %s durin
   await selectRow(2)
   expect(screen.queryByText('Task 1')).toBeNull()
   expect(screen.getByText('2 selected')).toBeVisible()
-  if (kind === 'conflict') {
+  if (kind !== 'missing') {
     vi.spyOn(api, 'batchDeleteIssues').mockImplementationOnce(async () => {
-      issues[0] = { ...issues[0], priority: 4, version: 8 }
+      issues[0] = { ...issues[0], version: 8, ...(kind === 'estimate conflict' ? { estimate: 5 } : { priority: 4 as const }) }
       throw Object.assign(new api.ApiError('Conflict', 409), { staleIds: ['row-1'] })
     })
   } else {
@@ -889,4 +892,26 @@ it.each(['conflict', 'missing'])('prunes only the offscreen row after a %s durin
   fireEvent.click(screen.getByText('Prioritize'))
   await flush()
   expect(patches.map(patch => patch.id)).toEqual(['row-2'])
+})
+
+it('retains the version read before a held project confirmation', async () => {
+  const gate = deferred()
+  const { issues, reads, batches } = await openProject(false, undefined, undefined, 'versionless')
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  await selectRow(1)
+  await selectRow(2)
+  issues[1] = { ...issues[1], version: 4 }
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(confirm).toHaveBeenCalledOnce()
+  expect.soft(reads).toEqual(['row-2'])
+  expect(batches).toEqual([])
+  issues[1] = { ...issues[1], version: 5 }
+  gate.release()
+  await flush()
+  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 4 } }])
+  expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
+  expect(screen.getByText('2 selected')).toBeVisible()
 })
