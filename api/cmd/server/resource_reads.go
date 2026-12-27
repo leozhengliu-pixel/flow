@@ -46,6 +46,12 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	if s.authDisabled {
 		userID = ""
 	}
+	if userID != "" && r.URL.Path == "/api/resource-windows/members" && s.store.BoundedMetadataEnabled() {
+		kind = "people"
+	} else if kind == "people" {
+		writeSyncError(w, store.ErrMetadataRecordQuery)
+		return domain.Bootstrap{}, "", access, false
+	}
 	data, revision, err := s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
 	if deferAuthorizationRetry(r, err) {
 		return domain.Bootstrap{}, "", access, false
