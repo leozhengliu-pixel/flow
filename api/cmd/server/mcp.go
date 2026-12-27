@@ -466,6 +466,11 @@ func (s *server) authenticateMCP(w http.ResponseWriter, r *http.Request) (mcpAct
 		if !s.limitAgentRun(w, r, grant.run) {
 			return mcpActor{}, false
 		}
+		if call, ok := strings.CutPrefix(r.Header.Get("Idempotency-Key"), grant.run.ID+":"); ok && strings.HasPrefix(grant.run.IdempotencyKey, store.AgentChatResumePrefix) {
+			if info, chat := workerChatInfo(grant.run); chat && info.Resume != nil {
+				r.Header.Set("Idempotency-Key", strings.TrimPrefix(info.MessageID, "agent_message_")+":"+call)
+			}
+		}
 		return mcpActor{WorkspaceKey: grant.run.WorkspaceKey, Run: grant}, true
 	}
 	authentication, err := s.store.AuthenticateAPIKeyRecord(r.Context(), "", secretHash(strings.TrimSpace(header[len("Bearer "):])), applicationApproved)

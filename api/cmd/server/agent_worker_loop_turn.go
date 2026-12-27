@@ -57,7 +57,10 @@ func (s *server) workerLoopModelGuard(ctx context.Context, run store.AgentRun, i
 	if err != nil {
 		return response, err
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	if rec.stateErr != nil {
+		return response, rec.stateErr
+	}
+	state := *rec.workerState
 	duration := time.Duration(m.DurationMS) * time.Millisecond
 	continuation := ""
 	if reading.outcome.unusable() && !state.Final && m.Error == "" {

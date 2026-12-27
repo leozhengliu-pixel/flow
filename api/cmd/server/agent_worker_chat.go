@@ -558,6 +558,10 @@ func writeWorkerChatUnavailable(w http.ResponseWriter, err error) bool {
 
 // workerChatReplyFor is the reply run writes. errAgentLiveSkip: the conversation no longer holds it streaming.
 func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (*workerChatReply, error) {
+	return s.workerChatReplyForResult(ctx, run, info, nil)
+}
+
+func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRun, info workerChatRunInfo, result *store.AgentRunResult) (*workerChatReply, error) {
 	principal, err := decodeAgentRunPrincipal(run)
 	if err != nil {
 		return nil, err
@@ -568,9 +572,13 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	}
 	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
-	if _, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
+	if message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
 		return nil, err
 	} else if !streaming {
+		if result != nil && result.Status == store.AgentRunDone && message.Outcome != nil &&
+			(message.Outcome.Status == agentOutcomeCanceled || message.Outcome.Status == agentOutcomeFailed) {
+			result.Status, result.Error = message.Outcome.Status, ""
+		}
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -667,8 +675,8 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 	if waiting {
 		c.updateLater("gap", workerChatGapWait)
 	}
-	if !draft.changed {
-		return draft.finished, nil
+	if !draft.changed || draft.err != nil {
+		return draft.finished, draft.err
 	}
 	if err := c.save(ctx, stored, draft); err != nil {
 		return false, err
@@ -680,14 +688,19 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 // draft is the saved reply with its offloaded text and results loaded, to change and save whole.
 func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage) (*workerChatDraft, error) {
 	one := domain.AgentSession{ID: c.run.SessionID, UserID: c.owner.ID, Messages: []domain.AgentMessage{stored}}
-	if loaded, err := c.s.store.LoadAgentSessionBodies(ctx, c.run.WorkspaceKey, one); err == nil && len(loaded.Messages) == 1 {
-		one = loaded
+	one, err := c.s.store.LoadAgentSessionBodies(ctx, c.run.WorkspaceKey, one)
+	if err != nil {
+		return nil, err
 	}
 	message, err := cloneAgentMessage(one.Messages[0])
 	if err != nil {
 		return nil, err
 	}
-	return &workerChatDraft{c: c, message: message}, nil
+	draft := &workerChatDraft{c: c, message: message}
+	if _, current := c.cursorStart(message.WorkerCursor); current && store.AgentSessionHasOffloaded(one) {
+		draft.fail("Part of the saved reply is missing. Please try again.", agentReasonRunFailed, false, c.durationMS())
+	}
+	return draft, nil
 }
 
 // save puts the draft in place of the saved reply if the saved reply is still stored (errWorkerChatStale
@@ -803,6 +816,7 @@ func (c *workerChatReply) updateLater(reason string, delay time.Duration) {
 // workerChatDraft is the reply while one update changes it; events are sent to this process's followers once it
 // is saved.
 type workerChatDraft struct {
+	err      error
 	c        *workerChatReply
 	message  domain.AgentMessage
 	changed  bool
@@ -815,7 +829,7 @@ type workerChatDraft struct {
 // stopped at a missing activity that may still arrive.
 func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting bool, err error) {
 	after, ok := d.c.cursorStart(d.message.WorkerCursor)
-	if !ok {
+	if !ok || d.finished {
 		return false, nil
 	}
 	run, attempt := d.c.run.ID, d.c.run.Attempts
@@ -1342,6 +1356,10 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		}
 	case "elicitation":
 		stored.DurationMS = c.durationMS()
+		if c.run.CancelRequested {
+			stored.End = "stop"
+			break
+		}
 		if input.Elicitation.Kind == "approval" {
 			stored.Approvals = map[string]workerChatApproval{}
 			for _, held := range input.Elicitation.Calls {
@@ -1354,18 +1372,16 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 				stored.Approvals[held.CallID] = approval
 			}
 		}
-	case "response":
-		stored.DurationMS = c.durationMS()
-		if c.s.workerChatCancelRequested(ctx, c.run.ID) {
-			stored.End = "stop"
-			break
-		}
-		stored.End, stored.Answer = "complete", c.s.workerChatCheckedAnswer(ctx, c.run, c.info, input.Body)
-		stored.BudgetStop = c.s.workerChatBudget(ctx, c.run).stop
-	case "error":
+	case "response", "error":
 		stored.DurationMS, stored.End = c.durationMS(), "fail"
-		if c.s.workerChatCancelRequested(ctx, c.run.ID) {
+		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil && !errors.Is(err, store.ErrAgentRunNotFound) {
+			return stored, err
+		} else if current.CancelRequested || current.Status == store.AgentRunCanceled {
 			stored.End = "stop"
+		} else if input.Type == "response" {
+			stored.End = "complete"
+			stored.Answer, stored.BudgetStop, err = c.s.workerChatCheckedAnswer(ctx, c.run, c.info, input.Body, true)
+			return stored, err
 		}
 	}
 	return stored, nil
@@ -1524,6 +1540,10 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		}
 		d.changed = true
 	case "elicitation":
+		if input.End == "stop" || d.c.run.CancelRequested || d.c.run.Status == store.AgentRunCanceled {
+			d.fail("", agentReasonUserStop, true, input.DurationMS)
+			break
+		}
 		if input.Elicitation == nil {
 			break
 		}
@@ -1715,25 +1735,30 @@ func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *
 	return &changes[0].Change, nil
 }
 
-func (s *server) workerChatCancelRequested(ctx context.Context, runID string) bool {
-	run, err := s.store.AgentRun(ctx, runID)
-	return err == nil && (run.CancelRequested || run.Status == store.AgentRunCanceled)
-}
-
 // workerChatCheckedAnswer is the response a chat run posts, checked against the run's ledger when the run did not
 // have its last word through the guard (which checked it then), as agentRunCheckedResponse checks a thread run's.
-func (s *server) workerChatCheckedAnswer(ctx context.Context, run store.AgentRun, info workerChatRunInfo, body string) string {
-	if state, found := s.workerRunGuardStateOf(ctx, run.ID); found && state.Finished {
-		return body
+func (s *server) workerChatCheckedAnswer(ctx context.Context, run store.AgentRun, info workerChatRunInfo, body string, activity bool) (string, string, error) {
+	state, found, err := s.readWorkerRunGuardState(ctx, run.ID)
+	checked := found && state.Finished || body == agentNothingExecutedText(true) || body == agentNothingExecutedText(false)
+	if err != nil || checked && !activity {
+		return body, "", err
 	}
-	if body == agentNothingExecutedText(true) || body == agentNothingExecutedText(false) {
-		return body
+	var budget workerChatBudgetState
+	if activity || info.Resume == nil {
+		raw, _, _, readErr := s.agentRunStateOf(ctx, run.ID, workerChatBudgetKey)
+		_, budget = workerChatBudgetDecode(raw, s.workerChatBudgetMax(run))
+		if readErr != nil || checked {
+			return body, budget.Stop, readErr
+		}
 	}
-	ledger := s.agentRunLedger(ctx, run)
-	if info.Resume == nil && s.workerChatBudget(ctx, run).stop == "" && s.agentUngroundedText(info.Request, body, ledger) {
-		return agentNothingExecutedText(info.Chinese)
+	ledger, err := s.readAgentRunLedger(ctx, run)
+	if err != nil {
+		return "", "", err
 	}
-	return ledger.report(body, info.Chinese)
+	if info.Resume == nil && budget.Stop == "" && s.agentUngroundedText(info.Request, body, ledger) {
+		return agentNothingExecutedText(info.Chinese), budget.Stop, nil
+	}
+	return ledger.report(body, info.Chinese), budget.Stop, nil
 }
 
 // ---------------------------------------------------------------- run end, stop, approvals
@@ -1760,7 +1785,10 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 			}
 		case store.AgentRunDone:
 			if text := d.text(); strings.TrimSpace(text) != "" {
-				d.complete(s.workerChatCheckedAnswer(ctx, run, info, text), duration)
+				text, _, d.err = s.workerChatCheckedAnswer(ctx, run, info, text, false)
+				if d.err == nil {
+					d.complete(text, duration)
+				}
 				return
 			}
 			d.complete("", duration)
@@ -1835,16 +1863,21 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 
 // workerChatRunOf is the latest run of a worker reply.
 func (s *server) workerChatRunOf(ctx context.Context, workspace, sessionID, messageID string) (store.AgentRun, workerChatRunInfo, bool) {
+	run, info, err := s.readWorkerChatRun(ctx, workspace, sessionID, messageID)
+	return run, info, err == nil && run.ID != ""
+}
+
+func (s *server) readWorkerChatRun(ctx context.Context, workspace, sessionID, messageID string) (store.AgentRun, workerChatRunInfo, error) {
 	runs, err := s.store.SessionAgentRuns(ctx, workspace, sessionID, 50)
 	if err != nil {
-		return store.AgentRun{}, workerChatRunInfo{}, false
+		return store.AgentRun{}, workerChatRunInfo{}, err
 	}
 	for _, run := range runs {
 		if info, ok := workerChatInfo(run); ok && info.MessageID == messageID {
-			return run, info, true
+			return run, info, nil
 		}
 	}
-	return store.AgentRun{}, workerChatRunInfo{}, false
+	return store.AgentRun{}, workerChatRunInfo{}, nil
 }
 
 // stopWorkerChat stops the worker replies of a chat that are still being written; false when there are none.
@@ -2130,9 +2163,9 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 // workerChatReplyAbandoned reports whether a stored worker reply has no run left to finish it: its latest run
 // ended (more than a minute ago, so the run's own completion saves it first) or is missing.
 func (s *server) workerChatReplyAbandoned(ctx context.Context, workspace, sessionID string, message domain.AgentMessage, now time.Time) (store.AgentRun, workerChatRunInfo, bool) {
-	run, info, ok := s.workerChatRunOf(ctx, workspace, sessionID, message.ID)
-	if !ok {
-		return run, info, message.UpdatedAt == nil || now.Sub(*message.UpdatedAt) > agentLiveStaleAfter
+	run, info, err := s.readWorkerChatRun(ctx, workspace, sessionID, message.ID)
+	if run.ID == "" {
+		return run, info, err == nil && (message.UpdatedAt == nil || now.Sub(*message.UpdatedAt) > agentLiveStaleAfter)
 	}
 	switch run.Status {
 	case store.AgentRunQueued, store.AgentRunLeased, store.AgentRunRunning, store.AgentRunAwaiting:

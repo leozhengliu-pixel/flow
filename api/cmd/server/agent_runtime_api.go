@@ -325,7 +325,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	var reply *workerChatReply
 	if isChat {
 		var err error
-		reply, err = s.workerChatReplyFor(r.Context(), run, chat)
+		reply, err = s.workerChatReplyForResult(r.Context(), run, chat, &result)
 		if err != nil && writeWorkerChatUnavailable(w, err) {
 			return
 		}
@@ -349,7 +349,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 			s.resumeWorkerChat(r.Context(), run, chat)
 		}
 	}
-	if err == nil && (input.Status == "done" || input.Status == "failed") {
+	if err == nil && (run.Status == "done" || run.Status == "failed") {
 		// A finished run that should have entered Coding and did not is moved into it (or reports the blocker).
 		s.ensureWorkerRunCoding(r, run)
 	}

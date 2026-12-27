@@ -69,23 +69,23 @@ func (s *server) agentTaskOnWorker(domain.AgentTask) bool {
 }
 
 // workerTaskRun is the session's latest built-in run on the worker, if any.
-func (s *server) workerTaskRun(ctx context.Context, task domain.AgentTask) (store.AgentRun, workerThreadRunInfo, bool) {
+func (s *server) workerTaskRun(ctx context.Context, task domain.AgentTask) (store.AgentRun, workerThreadRunInfo, error) {
 	runs, err := s.store.SessionAgentRuns(ctx, task.WorkspaceKey, task.ID, 20)
-	if err != nil {
-		return store.AgentRun{}, workerThreadRunInfo{}, false
-	}
 	for _, run := range runs {
 		if info, ok := workerThreadInfo(run); ok {
-			return run, info, true
+			return run, info, err
 		}
 	}
-	return store.AgentRun{}, workerThreadRunInfo{}, false
+	return store.AgentRun{}, workerThreadRunInfo{}, err
 }
 
 // deliverBuiltinTaskToWorker is deliverApplicationTask for a built-in session whose runs execute on the worker. It
 // reports false when the delivery must run in-process instead (an answered held call without a suspended run).
 func (s *server) deliverBuiltinTaskToWorker(ctx context.Context, task domain.AgentTask, data domain.Bootstrap) bool {
-	if run, _, ok := s.workerTaskRun(ctx, task); ok {
+	if run, _, err := s.workerTaskRun(ctx, task); err != nil {
+		s.deferApplicationTask(ctx, task, time.Minute)
+		return true
+	} else if run.ID != "" {
 		switch run.Status {
 		case store.AgentRunQueued:
 			if canceled, expired, err := s.store.CancelUnclaimedAgentRun(ctx, run.ID, workerChatNoWorker, time.Now().Add(-s.agentWorkerClaimTimeout())); err == nil && expired {

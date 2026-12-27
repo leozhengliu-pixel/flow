@@ -155,6 +155,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
   const poster: { push(activity: FlowActivity): void; drain(): Promise<void> } | undefined = chat
     ? new ChatActivityPoster(post, {
+      legacySettlement: details?.settled === undefined,
       onError(error, activity) {
         if (activity.type === 'response' && retryablePostError(error)) activityUnavailable = true
         onError(error)
@@ -178,7 +179,8 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   session = worker.session({
     sessionId: run.sessionId,
     flowToken: token,
-    runId: run.id,
+    // The reply keeps its first run's tool keys through every approval.
+    runId: chat?.resume && chat.messageId.startsWith('agent_message_run_') ? chat.messageId.slice('agent_message_'.length) : run.id,
     attempt: run.attempts,
     heldCalls: chat?.heldCalls ?? thread?.heldCalls,
     guard: async request => {
