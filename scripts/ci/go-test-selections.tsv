@@ -714,6 +714,7 @@ dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
+dialect	./cmd/server	TestInitiativeDetailDuringPeerLag
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
 dialect	./cmd/server	TestInitiativeEditClearsLastLiveProject

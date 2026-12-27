@@ -127,6 +127,16 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			return true
 		}
 		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if pinned && kind == "initiatives" {
+			if s.validateIssueRead(w, r, result.release) {
+				if len(result.data.Initiatives) == 1 {
+					writeJSON(w, http.StatusOK, result.data.Initiatives[0])
+				} else {
+					writePublicRecordNotFound(w, "initiative")
+				}
+			}
+			return true
+		}
 		if pinned && kind == "projects" {
 			// Return the connection before the live credential and epoch checks.
 			// A retry must start with the request from before this snapshot.

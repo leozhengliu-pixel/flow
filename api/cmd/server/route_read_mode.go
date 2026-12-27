@@ -293,7 +293,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/documents/{id}/permissions":            browserPeerSnapshot(`^$`),
 	"GET /api/documents/{id}/subscribers":            waitResources,
 	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},
-	"GET /api/initiatives/{id}":                      waitResources,
+	"GET /api/initiatives/{id}":                      browserPeerSnapshot(`^$`),
 	"GET /api/initiatives/{id}/history":              waitResources,
 	"GET /api/initiatives/{id}/relations":            waitResources,
 	"GET /api/initiatives/{id}/updates":              waitResources,

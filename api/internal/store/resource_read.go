@@ -117,7 +117,7 @@ func (r *ResourceRead) retain(ctx context.Context, size uint64) (func(), error) 
 }
 
 // BeginResourceRead preserves ResourceReadMetadata's certified installed-copy
-// choice, canonical fallback, projection and trailing live authority check.
+// choice and projection. A pinned initiative caller checks live access at delivery.
 func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContext, kind, ref string) (_ *ResourceRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		data, allowed, err := s.ResourceReadMetadata(ctx, access, kind, ref)
@@ -162,6 +162,13 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 		return nil, err
 	}
 	read.source = source
+	pinned := kind == "initiatives" && issueRecordSQLSnapshot(ctx)
+	if pinned {
+		if err := read.bindInitiativeSnapshot(ctx, p); err != nil {
+			return nil, err
+		}
+		current = true
+	}
 	var data domain.Bootstrap
 	if current {
 		read.image = s.metadataResidency.cachedResidentImage(p.workspace)
@@ -213,7 +220,7 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 		) THEN 1 ELSE 0 END`, p.workspace, access.PrincipalID, read.Data.Initiatives[0].ID, access.WorkspaceID, access.PrincipalID, p.workspace, read.Data.Initiatives[0].ID).Scan(&favorite)
 		read.Data.Initiatives[0].Favorite = favorite == 1
 	}
-	if err == nil {
+	if err == nil && !pinned {
 		if s.db.journalReady.Load() {
 			var epoch string
 			epoch, err = s.AuthzEpoch(ctx, access.WorkspaceID)
@@ -235,6 +242,16 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 		return nil, err
 	}
 	return read, nil
+}
+
+// The browser owns the transaction and checks the live epoch after release.
+func (r *ResourceRead) bindInitiativeSnapshot(ctx context.Context, p *resourceAccessPolicy) error {
+	binding, epoch, err := r.store.directorySnapshot(ctx, p.workspace, p.principal)
+	if err != nil || binding.stamp != p.stamp || epoch != p.epoch || p.key != nil {
+		return ErrPeerSnapshotRequired
+	}
+	return r.recoverSnapshotSource(ctx, binding.reader, p.workspace, p.stamp,
+		[]string{"workspace", "initiatives", "initiativeRelations", "projects", "favorites"})
 }
 
 func (r *ResourceRead) projectNode(ctx context.Context, node metadataLogicalNode, names ...string) (reflect.Value, error) {

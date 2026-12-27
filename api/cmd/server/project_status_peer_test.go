@@ -160,6 +160,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	key := p.data.Workspace.URLKey
 	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
 	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
+	seedInitiativePanel(t, p)
 	seedDocumentPanels(t, p, p.data.Viewer.ID)
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
@@ -177,6 +178,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
 	mux.HandleFunc("GET /api/documents/{id}/comments", p.peer.listDocumentComments)
 	mux.HandleFunc("GET /api/documents/{id}/permissions", p.peer.listDocumentPermissions)
+	mux.HandleFunc("GET /api/initiatives/{id}", p.peer.getInitiativeRecord)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -218,6 +220,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	for _, path := range []string{
 		"/api/documents/panel-doc/comments",
 		"/api/documents/panel-doc/permissions",
+		"/api/initiatives/panel-initiative",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",

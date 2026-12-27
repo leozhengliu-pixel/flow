@@ -364,11 +364,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
-		"resource_read.go":        "2727795919283a0781e98ee612954e9bc3ae242b34308b22e1a1627711768a57",
-		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
-		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
-		"team_resource_read.go":   "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
-		"team_member_request.go":  "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
+		// Initiative detail retains the generation matching the policy transaction through projection.
+		"resource_read.go":       "f0cd736fed0b5c8356dc8289172e00c6f6c56054ef73f44acdda6309b54aec40",
+		"former_members.go":      "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
+		"sync_requests.go":       "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
+		"team_resource_read.go":  "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
+		"team_member_request.go": "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory uses a matching installed source or recovers owned
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
 		// Re-audited: an unscoped normalized recovery may derive the
