@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from '@/lib/api-client'
 import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
-import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { composerDraftAutosave, draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
 const api = vi.hoisted(() => {
@@ -24,6 +24,26 @@ beforeEach(() => { api.calls.length = 0; resetDraftAutosaves(); vi.useFakeTimers
 afterEach(() => { vi.useRealTimers() })
 
 describe('draft autosave', () => {
+  it('keeps unsaved text and waits for an outstanding save even after undo', async () => {
+    const open = (body: string, updatedAt: string) => composerDraftAutosave('project_update', 'project', 'project-1', 'workspace', { ...saved('draft'), ...input(body), updatedAt })
+    const draft = open('First', '2026-09-01')
+    draft.schedule(input('Typing'))
+    expect(open('Second', '2026-09-02').latest?.body).toBe('Typing')
+    draft.flush()
+    draft.schedule(input('First'))
+    draft.flush()
+    expect(draft.dirty).toBe(false)
+    expect(open('Second', '2026-09-02').latest?.body).toBe('First')
+    api.calls[0].resolve({ ...saved('draft'), updatedAt: '2026-09-03' })
+    await flush()
+    expect(api.calls[1].input?.body).toBe('First')
+    api.calls[1].resolve({ ...saved('draft'), updatedAt: '2026-09-04' })
+    await flush()
+    expect(open('Older', '2026-09-03').latest?.body).toBe('First')
+    expect(open('Same', '2026-09-04').latest?.body).toBe('First')
+    expect(open('Newer', '2026-09-05').latest?.body).toBe('Newer')
+  })
+
   it('sends one create while it is pending and then only the latest content', async () => {
     const autosave = new DraftAutosave()
     autosave.schedule(input('a'))

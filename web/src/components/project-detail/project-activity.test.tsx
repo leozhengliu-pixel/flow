@@ -303,6 +303,19 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
+  it('opens a newer project update without saving it again', async ({ onTestFinished }) => {
+    onTestFinished(() => { vi.useRealTimers() })
+    const props = activityProps()
+    const draft = { id: 'reopened-update', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '2026-09-01T00:00:00Z' }
+    const open = (body: string, updatedAt: string) => render(<I18nProvider><ProjectActivity {...props} drafts={[{ ...draft, body, updatedAt }]}/></I18nProvider>)
+    open('First', draft.createdAt).unmount()
+    vi.useFakeTimers()
+    open('Second', '2026-09-02T00:00:00Z')
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Second')
+    await act(() => vi.advanceTimersByTimeAsync(350))
+    expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
+  })
+
   it('skips the save when a focused project edit is undone after a list update', async ({ onTestFinished }) => {
     onTestFinished(() => { vi.useRealTimers() })
     const props = activityProps()
