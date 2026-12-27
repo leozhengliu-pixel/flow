@@ -129,12 +129,6 @@ func (r *InstalledMetadataRead) UnknownIssueCreateState(ctx context.Context, tea
 	if err != nil || !own && (!shared || listed) {
 		return false, err
 	}
-	if key := IssueCreationKey(ctx); key != "" {
-		var present int
-		if err := r.store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?", r.workspace, key).Scan(&present); err != nil || present != 0 {
-			return false, err
-		}
-	}
 	stamp, err := readMetadataStamp(ctx, r.store.db, r.workspace)
 	return err == nil && stamp == owner.source.Stamp() && !owner.source.behind.Load(), err
 }

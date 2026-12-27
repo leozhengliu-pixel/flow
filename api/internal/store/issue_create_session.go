@@ -19,17 +19,15 @@ type issueCreateSession struct {
 	workspace, workspaceID, actor, team, epoch string
 	session                                    projectResourceSession
 	target                                     issueCreateProjectTarget
-	credential                                 projectResourceCredential
-	serialized                                 bool
 }
 
 func simpleIssueCreate(input domain.IssueCreateInput) bool {
 	return input.TeamID != "" && reflect.DeepEqual(input, domain.IssueCreateInput{
-		TeamID: input.TeamID, Title: input.Title, Description: input.Description, StateID: input.StateID,
+		TeamID: input.TeamID, Title: input.Title, Description: input.Description,
 	})
 }
 
-// WithIssueCreateSession binds a session or personal key create to the original
+// WithIssueCreateSession binds an ordinary session create to the original
 // workspace and policy generation before the handler checks its destination.
 func (s *SQLiteStore) WithIssueCreateSession(ctx context.Context, workspace, workspaceID, token string, input domain.IssueCreateInput, allowed func(domain.Bootstrap, string, SessionAuthentication, bool, bool) bool) (context.Context, error) {
 	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() || IssueCreationKey(ctx) != "" {
@@ -39,11 +37,8 @@ func (s *SQLiteStore) WithIssueCreateSession(ctx context.Context, workspace, wor
 	if !project && !simpleIssueCreate(input) {
 		return ctx, nil
 	}
-	credential, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
-	validSession := !keyed && token != ""
-	validKey := keyed && !project && credential.key.ID != "" && credential.approved != nil && token == ""
 	actor, ok := actorFromContext(ctx)
-	if !ok || actor.ID == "" || actor.App || actor.Via != nil || actor.OAuthClientID != "" || !validSession && !validKey || allowed == nil || workspace == "" || workspaceID == "" {
+	if !ok || actor.ID == "" || actor.App || actor.Via != nil || actor.OAuthClientID != "" || token == "" || allowed == nil || workspace == "" || workspaceID == "" {
 		return ctx, ErrAuthForbidden
 	}
 	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
@@ -67,7 +62,7 @@ func (s *SQLiteStore) WithIssueCreateSession(ctx context.Context, workspace, wor
 		return ctx, ErrAuthForbidden
 	}
 	return context.WithValue(ctx, issueCreateSessionKey{}, issueCreateSession{
-		store: s, workspace: workspace, workspaceID: workspaceID, actor: actor.ID, team: input.TeamID, epoch: epoch, target: target, credential: credential,
+		store: s, workspace: workspace, workspaceID: workspaceID, actor: actor.ID, team: input.TeamID, epoch: epoch, target: target,
 		session: projectResourceSession{token: token, methodAllowed: allowed},
 	}), nil
 }
@@ -76,7 +71,7 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 	if a.base.workspaceID != b.workspaceID {
 		return time.Time{}, ErrAuthForbidden
 	}
-	if !b.serialized && (a.base != a.source.Stamp() || a.source.behind.Load()) {
+	if a.base != a.source.Stamp() || a.source.behind.Load() {
 		return time.Time{}, errMutationCopyStale
 	}
 	// All session, workspace and team reads use this transaction. SQL
@@ -91,38 +86,15 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 	if !live.Active || live.Deleted || live.App || live.ID != b.actor {
 		return time.Time{}, ErrAuthForbidden
 	}
-	policy := *data
-	if b.serialized {
-		policy, err = a.owner.readAuthorizationTeamDirectory(ctx, a.tx, b.workspace)
-		if err != nil {
-			return time.Time{}, err
-		}
-	}
-	if err := a.owner.reserve(ctx, uint64(len(policy.Teams))*4096+64<<10); err != nil {
+	if err := a.owner.reserve(ctx, uint64(len(data.Teams))*4096+64<<10); err != nil {
 		return time.Time{}, err
 	}
+	policy := *data
 	policy.TeamMembers, policy.Viewer, policy.ViewerRole = members, live, role
 	teams := visibleTeamSet(&policy, b.actor, role)
 	scope := viewerTeamScope(policy, teams, b.actor, role)
 	if !scope.Content[b.team] {
 		return time.Time{}, ErrAuthForbidden
-	}
-	if key := b.credential.key; key.ID != "" {
-		current, err := a.store.AuthenticateAPIKeyRecord(ctx, b.workspace, key.SecretHash, b.credential.approved)
-		if err != nil {
-			return time.Time{}, err
-		}
-		access := resourceAccessPolicy{teams: scope, key: &current.Key}
-		if current.User.ID != b.actor || current.Workspace.ID != b.workspaceID || !access.teamAllowed(b.team) ||
-			current.Key.OAuthClientID != "" || current.Key.AuthorizationID != "" || current.Key.GrantType != "" ||
-			!reflect.DeepEqual(resourceAccessCredential(&current.Key), resourceAccessCredential(&key)) {
-			return time.Time{}, ErrAuthForbidden
-		}
-		data.ViewerRole = role
-		if current.Key.ExpiresAt != nil {
-			return *current.Key.ExpiresAt, nil
-		}
-		return time.Time{}, nil
 	}
 	var auth projectResourceFence
 	if err := auth.validateSession(ctx, a, b.session, b.actor, role); err != nil {
@@ -143,15 +115,6 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 // Only the event and the transaction's own journal flush remain after this
 // check. In particular, no policy-changing statement follows the shared lock.
 func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, actor domain.User, expires time.Time) error {
-	if b.credential.key.ID != "" {
-		a.tx.familyDeadline = expires
-		authority := WriteAuthority{workspaceID: b.workspaceID, epoch: b.epoch, deadline: expires}
-		err := a.store.lockWriteAuthority(ctx, a.tx, &authority, authzEpochShared)
-		if errors.Is(err, ErrResourceAccessChanged) {
-			return issuePointPolicyChanged(false)
-		}
-		return err
-	}
 	// Both ordinary and project creates can already hold metadata locks.
 	lock := issueCreateIdentityLock(a.tx)
 	if err := a.checkSummaryAccount(ctx, actor, lock); err != nil {
@@ -189,9 +152,6 @@ func issueCreateIdentityLock(tx *sqlTx) string {
 // A session can expire without an epoch change while the journal is
 // flushed. Recheck both the policy deadline and the locked session row.
 func (b issueCreateSession) checkLifetime(ctx context.Context, tx *sqlTx, expires time.Time, lock string) error {
-	if b.credential.key.ID != "" {
-		return (&WriteAuthority{deadline: expires}).CheckDeadline()
-	}
 	_, err := readLockedSessionExpiry(ctx, tx, b.session.token, b.actor, lock)
 	if errors.Is(err, ErrAuthExpired) || err == nil && !time.Now().Before(expires) {
 		return ErrAuthForbidden

@@ -782,7 +782,6 @@ dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
-dialect	./cmd/server	TestIssueLockHold343PersonalCreate
 dialect	./cmd/server	TestIssueLockHold343Settings
 dialect	./cmd/server	TestIssueLockHold343SharedSelection
 dialect	./cmd/server	TestIssueMigrationRollback
@@ -2647,7 +2646,6 @@ dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
 dialect	./internal/store	TestIssueCreateJournalLockOrder
 dialect	./internal/store	TestIssueCreateLabelLockOrder
-dialect	./internal/store	TestIssueCreatePersonalKeyRevoked
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
