@@ -43,8 +43,7 @@ export function PulseSummaryView({ notificationId, title, data, onOpenProject, o
   const [display, setDisplayState] = useState<PulseSummaryDisplay>(() => readPulseSummaryDisplay(data.viewer.id))
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  // "Updates" shows full update cards: load their projects'/initiatives' updates (paged workspaces).
-  const sourceIds = (kind: 'project' | 'initiative') => display === 'updates' ? (summary?.sections ?? []).filter(section => section.kind === kind).flatMap(section => section.items.map(item => item.sourceId)) : []
+  const sourceIds = (kind: 'project' | 'initiative') => (summary?.sections ?? []).filter(section => section.kind === kind).flatMap(section => section.items.map(item => item.sourceId))
   useRequestEntityUpdates('project', sourceIds('project'))
   useRequestEntityUpdates('initiative', sourceIds('initiative'))
 
