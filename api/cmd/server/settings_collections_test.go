@@ -498,6 +498,7 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 			permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: id, Role: "viewer"})
 		}
 	})
+	s.store.SetDefaultViewerForTesting(t, db.users[0])
 	s.uploadPath = t.TempDir()
 	handler := db.handlerFor(t, s, false)
 	doc := requestJSON[domain.Document](t, handler, "POST", "/api/documents", map[string]string{"title": "Team notes"}, 201)
