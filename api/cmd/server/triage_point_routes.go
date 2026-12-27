@@ -155,6 +155,9 @@ func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace string
 	if r.Method != http.MethodPost {
 		collections = append(collections, "labels")
 	}
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser && read.detached != nil {
+		r = r.WithContext(read.TriagePointContext(r.Context()))
+	}
 	point, err := s.beginPointAuthorization(r, collections...)
 	if err != nil {
 		return nil, err
@@ -344,8 +347,8 @@ func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request
 		return
 	}
 	settings := current.metadata.WorkspaceSettings
-	if ctx.Value(issueReadSnapshotKey{}) != nil {
-		credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if _, run := agentRunFrom(ctx); !run && credential.sessionToken != "" && credential.apiKey == nil && documentRecordCredential(r) == nil {
 		days := int(workspaceSessionDuration(settings) / (24 * time.Hour))
 		if err := s.store.CheckSessionDuration(ctx, credential.sessionToken, days); err != nil {
 			if !writeAuthCheckFailure(w, err) {

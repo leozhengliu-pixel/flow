@@ -42,6 +42,14 @@ type pointRecovery struct {
 	recent      *RecordKey
 }
 
+type triageRecoveryWorkspaceKey struct{}
+
+// TriagePointContext lets a poll check access at the recovery epoch before
+// comparing it with the detached browser policy for its one retry.
+func (r *IssueReadSnapshot) TriagePointContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, triageRecoveryWorkspaceKey{}, r.workspaceID)
+}
+
 func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, recovery *pointRecovery) (_ *PointAuthorization, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
@@ -113,10 +121,10 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 		if err != nil {
 			return nil, err
 		}
-		if snapshot.workspaceID != stamp.workspaceID || snapshotEpoch != epoch {
+		if snapshot.workspaceID != stamp.workspaceID || snapshotEpoch != epoch && ctx.Value(triageRecoveryWorkspaceKey{}) != stamp.workspaceID {
 			return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 		}
-		stamp = snapshot
+		stamp, epoch = snapshot, snapshotEpoch
 		if recovery.recent != nil {
 			recentTx = tx
 			policy = domain.Bootstrap{Workspace: domain.Workspace{ID: stamp.workspaceID, URLKey: workspace}}

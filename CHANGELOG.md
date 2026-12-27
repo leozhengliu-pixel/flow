@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Browsers can load issue suggestions while the server refreshes the workspace.
 - Suggestion polls retry once when another member’s access changes during authorization.
-- Suggestion responses check that Triage Intelligence is still enabled before delivery.
+- Browser suggestion polls recheck session duration, sign-in requirements and Triage Intelligence before delivery.
 - Refreshed suggestions now match the generation time and explanation shown with them.
 - Issue reads can finish while workspace creation waits for a database connection.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
