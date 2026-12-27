@@ -29,18 +29,21 @@ function useCodingMessageQueue(workspace: string, sessionId: string, viewerMisma
   const [owner] = useState(() => currentWriteSession())
   const load = () => ({ workspace, sessionId, messages: readQueuedMessages(workspace, sessionId) })
   const [queue, setQueue] = useState(load)
+  const unsaved = useRef(new Map<string, QueuedMessage[]>())
   const matches = (current: typeof queue) => current.workspace === workspace && current.sessionId === sessionId
   if (!matches(queue)) setQueue(load())
-  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setQueue(current => {
-    if (owner.aborted || viewerMismatch) return current
-    const active = matches(current)
-    const messages = next(active ? current.messages : readQueuedMessages(workspace, sessionId))
-    writeQueuedMessages(workspace, sessionId, messages)
-    return active ? { ...current, messages } : current
-  })
+  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => {
+    if (owner.aborted || viewerMismatch) return
+    const key = JSON.stringify([workspace, sessionId]), stored = readQueuedMessages(workspace, sessionId)
+    unsaved.current.set(key, writeQueuedMessages(workspace, sessionId, next(stored.concat(unsaved.current.get(key) ?? [])))?.filter(m => !stored.some(s => s.id === m.id)) ?? [])
+    setQueue(current => matches(current) ? { ...current, messages: next(current.messages) } : current)
+  }
   return {
     messages: owner.aborted || viewerMismatch ? [] : queue.messages,
-    add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
+    add: (text: string, files: AgentMessageAttachment[]) => {
+      const message = { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }
+      update(current => [...current, message])
+    },
     refuse: (id: string) => update(current => current.map(message => message.id === id ? { ...message, refused: true } : message)),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
@@ -116,7 +119,7 @@ export type CodingComposerProps = {
   busy: boolean
   request?: ComposerRequest
   /** Sends a message (with its files); false when it failed and should stay. Flow infers the turn's write scope from the text. */
-  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void, turn?: { idempotencyKey: string }) => Promise<boolean>
+  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void, turn?: { idempotencyKey: string; workspace: string }) => Promise<boolean>
   onStop: () => void
   onApprove: (reject: boolean) => Promise<void>
 }
@@ -175,7 +178,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
       }
       setPause({ message, delay: Math.max(5000, delay) })
     }
-    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id })) queue.remove(message.id)
+    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id, workspace: data.workspace.urlKey })) queue.remove(message.id)
   }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {

@@ -111,7 +111,13 @@ async function queue(t: TestContext, answers: Answer[], options: {
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
   const session = t.mock.method(FlowAgentWorker.prototype, 'session', (options: SessionOptions) => ({
-    resumeWith: async () => ({ status: 'response' }),
+    resumeWith: async (_: unknown, sink: ActivitySink) => {
+      if (start?.responseErrors) {
+        sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
+        await options.suspended!.clear()
+      }
+      return { status: 'response' }
+    },
     send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
@@ -462,6 +468,17 @@ for (const refusals of [1, 3, 4]) {
 }
 
 const chatDetails = { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } }
+
+for (const errors of [3, 4]) {
+  test(`a resumed chat clears its saved approval only after delivery (${errors} retries requested)`, async t => {
+    const clear = t.mock.method(FlowRuntimeClient.prototype, 'deleteState', async () => {})
+    const chat = { messageId: 'message', resume: { decisions: { c1: 'approved' } } }
+    const result = await startup(t, { kind: 'chat', details: { chat }, responseErrors: Array(errors).fill(503) })
+    assert.equal(result.activities.length, 4)
+    assert.deepEqual(result.completions, errors === 4 ? [] : ['done'])
+    assert.equal(clear.mock.callCount(), errors === 4 ? 0 : 1)
+  })
+}
 
 test('a resumed chat uses the first run for tool keys', async t => {
   const chat = { messageId: 'agent_message_run_first', resume: { decisions: { c1: 'approved' } } }

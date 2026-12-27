@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeBootstrap } from '@/test/fixtures'
-import { loadViewerDrafts } from './viewer-drafts'
+import { loadViewerDrafts, pendingViewerDrafts } from './viewer-drafts'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -29,13 +29,31 @@ it('accepts an older draft array without a cursor header', async () => {
   expect(send).toHaveBeenCalledTimes(1)
 })
 
+it('marks a temporary first-page failure on a surface without drafts', async () => {
+  const data = makeBootstrap()
+  vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('offline'))
+  await loadViewerDrafts('workspace')(data)
+  expect(pendingViewerDrafts.has(data.drafts)).toBe(true)
+})
+
 it('keeps loaded drafts when a later page fails', async () => {
   const data = makeBootstrap({ drafts: [] })
   vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json([{ id: 'first', userId: data.viewer.id }], { headers: { 'X-Next-Cursor': 'more' } }))
-    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new TypeError('offline'))
   await loadViewerDrafts('workspace')(data)
   expect(data.drafts.map(draft => draft.id)).toEqual(['first'])
+  expect(pendingViewerDrafts.has(data.drafts)).toBe(true)
+})
+
+it('keeps partial drafts without scheduling another read for a permanent page error', async () => {
+  const data = makeBootstrap({ drafts: [] })
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json([{ id: 'first', userId: data.viewer.id }], { headers: { 'X-Next-Cursor': 'more' } }))
+    .mockResolvedValueOnce(Response.json({}, { status: 400 }))
+  await loadViewerDrafts('workspace')(data)
+  expect(data.drafts.map(draft => draft.id)).toEqual(['first'])
+  expect(pendingViewerDrafts.has(data.drafts)).toBe(false)
 })
 
 it('stops a repeated continuation without publishing partial drafts', async () => {

@@ -1,3 +1,4 @@
+import { abortableDelay } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -2779,10 +2780,12 @@ function StatusesSettings({
     const generation = lastReorder.current;
     let active=true;
     const controller=new AbortController();
-    void Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
+    const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
+    const load = Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
+    void Promise.race([load, deadline])
       .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
       .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length)setLoadError(message(error))})
-      .finally(()=>{if(active)setLoading(false)});
+      .finally(()=>{controller.abort();if(active)setLoading(false)});
     return ()=>{active=false;controller.abort()};
   }, [data, inherited, team.id, loadRetry]);
   const reload = async () => {
@@ -2814,7 +2817,7 @@ function StatusesSettings({
     for (const move of pending.current) {
       try {
         const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
-        confirmed = await reorderWorkflowStates(team.id, ids);
+        confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);
       } catch (error) {
         toast.error(t(message(error)));
         if (error instanceof ApiError && error.status === 409) break;
@@ -2947,7 +2950,7 @@ function StatusesSettings({
                     usage={usage}
                     canModify={canModify}
                     canDelete={canModify&&groupStates.length>1}
-                    canReorder={canModify&&groupStates.length>1}
+                    canReorder={canModify && usage !== undefined && groupStates.length > 1}
                     dragging={dragging === state.id}
                     workspaceKey={data.workspace.urlKey}
                     teamKey={team.key}

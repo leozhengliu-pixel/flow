@@ -6,7 +6,7 @@ import { CalendarDays, Plus } from 'lucide-react'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
 import { MentionTextField } from '@/components/editor/mention-text-field'
-import { createDocument, deleteDocument, listDocuments, updateDocument } from '@/lib/api'
+import { createDocument, deleteDocument, getDocument, listDocuments, updateDocument } from '@/lib/api'
 import { useI18n } from '@/i18n/i18n'
 import type { BootstrapData } from '@/types/flow'
 import {
@@ -102,7 +102,7 @@ export function DiaryView({
     if (isEmptyDiaryContent(content)) {
       try {
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
-        await deleteDocument(entry.id)
+        await deleteDocument(entry.id, data.workspace.urlKey)
         setEntries(current => current.filter(item => item.id !== entry.id))
         setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
@@ -117,7 +117,7 @@ export function DiaryView({
         expectedVersion: entry.document.version ?? 0,
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
-      })
+      }, data.workspace.urlKey)
       setEntries(current => current.map(item => (item.id === entry.id ? toDiaryEntry(updated) : item)))
       const next = latest.current[id]
       setDraft(id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
@@ -125,6 +125,10 @@ export function DiaryView({
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
+      if (latest.current[id]?.state === 'conflict') {
+        const remote = (error as { current?: DiaryEntry['document'] }).current ?? await getDocument(id, undefined, data.workspace.urlKey).catch(() => undefined)
+        if (remote?.id === id) setEntries(items => items.map(item => item.id === id && (remote.version ?? 0) > (item.document.version ?? 0) ? toDiaryEntry(remote) : item))
+      }
       toast.error(error instanceof Error ? error.message : t('Could not save diary entry'))
     }
   }
@@ -162,6 +166,7 @@ export function DiaryView({
           <div className="diary-week__label">{week.label}</div>
           {week.entries.map(entry => {
             const value = drafts[entry.id]?.content ?? entry.content
+            const refreshed = drafts[entry.id]?.state === 'conflict' && drafts[entry.id].base.document.version !== entry.document.version
             return (
               <article className="diary-entry" key={entry.id}>
                 <div className="diary-entry__date">
@@ -170,10 +175,11 @@ export function DiaryView({
                 </div>
                 <div className="diary-entry__editor" onFocusCapture={() => setDraft(entry.id, latest.current[entry.id] ?? { base: entry, content: value })}>
                   {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
+                  {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
                   <MentionTextField
                     ariaLabel={t('Diary entry')}
                     onBlur={() => void persistEntry(entry)}
-                    onChange={content => setDraft(entry.id, { ...(latest.current[entry.id] ?? { base: entry }), content })}
+                    onChange={content => setDraft(entry.id, { ...(refreshed ? { base: entry } : latest.current[entry.id] ?? { base: entry }), content })}
                     placeholder={t('Write today’s notes…')}
                     value={value}
                   />

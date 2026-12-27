@@ -21,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Webhook settings flag saves that still need confirmation.
 - If loading more projects fails, Flow pauses before retrying. Scroll to retry immediately.
 - Queued coding messages reuse the same request key on retry. Press Send to skip the wait after a temporary failure.
-- After a permanent refusal, Flow keeps the queued message and files until you press Send.
+- After a permanent refusal, Flow keeps the queued message and files until you press Send and preserves messages added in other tabs.
 - Loop settings, audit streams, and release filters now work with more than 50 records.
 - The sidebar loads every page of your drafts, including lists over 1,000 drafts or 4 MiB.
 - The Initiatives page uses the workspace bootstrap when its summaries exceed the manifest budget.
@@ -62,7 +62,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
 - Local and server drafts for the same team appear separately. Discarding one keeps the others.
 - Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.
-- Diary saves only edited text and keeps your draft visible when another device has saved a newer version.
+- Diary shows the newer version alongside your draft after a conflict. Your next edit saves against that version.
 - Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
 - Diary loads your entries and visible entries without a creator ID, then skips reloads for unrelated edits.
 - Cycle graphs use indexed activity history as soon as a workspace is created.
@@ -94,7 +94,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - All issues and My issues reuse rows after checkbox changes and select a group in one update.
 - Issue discussions and Pulse summaries now fetch push devices only for potential recipients.
 - On MySQL, issue lists and group counts load faster in large workspaces with shared issues and few sub-issues.
-- Teams can reorder shared statuses on the first edit and keep editing without reloading.
+- Teams can reorder shared statuses once issue counts load and keep editing without reloading.
 - If a status change is too large to save, Flow explains how to proceed.
 - On PostgreSQL, Inbox pages can load recent notifications without sorting the full notification history.
 - Restoring a customer request after a merge now returns it to the surviving customer.

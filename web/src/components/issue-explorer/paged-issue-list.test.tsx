@@ -496,6 +496,24 @@ describe('server-backed issue groups', () => {
     expect(select).toHaveBeenCalledWith('issue-100', true, false)
     expect(records).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: 'issue-100' })]))
   })
+  it.each([viewer.id, ''])('keeps a selection across a title edit until subscriber membership changes (%s)', async subscriber => {
+    const row = makeIssue({ version: 1, state: backlog, subscriberIds: subscriber ? [viewer.id] : [] })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [row], hasMore: false, total: 1 })
+    const select = vi.fn()
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }}
+      query={{ groupBy: 'status', filter: { field: 'subscribers', values: [subscriber] } }}
+      selectedIds={new Set([row.id])} onSelectIssue={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const page = render(view([]))
+    await screen.findByText(row.title)
+    const edited = { ...row, title: 'New title', version: 2 }
+    page.rerender(view([edited]))
+    expect(select).not.toHaveBeenCalled()
+    page.rerender(view([{ ...edited, version: 3, subscriberIds: subscriber ? [] : [viewer.id] }]))
+    expect(select).toHaveBeenCalledWith(row.id, false, false)
+  })
+
   it('keeps the bulk selection owner when a page update prunes one issue', async () => {
     const items = ['a', 'b', 'c'].map(id => makeIssue({ id, title: id, version: 1, state: backlog }))
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })

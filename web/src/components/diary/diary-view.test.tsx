@@ -8,6 +8,7 @@ import type { BootstrapData, FlowDocument } from '@/types/flow'
 
 vi.mock('@/lib/api', () => ({
   searchDocuments: vi.fn(options => searchMentionFixtureDocuments(options)),
+  getDocument: vi.fn(async () => ({ ...entry('Remote'), version: 5 })),
   fetchIssueRecord: vi.fn(),
   listProjectRecords: vi.fn(),
   listIssueRecords: vi.fn(async () => ({ items: [], hasMore: false, total: 0 })),
@@ -33,11 +34,12 @@ vi.mock('@/lib/api', () => ({
   deleteDocument: vi.fn(),
 }))
 
-import { createDocument, listDocuments, updateDocument } from '@/lib/api'
+import { createDocument, deleteDocument, listDocuments, updateDocument } from '@/lib/api'
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 
 function bootstrap(): BootstrapData {
   return {
+    workspace: { id: 'ws-a', urlKey: 'alpha' },
     viewer: { id: 'u1', name: 'ada', displayName: 'Ada', email: 'a@x', active: true, emailVerified: true },
     documents: [],
   } as unknown as BootstrapData
@@ -155,24 +157,32 @@ describe('DiaryView', () => {
     expect(box).toHaveTextContent('Other device')
   })
 
-  it('saves against the version shown at focus and keeps the draft on conflict', async () => {
+  it.each(['refresh', 'response', 'fetch'])('saves the next edit against the version shown after conflict (%s)', async source => {
     const user = userEvent.setup()
     const original = { ...entry(''), version: 4 }
     const remote = { ...entry('Remote'), version: 5 }
     vi.mocked(listDocuments).mockResolvedValueOnce([original]).mockResolvedValue([remote])
-    vi.mocked(updateDocument).mockRejectedValue(Object.assign(new Error('This item changed in another session'), { status: 409 }))
+    vi.mocked(updateDocument).mockRejectedValueOnce(Object.assign(new Error('This item changed in another session'), {
+      status: 409, current: source === 'response' ? remote : undefined,
+    })).mockResolvedValue({ ...entry('New Mine'), version: 6 })
     const { rerender } = render(view(original))
     const box = await screen.findByRole('textbox', { name: 'Diary entry' })
     await user.click(box)
-    await act(async () => { rerender(view(remote)) })
+    if (source === 'refresh') await act(async () => { rerender(view(remote)) })
     await user.keyboard('Mine')
     await user.tab()
-    expect(updateDocument).toHaveBeenCalledWith(original.id, expect.objectContaining({ content: 'Mine', expectedVersion: 4 }))
+    expect(updateDocument).toHaveBeenCalledWith(original.id, expect.objectContaining({ content: 'Mine', expectedVersion: 4 }), 'alpha')
     expect(await screen.findByText('Could not save')).toBeVisible()
     await user.click(box)
     await user.tab()
     expect(box).toHaveTextContent('Mine')
     expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect.soft(screen.queryByText('Remote')).toBeInTheDocument()
+    await user.click(box)
+    await user.keyboard('New ')
+    await user.tab()
+    expect(updateDocument).toHaveBeenLastCalledWith(original.id, expect.objectContaining({ content: 'New Mine', expectedVersion: 5 }), 'alpha')
+    expect(screen.queryByText('Could not save')).toBeNull()
   })
 
   it('keeps edits made during a save and bases the next save on the confirmed version', async () => {
@@ -192,7 +202,26 @@ describe('DiaryView', () => {
     expect(updateDocument).toHaveBeenCalledTimes(1)
     await act(async () => { confirm({ ...entry('First'), version: 2 }) })
     expect(box).toHaveTextContent('New First')
-    expect(updateDocument).toHaveBeenLastCalledWith('diary-1', expect.objectContaining({ content: 'New First', expectedVersion: 2 }))
+    expect(updateDocument).toHaveBeenLastCalledWith('diary-1', expect.objectContaining({ content: 'New First', expectedVersion: 2 }), 'alpha')
+  })
+
+  it('keeps a queued deletion in the original workspace after navigation', async () => {
+    const user = userEvent.setup()
+    let confirm!: (doc: FlowDocument) => void
+    vi.mocked(updateDocument).mockReturnValueOnce(new Promise(resolve => { confirm = resolve }))
+    vi.mocked(listDocuments).mockResolvedValue([{ ...entry(''), version: 1 }])
+    const { unmount } = render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('First')
+    await user.tab()
+    await user.click(box)
+    await user.clear(box)
+    await user.tab()
+    expect(deleteDocument).not.toHaveBeenCalled()
+    unmount()
+    await act(async () => { confirm({ ...entry('First'), version: 2 }) })
+    expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
   })
 
   it('renders empty state and creates an entry', async () => {

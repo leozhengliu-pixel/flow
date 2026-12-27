@@ -174,6 +174,12 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   // A retry may be between requests when the deadline expires.
   const abandoned = new Promise<void>(resolve => abort.signal.addEventListener('abort', () => resolve(), { once: true }))
   const drain = () => Promise.race([poster?.drain(), abandoned])
+  const suspended = flowSuspendedStore(client, run.id)
+  const clear = suspended.clear
+  if (chat?.resume) suspended.clear = async () => {
+    await drain()
+    if (!lost && !activityUnavailable) await clear()
+  }
   let finishRound = 0
   let unconfirmedRound: number | undefined
   session = worker.session({
@@ -203,7 +209,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       // A built-in session run is offered every Flow tool, as executeBuiltinApplication offers them (no chat subset).
       groups: chat ? chat.groups : toolGroups.map(group => group.name),
       history: new MemorySession(run.sessionId, conversation?.history ?? []),
-      suspended: flowSuspendedStore(client, run.id),
+      suspended,
     } : {}),
     // A loop run's calls run one at a time, as in-process, and finish_run ends it.
     ...(loop ? { allTools: true, serialCalls: true, stopAtTools: ['finish_run'], elicitations: undefined, inspectLoopAttachments: true } : {}),
