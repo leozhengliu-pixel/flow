@@ -1,6 +1,6 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { readParts, retryRead } from '@/lib/read-retry'
+import { pausePaging, readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
@@ -22,6 +22,7 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
     if (!page.nextCursor || seen.has(page.nextCursor)) throw new Error('Invalid insights cursor')
     cursor = page.nextCursor
     seen.add(cursor)
+    if (!page.items.length) await pausePaging(signal)
   } while (cursor)
   return { items: [...new Map(items.map(item => [item.id, item])).values()], statusIntervals }
 }

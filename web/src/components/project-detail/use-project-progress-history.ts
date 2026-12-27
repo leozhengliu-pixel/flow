@@ -1,3 +1,4 @@
+import { pausePaging } from '@/lib/read-retry'
 import { useEffect, useRef, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { fetchProjectProgressHistory } from '@/lib/api'
@@ -35,6 +36,7 @@ async function loadHistory(workspace: string, project: string, from: string, sig
     if (page.before && before && page.before >= before) throw new Error('Invalid progress history cursor')
     pages.push(page)
     before = page.before
+    if (before && !Object.values(page).some(series => Array.isArray(series) && series.length)) await pausePaging(signal)
   } while (before)
   pages.reverse()
   return {

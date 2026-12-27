@@ -1,3 +1,4 @@
+import { pausePaging } from '@/lib/read-retry'
 import { request, ApiError } from '@/lib/api-client'
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire'
 import { SyncClient, SyncProtocolUnavailable, SyncResetRequired, type SyncSurface } from '@/lib/sync-client'
@@ -51,6 +52,7 @@ export async function readResourceCollection<T>(workspace: string, collection: s
     if (!page.hasMore) return items
     if (!page.next || page.next === cursor) throw new SyncProtocolUnavailable('Resource directory did not advance')
     cursor = page.next
+    if (!page.items.length) await pausePaging(signal)
   }
 }
 

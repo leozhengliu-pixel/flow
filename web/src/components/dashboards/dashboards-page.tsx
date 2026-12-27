@@ -1,3 +1,4 @@
+import { pausePaging } from '@/lib/read-retry'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -164,6 +165,7 @@ export function DashboardsPage({
         const page = await fetchDashboards(cursor);
         loaded.push(...page.items);
         cursor = page.hasMore ? page.nextCursor ?? "" : "";
+        if (cursor && !page.items.length) await pausePaging();
       } while (cursor);
       setItems(loaded);
       setSelectedId((current) =>

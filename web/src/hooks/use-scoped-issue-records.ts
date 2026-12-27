@@ -1,5 +1,5 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { readParts, retryRead } from '@/lib/read-retry'
+import { pausePaging, readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
@@ -18,6 +18,7 @@ export async function readScopedIssueRecords(query: IssueQueryInput, workspaceKe
     if (page.nextCursor && page.nextCursor === cursor) throw new Error('Issue cursor did not advance')
     if (page.hasMore && !page.nextCursor) throw new Error('Issue page is missing its next cursor')
     cursor = page.hasMore ? page.nextCursor : undefined
+    if (cursor && !page.items.length) await pausePaging(signal)
   } while (cursor && !signal?.aborted)
   return [...items.values()]
 }

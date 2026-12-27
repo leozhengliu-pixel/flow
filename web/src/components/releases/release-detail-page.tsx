@@ -1,3 +1,4 @@
+import { pausePaging } from '@/lib/read-retry'
 import { ApiError, currentWriteSession, isConnectivityError, sessionWrite } from '@/lib/api-client'
 import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -134,6 +135,7 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
           const page = await listIssueRecords(releaseIssueQuery(release.id, cursor), controller.signal)
           collected.push(...page.items)
           cursor = page.hasMore ? page.nextCursor : undefined
+          if (cursor && !page.items.length) await pausePaging(controller.signal)
         } while (cursor && !cancelled)
         if (!cancelled) setLoaded(collected)
       } catch (error) {
