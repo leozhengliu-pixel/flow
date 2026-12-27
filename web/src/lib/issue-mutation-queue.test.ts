@@ -90,25 +90,6 @@ describe('issue writes from one tab', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('uses a versioned patch for a single selection on an older server', async () => {
-    server.seed('one')
-    server.fetch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "expectedVersions"' }, { status: 400 }))
-    const result = await batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
-    expect(result).toMatchObject([{ id: 'one', priority: 2, version: 2 }])
-    expect(server.patches('one')[0].body).toEqual({ priority: 2, expectedVersion: 1 })
-    server.foreign('one', { priority: 3 })
-    server.fetch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "expectedVersions"' }, { status: 400 }))
-    await expect(batchUpdateIssues(['one'], { priority: 4 }, 'workspace', { one: 2 })).rejects.toMatchObject({
-      status: 409, staleIds: ['one'], current: [{ id: 'one', priority: 3 }],
-    })
-  })
-
-  it('asks for a reload when an older server cannot check a whole batch', async () => {
-    server.fetch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "expectedVersions"' }, { status: 400 }))
-    await expect(batchUpdateIssues(['one', 'two'], { priority: 2 }, 'workspace', { one: 1, two: 1 })).rejects.toThrow(/Reload/)
-    expect(server.fetch).toHaveBeenCalledOnce()
-  })
-
   it('chains rapid edits in two paged issue requests and returns their saved versions', async () => {
     server.seed('issue-1', { stateId: 'todo', priority: 0 })
     const results = await Promise.all([

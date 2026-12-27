@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- After a rollback, a single selected issue still saves with a version check. For larger selections, Flow asks you to reload if the server cannot check the batch.
 - If a queued coding message still has an unconfirmed result after retries, it waits for you to check the conversation and press **Send**.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
