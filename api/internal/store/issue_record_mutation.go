@@ -506,7 +506,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				defer inputs.close()
 				inputs.install(&metadata, &storedMetadata)
 			} else if issueProjectInputsSupported(*target, input) {
-				if projectInputs, err = s.loadIssueProjectInputsFrom(ctx, workspace, &metadata, *target, input, source); err != nil {
+				if projectInputs, err = s.loadIssueProjectInputsFrom(ctx, workspace, &metadata, *target, input, source, nil); err != nil {
 					return err
 				}
 				defer projectInputs.close()

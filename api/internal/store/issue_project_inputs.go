@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -17,10 +18,10 @@ func issueProjectInputsSupported(_ domain.Issue, _ domain.IssueUpdateInput) bool
 }
 
 func (s *SQLiteStore) loadIssueProjectInputs(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput) (_ *issueHotInputs, err error) {
-	return s.loadIssueProjectInputsFrom(ctx, workspace, data, target, input, nil)
+	return s.loadIssueProjectInputsFrom(ctx, workspace, data, target, input, nil, nil)
 }
 
-func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource) (_ *issueHotInputs, err error) {
+func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource, documents []metadataLogicalIndexed) (_ *issueHotInputs, err error) {
 	if !issueProjectInputsSupported(target, input) {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -55,7 +56,15 @@ func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace 
 	if read.move != nil {
 		// moveIssueDocuments re-derives the scope of the documents attached
 		// to the moved issue (with the projects they name).
-		if err := read.loadIssueDocuments(ctx, map[string]bool{target.ID: true}); err != nil {
+		if documents != nil {
+			index, _, _ := metadataLogicalField("documents")
+			if err = read.appendSelected(ctx, index, documents); err == nil {
+				err = read.loadDocumentProjects(ctx)
+			}
+		} else {
+			err = read.loadIssueDocuments(ctx, map[string]bool{target.ID: true})
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -101,6 +110,10 @@ func (r *issueHotInputs) loadIssueDocuments(ctx context.Context, issueIDs map[st
 	}); err != nil {
 		return err
 	}
+	return r.loadDocumentProjects(ctx)
+}
+
+func (r *issueHotInputs) loadDocumentProjects(ctx context.Context) error {
 	projects, err := r.keys(ctx)
 	if err != nil {
 		return err
@@ -126,4 +139,37 @@ func (r *issueHotInputs) installProjects(data, baseline *domain.Bootstrap) {
 		reflect.ValueOf(data).Elem().Field(index).Set(value)
 		reflect.ValueOf(baseline).Elem().Field(index).Set(cloneSnapshotValue(value))
 	}
+}
+
+// A non-nil empty selection means the checked split collection has no attachments.
+func (r *issueRowInputs) checkedDocuments(ctx context.Context, src *metadataLogicalSource, points *documentPointIndex, issue string, keys []RecordKey) []metadataLogicalIndexed {
+	index, _, _ := metadataLogicalField("documents")
+	state := src.fenceState.Load()
+	if points == nil || points.frame != src.fields[index] || state == nil || state.stamp != src.Stamp() ||
+		!state.fenceableCollection("documents") || len(state.records["documents"]) != len(points.rows) {
+		return nil
+	}
+	selected := []metadataLogicalIndexed{}
+	var cost uint64
+	for _, key := range slices.Compact(slices.Clone(keys)) {
+		matched := false
+		for _, ordinal := range points.byID[key.ID] {
+			node := points.rows[ordinal].node
+			attached, err := issueHotMatches(ctx, node, "IssueID", map[string]bool{issue: true})
+			if err != nil {
+				return nil
+			}
+			matched = matched || attached
+			selected = append(selected, metadataLogicalIndexed{ordinal, node})
+		}
+		if _, ok := r.rows[key]; !matched || !ok || key.Kind != "documents" {
+			return nil
+		}
+		cost += uint64(len(key.ID))*8 + 1024
+	}
+	if cost != 0 && r.reserve(ctx, cost) != nil {
+		return nil
+	}
+	slices.SortFunc(selected, func(a, b metadataLogicalIndexed) int { return a.position - b.position })
+	return selected
 }

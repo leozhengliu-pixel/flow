@@ -533,6 +533,11 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		stored = domain.Bootstrap{}
 	}
 	defer releaseSource()
+	var points *documentPointIndex
+	if source != nil && w.input.TeamID != nil {
+		index, _, _ := metadataLogicalField("documents")
+		points = source.fields[index].documentPointIndex()
+	}
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -703,7 +708,11 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	defer states.close()
 	metadata.States, storedMetadata.States = states.states, slices.Clone(states.states)
-	inputs, err := s.loadIssueProjectInputsFrom(ctx, w.workspace, &metadata, *target, w.input, source)
+	var selected []metadataLogicalIndexed
+	if fromCopy && moving {
+		selected = rows.checkedDocuments(ctx, source, points, w.id, documents)
+	}
+	inputs, err := s.loadIssueProjectInputsFrom(ctx, w.workspace, &metadata, *target, w.input, source, selected)
 	if err != nil {
 		return err
 	}

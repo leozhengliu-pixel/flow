@@ -2861,6 +2861,7 @@ dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteKeyExpiry
 dialect	./internal/store	TestIssueRowWriteMissingIssue
+dialect	./internal/store	TestIssueRowWriteMoveLookup
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWritePeerLoop
 dialect	./internal/store	TestIssueRowWriteProjectMilestones
