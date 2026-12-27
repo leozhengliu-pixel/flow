@@ -851,3 +851,36 @@ func TestBatchLabelIntentReplyAccess(t *testing.T) {
 		t.Fatal("conflict projection differs")
 	}
 }
+
+// Naming a label outside the editor's directory must give the unknown-ID response on both paths.
+func TestIssueLabelIntentHiddenNames(t *testing.T) {
+	f, s, viewer, id := sharedLabelIssue(t)
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	before := f.state(t)
+	for _, batch := range []bool{false, true} {
+		for _, key := range []string{"addedLabelIds", "removedLabelIds"} {
+			send := func(label string) *httptest.ResponseRecorder {
+				input := map[string]any{key: []string{label}}
+				if batch {
+					return f.batch(s, viewer, nil, []string{id}, input, false)
+				}
+				return f.patch(s, viewer, nil, id, input, false)
+			}
+			want, got := send("absent"), send("triage-l-private")
+			if want.Code != 400 || got.Code != 400 || got.Body.String() != want.Body.String() || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatalf("batch=%t %s unknown %d %s hidden %d %s", batch, key, want.Code, want.Body, got.Code, got.Body)
+			}
+		}
+	}
+	checkIntentIssue(t, f.patch(s, viewer, nil, id, map[string]any{"addedLabelIds": []string{"triage-l-public"}}, false), 2, "triage-l-public")
+	if row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, id); err != nil || !sameStringSet(issueLabelIDs(row.Labels), []string{"triage-l-private", "triage-l-public"}) {
+		t.Fatalf("stored labels %v: %v", row.Labels, err)
+	}
+	checkIntentIssue(t, f.patch(s, viewer, nil, id, map[string]any{"clearLabels": true}, false), 3)
+	if row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, id); err != nil || row.Version != 3 || len(row.Labels) != 0 {
+		t.Fatalf("stored clear result %v: %v", row.Labels, err)
+	}
+	if w := f.batch(s, viewer, nil, []string{id}, map[string]any{"removedLabelIds": []string{"triage-l-private"}}, false); w.Code != 400 {
+		t.Fatalf("unattached hidden removal status=%d", w.Code)
+	}
+}

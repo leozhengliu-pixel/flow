@@ -5657,7 +5657,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update)
+			changes, err := applyUpdate(data, issue, input.Update, &labelQuery)
 			if err != nil {
 				return err
 			}
@@ -6658,7 +6658,7 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 	notification.UpdatedAt = now
 }
 
-func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput) (map[string]string, error) {
+func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, views ...*store.IssueRecordQuery) (map[string]string, error) {
 	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
@@ -7010,12 +7010,15 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 	if input.EditsLabels() {
 		next := []domain.IssueLabel{}
 		added := labelsByID(data, input.AddedLabelIDs)
-		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) || !labelsAvailableToTeam(data, added, issue.Team.ID) {
+		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) {
 			return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 		}
-		for _, id := range input.RemovedLabelIDs {
-			if label := labelByID(data, id); label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) {
-				return nil, fmt.Errorf("%w: invalid label removal", errInvalid)
+		for _, id := range *input.LabelReferences().LabelIDs {
+			label := labelByID(data, id)
+			if label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) || slices.ContainsFunc(views, func(q *store.IssueRecordQuery) bool {
+				return !labelScopeIsWorkspace(label.Scope) && (q.Access != nil && !q.Access.Admin && !slices.Contains(q.Access.VisibleTeamIDs, label.Scope) || q.AllowedTeamIDs != nil && !slices.Contains(q.AllowedTeamIDs, label.Scope))
+			}) {
+				return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 			}
 		}
 		for _, old := range issue.Labels {

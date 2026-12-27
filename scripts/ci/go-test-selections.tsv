@@ -1007,6 +1007,7 @@ dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
 dialect	./cmd/server	TestIssueLabelIntentDecodeAllocations
 dialect	./cmd/server	TestIssueLabelIntentDeliveries
 dialect	./cmd/server	TestIssueLabelIntentFallbackPeer
+dialect	./cmd/server	TestIssueLabelIntentHiddenNames
 dialect	./cmd/server	TestIssueLabelIntentHistory
 dialect	./cmd/server	TestIssueLabelIntentOldPeer
 dialect	./cmd/server	TestIssueLabelIntentPermissionRoute

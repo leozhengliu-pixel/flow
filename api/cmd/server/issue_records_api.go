@@ -978,7 +978,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		if err := refuseNewFormerMemberDescriptionMentions(data, issue, input); err != nil {
 			return err
 		}
-		changes, err := applyUpdate(data, issue, input)
+		changes, err := applyUpdate(data, issue, input, &query)
 		if err != nil {
 			return err
 		}

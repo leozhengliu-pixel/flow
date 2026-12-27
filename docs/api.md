@@ -345,9 +345,9 @@ Send `{"addedLabelIds":["bug"],"removedLabelIds":["question"]}` to
 The server applies the edit to each issue under lock. Independent additions
 survive concurrent edits. Adding a label in a single-choice group replaces
 its sibling. Opposite choices and competing siblings follow commit order.
-Send `{"clearLabels":true}` alone to remove **all** current labels, including
-ones absent from the client's view. Existing `labelIds` requests still replace
-the full set.
+You can name only labels visible in your directory, and unrelated hidden labels
+stay attached until you send `{"clearLabels":true}` or a complete `labelIds`
+replacement, both of which also remove omitted hidden labels.
 
 - Use only label choices and optional version checks. Do not mix them with
   `labelIds`, other changes, or per-issue lists. Clear excludes both arrays.
