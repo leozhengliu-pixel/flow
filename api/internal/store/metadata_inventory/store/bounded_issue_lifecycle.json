@@ -5,7 +5,7 @@
     "DeleteIssueScoped": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads explicit issues, their parent and relation targets, and the children of the explicit issues with indexed queries. Link headers on the installed metadata select the affected records. The transaction rechecks access and writes deletions, stats, metadata patches, typed trash and event data before installing the committed generation.",
+      "reason": "Reads explicit issues, their parent and relation targets, and the children of the explicit issues with indexed queries. Link headers on the installed metadata select the affected records. The transaction rechecks access and cancellation before writing deletions, stats, metadata patches, typed trash and event data. Coordinated deletes take the process lock to install against the retained generation after commit.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "Closed issue-delete profile with admitted selected inputs and transactional publication.",
