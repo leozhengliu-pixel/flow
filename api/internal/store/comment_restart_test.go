@@ -185,9 +185,8 @@ func runRestartComment(t *testing.T, ctx context.Context, d *discussionWriteFixt
 }
 
 func TestStandaloneCommentChangedInputs(t *testing.T) {
-	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
-		t.Skip("SQLite journal snapshots")
-	}
+	// On every dialect the first callback follows the preparation rollback.
+	// Commit the peer change through f before d.view locks the session and issue.
 	for _, change := range []string{"role", "private", "removed", "preferences", "push", "remove device", "disable device", "sla", "project", "label", "state", "user", "timezone", "unsubscribe"} {
 		t.Run(change, func(t *testing.T) {
 			f, d, target := commentRestartFixture(t, true)
