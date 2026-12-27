@@ -845,3 +845,49 @@ it.each(['Delete', 'Backspace', 'h', 'u'])('handles %s immediately after moving 
   if (key === 'h') expect(screen.getByRole('textbox', { name: 'Snooze time' })).toBeVisible()
   else expect(writes.mock.calls).toEqual([['n-2', { read: true }], ['n-2', key === 'u' ? { read: false } : { deleted: true }]])
 })
+
+function showRead() {
+  const key = 'flow.inbox.display-options'
+  localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), showRead: true }))
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(unread.map(item => ({ ...item, readAt: READ_AT }))))
+  writes.mockImplementation(async (id, input) => ({
+    ...unread.find(item => item.id === id)!, readAt: READ_AT, deletedAt: input.deleted ? READ_AT : undefined,
+  }))
+}
+
+it.each(['offline', 'missing'])('handles a linked notification beyond page one when %s', async mode => {
+  history.replaceState(null, '', '/workspace/inbox?notification=n-3')
+  const read = vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list(unread.slice(0, 2)))
+  if (mode === 'offline') read.mockRejectedValueOnce(new Error('offline'))
+  else read.mockResolvedValueOnce(list([]))
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  await act(async () => {})
+  expect(location.search).toBe(mode === 'offline' ? '?notification=n-3' : '')
+  if (mode === 'missing') return
+  view.unmount()
+  renderInbox()
+  expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Charlie')
+  act(() => row('Charlie').focus())
+  press('ArrowUp')
+  expect(location.search).toBe('?notification=n-2')
+})
+
+it('restores a linked notification after a failed deletion and reload', async () => {
+  showRead()
+  history.replaceState(null, '', '/workspace/inbox?notification=n-1')
+  let fail!: (error: Error) => void
+  writes.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+  const view = renderInbox()
+  await screen.findByTestId('issue-detail')
+  act(() => row('Alpha').focus())
+  press('Delete')
+  await act(async () => fail(new Error('offline')))
+  expect(location.search).toBe('?notification=n-1')
+  view.unmount()
+  renderInbox()
+  expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Alpha')
+  await userEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }))
+  await userEvent.click(row('Bravo'))
+  expect(location.search).toBe('?notification=n-2')
+})

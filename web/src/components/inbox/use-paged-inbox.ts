@@ -207,9 +207,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (run !== generation.current) read()
         else if (page.notifications[0]?.id === selectedId) upsert(page.notifications[0])
         else setMissing({ scope: scopeKey, id: selectedId })
-      }).catch(() => {
-        if (!abort.signal.aborted) setMissing({ scope: scopeKey, id: selectedId })
-      })
+      }).catch(() => { /* Keep the link for reload until navigation or a confirmed absence. */ })
     }
     read()
     return () => abort.abort()
