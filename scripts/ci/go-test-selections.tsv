@@ -3921,6 +3921,7 @@ dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryDeltaAdmission
 dialect	./internal/store	TestProjectDirectoryDeltaCapacity
 dialect	./internal/store	TestProjectDirectoryDeltaCumulativeWork
+dialect	./internal/store	TestProjectDirectoryDeltaFields
 dialect	./internal/store	TestProjectDirectoryDeltaPages
 dialect	./internal/store	TestProjectDirectoryDeltaTransfer
 dialect	./internal/store	TestProjectDirectoryDisplayIndex

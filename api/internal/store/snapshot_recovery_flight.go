@@ -44,6 +44,7 @@ type snapshotRecoveryKey struct {
 	scoped            bool
 	deltaOnly         bool
 	projectGeneration string
+	inlineProjects    bool
 }
 
 type snapshotRecoveryFlight struct {

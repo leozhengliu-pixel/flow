@@ -86,3 +86,33 @@ it.each([[20, 40], [240, 240]])('opens %i projects with at most %i project row r
   expect(rendered.mock.calls.length).toBeLessThanOrEqual(budget)
   expect(screen.getByRole('listbox').querySelectorAll('button')).toHaveLength(count)
 })
+
+it.each([['Project', 2000], ['Labels', 300]] as const)('keeps the %s list mounted across search and measures again on reopening', (label, count) => {
+  const options = Array.from({ length: count }, (_, i) => ({ id: String(i), label: `${i < 3 ? 'Quartz' : label} ${i}` }))
+  render(<I18nProvider><PropertyMenu label={label} multiple={label === 'Labels'}
+    options={label === 'Project' ? present => present ? options : [] : options}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  fireEvent.click(trigger)
+  const list = screen.getByRole('listbox')
+  const input = screen.getByRole('textbox')
+  expect(list.querySelectorAll('button')).toHaveLength(count)
+  fireEvent.change(input, { target: { value: 'Quartz' } })
+  expect(list.querySelectorAll('button')).toHaveLength(3)
+  fireEvent.change(input, { target: { value: '' } })
+  // Another sizing pass would replace the listbox with the empty viewport.
+  expect(screen.getByRole('listbox')).toBe(list)
+  expect(list.querySelectorAll('button')).toHaveLength(count)
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(list).not.toBeInTheDocument()
+  fireEvent.click(trigger)
+  expect(screen.getByRole('listbox').querySelectorAll('button')).toHaveLength(count)
+})
+
+it('shows projects that arrive after the popover opened with a short list', () => {
+  const menu = (count: number) => <I18nProvider><PropertyMenu label="Project" options={projects.slice(0, count)}/></I18nProvider>
+  const { rerender } = render(menu(20))
+  fireEvent.click(screen.getByRole('combobox'))
+  const list = screen.getByRole('listbox')
+  rerender(menu(240))
+  expect(list.querySelectorAll('button')).toHaveLength(240)
+})

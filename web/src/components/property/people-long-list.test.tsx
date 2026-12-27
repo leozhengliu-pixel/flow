@@ -3,8 +3,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { PersonPicker } from '@/components/issue/core-property-pickers'
+import { IssueAssigneeMenu, PersonPicker } from '@/components/issue/core-property-pickers'
 import type { User } from '@/types/flow'
+import * as people from '@/lib/people'
 import { PeopleMenuItems } from './people-menu-items'
 
 const users=Array.from({length:10000},(_,i)=>({id:`user-${i}`,userId:`EMP-${String(i).padStart(5,'0')}`,name:`User ${i}`,displayName:`Person ${String(i).padStart(5,'0')}`,email:`person${i}@example.test`,active:true} as User))
@@ -32,4 +33,17 @@ it('virtualizes member selection while keeping empty, group and multi-select sem
   fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'})
   expect(select).toHaveBeenCalledWith('user-9999')
   expect(screen.getByRole('dialog')).toBeInTheDocument()
+})
+
+it('prepares only visible assignee rows and finds people beyond the viewport', async () => {
+  const select = vi.fn(), keywords = vi.spyOn(people, 'personSearchText')
+  try {
+    render(<IssueAssigneeMenu people={users} ariaLabel="Assign" trigger="Assign" onAssign={select} onDelegate={vi.fn()}/>, { wrapper })
+    fireEvent.click(screen.getByRole('combobox', { name: 'Assign' }))
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(1))
+    expect(keywords.mock.calls.length).toBeLessThan(30)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Person 09999' } })
+    fireEvent.click(await screen.findByRole('option', { name: 'Person 09999' }))
+    expect(select).toHaveBeenCalledWith('user-9999')
+  } finally { keywords.mockRestore() }
 })

@@ -21,7 +21,7 @@ import type { LabelResourceType } from '@/types/flow'
 import { useI18n } from '@/i18n/i18n'
 import { ProjectLabelMenuContent } from './project-label-menu-content'
 import { labelMenuModel, type LabelMenuEntry, type LabelMenuGroup } from './label-menu-model'
-import { directoryPerson, isPeopleProperty, personSearchText, type PersonIdentity } from '@/lib/people'
+import { directoryPerson, isPeopleProperty, type PersonIdentity } from '@/lib/people'
 import { usePeopleDirectory } from './people-context'
 import { PersonInfo } from './person-info'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -35,6 +35,7 @@ import { usePhoneSubmenuLevel } from '@/components/ui/use-phone-submenu-level'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
 
 export interface PropertyOption {
+  renderRow?: () => PropertyOption
   searchOnly?: boolean
   person?: PersonIdentity
   id: string
@@ -86,12 +87,13 @@ function optionPerson(option: PropertyOption, label: string, users: ReturnType<t
   return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
 }
 
-export function PropertyMenu({ label, value, icon, options, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
+export function PropertyMenu({ label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
   disabled?: boolean
   value?: string
   icon?: ReactNode
-  options: PropertyOption[]
+  /** Row pickers defer choices until opening and retain them through the exit animation. */
+  options: PropertyOption[] | ((present: boolean) => PropertyOption[])
   onChange?: (id: string) => void | Promise<unknown>
   onCreate?: (name: string, groupId?: string) => void | Promise<unknown>
   multiple?: boolean
@@ -156,11 +158,12 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const [localOpen, setLocalOpen] = useState(false)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
+  const options = useMemo(() => typeof sourceOptions === 'function' ? sourceOptions(present) : sourceOptions, [sourceOptions, present])
   const menuOptions = useMemo(() => present ? options.map(rawOption => {
     // Label dots show the colour the theme draws them in.
     const option = labelPicker && rawOption.color ? { ...rawOption, color: labelColors.dot(rawOption.color) } : rawOption
     const person = optionPerson(option, label, directory.users)
-    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, keywords: `${option.keywords ?? ''} ${personSearchText({ ...person, ...directoryPerson(directory.users, person.id) })}`, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' } : option
+    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
   const [activeTrigger, setActiveTrigger] = useState<string>()
@@ -227,9 +230,14 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
     : <CommandOption key={entry.option.id} option={entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} labelHover listboxId={listboxId} icon={iconFor(label)} multi onChoose={() => command.choose(entry.option)} onActive={() => { setOpenLabelGroupId(undefined); command.setActiveId(entry.option.id) }}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
+  // The popover attaches its ref on mount. Search and live updates must not
+  // restart measurement on an already mounted surface.
+  const trackList = !phone && !embedded && (kind === 'project' || kind === 'labels') && options.length >= 200
+  const [opening, setOpening] = useState({ open, trackList })
+  if (opening.open !== open) setOpening({ open, trackList: open ? trackList : opening.trackList })
   // Reserve a full viewport for the popover's initial style and size reads. Its ref
   // supplies the surface before paint, so the rows mount only on the following render.
-  const measureList = longList && !treeSurface && !embedded && !phone
+  const measureList = longList && opening.trackList && !treeSurface && !embedded && !phone
   // Live edits can move the focused button into a different block.
   const focusedRow = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -333,7 +341,7 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   return <Tooltip.Provider delayDuration={450} skipDelayDuration={400}><Tooltip.Root open={Boolean(tooltipContent) && !open && hoverOpen} onOpenChange={setHoverOpen}><Popover.Root open={open} onOpenChange={next => { setOpen(next); if (next) setHoverOpen(false); else { setActiveTrigger(undefined); setOpenLabelGroupId(undefined); setOpenSubmenuId(undefined) } }}>
     {menuTrigger}
     <Popover.Portal>
-      <Popover.Content ref={setTreeSurface} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
+      <Popover.Content ref={tree || roundWidth || opening.trackList ? setTreeSurface : undefined} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
         {content}
       </Popover.Content>
     </Popover.Portal>
@@ -410,6 +418,9 @@ function LabelGroupOption({ group, open, selectedIds, listboxId, onOpenChange, o
 function CommandOption({ option, active, checked, icon, groupName, labelHover = false, listboxId, multi = false, rowIndex, submenuOpen = false, treeThrough, onSubmenuOpenChange, onSubmenuChosen, onChoose, onActive }: { option: PropertyOption; active: boolean; checked: boolean; icon: ReactNode; groupName?: 'detail' | 'path'; labelHover?: boolean; listboxId: string; multi?: boolean; rowIndex?: number; treeThrough?: number[]; submenuOpen?: boolean; onSubmenuOpenChange?: (open: boolean) => void; onSubmenuChosen?: () => void; onChoose: () => void; onActive: () => void }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
+  if (option.renderRow) option = { ...option.renderRow(), ...option }
+  const person = option.person
+  if (person) option = { ...option, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' }
   if (option.submenu) {
     const submenuRow = <OptionSubmenuRow option={option} submenu={option.submenu} active={active} checked={checked} listboxId={listboxId} multi={multi} treeThrough={treeThrough} open={submenuOpen} onOpenChange={next => onSubmenuOpenChange?.(next)} onChosen={onSubmenuChosen} onActive={onActive}/>
     return option.hoverContent && !phone ? <OptionHover besideMenu={option.hoverBesideMenu} className={option.hoverClassName} content={option.hoverContent} suppressed={submenuOpen}>{submenuRow}</OptionHover> : submenuRow

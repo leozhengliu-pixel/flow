@@ -121,6 +121,11 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	// A cold facade owns the access policy. Its parent shares this SQL
+	// snapshot and owns the installed sources and recovery work budget.
+	if s.coldParent != nil {
+		s = s.coldParent
+	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	read, err := newProjectDirectoryQueryRead(ctx, s, query)
 	if err != nil {
@@ -223,8 +228,9 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			slices.Reverse(read.owner.Data.ProjectStatuses)
 			return read.queryRecords(ctx, tx, query, "workspace_metadata_records", "data")
 		}
-		// Older workspaces can keep the project collection in the root.
-		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, true); err != nil {
+		// The page already tried a delta. Normalize inline projects directly
+		// from this snapshot without starting a second, whole-workspace comparison.
+		if err := read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, directoryInlineProjects); err != nil {
 			return err
 		}
 	}
@@ -732,8 +738,9 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 // most projectDirectoryBatchBytes and projectDirectoryBatchKeys, each record
 // at most a quarter of a batch; larger records stay paged (canonical).
 const (
-	projectDirectoryBatchBytes = MetadataRecordPageMaxBytes
-	projectDirectoryBatchKeys  = 64
+	projectDirectoryBatchBytes    = MetadataRecordPageMaxBytes
+	projectDirectoryBatchKeys     = 64
+	projectDirectoryBatchRowBytes = projectDirectoryBatchBytes / 4
 )
 
 // fillProjectDirectoryRecords fetches, in one query, the bodies of the next
@@ -742,7 +749,7 @@ const (
 // header was read keeps no body: canonical then reads it in pages and
 // reports the concurrent write as before.
 func fillProjectDirectoryRecords(ctx context.Context, tx *sqlTx, dialect, workspace, table, payload, length string, headers []projectDirectorySQLHeader) error {
-	limit := int64(projectDirectoryBatchBytes / 4)
+	const limit int64 = projectDirectoryBatchRowBytes
 	if headers[0].size > limit {
 		return nil
 	}

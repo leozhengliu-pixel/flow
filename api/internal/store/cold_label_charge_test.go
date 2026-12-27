@@ -56,7 +56,7 @@ func coldLabelMissFixture(t *testing.T, badName bool) coldLabelMissSnapshot {
 	if record.version == known.state.records["projects"][id].version {
 		t.Fatal("expected a new project version")
 	}
-	raw, err := view.readColdPublishRow(ctx, tx, ws, "projects", id, record, nil)
+	raw, err := view.readColdPublishRow(ctx, tx, ws, "projects", id, after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
