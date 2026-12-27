@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from 'react'
 import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
@@ -104,7 +105,11 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
-type Probe = { batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
+type Probe = {
+  remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
+  missingVersion?: boolean
+  singles?: string[]
+  batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -181,6 +186,12 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   let counts: Record<string, number> = {}
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
+    if (init.method === 'DELETE') { probe.singles?.push(path); return new Response(null, { status: 204 }) }
+    if (path === records + '/batch/delete' && probe.remove) {
+      const response = await probe.remove(JSON.parse(String(init.body)), new Headers(init.headers).get('X-Workspace-Key'), init.method)
+      if (response.status === 409) issue = { ...issue, version: 7, title: 'Updated first task' }
+      return response
+    }
     if (new Headers(init?.headers).get('X-Workspace-Key') === other.urlKey) {
       if (path === records + '/bootstrap') return Response.json({ ...data, workspace: other, issues: [], cycles: [] })
       if (path === groups) return Response.json({ groups: [] })
@@ -236,6 +247,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       // No sub-issues. A positive hierarchy probe switches My issues to a tree.
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
       const rows = [issue, ...rest].filter(item => item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
+      if (probe.missingVersion) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
         : by === 'none' ? 'all' : item.state.id
@@ -876,4 +888,87 @@ it('offers retry after a failed comment refresh', async () => {
   await advance(100)
   expect(reads(history)).toBe(2)
   expect(document.body.textContent).not.toContain('Could not load issue history')
+})
+
+
+async function startSelectionDelete(probe: Probe, page: 'assigned' | 'list' = 'list', local = false) {
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  probe.singles = []
+  const view = await openPage({ page, local, inbox: 'none' }, probe)
+  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"] [role="checkbox"]`)!)
+  const remove = async (context = false) => {
+    if (context) fireEvent.contextMenu(document.querySelector('[data-issue-row-id="issue-1"]')!)
+    else fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    fireEvent.click(screen.getByText('Delete'))
+    await advance(500)
+  }
+  return { ...view, confirm, error, remove }
+}
+
+it.each([['list', false], ['assigned', false], ['list', true]] as const)('selection deletion keeps the %s rows on conflict (retained=%s)', async (page, local) => {
+  const post = vi.fn().mockResolvedValueOnce(Response.json({ code: 'VERSION_CONFLICT', staleIds: ['issue-1'] }, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const { remove, error, probe, confirm } = await startSelectionDelete({ remove: post }, page, local)
+  await remove()
+  expect(post).toHaveBeenCalledExactlyOnceWith({ issueIds: ['issue-1', 'issue-2'], expectedVersions: { 'issue-1': 1, 'issue-2': 1 } }, 'workspace', 'POST')
+  expect(error.mock.calls.map(([title]) => title)).toEqual(['Issue changed in another session'])
+  expect(screen.getByText('Updated first task')).toBeVisible()
+  expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+  await remove()
+  expect(post.mock.calls[1][0].expectedVersions).toEqual({ 'issue-1': 7, 'issue-2': 1 })
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(probe.singles).toEqual([])
+  expect(screen.queryByLabelText('2 selected issues')).toBeNull()
+})
+
+it.each([404, 405, 413, 'missing'] as const)('selection deletion handles %s as one failure', async kind => {
+  const post = vi.fn(async () => {
+    if (kind === 'missing') probe.deletedId = 'issue-1'
+    return new Response(null, { status: kind === 'missing' ? 404 : kind })
+  })
+  const probe: Probe = { remove: post }
+  const { remove, error } = await startSelectionDelete(probe)
+  await remove()
+  expect(probe.singles).toEqual([])
+  expect(post).toHaveBeenCalledOnce()
+  expect(error.mock.calls.map(([title]) => title)).toEqual([kind === 413 ? expect.stringContaining('1,000') : 'Could not delete issues'])
+  expect(screen.getByLabelText(`${kind === 'missing' ? 1 : 2} selected issues`)).toBeVisible()
+  expect(document.querySelector('[data-issue-row-id="issue-2"]')).toHaveAttribute('data-selected', 'true')
+})
+
+it.each([false, true])('selection deletion reads a missing version once (failed=%s)', async failed => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  const { remove, probe, reads, error } = await startSelectionDelete({ remove: post, missingVersion: true, visible: !failed })
+  await remove()
+  expect(reads('/api/issue-records/issue-1')).toBe(1)
+  expect(probe.singles).toEqual([])
+  if (failed) {
+    expect(post).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+    expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+  } else expect(post.mock.calls[0][0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
+})
+
+it('selection deletion from the row context menu stays in the original workspace', async () => {
+  let finish!: (response: Response) => void
+  const post = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+  const { remove, workspace, confirm, probe } = await startSelectionDelete({ remove: post })
+  const invalidated = vi.fn()
+  window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidated)
+  try {
+    await remove(true)
+    expect(post).toHaveBeenCalledExactlyOnceWith({ issueIds: ['issue-1', 'issue-2'], expectedVersions: { 'issue-1': 1, 'issue-2': 1 } }, 'workspace', 'POST')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(invalidated).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Switch workspace'))
+    await advance(1000)
+    expect(workspace()).toBe('other')
+    finish(new Response(null, { status: 204 }))
+    await advance(500)
+    expect(workspace()).toBe('other')
+    expect(invalidated.mock.calls.map(([event]) => event.detail)).toEqual([expect.objectContaining({ workspaceKey: 'workspace', removedIssueIds: ['issue-1', 'issue-2'] })])
+    expect(probe.singles).toEqual([])
+  } finally { window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidated) }
 })
