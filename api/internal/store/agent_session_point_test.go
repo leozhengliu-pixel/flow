@@ -82,7 +82,7 @@ func TestAgentSessionPointDifferential(t *testing.T) {
 			view := coldIncrementalReloadedView(t, f, ws)
 			var got []string
 			// Compare payload bytes directly. The two workspaces have
-			// independent owner and transaction IDs and event clocks.
+			// independent owner IDs, transaction IDs and journal generations.
 			view.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
 				got = append(got, e.Type, e.AggregateID, e.ActorID, string(e.Payload))
 			})
@@ -145,6 +145,11 @@ func TestAgentSessionPointDifferential(t *testing.T) {
 					}
 					got = append(got, string(inline["agentSessions"]))
 				}
+				generation, err := residentJournalGeneration(t.Context(), tx)
+				if err != nil || generation == "" {
+					tx.Rollback()
+					t.Fatalf("journal generation missing: %v", err)
+				}
 				events := noticeResultRows(t, tx, f.data.Workspace.ID, `SELECT d.event_type,d.aggregate_id,d.payload,COALESCE(d.previous_values,''),j.id,j.payload FROM domain_events d LEFT JOIN record_journal_events l ON l.event_id=d.id AND l.workspace_id=d.workspace_id JOIN record_journal j ON j.id=COALESCE(l.journal_id,`+singleJournalID(view, "d.id")+`) AND j.workspace_id=d.workspace_id WHERE d.workspace_id=? AND d.event_type LIKE 'agent.%' ORDER BY d.created_at,d.id`)
 				tx.Rollback()
 				if len(events) != i+1 {
@@ -152,7 +157,8 @@ func TestAgentSessionPointDifferential(t *testing.T) {
 				}
 				for _, row := range events {
 					got = append(got, row[:4]...)
-					got = append(got, strings.ReplaceAll(row[5], row[4], "<transaction>"))
+					payload := strings.ReplaceAll(row[5], row[4], "<transaction>")
+					got = append(got, strings.Replace(payload, `"authzEpoch":"`+generation+":", `"authzEpoch":"<generation>:`, 1))
 				}
 				installed := scaleColdTeamNative(t, view, ws)
 				for _, field := range []any{installed.AgentSessions, installed.AgentActivities} {
