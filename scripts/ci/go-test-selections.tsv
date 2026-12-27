@@ -311,6 +311,7 @@ dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatDeliveryPointWrite
 dialect	./cmd/server	TestChatEditRetryAfterGroupRebind
 dialect	./cmd/server	TestChatGroupBindingsDifferential
+dialect	./cmd/server	TestChatGroupConversationReadRetry
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
 dialect	./cmd/server	TestChatInboxReadsChangedAccessAgain

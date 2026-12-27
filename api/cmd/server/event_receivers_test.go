@@ -1774,14 +1774,22 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 	s := &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}
 	cleanupTestServer(t, s)
 	key := "hook-scheduler"
+	now := time.Now().UTC()
+	app := domain.OAuthApplication{ID: "app_shared", ClientID: "flow_client_shared", Name: "Shared", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
+	writes := 0
+	peer.SetWebhookSink(func(workspace string, event domain.DomainEvent) {
+		if workspace == key && event.Type == "webhook.updated" {
+			writes++
+		}
+	})
 	if _, err := writer.CreateWorkspaceWith(store.ContextWithActor(t.Context(), f.data.Viewer), "New workspace", key, "us", func(data *domain.Bootstrap) error {
-		data.OAuthApplications = []domain.OAuthApplication{{ID: "app_shared", ClientID: "client_shared", Name: "Shared"}}
+		data.OAuthApplications = []domain.OAuthApplication{app}
+		data.OAuthAuthorizations = []domain.OAuthAuthorization{{ID: "grant_shared", ClientID: app.ClientID, UserID: f.data.Viewer.ID, CreatedAt: now}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	f.resources.workspaces = append(f.resources.workspaces, key)
-	now := time.Now().UTC()
 	for i := range 3 {
 		ctx := t.Context()
 		if i == 0 {
@@ -1790,14 +1798,14 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 		if err := s.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), now.Add(time.Duration(i)*time.Minute)); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
-		registry, err := s.applicationWebhookClients(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		if peer.HasWorkspace(key) != (i > 0) || writes != min(i, 1) {
+			t.Fatalf("minute %d installed=%t writes=%d", i, peer.HasWorkspace(key), writes)
 		}
-		app, ok := registry.apps["client_shared"]
-		registry.close()
-		if ok != (i > 0) || ok && app.ID != "app_shared" {
-			t.Fatalf("minute %d found=%t app=%q", i, ok, app.ID)
+		if i > 0 {
+			got, err := peer.WebhookForDelivery(t.Context(), key, managedWebhookID(key, app.ClientID))
+			if err != nil || got.URL != app.WebhookURL {
+				t.Fatalf("minute %d url=%q err=%v", i, got.URL, err)
+			}
 		}
 	}
 }

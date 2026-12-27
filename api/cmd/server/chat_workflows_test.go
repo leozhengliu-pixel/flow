@@ -870,3 +870,37 @@ func TestChatQueuedActionReadRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestChatGroupConversationReadRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
+	ctx, closeReads := beginMetadataOutputReads(t.Context())
+	defer closeReads()
+	root := "om_group_root"
+	f.s.chatGroupUpdateThread(ctx, f.record, root, true, func(thread *chatGroupThread) {
+		thread.ChatID, thread.Started = f.binding.ChatID, true
+	})
+	envelope := f.groupMessage("om_continue", "text", chatTextContent("Continue"))
+	envelope.Event.Message.RootID = root
+	if _, _, _, err := f.s.chatCommandForEnvelopeReason(refusedHookRead(t, "GetChatAction"), f.record, envelope); !errors.Is(err, store.ErrDatabaseUnavailable) {
+		t.Fatalf("thread read: %v", err)
+	}
+	command, key, reason, err := f.s.chatCommandForEnvelopeReason(ctx, f.record, envelope)
+	if err != nil || command.Kind != chatGroupAgentKind {
+		t.Fatalf("kind=%q reason=%q err=%v", command.Kind, reason, err)
+	}
+	session := chatDMThread{Kind: "session", OpenID: f.identity.OpenID, WorkspaceKey: f.record.WorkspaceKey, SessionID: "session_group"}
+	personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatGroupSessionID(f.record, root, f.identity.OpenID), session))
+	job := domain.ChatJob{DedupKey: key, Attempts: 1}
+	refused, finish := beginMetadataOutputReads(refusedHookRead(t, "GetChatAction"))
+	defer finish()
+	if err := f.s.processChatInbound(refused, f.record, job, command); !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) {
+		t.Fatalf("session read: %v", err)
+	}
+	personalCheck(t, f.s.processChatInbound(ctx, f.record, job, command))
+	jobs, err := f.s.store.ClaimChatJobs(ctx, f.record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now())
+	var reply chatDMReplyJob
+	if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.SessionID != session.SessionID {
+		t.Fatalf("got %d replies, session=%q err=%v", len(jobs), reply.SessionID, err)
+	}
+}
