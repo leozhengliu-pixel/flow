@@ -346,6 +346,15 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 						}
 						return result
 					}
+					var resume func()
+					if spec.async {
+						reply := make(chan struct{})
+						resume = sync.OnceFunc(func() { close(reply) })
+						defer resume()
+						provider.mu.Lock()
+						provider.wait = func(int) { <-reply }
+						provider.mu.Unlock()
+					}
 					switch spec.mode {
 					case "manual":
 						results = append(results, start())
@@ -399,6 +408,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 						if source.MetadataWorkUsedForTesting() == 0 {
 							t.Error("the local run released its captured loop allowance before it finished")
 						}
+						resume()
 						deadline := time.Now().Add(20 * time.Second)
 						for {
 							loopGuards.mu.Lock()

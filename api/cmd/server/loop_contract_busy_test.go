@@ -42,6 +42,7 @@ func TestScaleLoopContractStoreWaitsOutBusyColdSlot(t *testing.T) {
 		view.SetColdQueueForTesting(64, 15*time.Second)
 	})
 	s := &server{store: view, agent: appconfig.AgentConfig{Enabled: true, Model: "scripted-contract"}}
+	cleanupTestServer(t, s)
 
 	// A COLD legacy write holds the COLD slot.
 	release, holding, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -73,7 +74,12 @@ func TestScaleLoopContractStoreWaitsOutBusyColdSlot(t *testing.T) {
 		t.Fatalf("a starting run waited %v for the contract store", waited)
 	}
 	editor := make(chan *domain.LoopOutputContract, 1)
-	go func() { editor <- s.loopContractFor(t.Context(), workspace, loop) }()
+	ctx, done := t.Context(), make(chan struct{})
+	t.Cleanup(func() { <-done })
+	go func() {
+		defer close(done)
+		editor <- s.loopContractFor(ctx, workspace, loop)
+	}()
 	// Several store attempts find the slot busy (each waits 30ms).
 	select {
 	case <-editor:
