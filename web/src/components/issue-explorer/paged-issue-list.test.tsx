@@ -393,14 +393,15 @@ describe('server-backed issue groups', () => {
     expect(select).toHaveBeenCalledWith('issue-100', true, false)
     expect(records).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: 'issue-100' })]))
   })
-  it('updates a selected group row after its page leaves the viewport cache', async () => {
+  it.each([false, true])('checks a selected group row after cache eviction (filtered %s)', async filtered => {
     const row = makeIssue({ version: 1, state: backlog })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [row], hasMore: false, total: 1 })
     const select = vi.fn(), records = vi.fn(), data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     const put = vi.spyOn(PagedIssueCache.prototype, 'put')
     try {
-      const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }}
+      const filter = filtered ? { field: 'dueDate', operator: 'isEmpty' } : undefined
+      const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status', filter }}
         selectedIds={new Set([row.id])} onGroupCollapsedChange={vi.fn()} onSelectIssue={select} onLoadedIssuesChange={records} onOpenIssueRecord={vi.fn()}/></I18nProvider>
       const { rerender } = render(view([]))
       fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
@@ -413,6 +414,12 @@ describe('server-backed issue groups', () => {
       rerender(view([{ ...row, version: 2 }]))
       expect(records).toHaveBeenLastCalledWith([expect.objectContaining({ id: row.id, version: 2 })])
       expect(select).not.toHaveBeenCalledWith(row.id, false, false)
+      const moved = { ...row, version: 3, state: started }
+      rerender(view([moved]))
+      expect(select).not.toHaveBeenCalledWith(row.id, false, false)
+      rerender(view([{ ...moved, version: 4, dueDate: '2027-01-01' }]))
+      if (filtered) expect(select).toHaveBeenCalledWith(row.id, false, false)
+      else expect(select).not.toHaveBeenCalledWith(row.id, false, false)
     } finally { put.mockRestore() }
   })
 

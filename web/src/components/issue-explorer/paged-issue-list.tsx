@@ -293,10 +293,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (target) {
       const id = typeof target === 'string' ? target : target.id
       if (!selectedIds.has(id)) return
-      if (loadedIssues.some(row => row.id === id) || (typeof target !== 'string' && groupSelection.current.records.has(id))) {
+      const previous = loadedIssues.find(row => row.id === id) ?? (typeof target !== 'string' && groupSelection.current.records.get(id))
+      if (previous) {
         if (typeof target === 'string') return
         if (target.isSummary || target.needsDetailRefresh) return requestRefresh()
-        if (issueMayMatchQuery(target, query, data)) return
+        // A selected row can outlive its page. Only carry uncertain matches across unrelated edits.
+        const unchanged = () => !issueQueryChanged(previous, target, query, 'filter')
+        if ((!query.q || previous.title === target.title && previous.description === target.description) && issueMayMatchQuery(target, query, data, unchanged)) return
       }
       return onSelectIssue(id, false, false)
     }
@@ -366,17 +369,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       oldRecords.delete(issue.id)
       if (oldRecord === issue) continue
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
-      if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
       if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
+      if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
       if (!previous && !issueMayMatchQuery(issue, query, dataRef.current) && !(oldRecord && issueMayMatchQuery(oldRecord, query, dataRef.current))) continue
       if (changed) refresh = true
       // A late page can predate the most recent edit in the detail cache.
-      if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, true)))) estimatesChanged = true
+      if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, 'points')))) estimatesChanged = true
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
@@ -781,15 +784,16 @@ function VisibleIssueColumn({ label, children }: { label: string; children: Reac
   return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
 }
 
-function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, points = false) {
-  const fields = new Set([query.groupBy ?? 'status', ...(points ? ['estimate', 'status', 'project', 'cycle', 'labels', 'projectMilestoneId'] : [query.sort ?? 'sortOrder'])])
+function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, mode: 'rows' | 'points' | 'filter' = 'rows') {
+  const points = mode === 'points'
+  const fields = new Set(mode === 'filter' ? [] : [query.groupBy ?? 'status', ...(points ? ['estimate', 'status', 'project', 'cycle', 'labels', 'projectMilestoneId'] : [query.sort ?? 'sortOrder'])])
   if (points && (query.releaseId || JSON.stringify(before.permissions) !== JSON.stringify(after.permissions))) return true
   // Nested lists place a sub-issue by its parent.
-  if (query.nested) fields.add('parent')
+  if (mode !== 'filter' && query.nested) fields.add('parent')
   const visit = (node: unknown) => {
     if (!node || typeof node !== 'object') return
     const filter = node as Record<string, unknown>
-    if (typeof filter.field === 'string') fields.add(({ assigneeId: 'assignee', creatorId: 'creator', projectId: 'project', labelId: 'labels', cycleId: 'cycle' } as Record<string, string>)[filter.field] ?? filter.field)
+    if (typeof filter.field === 'string') fields.add(({ assigneeId: 'assignee', creatorId: 'creator', projectId: 'project', labelId: 'labels', cycleId: 'cycle', subscribers: 'subscriberIds', stateId: 'status' } as Record<string, string>)[filter.field] ?? filter.field)
     for (const key of ['and','or']) { const children = filter[key]; if (Array.isArray(children)) children.forEach(visit) }
     visit(filter.not)
   }
@@ -798,7 +802,7 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, 
   if (query.groupBy === 'cases') { fields.delete('cases'); for (const item of query.groupCases ?? []) visit(item.filter) }
   // Server-only predicates cannot be compared on the cached row.
   if (points && [...fields].some(field => !['status', 'statusType', 'team', 'project', 'cycle', 'labels', 'label', 'labelGroup', 'assignee', 'creator', 'parent', 'estimate', 'none', 'milestone', 'projectMilestoneId'].includes(field) && !(field in before || field in after))) return true
-  if (before.archivedAt !== after.archivedAt || before.team.id !== after.team.id) return true
+  if (mode !== 'filter' && (before.archivedAt !== after.archivedAt || before.team.id !== after.team.id)) return true
   if (query.projectId && before.project?.id !== after.project?.id || query.stateId && before.state.id !== after.state.id) return true
   const value = (issue: Issue, field: string | undefined) => field === 'status' ? issue.state.id : field === 'statusType' ? issue.state.type : field === 'team' ? issue.team.id : field === 'delegateId' ? issue.delegate?.id : field?.startsWith('relation:') ? (issue.relations ?? []).filter(relation => relation.type === field.slice(9)).length : field === 'project' ? issue.project?.id : field === 'assignee' ? issue.assignee?.id : field === 'creator' ? issue.creator.id : field === 'cycle' ? issue.cycleId : field === 'label' || field === 'labels' || field === 'labelGroup' ? (issue.labels ?? []).map(label => label.id).sort().join(',') : field === 'parent' ? issue.parentId : field ? issue[field as keyof Issue] : undefined
   return [...fields].some(field => value(before, field) !== value(after, field)) || Boolean(query.q && (before.title !== after.title || before.description !== after.description))
