@@ -217,7 +217,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issues/{id}/suggestions":               waitResources,
 	"GET /api/project-milestones":                    waitResources,
 	"GET /api/project-templates":                     waitResources,
-	"GET /api/projects/{id}":                         {mode: snapshotOnly, waitIf: projectDetailWaitReason},
+	"GET /api/projects/{id}":                         {mode: snapshotOnly, early: true, waitIf: projectDetailWaitReason},
 	"GET /api/projects/{id}/history":                 waitResources,
 	"GET /api/projects/{id}/progress-history":        {mode: snapshotOnly, waitIf: projectProgressWaitReason},
 	"GET /api/projects/{id}/relations":               waitResources,

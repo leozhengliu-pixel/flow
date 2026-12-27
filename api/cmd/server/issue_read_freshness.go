@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -78,6 +79,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		}
 	} else if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); fields.ProjectDetail && outer != nil {
 		outer.detail.workspaceID, _ = read.Authority()
+		maps.Copy(outer.header, w.Header())
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
 	// Only the authenticated browser session can lend its unfiltered

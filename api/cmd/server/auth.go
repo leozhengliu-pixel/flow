@@ -973,6 +973,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	} else if !editorSave {
+		if projectDetailRequest(r) {
+			*r = *r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+		}
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
 		// empty and selects the default workspace.
