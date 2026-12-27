@@ -813,8 +813,16 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return stopped()
 	})
+	var window store.RealtimeReplayWindow
 	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
 		if !negotiated {
+			if session != nil && durable {
+				// Sample the replay boundary after registration and before the
+				// session recheck. The same subscriber buffers everything newer.
+				var err error
+				window, err = s.store.OpenRealtimeReplay(r.Context(), metadata.Workspace.ID, replaySeq)
+				return window.Head, err
+			}
 			if session != nil {
 				return s.store.RealtimeSubscriptionHead(r.Context(), metadata.Workspace.ID)
 			}
@@ -910,7 +918,12 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if durable {
-		cursor, ok := s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
+		var cursor int64
+		if session != nil && !negotiated {
+			cursor, ok = s.replayBudgetedWindow(w, r, window, replaySeq)
+		} else {
+			cursor, ok = s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
+		}
 		// After a restore, let every tab reconnect from its refreshed
 		// snapshot before delivering changes with lower sequence numbers.
 		if !ok || cursor < replaySeq {

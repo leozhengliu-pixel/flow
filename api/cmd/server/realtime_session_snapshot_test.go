@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -183,7 +184,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	var queued string
 	var showPrivate bool
 	var live *domain.RealtimeEvent
-	var roster, documents, paged bool
+	var roster, documents bool
+	var browserQuery string
+	var browserDone func(*httptest.ResponseRecorder) bool
 	connect := func(t *testing.T, want int, preceding ...domain.RealtimeEvent) string {
 		t.Helper()
 		before := reloads.Load()
@@ -191,7 +194,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		defer cancel()
 		var heads, validations atomic.Int32
 		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-			if strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
+			if strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") || strings.Contains(q, "COALESCE(e.pruned,0)") {
 				heads.Add(1)
 			}
 			if strings.Contains(q, "FROM auth_sessions s") && strings.Contains(q, "JOIN workspace_memberships m") && strings.Contains(q, "workspace_authz_epochs") {
@@ -212,12 +215,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 				op()
 			}
 		})
-		target := f.host.URL + "/api/realtime/events"
-		if paged {
-			target += "?workspace=" + ws + "&issues=paged"
-		}
+		target := f.host.URL + "/api/realtime/events" + browserQuery
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if paged {
+		if browserQuery != "" {
 			req.Header.Set("Accept", "text/event-stream")
 		} else {
 			req.Header.Set("X-Workspace-Key", ws)
@@ -229,6 +229,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		sent := false
 		var handshakeChecks int32
 		w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if browserDone != nil && !browserDone(rec) {
+				return
+			}
 			if queued != "" && !sent {
 				sent = true
 				return
@@ -245,6 +248,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 			cancel()
 		}}
 		handler.ServeHTTP(w, req)
+		if browserDone != nil && (heads.Load() != 1 || ctx.Err() == context.DeadlineExceeded) {
+			t.Fatalf("browser replay head reads=%d, context=%v", heads.Load(), ctx.Err())
+		}
 		if stopAtValidation {
 			if validations.Load() != 1 || heads.Load() != 1 {
 				t.Fatalf("shutdown after %d head reads and %d validations", heads.Load(), validations.Load())
@@ -323,9 +329,74 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	roster = true
 	t.Run("lagging-roster", func(t *testing.T) { connect(t, http.StatusOK) })
 	t.Run("paged-browser", func(t *testing.T) {
-		paged = true
-		defer func() { paged = false }()
+		defer func() { browserQuery, browserDone = "", nil }()
+		browserQuery = "?workspace=" + ws + "&issues=paged"
 		connect(t, http.StatusOK)
+		browserQuery += "&workspaceId=other"
+		if body := connect(t, http.StatusNotFound); !strings.Contains(body, "workspace not found") {
+			t.Fatal("unexpected workspace mismatch response")
+		}
+		browserQuery += "&since=7"
+		connect(t, http.StatusNotFound)
+		id := f.data.Workspace.ID
+		confirmed := "?workspace=" + ws + "&issues=paged&workspaceId=" + id
+		browserQuery = confirmed
+		connect(t, http.StatusOK)
+
+		d := &scaleDatabase{config: config, workspaceID: id}
+		db := replayLimitDB(t, d)
+		defer db.Close()
+		number := func(seq int64) string { return strconv.FormatInt(seq, 10) }
+		appendBatch := func() domain.RealtimeEvent {
+			seq := seedReplayRows(t, d, 1, false) + 1
+			event := domain.RealtimeEvent{ID: id + "-" + number(seq), Seq: seq, Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+			if _, err := db.Exec("UPDATE domain_events SET event_type=?,actor_id=? WHERE workspace_id=? AND seq=?", event.Type, user.ID, id, seq); err != nil {
+				t.Fatal(err)
+			}
+			return event
+		}
+		replayOnly, last := appendBatch(), appendBatch()
+		browserQuery = confirmed + "&since=" + number(replayOnly.Seq-1)
+		var next domain.RealtimeEvent
+		browserDone = func(rec *httptest.ResponseRecorder) bool {
+			if next.ID == "" {
+				// The subscriber buffers a live copy of the replay tail and the next commit.
+				next = appendBatch()
+				peer.realtime.publish(ws, last)
+				peer.realtime.publish(ws, next)
+			}
+			return strings.Contains(rec.Body.String(), next.ID)
+		}
+		body := connect(t, http.StatusOK)
+		if !strings.Contains(body, `"cursor":`+number(last.Seq)) || strings.Contains(body, "resync_required") {
+			t.Fatal("expected replay through the registered head")
+		}
+		previous := -1
+		for _, event := range []domain.RealtimeEvent{replayOnly, last, next} {
+			frame := `"id":"` + event.ID + `"`
+			if strings.Count(body, frame) != 1 || strings.Index(body, frame) <= previous {
+				t.Fatalf("expected batch %d exactly once in order", event.Seq)
+			}
+			previous = strings.Index(body, frame)
+		}
+		browserDone = nil
+		browserQuery = confirmed + "&since=" + number(next.Seq)
+		connect(t, http.StatusOK)
+
+		if _, err := db.Exec("UPDATE workspace_event_seq SET pruned=? WHERE workspace_id=?", last.Seq, id); err != nil {
+			t.Fatal(err)
+		}
+		browserQuery = confirmed + "&since=" + number(last.Seq-1)
+		browserDone = func(rec *httptest.ResponseRecorder) bool {
+			if !strings.Contains(rec.Body.String(), "workspace.resync_required") {
+				return false
+			}
+			checkReplayReset(t, rec, next.Seq, 0)
+			return true
+		}
+		if body := connect(t, http.StatusOK); strings.Count(body, "workspace.resync_required") != 1 || strings.Contains(body, "notifications.batch_updated") {
+			t.Fatal("expected only a reset after the greeting for a pruned cursor")
+		}
 	})
 	lag()
 	t.Run("single-viewer-project", func(t *testing.T) {

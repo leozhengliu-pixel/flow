@@ -241,9 +241,19 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	stream := inbox.Clone(session)
 	stream.URL.Path = "/api/realtime/events"
-	for _, query := range []string{"workspace=workspace&issues=paged", "workspace=workspace", "workspace=other&issues=paged", "workspace=workspace&issues=paged&since=1", "workspace=workspace&issues=paged&sync=2", "workspace=workspace&issues=paged&issues=paged"} {
+	const paged = "workspace=workspace&issues=paged"
+	const confirmed = paged + "&workspaceId=first"
+	for _, query := range []string{
+		paged, confirmed, confirmed + "&since=0", confirmed + "&since=8",
+		"workspace=workspace", "workspace=other&issues=paged", paged + "&since=1", paged + "&sync=2", paged + "&issues=paged",
+		paged + "&workspaceId=", paged + "&since=7&workspaceId=first", paged + "&sync=2&workspaceId=first",
+		confirmed + "&workspaceId=first", confirmed + "&since=7&since=7", confirmed + "&since=", confirmed + "&since=-1",
+		confirmed + "&since=evt_7%7Enode", confirmed + "&since=9223372036854775808", confirmed + "&since=7&other=1",
+		confirmed + "&surface=projects-page", confirmed + "&authzEpoch=1", confirmed + "&",
+	} {
 		stream.URL.RawQuery = query
-		if svc.realtimeSessionRead(stream, "workspace") != (query == "workspace=workspace&issues=paged") {
+		want := query == paged || query == confirmed || query == confirmed+"&since=0" || query == confirmed+"&since=8"
+		if svc.realtimeSessionRead(stream, "workspace") != want {
 			t.Errorf("unexpected stream admission for %q", query)
 		}
 	}

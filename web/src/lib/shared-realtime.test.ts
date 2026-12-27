@@ -245,6 +245,29 @@ describe('shared realtime stream', () => {
 
     const retained = { workspaceKey: 'acme', viewerId: 'viewer', localWorkspaceId: 'workspace', baselineCursor: '10', route: '/acme/issues' }
 
+    it('opens the exact paged stream URL on first visit, promotion and reconnect', async () => {
+      const snapshot = makeBootstrap()
+      snapshot.workspace = { ...snapshot.workspace, urlKey: 'acme', id: 'first' }
+      const options = { workspaceKey: 'acme', viewerId: snapshot.viewer.id, route: '/acme/issues', snapshot, onRemoteSync: vi.fn() }
+      const first = renderHook(() => useWorkspaceRealtime(options))
+      const url = '/api/realtime/events?workspace=acme&issues=paged&workspaceId=first'
+      expect(FakeStream.all.map(stream => stream.url)).toEqual([url])
+      let committed: string | undefined
+      const second = renderHook(() => useWorkspaceRealtime({
+        ...options, localWorkspaceId: 'first', baselineCursor: '7', committedCursor: () => committed,
+      }))
+      try {
+        await act(async () => settle())
+        expect(FakeStream.all).toHaveLength(1)
+        first.unmount()
+        await act(async () => settle())
+        expect(FakeStream.live().map(stream => stream.url)).toEqual([url + '&since=7'])
+        committed = '8'
+        await act(async () => { FakeStream.live()[0].fail(); await settle(1000) })
+        expect(FakeStream.live().map(stream => stream.url)).toEqual([url + '&since=8'])
+      } finally { second.unmount() }
+    })
+
     it('passes only domain positions to the list journal', async () => {
       const journal = vi.fn()
       const view = renderHook(() => useWorkspaceRealtime({ ...retained, onJournalActivity: journal, onRemoteSync: vi.fn() }))

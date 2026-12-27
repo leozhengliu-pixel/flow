@@ -29,14 +29,29 @@ func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
 		s.authDisabled || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
 		return false
 	}
-	// EventSource puts the workspace in the URL. Replay and sync have separate cursors.
+	// Match EventSource's parameter order. realtimeEvents checks the ID
+	// against the snapshot before registering the subscriber.
 	header := r.Header.Get("X-Workspace-Key")
 	if r.URL.RawQuery == "" {
 		if header != workspace {
 			return false
 		}
-	} else if header != "" || r.URL.RawQuery != "workspace="+url.QueryEscape(workspace)+"&issues=paged" {
-		return false
+	} else {
+		query := "workspace=" + url.QueryEscape(workspace) + "&issues=paged"
+		values := r.URL.Query()
+		if id := values.Get("workspaceId"); id != "" {
+			query += "&workspaceId=" + url.QueryEscape(id)
+			if since := values.Get("since"); since != "" {
+				seq, err := strconv.ParseUint(since, 10, 63)
+				if err != nil {
+					return false
+				}
+				query += "&since=" + strconv.FormatUint(seq, 10)
+			}
+		}
+		if header != "" || r.URL.RawQuery != query {
+			return false
+		}
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
 	if mux == nil {
