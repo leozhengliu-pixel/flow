@@ -1983,7 +1983,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	var realtimePayload json.RawMessage
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
 	var refreshBase bool
-	var privateIssues []string
+	var privateIssueKeys []string
 	apply := func(ctx context.Context) error {
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
@@ -2197,7 +2197,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		traceMark(ctx, "persist")
 		if base != nil {
-			privateIssues = base.privateIssues
+			privateIssueKeys = base.privateIssueKeys
 		}
 		if progressChecks != nil {
 			copyWrite.progressChecks = progressChecks.afterWrite(stored.Projects, next.Projects, progressProjects, copyWrite)
@@ -2226,8 +2226,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		return err
 	}
-	if len(privateIssues) > 0 {
-		s.invalidateIssueRecords(ctx, workspaceKey, privateIssues)
+	// Team publication also advances the issue query generation.
+	if cache := s.hotCache(); cache != nil && len(privateIssueKeys) > 0 {
+		for i, id := range privateIssueKeys {
+			privateIssueKeys[i] = cache.CacheKey(workspaceKey, "issue", id)
+		}
+		_ = cache.CacheDel(ctx, privateIssueKeys...)
 	}
 	s.publishMutation(ctx, workspaceKey, event, realtimePayload)
 	traceMark(ctx, "publish")

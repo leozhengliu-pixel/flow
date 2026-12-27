@@ -94,7 +94,7 @@ func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, wor
 		addIssueStats(deltas, issueStatsOf(old), -1)
 		addIssueStats(deltas, issueStatsOf(issue), 1)
 		changed = append(changed, issue)
-		base.privateIssues = append(base.privateIssues, issue.ID)
+		base.privateIssueKeys = append(base.privateIssueKeys, issue.ID, issue.Identifier)
 	}
 	if len(changed) == 0 {
 		return nil
