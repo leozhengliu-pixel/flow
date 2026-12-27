@@ -121,8 +121,15 @@ func (s *SQLiteStore) labelIssueGroups(ctx context.Context, query IssueRecordQue
 		join += " AND " + clause
 		joinArgs = values
 	}
+	if query.dashboard != nil {
+		join += map[string]string{
+			"sqlite":   " LEFT JOIN json_each(i.list_data,'$.labels') j ON json_extract(j.value,'$.id')=l.label_id",
+			"mysql":    " LEFT JOIN JSON_TABLE(CONVERT(i.list_data USING utf8mb4),'$.labels[*]' COLUMNS(label_id VARCHAR(191) PATH '$.id')) j ON CAST(j.label_id AS BINARY)=l.label_id",
+			"postgres": " LEFT JOIN jsonb_array_elements(flow_utf8(i.list_data)::jsonb->'labels') j ON j.value->>'id'=l.label_id",
+		}[s.dialect]
+	}
 	values := append(append(append([]any{}, prefixArgs...), joinArgs...), args...)
-	rows, err := s.db.QueryContext(ctx, prefix+"SELECT l.label_id,COUNT(DISTINCT i.id) FROM issue_records i "+join+" WHERE "+where+" GROUP BY l.label_id ORDER BY l.label_id", values...)
+	rows, err := s.db.QueryContext(ctx, prefix+"SELECT l.label_id,COUNT(*) FROM issue_records i "+join+" WHERE "+where+" GROUP BY l.label_id ORDER BY l.label_id", values...)
 	if err != nil {
 		return nil, err
 	}
