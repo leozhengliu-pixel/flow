@@ -49,12 +49,12 @@ func includedAICreditsMicros() int64 {
 
 // getAIUsageCredits answers GET /api/workspace/ai-credits for any workspace member.
 func (s *server) getAIUsageCredits(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	data, ok := s.workspaceReadMetadata(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	if !s.authDisabled {
+	if !s.authDisabled && r.Context().Value(issueReadSnapshotKey{}) == nil {
 		_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if err != nil || status != "active" {
 			writeError(w, http.StatusForbidden, "Workspace access required")
@@ -66,7 +66,7 @@ func (s *server) getAIUsageCredits(w http.ResponseWriter, r *http.Request) {
 		writeStoreFailure(w, err, "Could not read usage")
 		return
 	}
-	writeJSON(w, http.StatusOK, aiCreditsView(includedAICreditsMicros(), spent))
+	s.writeIssueRead(w, r, aiCreditsView(includedAICreditsMicros(), spent))
 }
 
 // agentFeedbackEntry is one rating or note an agent user left, without the conversation's text.

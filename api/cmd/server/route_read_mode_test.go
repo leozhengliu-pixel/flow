@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 50,
+		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 48,
 		waitAccount.reason: 9, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -60,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"issue-records/{id}/suggestions", "agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
+	for _, path := range []string{"issue-records/{id}/suggestions", "coding/usage", "workspace/ai-credits", "agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
 		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "resource-preferences", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
@@ -98,6 +98,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/agent/sessions",
 		"GET /api/reviews",
 		"GET /api/loop-templates",
+		"GET /api/coding/usage",
+		"GET /api/workspace/ai-credits",
 		"GET /api/account/data-exports",
 		"GET /api/coding/environments/{id}/snapshots",
 		"GET /api/coding/snapshots/{id}/logs",
@@ -297,6 +299,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/agent/sessions?extra=1", installedWait},
 		{"/api/reviews?extra=1", installedWait},
 		{"/api/loop-templates?extra=1", installedWait},
+		{"/api/coding/usage", snapshotOnly},
+		{"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z", snapshotOnly},
+		{"/api/workspace/ai-credits", snapshotOnly},
+		{"/api/coding/usage?extra=1", installedWait},
+		{"/api/workspace/ai-credits?extra=1", installedWait},
 		{"/api/account/data-exports", snapshotOnly},
 		{"/api/account/data-exports?limit=1", installedWait},
 		{"/api/coding/environments/env/snapshots", snapshotOnly},

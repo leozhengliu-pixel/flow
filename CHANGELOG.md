@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Browsers can load coding settings, models, environments, chat history, reviews and loop templates during a workspace refresh.
+- Browsers can load coding settings, models, environments, usage, credits, chat history, reviews and loop templates during a workspace refresh.
 - Browsers can retry a resource window read when repeated access changes leave the reader’s permissions intact.
 - Time in status now counts past intervals when you filter by a visible status type.
 - Favorites and subscriptions can refresh while the server updates its workspace copy.

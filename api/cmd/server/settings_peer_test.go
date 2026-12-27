@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestCodingPanelsDuringPeerLag(t *testing.T) {
@@ -91,4 +93,46 @@ func TestLoopTemplatesDuringPeerLag(t *testing.T) {
 	checkBrowserPeerPage(t, p, handler, clients[0], path, loopTemplates[0].ID)
 	comparePeerDetails(t, p, handler, clients, path)
 	revokeBrowserPeerRead(t, p, clients[0], user, path, path, p.peer.listLoopTemplates, loopTemplates[0].ID)
+}
+
+func TestUsagePanelsDuringPeerLag(t *testing.T) {
+	for _, path := range []string{"/api/coding/usage", "/api/workspace/ai-credits"} {
+		t.Run(path, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			clients, user := peerReaders(t, p)
+			p.peer.initCoding(appconfig.CodingConfig{})
+			p.service.initCoding(appconfig.CodingConfig{})
+			admin, operator := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("usage-")+"@example.test", "admin", p.data.Teams[0].ID)
+			if err := p.repository.RecordCodingUsage(t.Context(), domain.CodingUsageRecord{
+				ID: idgen.New("usage-"), WorkspaceKey: p.data.Workspace.URLKey, Kind: "runtime", UserID: user.ID, LoopID: "usage-loop", CostMicros: 76543,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			handler := holdBrowserPeer(t, p)
+			handle := p.peer.getAIUsageCredits
+			comparison := path
+			if path == "/api/coding/usage" {
+				handle = p.peer.getCodingUsage
+				// The default window starts relative to the request clock.
+				comparison += "?since=2025-01-01T00%3A00%3A00Z"
+				checkBrowserPeerPage(t, p, handler, admin, path, "usage-loop")
+				changed := retryPreferenceRead(t, p, admin, comparison, handle, func() error {
+					return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, operator.ID, "member")
+				})
+				if strings.Contains(changed.Body.String(), "usage-loop") {
+					t.Fatal("demoted reader received loop usage")
+				}
+				checkBrowserPeerPage(t, p, handler, clients[0], path, "76543", "usage-loop")
+			} else {
+				checkBrowserPeerPage(t, p, handler, admin, path, "76543")
+				changeBrowserPeerRead(t, p, admin, path, path, handle, "76543", func() error {
+					return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, operator.ID, "member")
+				})
+			}
+			comparePeerDetails(t, p, handler, clients, comparison)
+			if path == "/api/coding/usage" {
+				revokeBrowserPeerRead(t, p, clients[0], user, path, path, handle, "76543")
+			}
+		})
+	}
 }

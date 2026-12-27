@@ -390,7 +390,7 @@ func (s *server) getCodingUsage(w http.ResponseWriter, r *http.Request) {
 		summary.ByUser = map[string]int64{viewer.user.ID: summary.ByUser[viewer.user.ID]}
 		summary.ByLoop = map[string]int64{}
 	}
-	writeJSON(w, http.StatusOK, summary)
+	s.writeIssueRead(w, r, summary)
 }
 
 type codingUsageView struct {

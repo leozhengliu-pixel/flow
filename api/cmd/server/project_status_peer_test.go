@@ -180,6 +180,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/agent/sessions", p.peer.listAgentSessions)
 	mux.HandleFunc("GET /api/reviews", p.peer.listReviews)
 	mux.HandleFunc("GET /api/loop-templates", p.peer.listLoopTemplates)
+	mux.HandleFunc("GET /api/coding/usage", p.peer.getCodingUsage)
+	mux.HandleFunc("GET /api/workspace/ai-credits", p.peer.getAIUsageCredits)
 	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
 	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
 	mux.HandleFunc("GET /api/coding/snapshots/{id}/logs", p.peer.getCodingSnapshotLogs)
@@ -212,6 +214,9 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/reviews?cursor=50",
 		"/api/reviews?cursor=50.1",
 		"/api/loop-templates",
+		"/api/coding/usage",
+		"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z",
+		"/api/workspace/ai-credits",
 		"/api/account/data-exports",
 		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
 		"/api/coding/snapshots/" + snapshot.ID + "/logs",

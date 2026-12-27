@@ -1916,6 +1916,7 @@ dialect	./cmd/server	TestUnstoredAccountSettingsDuringPeerLag
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
 dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUploadWithOldStoredSettings
+dialect	./cmd/server	TestUsagePanelsDuringPeerLag
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
