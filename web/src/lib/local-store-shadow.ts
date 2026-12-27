@@ -775,7 +775,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    navigate(viewerId: string | undefined, workspaceKey: string) {
+    navigate(viewerId?: string, workspaceKey?: string) {
       if (run && run.viewerId === viewerId && run.workspaceKey === workspaceKey && run.edits.pending()) run.schedule()
       else run?.edits.cancel()
     },
