@@ -16,8 +16,8 @@ import (
 	"modernc.org/sqlite"
 )
 
-// TestInboxPageCost compares the first page and global count on the same
-// 10,708 notifications. Timings include scanning, decoding and ordering.
+// TestInboxPageCost compares the first page and global count for each inbox.
+// Timings include scanning, decoding, ordering and source checks.
 // Both calls include actor refresh. Seed the sparse case after the dense runs.
 func TestInboxPageCost(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
@@ -46,7 +46,43 @@ func TestInboxPageCost(t *testing.T) {
 	}
 	small := seed(badgeNotifications(f, issues, "small", 150, 50))
 	large := seed(badgeNotifications(f, issues, "large", 4950, 50))
-	seed(badgeNotifications(f, issues, "other", 5000, 50))
+	later := time.Now().UTC().Add(24 * time.Hour)
+	mixed := func(entries int) NotificationQuery {
+		items := badgeNotifications(f, issues, fmt.Sprintf("mixed-%d", entries), entries-50, 50)
+		for i := range items {
+			n := &items[i]
+			switch i % 10 {
+			case 0, 5:
+				n.ArchivedAt = &n.CreatedAt
+			case 8:
+				n.SnoozedUntil = &later
+			case 1, 4, 7:
+				n.IssueID = ""
+				if i%2 == 0 {
+					n.Type, n.SourceType, n.SourceID = "documentNewComment", "document", "inbox-doc"
+				} else {
+					n.Type, n.SourceType, n.SourceID = "projectUpdate", "project", "inbox-project"
+					n.ProjectID = n.SourceID
+				}
+				n.GroupKey = n.SourceID + ":comments"
+			}
+		}
+		q := seed(items)
+		q.Judge = func(_ context.Context, sources []domain.Notification) (map[string]bool, error) {
+			// Five groups of ten unread, then the first 61 accepted rows.
+			if len(sources) != 15+26 {
+				t.Fatalf("mixed source budget: got %d, want 41", len(sources))
+			}
+			for _, n := range sources {
+				if n.IssueID != "" || !(n.SourceType == "project" && n.SourceID == "inbox-project" || n.SourceType == "document" && n.SourceID == "inbox-doc") {
+					t.Fatalf("unexpected source: %s", n.ID)
+				}
+			}
+			return nil, nil
+		}
+		return q
+	}
+	smallMixed, largeMixed := mixed(200), mixed(5000)
 
 	// All keys tie on date, including across fully rejected batches and
 	// the page boundary. The last 200 IDs belong to a closed issue.
@@ -58,7 +94,6 @@ func TestInboxPageCost(t *testing.T) {
 			n.IssueID, n.SourceID, n.GroupKey = hidden.ID, hidden.ID, hidden.ID+":comments"
 		}
 	}
-	later := time.Now().UTC().Add(24 * time.Hour)
 	items[257].SnoozedUntil, items[256].ArchivedAt = &later, &items[0].CreatedAt
 	tied := seed(items)
 	analyze := "ANALYZE workspace_content_records"
@@ -69,8 +104,19 @@ func TestInboxPageCost(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Resume inside the closed run. The first window contributes some
+	// rows and the second completes the page without the original query.
+	partial := tied
+	partial.Cursor = NotificationCursor(items[333])
+	if got, windows, fallback := compareInboxPage(t, f, partial); windows != 2 || fallback != 0 || !got.HasMore {
+		t.Fatalf("partial page: windows=%d fallback=%d more=%t", windows, fallback, got.HasMore)
+	}
+
 	for remaining := 256; remaining > 0; remaining -= tied.Limit {
-		want := compareInboxPage(t, f, tied)
+		want, windows, fallback := compareInboxPage(t, f, tied)
+		if remaining == 256 && (windows != 2 || fallback != 1) || remaining != 256 && (windows != 1 || fallback != 0) {
+			t.Fatalf("tied remaining=%d windows=%d fallback=%d", remaining, windows, fallback)
+		}
 		if len(want.Notifications) != min(remaining, tied.Limit) || want.HasMore != (remaining > tied.Limit) || want.UnreadCount != 50 {
 			t.Fatalf("unexpected tied page with %d remaining: %+v", remaining, want)
 		}
@@ -82,17 +128,21 @@ func TestInboxPageCost(t *testing.T) {
 		tied.Cursor = want.NextCursor
 	}
 
-	measureInboxPage(t, f, small, 200)
-	measureInboxPage(t, f, large, 5000)
-	sparse := badgeNotifications(f, issues, "sparse", 0, 5001)
-	for i := 1; i < len(sparse); i++ {
-		sparse[i].ArchivedAt = &sparse[i].CreatedAt
+	measureInboxPage(t, f, small, "issues-only", 200)
+	measureInboxPage(t, f, large, "issues-only", 5000)
+	measureInboxPage(t, f, smallMixed, "mixed", 200)
+	measureInboxPage(t, f, largeMixed, "mixed", 5000)
+	for _, archived := range []int{200, 5000} {
+		sparse := badgeNotifications(f, issues, fmt.Sprintf("sparse-%d", archived), 0, archived+1)
+		for i := 1; i < len(sparse); i++ {
+			sparse[i].ArchivedAt = &sparse[i].CreatedAt
+		}
+		q := seed(sparse)
+		if _, err := f.db.ExecContext(t.Context(), analyze); err != nil {
+			t.Fatal(err)
+		}
+		measureInboxPage(t, f, q, "archived-first", archived)
 	}
-	q := seed(sparse)
-	if _, err := f.db.ExecContext(t.Context(), analyze); err != nil {
-		t.Fatal(err)
-	}
-	measureInboxPage(t, f, q, len(sparse))
 }
 
 func badgeNotifications(f scaleFixture, issues []domain.Issue, owner string, read, unread int) []domain.Notification {
@@ -156,7 +206,7 @@ type inboxPageVariant struct {
 
 const inboxPageUnion = " UNION ALL SELECT 0,n.id,"
 
-func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want NotificationPage, sparse bool) time.Duration {
+func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want NotificationPage, windows, fallback int) time.Duration {
 	t.Helper()
 	v.statements = v.statements[:0]
 	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
@@ -183,29 +233,37 @@ func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want Notific
 		}
 	}
 	if v.name == "A" && (keys != 0 || original != 1) ||
-		v.name == "F" && (keys != 1 || original > 1 || (original == 1) != sparse) {
+		v.name == "F" && (keys != windows || original != fallback) {
 		t.Fatalf("%s %s: key batches=%d original pages=%d", q.UserID, v.name, keys, original)
 	}
 	return elapsed
 }
 
-func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries int) {
+func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind string, entries int) {
 	t.Helper()
 	want, err := f.originalInboxPage(t.Context(), q)
-	sparse := entries == 5001
+	sparse := kind == "archived-first"
+	windows, fallback, unread := 1, 0, 50
+	if kind == "mixed" {
+		unread = 35
+	}
 	if err != nil || want.HasMore != (want.NextCursor != "") {
 		t.Fatalf("reference page: %v", err)
 	}
 	if sparse {
-		if len(want.Notifications) != 1 || want.Notifications[0].ID != "sparse-00000" || want.HasMore || want.UnreadCount != 1 {
+		windows = 2
+		if entries == 5000 {
+			fallback = 1
+		}
+		if len(want.Notifications) != 1 || want.Notifications[0].ID != q.UserID+"-00000" || want.HasMore || want.UnreadCount != 1 {
 			t.Fatalf("sparse page: %+v", want)
 		}
-	} else if len(want.Notifications) != q.Limit || !want.HasMore || want.UnreadCount != 50 {
-		t.Fatal("expected a full first page with a cursor and 50 unread")
+	} else if len(want.Notifications) != q.Limit || !want.HasMore || want.UnreadCount != unread {
+		t.Fatalf("expected a full first page with a cursor and %d unread", unread)
 	}
 	variants := []inboxPageVariant{{name: "A", read: f.originalInboxPage}, {name: "F", read: f.QueryNotifications}}
 	for i := range variants {
-		variants[i].check(t, q, want, sparse)
+		variants[i].check(t, q, want, windows, fallback)
 	}
 	for round := range variants[0].samples {
 		for j := range variants {
@@ -215,7 +273,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries
 				pool = f.db.snapshots
 			}
 			before := pool.Stats().WaitDuration
-			v.samples[round] = v.check(t, q, want, sparse)
+			v.samples[round] = v.check(t, q, want, windows, fallback)
 			v.wait += pool.Stats().WaitDuration - before
 		}
 	}
@@ -232,12 +290,15 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries
 			switch {
 			case sparse:
 				within := -saved <= 2*time.Millisecond && -10*saved <= baseline
-				delta += fmt.Sprintf(" archived=5000 within_sparse_limit=%t", within)
+				delta += fmt.Sprintf(" archived=%d within_sparse_limit=%t", entries, within)
 				if !within {
-					t.Errorf("5000 archived: product p50 %s, original %s", p50, baseline)
+					t.Errorf("%d archived: product p50 %s, original %s", entries, p50, baseline)
 				}
 			case entries == 200:
 				delta += fmt.Sprintf(" within_1ms=%t", saved >= -time.Millisecond)
+				if saved < -time.Millisecond {
+					t.Errorf("%s 200: product p50 %s, original %s", kind, p50, baseline)
+				}
 			case f.dialect == "mysql" || f.dialect == "postgres":
 				delta += fmt.Sprintf(" meets_5000_target=%t", saved >= 25*time.Millisecond && 5*saved >= 2*baseline)
 			}
@@ -246,8 +307,8 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries
 		for _, stmt := range v.statements {
 			plans = append(plans, stmt.plan(t, f, q, want))
 		}
-		fmt.Printf("inbox-page db=%s entries=%d variant=%s n=%d p50=%s p95=%s pool_wait_total=%s%s %s\n",
-			f.dialect, entries, v.name, len(v.samples), p50, v.samples[28], v.wait, delta, strings.Join(plans, " fallback_"))
+		fmt.Printf("inbox-page db=%s entries=%d variant=%s n=%d p50=%s p95=%s pool_wait_total=%s kind=%s%s %s\n",
+			f.dialect, entries, v.name, len(v.samples), p50, v.samples[28], v.wait, kind, delta, strings.Join(plans, " next_"))
 	}
 }
 
@@ -309,41 +370,48 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		var listed, unread, visible int
+		var listed, unread int
+		var accepted []notificationRow
 		for rows.Next() {
-			var rank int
-			var id, date string
-			var judged bool
+			var row notificationRow
 			var raw []byte
-			if err := rows.Scan(&rank, &id, &date, &judged, &raw); err != nil {
+			if err := rows.Scan(&row.listed, &row.cursor.ID, &row.cursor.Date, &row.judged, &raw); err != nil {
 				t.Fatal(err)
 			}
-			if judged {
-				t.Fatal("unexpected source check")
-			}
-			if rank == 0 {
+			if row.listed == 0 {
 				unread++
-			} else {
-				listed++
-				if raw != nil {
-					visible++
-					item, err := decodeListedNotification(raw, q.UserID)
-					if err != nil || item.ID != id || rank <= len(want.Notifications) && id != want.Notifications[rank-1].ID {
-						t.Fatalf("SQLite probe position %d: id=%s err=%v", rank, id, err)
-					}
-					if want.HasMore && rank == q.Limit && (contentCursor{Date: date, ID: id}).encode() != want.NextCursor {
-						t.Fatal("SQLite probe cursor differs")
-					}
+				continue
+			}
+			listed++
+			if raw != nil {
+				row.item, err = decodeListedNotification(raw, q.UserID)
+				if err != nil || row.item.ID != row.cursor.ID || row.judged != (row.item.IssueID == "") {
+					t.Fatalf("SQLite probe id=%s err=%v", row.cursor.ID, err)
 				}
+				accepted = append(accepted, row)
 			}
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		if want.HasMore && visible <= q.Limit || !want.HasMore && (keys && visible != 0 || !keys && visible != 1) {
-			t.Fatalf("SQLite probe returned %d visible rows", visible)
+		slices.SortFunc(accepted, func(a, b notificationRow) int { return a.listed - b.listed })
+		if want.HasMore {
+			if len(accepted) < q.Limit+1+notificationPageSpare || accepted[q.Limit-1].cursor.encode() != want.NextCursor {
+				t.Fatal("SQLite probe missing spare rows or cursor")
+			}
+		} else if keys && (count || q.UserID == "sparse-5000") {
+			if len(accepted) != 0 {
+				t.Fatal("unexpected visible rows in archived window")
+			}
+		} else if len(accepted) != 1 {
+			t.Fatal("expected one visible row")
 		}
-		if listed == 0 || visits[0] < listed || visits[1] < unread || count && unread != want.UnreadCount || keys && (listed != q.pageSize()+1 || visits[2] < listed) {
+		for i, row := range accepted[:min(len(accepted), len(want.Notifications))] {
+			if row.item.ID != want.Notifications[i].ID {
+				t.Fatalf("SQLite probe differs at %d", i)
+			}
+		}
+		if listed == 0 || visits[0] < listed || visits[1] < unread || count && unread != want.UnreadCount || keys && visits[2] < listed {
 			t.Fatalf("SQLite visits=%v listed=%d unread=%d", *visits, listed, unread)
 		}
 		return fmt.Sprintf("page_visits=%d unread_visits=%d rejoin_visits=%d loops=unavailable estimates=unavailable plan=%s",

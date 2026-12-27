@@ -113,24 +113,49 @@ func (s *SQLiteStore) originalInboxPage(ctx context.Context, q NotificationQuery
 	return result, s.currentNotificationActors(ctx, q.Workspace, result.Notifications)
 }
 
-func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) NotificationPage {
+func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (NotificationPage, int, int) {
 	t.Helper()
-	want, err := f.originalInboxPage(t.Context(), q)
+	var budgets [][]string
+	reference := q
+	reference.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		slices.Sort(ids)
+		budgets = append(budgets, ids)
+		return q.Judge(ctx, rows)
+	}
+	want, err := f.originalInboxPage(t.Context(), reference)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var starts atomic.Int64
 	ctx := WithSQLTransactionCountForTesting(t.Context(), &starts)
-	keys, counts := 0, 0
+	keys, counts, originals := 0, 0, 0
 	ctx = WithSQLStatementObserver(ctx, func(query string) {
 		if strings.Contains(query, "ORDER BY k.created_at") {
 			keys++
+		} else if strings.Contains(query, " AS listed,p.id") {
+			originals++
 		}
 		counts += strings.Count(query, inboxPageUnion)
 	})
 	var reader *sqlTx
 	judge := q.Judge
 	q.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
+		if reader == nil && originals > 0 && keys != 2 {
+			t.Fatal("unexpected window count before source check")
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		slices.Sort(ids)
+		if len(budgets) == 0 || !slices.Equal(ids, budgets[0]) {
+			t.Fatal("source checks differ from original page")
+		}
+		budgets = budgets[1:]
 		tx, ok := heldWorkspaceReader(ctx, f.SQLiteStore, q.Workspace)
 		if !ok || reader != nil && reader != tx {
 			t.Fatal("source check outside the page snapshot")
@@ -142,10 +167,10 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) Notific
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s cursor=%q: got %+v err=%v want %+v", q.UserID, q.Cursor, got, err, want)
 	}
-	if reader == nil || starts.Load() != 1 || keys != 1 || counts > 1 || (counts == 0) != q.SkipUnreadCount {
+	if reader == nil || len(budgets) != 0 || starts.Load() != 1 || keys < 1 || keys > 2 || counts > 1 || (counts == 0) != q.SkipUnreadCount {
 		t.Fatalf("transactions=%d key pages=%d counts=%d", starts.Load(), keys, counts)
 	}
-	return got
+	return got, keys, originals
 }
 
 func TestInboxPageDifferential(t *testing.T) {
@@ -214,7 +239,7 @@ func TestInboxPageDifferential(t *testing.T) {
 				page := q
 				amend(&page)
 				for i := 0; ; i++ {
-					got := compareInboxPage(t, f, page)
+					got, _, _ := compareInboxPage(t, f, page)
 					if !got.HasMore {
 						break
 					}
