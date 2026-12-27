@@ -196,7 +196,10 @@ describe('issue explorer workflow model', () => {
       let respond!: (issue: Issue) => void
       read.mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
       const pending = copy()
+      const signal = read.mock.calls[0][1]!
+      expect(signal.aborted).toBe(false)
       cancelPendingReads()
+      expect(signal.aborted).toBe(true)
       respond(full)
       await pending
       expect(copied).toEqual([])
@@ -278,6 +281,7 @@ describe('issue explorer workflow model', () => {
     const ids = Array.from({ length: 8 }, (_, i) => String(i))
     const issuesById = new Map(ids.map(id => [id, makeIssue({ id, description: '', isSummary: true })]))
     issuesById.set('3', makeIssue({ id: '3', description: 'Body 3' }))
+    const combine = vi.spyOn(AbortSignal, 'any')
     let active = 0, peak = 0
     const read = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => {
       peak = Math.max(peak, ++active)
@@ -291,9 +295,13 @@ describe('issue explorer workflow model', () => {
       await executeExplorerBulkAction({ action, ids, data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
       expect(writeText.mock.calls[0][0].match(/Body \d/g)).toEqual(ids.map(id => 'Body ' + id))
       expect(read).toHaveBeenCalledTimes(7)
-      expect(read).toHaveBeenCalledWith('0', currentReadSession(), data.workspace.urlKey)
+      const index = combine.mock.calls.findIndex(([inputs]) => inputs.includes(currentReadSession()))
+      expect(index).toBeGreaterThanOrEqual(0)
+      const signal = combine.mock.results[index].value
+      expect(read).toHaveBeenCalledWith('0', signal, data.workspace.urlKey)
+      expect(read.mock.calls.every(([, input]) => input === signal)).toBe(true)
       expect(peak).toBeLessThanOrEqual(6)
-    } finally { read.mockRestore() }
+    } finally { combine.mockRestore(); read.mockRestore() }
   })
 
   it('reports a failed summary read without copying a partial selection', async () => {

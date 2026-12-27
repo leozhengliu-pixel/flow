@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
@@ -95,6 +95,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     notifications: [], integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
   const reads: string[] = []
+  const signals: AbortSignal[] = []
   const totals: number[] = []
   let points = 3
   const pages = issues.map(issue => ({ ...issue, labels: [] as typeof issue.labels }))
@@ -130,16 +131,16 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
       if (change.expectedVersion !== issue.version) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current: issue }, { status: 409 })
       return Response.json({ ...issue, ...change, version: issue.version + 1 })
     }
-    if (issue) reads.push(issue.id)
+    if (issue) { reads.push(issue.id); signals.push(init.signal!) }
     if (issue && failRead) return Response.json({ error: 'Unavailable' }, { status: 404 })
     const response = Response.json(issue ?? [])
     if (issue) await holdRead
     return response
   })
   const route = mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues')
-  await act(async () => { render(<MemoryRouter initialEntries={[route]}><I18nProvider><App /></I18nProvider></MemoryRouter>) })
+  await act(async () => { render(<MemoryRouter initialEntries={[route]}><Link to={projectPath(data.workspace.urlKey, project, 'overview')}>Leave issues</Link><I18nProvider><App /></I18nProvider></MemoryRouter>) })
   await flush()
-  return { cache, patches, reads, pages, issues, stream, totals }
+  return { cache, patches, reads, signals, pages, issues, stream, totals }
 }
 
 async function selectRow(number: number) {
@@ -378,4 +379,53 @@ it.each(['points', 'cycle'])('refreshes %s after a delayed estimate confirmation
   await flush()
   await settle()
   expect(totals.at(-1)).toBe(7)
+})
+
+it('aborts a pending list edit on leaving the issues tab', async () => {
+  const gate = deferred()
+  const { signals, patches } = await openProject(false, gate.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(signals[0].aborted).toBe(false)
+  fireEvent.click(screen.getByText('Leave issues'))
+  await flush()
+  expect(screen.queryByText('Subscribe')).toBeNull()
+  gate.release()
+  await flush()
+  expect(signals[0].aborted).toBe(true)
+  expect(patches).toEqual([])
+})
+
+it('drops an evicted child when a newer record changes its parent', async () => {
+  const { cache, issues, stream, patches } = await openProject(false, undefined, undefined, 'nested')
+  await selectRow(2)
+  await selectRow(3)
+  expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
+  expect(screen.getByText('2 selected')).toBeVisible()
+  const entity = { ...issues[1], parentId: 'new-parent', version: 4 }
+  const event = { id: '42', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-3'])
+})
+
+it('ends stalled detail reads after thirty seconds and allows another action', async () => {
+  const gate = deferred()
+  const { signals, patches } = await openProject(false, gate.promise)
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999) })
+  expect(signals[0].aborted).toBe(false)
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  expect(signals[0].aborted).toBe(true)
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  fireEvent.click(screen.getByText('Prioritize'))
+  gate.release()
+  await flush()
+  expect(patches.map(patch => patch.change)).toEqual([{ priority: 1, expectedVersion: 2 }])
 })
