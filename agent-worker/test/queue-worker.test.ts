@@ -129,7 +129,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   await Promise.race([ready, running])
   if (start) await new Promise<void>(resolve => setImmediate(resolve))
   const step = start?.stalledActivity ? 2_000 : start ? start.payloadMs ?? 250 : 15_000
-  for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && stoppedAt === undefined; i++) {
+  for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && (stoppedAt === undefined || start?.stalledActivity); i++) {
     elapsed = claimMs + (i + 1) * step
     t.mock.timers.tick(step)
     await new Promise<void>(resolve => setImmediate(resolve))
@@ -481,12 +481,13 @@ for (const settled of [false, true]) {
 }
 
 for (const cancel of [false, true]) {
-  test(`chat bounds unanswered activity requests during drain (cancel=${cancel})`, async t => {
+  test(`chat bounds unanswered activity requests and still reports after a cancel (cancel=${cancel})`, async t => {
     const requests: unknown[] = [], aborted: number[] = []
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       assert.ok(url.endsWith('/activities'))
       requests.push(JSON.parse(String(init.body)))
       const sent = performance.now()
+      if (cancel && requests.length > 1) return Response.json({})
       return { ok: true, text: () => new Promise<string>((resolve, reject) => {
         init.signal?.addEventListener('abort', () => {
           aborted.push(performance.now() - sent)
@@ -496,8 +497,9 @@ for (const cancel of [false, true]) {
       }) }
     })
     const result = await queue(t, cancel ? ['cancel'] : [], { start: { kind: 'chat', details: chatDetails, stalledActivity: true } })
-    assert.deepEqual(aborted, cancel ? [10_000, 4_000] : [10_000, 10_000, 10_000, 10_000])
-    assert.deepEqual(requests, Array(aborted.length).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
-    assert.deepEqual(result.completions, cancel ? ['canceled'] : [])
+    assert.deepEqual(aborted, cancel ? [10_000] : [10_000, 10_000, 10_000, 10_000])
+    assert.deepEqual(requests, Array(cancel ? 2 : 4).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
+    // The answer was complete before the cancel and reached Flow.
+    assert.deepEqual(result.completions, cancel ? ['done'] : [])
   })
 }

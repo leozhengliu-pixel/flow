@@ -139,7 +139,9 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   }
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
-  const stop = () => { abort.abort(); session?.stop() }
+  // A canceled or timed out run still reports what it already did. Without its lease or its reply nothing may be posted.
+  const stop = () => session?.stop()
+  const abandon = () => { abort.abort(); stop() }
   const post = async (activity: unknown) => {
     if (abort.signal.aborted) return
     try { return await withinLease(signal => client.activity(run.id, activity, AbortSignal.any([signal, abort.signal]))) }
@@ -153,14 +155,14 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
         onError(error)
       },
       // The reply was settled on Flow (stopped, edited away): the run stops too.
-      onSettled: stop,
+      onSettled: abandon,
     })
     : thread
       ? new ThreadActivityPoster(post, {
         attempt: run.attempts,
         onError,
         // The session no longer takes the run's activities (stopped, or waiting for the person): the run stops too.
-        onRejected: stop,
+        onRejected: abandon,
       })
       : loop ? new ChatActivityPoster(post, { onError }) : undefined
   let finishRound = 0
@@ -198,7 +200,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   })
   sessions.set(run.id, { stop })
   cancels.started()
-  const loseLease = () => { lost = true; stop() }
+  const loseLease = () => { lost = true; abandon() }
   let pending = false
   const heartbeat = setInterval(async () => {
     if (pending) {
