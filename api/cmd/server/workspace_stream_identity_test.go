@@ -262,7 +262,7 @@ func TestRealtimeRejectedSubscriptionKeepsNoWorkspaceID(t *testing.T) {
 func TestWorkspaceStreamIdleSQL(t *testing.T) {
 	f := newStreamCredentialFixture(t)
 	server := f.peers.servers[0]
-	credentials := &server.realtime.credentials
+	credentials := f.manualCredentialReads()
 	var count atomic.Int64
 	credentials.readContext = func(ctx context.Context) context.Context {
 		return store.WithSQLStatementObserver(ctx, func(string) { count.Add(1) })
