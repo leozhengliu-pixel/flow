@@ -1169,6 +1169,8 @@ dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeHubNotificationQueues
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
+dialect	./cmd/server	TestRealtimeNotificationPeerBurst
+dialect	./cmd/server	TestRealtimeNotificationPeerOverflow
 dialect	./cmd/server	TestRealtimeNotificationPeerQueues
 dialect	./cmd/server	TestRealtimePersonalStreamReconnect
 dialect	./cmd/server	TestRealtimePersonalWorkspaceIdentity
