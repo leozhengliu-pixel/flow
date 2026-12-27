@@ -1417,7 +1417,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey)) return;
     const controller = new AbortController();
     void request<AccountBootstrap & { renamedWorkspaceId?: string }>(
-      `/api/account/bootstrap?previousKey=${encodeURIComponent(requestedWorkspaceKey)}`, { signal: controller.signal },
+      `/api/account/bootstrap?previousKey=${encodeURIComponent(requestedWorkspaceKey)}`, { signal: controller.signal, headers: { "X-Workspace-Key": "" } },
     ).then(result => {
       if (controller.signal.aborted || result.viewer.id !== account.viewer.id || !result.renamedWorkspaceId) return;
       const target = account.workspaces.find(item => item.workspace.id === result.renamedWorkspaceId);

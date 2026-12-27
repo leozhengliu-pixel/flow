@@ -877,7 +877,11 @@ it('reopens a former workspace address with its original query and fragment', as
     const { pathname, search, hash } = useLocation()
     return <output>{pathname + search + hash}</output>
   }
-  vi.stubGlobal('fetch', async (url: string) => {
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('/api/account/bootstrap') && new Headers(init.headers).get('X-Workspace-Key') === 'before') {
+      return Response.json({}, { status: 404 })
+    }
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json(account)
     if (url === '/api/account/bootstrap?previousKey=before') return Response.json({ ...account, renamedWorkspaceId: data.workspace.id })
