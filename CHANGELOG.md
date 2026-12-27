@@ -11,8 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening a copied issue template link selects the template’s team and workflow.
 - Verification emails for invited accounts return to the pending invitation after sign-in.
 - New accounts can accept a mailed workspace invitation before creating a workspace.
-- Public issue links open the shared issue directly.
-- Shared view links open the saved view definition without a session.
+- Public links to issues and views return the shared content again; the copied address led nowhere.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
