@@ -65,10 +65,11 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		if binding.stamp.workspaceID != request.WorkspaceID || !read.adoptDirectorySnapshotSource(ctx, workspace, binding.stamp) {
 			return nil, ErrPeerSnapshotRequired
 		}
-		if err := portfolioReadFields(ctx, read.ResourceRead, read.source, &data, "workspace", "teams", "teamSettings"); err != nil {
+		var selected domain.Bootstrap
+		if err := portfolioReadFields(ctx, read.ResourceRead, read.source, &selected, "workspace", "teams", "teamSettings"); err != nil {
 			return nil, err
 		}
-		found = true
+		data, found = selected, true
 	} else {
 		s.mu.RLock()
 		if workspace == "" {
