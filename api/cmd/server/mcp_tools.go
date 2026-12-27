@@ -1094,6 +1094,7 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 	q.Direction = "desc"
 	q.Summary = true
 	fields := stringsArg(args, "fields")
+	q.CountCustomerRequests = slices.Contains(fields, "customerRequestCount")
 	q.IncludeDescription = len(fields) == 0 || slices.Contains(fields, "description")
 	if err := s.applyMCPIssueFilters(ctx, &q, data, args, anchor); err != nil {
 		return nil, err
@@ -1126,12 +1127,6 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 		page.Items[index].SubIssueIDs = slices.DeleteFunc(page.Items[index].SubIssueIDs, func(id string) bool { return !visibleChildren[id] })
 	}
 	if len(fields) > 0 {
-		customerRequestCounts := map[string]int{}
-		for _, request := range data.CustomerRequests {
-			if request.IssueID != "" && request.ArchivedAt == nil {
-				customerRequestCounts[request.IssueID]++
-			}
-		}
 		items := make([]map[string]any, 0, len(page.Items))
 		for _, issue := range page.Items {
 			var raw map[string]any
@@ -1154,7 +1149,7 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 				raw["attachmentCount"] = len(issue.Attachments)
 			}
 			if slices.Contains(fields, "customerRequestCount") {
-				raw["customerRequestCount"] = customerRequestCounts[issue.ID]
+				raw["customerRequestCount"] = page.CustomerRequestCounts[issue.ID]
 			}
 			if slices.Contains(fields, "subIssueCount") {
 				raw["subIssueCount"] = len(issue.SubIssueIDs)
@@ -1196,6 +1191,7 @@ func (s *server) visibleActiveMCPSubIssueIDs(ctx context.Context, query store.Is
 		end := min(start+500, len(all))
 		childQuery := query
 		childQuery.Filter = store.IssueFilter{}
+		childQuery.CountCustomerRequests = false
 		childQuery.TeamIDs, childQuery.ProjectIDs, childQuery.StateIDs, childQuery.ReleaseIDs = nil, nil, nil, nil
 		childQuery.IssueIDs = all[start:end]
 		childQuery.RestrictToIssueIDs = true

@@ -494,3 +494,49 @@ func TestMCPIssueCatalogConsistency(t *testing.T) {
 		}
 	})
 }
+
+func issueToolProjectionFixture(t *testing.T, seed func(*domain.Bootstrap, *domain.Issue)) (*server, mcpActor, domain.Issue) {
+	t.Helper()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := setupPolicyDifferential(t, repo)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	issue := domain.Issue{ID: "projection-issue", Identifier: "CAT-440", Number: 440, Title: "Projection",
+		Team: domain.Team{ID: f.public, Key: f.public}, Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now, Version: 1}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.issue_projection", "", nil, func(data *domain.Bootstrap) error {
+		issue.State = statesForTeam(data, f.public)[0]
+		seed(data, &issue)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.probe.ReloadWorkspace(store.WithColdTool(t.Context()), ws); err != nil {
+		t.Fatal(err)
+	}
+	return &server{store: f.probe}, mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read"}}}, issue
+}
+
+func TestMCPIssueCustomerRequestCount(t *testing.T) {
+	s, actor, issue := issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		data.Customers = append(data.Customers, domain.Customer{ID: "customer", Name: "Customer"})
+		data.CustomerRequests = append(data.CustomerRequests,
+			domain.CustomerRequest{ID: "first", IssueID: issue.ID, CustomerID: "customer"},
+			domain.CustomerRequest{ID: "second", IssueID: issue.ID, CustomerID: "customer"},
+			domain.CustomerRequest{ID: "past", IssueID: issue.ID, ArchivedAt: &issue.CreatedAt})
+	})
+	page, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "list_issues", map[string]any{
+		"hasCustomerRequests": true, "fields": []any{"customerRequestCount"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := mcpItems(t, page.(map[string]any))
+	if !slices.ContainsFunc(items, func(row map[string]any) bool {
+		return row["id"] == issue.ID && row["customerRequestCount"] == float64(2)
+	}) {
+		t.Fatalf("want two active requests on %s, got %v", issue.ID, items)
+	}
+}

@@ -69,6 +69,8 @@ type IssueRecordQuery struct {
 	IncludeTotal       bool
 	Summary            bool
 	IncludeDescription bool
+	// Count active requests per issue only for a requested projection.
+	CountCustomerRequests bool `json:",omitempty"`
 	// Reverse pages backward: Cursor is then the first row of the page that
 	// follows the wanted one, and the page holds the Limit rows that precede
 	// it (the last Limit rows of the whole result without a Cursor). Rows
@@ -444,6 +446,8 @@ type IssueRecordPage struct {
 	DescendantsTruncated bool           `json:"descendantsTruncated,omitempty"`
 	// ViewerActivity contains the requesting viewer's last activity on the returned records.
 	ViewerActivity map[string]string `json:"viewerActivity,omitempty"`
+	// CustomerRequestCounts is keyed by issue ID, including zero counts.
+	CustomerRequestCounts map[string]int `json:"customerRequestCounts,omitempty"`
 }
 
 type IssueRecordGroup struct {
@@ -1325,6 +1329,7 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 	scope.Cursor = ""
 	scope.Limit = 0
 	scope.IncludeTotal = false
+	scope.CountCustomerRequests = false
 	scope.Reverse, scope.Cursors = false, false
 	raw, _ := json.Marshal(scope)
 	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -1384,7 +1389,12 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 		// filters the team afterwards (slow for a saved view with no matches).
 		from = "issue_records i FORCE INDEX (issue_records_team_updated_idx)"
 	}
-	rows, err := s.db.QueryContext(ctx, prefix+"SELECT "+payload+","+expression+","+descriptionColumn+" FROM "+from+" WHERE "+where+" ORDER BY "+expression+" "+scanDirection+",i.id "+scanDirection+" LIMIT ?", append(append(prefixArgs, args...), limit+1)...)
+	columns := payload + "," + expression + "," + descriptionColumn
+	if query.CountCustomerRequests {
+		columns += ",(SELECT COUNT(*) FROM customer_request_filter_records r WHERE r.workspace_key=i.workspace_key AND r.issue_id=i.id)"
+		page.CustomerRequestCounts = make(map[string]int)
+	}
+	rows, err := s.db.QueryContext(ctx, prefix+"SELECT "+columns+" FROM "+from+" WHERE "+where+" ORDER BY "+expression+" "+scanDirection+",i.id "+scanDirection+" LIMIT ?", append(append(prefixArgs, args...), limit+1)...)
 	if err != nil {
 		return page, err
 	}
@@ -1396,7 +1406,12 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 		var raw []byte
 		var sortValue string
 		var description string
-		if err := rows.Scan(&raw, &sortValue, &description); err != nil {
+		var requests int
+		dest := []any{&raw, &sortValue, &description}
+		if query.CountCustomerRequests {
+			dest = append(dest, &requests)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return page, err
 		}
 		if len(page.Items) == limit || query.Summary && len(page.Items) > 0 && pageBytes+len(raw)+len(description) > 4<<20 {
@@ -1413,6 +1428,9 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 			if query.IncludeDescription {
 				issue.Description = description
 			}
+		}
+		if query.CountCustomerRequests {
+			page.CustomerRequestCounts[issue.ID] = requests
 		}
 		page.Items = append(page.Items, issue)
 		sortValues = append(sortValues, sortValue)
