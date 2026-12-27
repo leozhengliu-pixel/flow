@@ -8,7 +8,7 @@ import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
 import { InitiativeDetailPage } from '@/components/initiatives/initiative-detail-page'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearStoredNavigation } from '@/lib/navigation-cache'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, project, viewer } from '@/test/fixtures'
 
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
 vi.mock('@/components/layout/sidebar', async original => ({
@@ -55,4 +55,43 @@ it('leaves typed text with its initiative when switching activity pages from the
   await user.click(screen.getByRole('link', { name: 'Second initiative' }))
   expect(screen.getByLabelText('Initiative update')).not.toHaveTextContent('First only')
   expect(saved).toHaveBeenCalledExactlyOnceWith(first.id, 'First only')
+})
+
+it.each([5, 60, 300])('reads indicators together and loads only the opened history among %i projects', async count => {
+  stubEditorEnvironment()
+  Element.prototype.scrollTo = vi.fn()
+  const projects = Array.from({ length: count }, (_, i) => ({ ...project, id: 'p' + i, name: 'Project ' + i }))
+  const initiative = { ...mentionFixture().initiatives[0], projectIds: projects.map(p => p.id) }
+  const data = makeBootstrap({ projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
+  localStorage.setItem('flow:initiative:' + initiative.id + ':details', 'true')
+  const histories: string[] = [], windows: string[][] = []
+  const at = '2026-09-01T00:00:00Z'
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url.startsWith('/api/sync/records?kind=projects')) {
+      const query = JSON.parse(new URL(url, location.origin).searchParams.get('window')!)
+      const ids: string[] = query.filters[0].values
+      windows.push(ids)
+      const items = ids.filter(id => id !== 'p2').map(id => ({ id }))
+      return Response.json({ schema: 1, revision: '1', authzEpoch: 'epoch', items, offset: 0, total: items.length, hasMore: false,
+        versions: Object.fromEntries(items.map(({ id }) => [id, '1'])), latestUpdates: { [ids[0]]: at } })
+    }
+    if (url.endsWith('/updates')) {
+      histories.push(url)
+      if (url === '/api/projects/p0/updates') return Response.json([{ id: 'u', projectId: 'p0', user: viewer, body: 'Preview text', createdAt: at, health: 'onTrack', comments: [], reactions: {} }])
+    }
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+  })
+  expect(histories).toEqual(['/api/initiatives/initiative-1/updates'])
+  expect(windows).toHaveLength(Math.ceil(count / 100))
+  expect(windows.flat()).toEqual(initiative.projectIds)
+  expect(screen.queryByLabelText('Open updates for Project 1')).toBeNull()
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  expect(await screen.findByText('Preview text')).toBeVisible()
+  expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
