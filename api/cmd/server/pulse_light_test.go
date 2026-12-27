@@ -17,6 +17,44 @@ import (
 	"flow/api/internal/store"
 )
 
+func eagerPulseIndex(projectUpdates map[string][]domain.ProjectUpdate, initiativeUpdates map[string][]domain.InitiativeUpdate, users []domain.User) ([]*store.PulseFeedEntry, []*store.PulseFeedEntry) {
+	handles := make(map[string]string, len(users)*3)
+	for _, user := range users {
+		for _, handle := range []string{user.Email, user.Name, strings.ReplaceAll(user.DisplayName, " ", ""), user.Username} {
+			if handle = strings.ToLower(strings.TrimSpace(handle)); handle != "" {
+				handles[handle] = user.ID
+			}
+		}
+	}
+	entries := []*store.PulseFeedEntry{}
+	add := func(kind, sourceID, id, body string, bodyData map[string]any, health string, createdAt time.Time, author domain.User, comments int, reactions map[string][]string) {
+		count := 0
+		for _, users := range reactions {
+			count += len(users)
+		}
+		entry := &store.PulseFeedEntry{Kind: kind, SourceID: sourceID, UpdateID: id, CreatedAt: createdAt, AuthorID: author.ID, Health: health, Comments: comments, Reactions: count}
+		entry.Score = store.PulsePopularScore(comments, count, createdAt)
+		entry.Mentions = store.PulseMentions(body, bodyData, handles)
+		entry.Search = strings.ToLower(body + "\n" + author.DisplayName + "\n" + author.Name)
+		entries = append(entries, entry)
+	}
+	for sourceID, updates := range projectUpdates {
+		for _, update := range updates {
+			add("project", sourceID, update.ID, update.Body, update.BodyData, update.Health, update.CreatedAt, update.User, len(update.Comments), update.Reactions)
+		}
+	}
+	for sourceID, updates := range initiativeUpdates {
+		for _, update := range updates {
+			add("initiative", sourceID, update.ID, update.Body, update.BodyData, update.Health, update.CreatedAt, update.User, len(update.Comments), update.Reactions)
+		}
+	}
+	recent := slices.Clone(entries)
+	slices.SortFunc(recent, store.ComparePulseRecent)
+	popular := entries
+	slices.SortFunc(popular, store.ComparePulsePopular)
+	return recent, popular
+}
+
 // Compose from both eager orders and all mentions, independently of the
 // request's cursor pushdown, lazy filtering and selected detail reads.
 func eagerPulsePage(t *testing.T, r *http.Request, read *store.PulseRead, viewer pulseViewer, q pulseFeedQuery) pulseFeedResponse {
@@ -39,7 +77,14 @@ func eagerPulsePage(t *testing.T, r *http.Request, read *store.PulseRead, viewer
 		entries = entries[i:]
 	}
 	result := pulseFeedResponse{Items: []pulseFeedItem{}, LastSeenAt: pulseLastSeen(read.Snapshot, viewer.ID)}
-	result.UnreadCount, _ = rules.pulseUnread(viewer, result.LastSeenAt, q.Now)
+	for _, e := range read.Snapshot.Recent {
+		if !e.CreatedAt.After(pulseUnreadSince(result.LastSeenAt, q.Now)) || result.UnreadCount >= pulseUnreadCap {
+			break
+		}
+		if why, _ := rules.forMeReasons(viewer, e); e.AuthorID != viewer.ID && rules.sourceShown(viewer, e) && len(why) > 0 {
+			result.UnreadCount++
+		}
+	}
 	search := strings.ToLower(q.Search)
 	refs := rules.comparisonReferences(r, viewer)
 	var last *store.PulseFeedEntry
@@ -48,13 +93,7 @@ func eagerPulsePage(t *testing.T, r *http.Request, read *store.PulseRead, viewer
 			continue
 		}
 		if !rules.pulseSearchMatch(e, search) {
-			ok, err := read.MatchSearch(r.Context(), e, search)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !ok {
-				continue
-			}
+			continue
 		}
 		if slices.ContainsFunc(q.Filters, func(c pulseFilterConfig) bool { return !rules.pulseFiltersMatch(e, c, q.Now) }) {
 			continue
@@ -89,9 +128,11 @@ func TestPulseLightPages(t *testing.T) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		member := f.principals[2].user
+		var users []domain.User
 		at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.pulse_pages", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			users = slices.Clone(data.Users)
 			data.Projects = append(data.Projects, domain.Project{ID: "plain", Name: "Launch", TeamIDs: []string{f.public}, Status: domain.ProjectStatus{ID: "active", Type: "started"}, LabelIDs: []string{"blue"}}, domain.Project{ID: "past", ArchivedAt: &at, TeamIDs: []string{f.public}})
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "plan", Name: "Plan", LeadTeamID: f.public, ProjectIDs: []string{"plain"}})
 			data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
@@ -134,7 +175,7 @@ func TestPulseLightPages(t *testing.T) {
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 			r := f.literalRequest(user, key, nil)
 			r.Method, r.URL.Path = http.MethodGet, "/api/pulse/feed"
-			read, found, err := repo.BeginPulseRead(t.Context(), workspace, true)
+			read, found, err := repo.BeginPulseRead(t.Context(), workspace, false)
 			if err != nil || !found {
 				t.Fatal(found, err)
 			}
@@ -162,6 +203,19 @@ func TestPulseLightPages(t *testing.T) {
 				if err := read.LoadUpdates(t.Context(), kind, id, nil); err != nil {
 					t.Fatal(err)
 				}
+			}
+			read.Snapshot.Recent, read.Snapshot.Popular = eagerPulseIndex(read.Snapshot.ProjectUpdates, read.Snapshot.InitiativeUpdates, users)
+			if len(read.Snapshot.Recent) != 8 {
+				t.Fatalf("fixture has %d updates", len(read.Snapshot.Recent))
+			}
+			var mentions int
+			for _, entry := range read.Snapshot.Recent {
+				if slices.Contains(entry.Mentions, member.ID) {
+					mentions++
+				}
+			}
+			if mentions != 2 {
+				t.Fatalf("expected both text and structured mentions, got %d", mentions)
 			}
 			filters := map[string]string{"author": member.ID, "team": f.public, "createdDate": "past-day", "updateType": "initiative", "health": "atRisk", "initiative": "plan", "project": "plain", "projectMember": f.data.Viewer.ID, "projectStatus": "active", "projectStatusType": "started", "projectLabel": "blue"}
 			for _, view := range []string{"all", "created", "popular", "following"} {
@@ -218,7 +272,7 @@ func TestPulseLightRoom(t *testing.T) {
 		f := setupPolicyDifferential(t, repo)
 		user := f.data.Viewer
 		workspace := f.data.Workspace.URLKey
-		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"workspaceSettings", "projects", "projectUpdates"}, func(data *domain.Bootstrap) {
+		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"workspaceSettings", "projects", "projectUpdates", "initiativeUpdates"}, func(data *domain.Bootstrap) {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			data.Projects = []domain.Project{{ID: "large", TeamIDs: []string{f.public}}}
 			updates := make([]domain.ProjectUpdate, 50000)
@@ -226,6 +280,7 @@ func TestPulseLightRoom(t *testing.T) {
 				updates[i] = domain.ProjectUpdate{ID: fmt.Sprintf("u%05d", i), ProjectID: "large", Body: "Report", User: user, CreatedAt: time.Unix(int64(i), 0).UTC()}
 			}
 			data.ProjectUpdates = map[string][]domain.ProjectUpdate{"large": updates}
+			data.InitiativeUpdates = nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -259,6 +314,57 @@ func TestPulseLightRoom(t *testing.T) {
 			if w.Code == 200 || f.probe.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("expected failure and released work", cancelled, w.Code)
 			}
+		}
+	}
+}
+
+func TestPulseLightSparseFollowing(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		user := f.principals[2].user
+		workspace := f.data.Workspace.URLKey
+		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"workspaceSettings", "projects", "projectUpdates", "initiativeUpdates"}, func(data *domain.Bootstrap) {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			data.Projects = []domain.Project{{ID: "sparse"}}
+			updates := make([]domain.ProjectUpdate, 1200)
+			for i := range updates {
+				updates[i] = domain.ProjectUpdate{ID: fmt.Sprintf("u%04d", i), ProjectID: "sparse", Body: "Report", User: f.data.Viewer, CreatedAt: time.Unix(int64(i), 0).UTC()}
+			}
+			updates[0].BodyData = map[string]any{"type": "userMention", "id": user.ID}
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{"sparse": updates}
+			data.InitiativeUpdates = nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc := &server{store: f.probe}
+		defer f.probe.SetMetadataWorkLimitForTesting(4 << 20)()
+		var cursor string
+		var ids []string
+		for page := 0; ; page++ {
+			r := f.literalRequest(user, nil, nil)
+			r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, "/api/pulse/feed", "view=following&cursor="+url.QueryEscape(cursor)
+			w := httptest.NewRecorder()
+			svc.getPulseFeed(w, r)
+			var response pulseFeedResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || f.probe.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("sparse read", w.Code)
+			}
+			ids = append(ids, feedIDs(response)...)
+			if page == 0 && (response.NextCursor == "" || len(ids) != 0) {
+				t.Fatal("expected continuation before first hit")
+			}
+			if response.NextCursor == "" {
+				break
+			}
+			next, err := decodePulseCursor(response.NextCursor, "following")
+			prev, _ := decodePulseCursor(cursor, "following")
+			if err != nil || prev != nil && store.ComparePulseRecent(prev, next) >= 0 || page >= 1200 {
+				t.Fatal("continuation did not advance", page)
+			}
+			cursor = response.NextCursor
+		}
+		if !slices.Equal(ids, []string{"project:u0000"}) {
+			t.Fatal("sparse matches", ids)
 		}
 	}
 }

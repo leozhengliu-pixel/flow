@@ -1191,6 +1191,7 @@ dialect	./cmd/server	TestPulseFeedWaitsForInstallation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseLightPages
 dialect	./cmd/server	TestPulseLightRoom
+dialect	./cmd/server	TestPulseLightSparseFollowing
 dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseScheduleIdleReplica
 dialect	./cmd/server	TestPulseSchedulePeerDisabled
