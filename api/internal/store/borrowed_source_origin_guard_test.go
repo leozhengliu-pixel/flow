@@ -222,8 +222,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		// Only a matching pinned reader supplies an epoch. Policy reads and final live checks remain independent.
-		// The list, count and actor lookup borrow the bound SQL reader only until rows close.
-		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
+		// The inbox binds one SQL reader through source and actor lookups.
+		// It releases its own reader before the caller checks access again.
+		"notification_query.go":  "26f2ba8815514120d29016c9da9ecd9ffb3af6a5fb8e7fe88d8d963b9176185c",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "571a896b7bf4f7a9dbf212700037599ca331cf17b48697f360b398667b0a7e41",
@@ -523,6 +524,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_facet_read.go:BeginIssueFacetRead:clear":                     1,
 		"legacy_event_policy_read.go:readLegacyEventPolicyRecords:sql":      1,
 		"native_reads.go:readResidentPolicy:sql":                            1,
+		"notification_query.go:QueryNotifications:sql":                      1,
 		"notification_visibility.go:BeginNotificationVisibilityRead:clear":  1,
 		"notification_visibility.go:BeginNotificationVisibilityRead:sql":    1,
 		"project_progress_read.go:BeginProjectProgressRead:sql":             1,

@@ -124,6 +124,16 @@ func (s *SQLiteStore) notificationPageWhere(q NotificationQuery) (string, []any,
 
 func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
 	if q.Issues != nil {
+		// Keep the page, unread rows, source decisions and current actors
+		// on one reader. The caller validates access after this read ends.
+		if _, held := heldWorkspaceReader(ctx, s, q.Workspace); !held {
+			tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+			if err != nil {
+				return NotificationPage{}, err
+			}
+			defer tx.Rollback()
+			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
+		}
 		return s.queryReadableNotifications(ctx, q)
 	}
 	result := NotificationPage{Notifications: []domain.Notification{}}

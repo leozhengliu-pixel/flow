@@ -23,8 +23,8 @@ const (
 // A row that is about no issue, or about one that is gone, has none and is to
 // be judged by its sources.
 type notificationRows struct {
-	prefix, from, visible string
-	prefixArgs, args      []any
+	prefix, from, join, visible string
+	prefixArgs, args            []any
 }
 
 const (
@@ -34,11 +34,12 @@ const (
 
 func (s *SQLiteStore) notificationRows(q NotificationQuery) notificationRows {
 	issues := IssueRecordQuery{Workspace: q.Workspace, Access: q.Issues}
-	rows := notificationRows{from: " FROM workspace_content_records n LEFT JOIN issue_records i"}
+	rows := notificationRows{join: " LEFT JOIN issue_records i"}
 	if s.dialect == "mysql" {
-		rows.from += " FORCE INDEX (issue_records_search_visibility_idx)"
+		rows.join += " FORCE INDEX (issue_records_search_visibility_idx)"
 	}
-	rows.from += " ON i.workspace_key=n.workspace_key AND i.id=n.resource_id WHERE "
+	rows.join += " ON i.workspace_key=n.workspace_key AND i.id=n.resource_id"
+	rows.from = " FROM workspace_content_records n" + rows.join + " WHERE "
 	rows.prefix, rows.prefixArgs = issueAccessCTE(issues)
 	rows.visible, rows.args = issueRecordVisibilityClause(issues, "i")
 	if rows.visible == "" {
@@ -63,28 +64,69 @@ func notificationSourceOf(id string, raw []byte) (domain.Notification, error) {
 }
 
 type notificationRow struct {
-	listed int // the place on the page, from 1
-	cursor contentCursor
-	item   domain.Notification
-	judged bool
+	listed   int // the place on the page, from 1
+	cursor   contentCursor
+	item     domain.Notification
+	judged   bool
+	rejected bool
 }
 
 // readNotificationPage reads rows of the page and, on request, all unread rows
 // from the same snapshot: how many are about an open issue, and the sources of
 // the others.
-func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQuery, size int, count bool) (page []notificationRow, unread int, sources []domain.Notification, err error) {
+func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQuery, size int, count, keys bool) (page []notificationRow, unread int, sources []domain.Notification, err error) {
 	rows := s.notificationRows(q)
 	where, args, err := s.notificationPageWhere(q)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	statement := rows.prefix + "SELECT ROW_NUMBER() OVER (ORDER BY p.created_at DESC,p.id DESC) AS listed,p.id,p.created_at,p.judged,p.data FROM (SELECT n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open() + " ORDER BY n.created_at DESC,n.id DESC LIMIT ?) p"
-	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	original, originalArgs := statement, slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	if keys {
+		// Limit by owner and cursor before testing bodies and issue access.
+		// Keep rejected positions so a short window proves exhaustion.
+		window := NotificationQuery{Workspace: q.Workspace, UserID: q.UserID, Cursor: q.Cursor,
+			IncludeSnoozed: true, IncludeArchived: true, IncludeDeleted: true}
+		keyWhere, keyArgs, err := s.notificationPageWhere(window)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		table := "workspace_content_records n"
+		if s.dialect == "mysql" {
+			// MySQL otherwise scans the workspace primary key and sorts the owner's rows.
+			table += " FORCE INDEX (content_owner_idx)"
+		}
+		statement = rows.prefix + `SELECT ROW_NUMBER() OVER (ORDER BY k.created_at DESC,k.id DESC) AS listed,
+			k.id,k.created_at,` + notificationJudged + `,CASE WHEN ` + where + rows.open() + ` THEN n.data END AS data
+			FROM (SELECT n.workspace_key,n.kind,n.resource_id,n.id,n.created_at
+				FROM ` + table + ` WHERE ` + keyWhere + `
+				ORDER BY n.created_at DESC,n.id DESC LIMIT ?) k
+			JOIN workspace_content_records n ON n.workspace_key=k.workspace_key AND n.kind=k.kind
+				AND n.resource_id=k.resource_id AND n.id=k.id` + rows.join
+		args = slices.Concat(rows.prefixArgs, args, rows.args, keyArgs, []any{q.pageSize() + 1})
+	} else {
+		args = originalArgs
+	}
 	if count {
 		where, unreadArgs := s.notificationWhere(q, "readAt")
 		statement += " UNION ALL SELECT 0,n.id,n.created_at," + notificationJudged + "," + notificationSource + rows.from + where + rows.open()
 		args = slices.Concat(args, unreadArgs, rows.args)
 	}
+	page, unread, sources, err = s.scanNotificationPage(ctx, q.UserID, statement, args)
+	if err != nil || !keys {
+		return
+	}
+	// Fall back once, from the original cursor, to preserve the spare rows
+	// and the exact source-check budget. The unread branch already ran.
+	if len(page) == q.pageSize()+1 && slices.ContainsFunc(page, func(row notificationRow) bool { return row.rejected || row.judged }) {
+		page, _, _, err = s.scanNotificationPage(ctx, q.UserID, original, originalArgs)
+	} else {
+		page = slices.DeleteFunc(page, func(row notificationRow) bool { return row.rejected })
+	}
+	return
+}
+
+func (s *SQLiteStore) scanNotificationPage(ctx context.Context, owner, statement string, args []any) (page []notificationRow, unread int, sources []domain.Notification, err error) {
 	result, err := s.db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, nil, err
@@ -97,7 +139,9 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 			return nil, 0, nil, err
 		}
 		if row.listed > 0 {
-			if row.item, err = decodeListedNotification(raw, q.UserID); err != nil {
+			if raw == nil {
+				row.rejected = true
+			} else if row.item, err = decodeListedNotification(raw, owner); err != nil {
 				return nil, 0, nil, err
 			}
 			page = append(page, row)
@@ -124,7 +168,7 @@ func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q Notifica
 	var last contentCursor
 	for read := 1; ; read++ {
 		count := read == 1 && !q.SkipUnreadCount
-		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count)
+		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, read == 1)
 		if err != nil {
 			return result, err
 		}
