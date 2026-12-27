@@ -1012,6 +1012,12 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 				issueRecordsErrorFor(w, r, err)
 				return false
 			}
+			// The first check can wait for a refresh, so read the epoch after
+			// it. Check again, or access removed in between would be decided
+			// on the older image and still match this epoch at delivery.
+			if !s.requireCurrentWorkspace(w, r, key) {
+				return false
+			}
 			*r = *r.WithContext(context.WithValue(r.Context(), installedAnchorKey{}, attempt))
 		}
 	}
