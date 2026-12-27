@@ -107,3 +107,61 @@ func TestProjectCodingListDuringPeerLag(t *testing.T) {
 	comparePeerDetails(t, p, handler, clients, path)
 	revokeBrowserPeerRead(t, p, clients[0], user, path, path, p.peer.listCodingSessions, public.ID)
 }
+
+func TestProjectCodingDetailDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	p.peer.initCoding(appconfig.CodingConfig{})
+	p.service.initCoding(appconfig.CodingConfig{})
+	clients, user := peerReaders(t, p)
+	team := p.data.Teams[0].ID
+	admin, operator := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", team)
+	task := peerProjectTask(t, p, team, user.ID)
+	public := peerTaskSession(t, p.repository, task)
+	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, user.ID))
+	env := peerTaskSession(t, p.repository, peerEnvironmentTask(p, operator.ID))
+	handler := holdBrowserPeer(t, p)
+	const prefix = "/api/coding/sessions/"
+	checkBrowserPeerPage(t, p, handler, clients[0], prefix+public.ID, public.AgentSessionID)
+	checkBrowserPeerPage(t, p, handler, admin, prefix+env.ID, env.AgentSessionID)
+	comparePeerDetails(t, p, handler, clients, prefix+public.ID, prefix+private.ID, prefix+env.ID)
+
+	// The workspace remains readable. The second admission must now
+	// return the installed route's missing-session answer for this anchor.
+	withdraw := func(client *http.Client, session domain.CodingSession, change func() error) {
+		t.Helper()
+		mux := http.NewServeMux()
+		calls := 0
+		mux.HandleFunc("GET "+prefix+"{id}", func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.Context().Value(issueReadSnapshotKey{}) == nil {
+				t.Fatal("missing session snapshot")
+			}
+			if calls == 1 {
+				if err := change(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.peer.getCodingSession(w, r)
+		})
+		w := browserPeerGET(t, p, p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)), client, prefix+session.ID)
+		base := browserPeerGET(t, p, p.host.Config.Handler, client, prefix+session.ID)
+		if calls != 2 || w.Code != http.StatusNotFound || base.Code != w.Code || base.Body.String() != w.Body.String() || strings.Contains(w.Body.String(), session.AgentSessionID) {
+			t.Fatalf("session withdrawal: %d attempts, status %d, installed %d", calls, w.Code, base.Code)
+		}
+		p.assertBehind(t)
+	}
+	withdraw(admin, env, func() error {
+		return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, operator.ID, "member")
+	})
+	withdraw(clients[0], public, func() error {
+		return p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), task.WorkspaceKey, "test.project_team", task.ResourceID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.Projects {
+				if data.Projects[i].ID == task.ResourceID {
+					data.Projects[i].TeamIDs = []string{p.private}
+					return nil
+				}
+			}
+			return fmt.Errorf("missing task project")
+		})
+	})
+}

@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Browsers can load project tasks, their activity and lists of project and environment coding sessions while the server refreshes the workspace.
+- During workspace refresh, browsers can load project tasks and activity, plus coding session lists and details for projects and environments.
 - Browsers can load issue suggestions while the server refreshes the workspace.
 - Suggestion polls retry once when another member’s access changes during authorization.
 - Browser suggestion polls recheck session duration, sign-in requirements and Triage Intelligence before delivery.

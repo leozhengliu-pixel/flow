@@ -63,7 +63,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerTaskSession(t, s.store, projectTask)
+	projectSession := peerTaskSession(t, s.store, projectTask)
 	chat := seedPeerConversation(t, s.store, f.key, f.data.Viewer.ID)
 	if err := s.store.ReloadWorkspace(t.Context(), f.key); err != nil {
 		t.Fatal(err)
@@ -89,6 +89,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/agent-tasks", "/api/agent-tasks?resourceType=project&resourceId=" + project, s.listApplicationAgentTasks},
 		{"GET /api/coding/sessions", "", s.listCodingSessions},
 		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + session.ID, s.getCodingSession},
+		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + projectSession.ID, s.getCodingSession},
 		{"GET /api/workspaces/{workspaceKey}/access-status", "/api/workspaces/" + f.key + "/access-status", s.workspaceAccessStatus},
 		{"GET /api/issue-records/{id}/context", "/api/issue-records/" + issue + "/context", s.getIssueRecordContext},
 		{"GET /api/issue-records/{id}/related", "/api/issue-records/" + issue + "/related", s.getIssueRecordRelated},
