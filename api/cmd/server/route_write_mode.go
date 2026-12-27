@@ -88,7 +88,8 @@ func writeAdmissionFrom(ctx context.Context) *writeAdmission {
 	return admitted
 }
 
-func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
+// Decide whether the request can restart before a refresh can change admission.
+func (s *server) writeRetryRule(r *http.Request) *routeWriteRule {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions ||
 		s.authDisabled || s.store == nil || !s.store.BoundedMetadataEnabled() {
 		return nil
@@ -101,10 +102,19 @@ func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
 	if s.coordinator == nil && pattern != desktopAckPattern {
 		return nil
 	}
-	if (pattern == "POST /api/recent" || pattern == "POST /api/realtime/presence") && s.peerSnapshot(r, workspaceKey(r)) && s.pointRoute(r) && (recentPointRequest(r) || presencePointRequest(r)) {
+	if (pattern == "POST /api/recent" || pattern == "POST /api/realtime/presence") && s.pointRoute(r) {
 		return personalPointWrite
 	}
 	return routeWriteModes[pattern]
+}
+
+func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
+	rule := s.writeRetryRule(r)
+	if rule == personalPointWrite && r.Method+" "+r.URL.Path != desktopAckPattern &&
+		(!s.peerSnapshot(r, workspaceKey(r)) || !(recentPointRequest(r) || presencePointRequest(r))) {
+		return nil
+	}
+	return rule
 }
 
 // writeAdmissionFor returns nil when the request must wait for the installed

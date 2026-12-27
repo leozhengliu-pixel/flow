@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -23,6 +24,7 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 }
 
 type authorizationRetryKey struct{}
+type installedReadKey struct{}
 
 type authorizationRetry struct {
 	read              issueReadRetry
@@ -36,7 +38,7 @@ type authorizationRetry struct {
 func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	installed := s.retryInstalledAuthorization(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rule := s.routeWriteRule(r); rule != nil && rule.restarts > 0 && (rule.keys || r.Header.Get("Authorization") == "") {
+		if rule := s.writeRetryRule(r); rule != nil && rule.restarts > 0 && (rule.keys || r.Header.Get("Authorization") == "") {
 			retryWriteAdmission(w, r, installed)
 			return
 		}
@@ -77,6 +79,12 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		if create && writeRestartFrom(r) == nil {
 			r = r.WithContext(context.WithValue(r.Context(), writeRestartKey{}, &writeRestart{}))
 		}
+		// The installed project handler can retry in place, while a bootstrap
+		// restarts here. Neither needs a snapshot until a refresh starts.
+		var installed issueReadRetry
+		if detail || issueBootstrap && s.coordinator != nil || window && r.URL.Path == "/api/sync/manifest" {
+			r = r.WithContext(context.WithValue(r.Context(), installedReadKey{}, &installed))
+		}
 		var createWorkspaceID string
 		for attempt := range attempts {
 			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
@@ -87,8 +95,8 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			createWorkspaceID = retry.createWorkspaceID
 			clear(w.Header())
 			maps.Copy(w.Header(), header)
-			if retry.read.rate != nil {
-				retry.read.rate.write(w)
+			if rate := cmp.Or(retry.read.rate, installed.rate); rate != nil {
+				rate.write(w)
 			}
 			if err := r.Context().Err(); err != nil {
 				writeAuthorizationReadFailure(w, r, err)

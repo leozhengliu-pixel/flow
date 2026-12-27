@@ -181,7 +181,9 @@ func TestProjectDetailSnapshotImported(t *testing.T) {
 	journalScalePut(t, tx, ws, "projects", "old-key", domain.Project{ID: "missing", TeamIDs: []string{team}})
 	journalScalePut(t, tx, ws, "projects", "imported", domain.Project{ID: "imported", TeamIDs: []string{team}, DependencyIDs: []string{"logical", "missing"}, Status: status})
 	if f.dialect == "sqlite" {
-		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'projects',?,3,?)`, ws, []byte("binary"), []byte(`{"id":"binary","name":"Binary"}`)); err != nil {
+		// Rows with a binary key predate the journal, whose triggers refuse them.
+		dropHistoricalSQLiteMetadataTriggers(t, tx)
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'projects',?,3,?)`, ws, []byte("binary"), `{"id":"binary","name":"Binary"}`); err != nil {
 			t.Fatal(err)
 		}
 	}

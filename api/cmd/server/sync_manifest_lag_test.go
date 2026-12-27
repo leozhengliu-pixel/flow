@@ -23,6 +23,7 @@ func TestSyncManifestDuringPeerLag(t *testing.T) {
 	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("manifest-")+"@example.test", "member", p.data.Teams[0].ID)
 	authRequest[domain.Issue](t, p.admin, http.MethodPost, p.host.URL+"/api/issue-records",
 		map[string]string{"title": "Manifest count", "teamId": p.data.Teams[0].ID}, workspace.URLKey, http.StatusCreated)
+	p.advanceMetadata(t)
 	p.refuseRefresh(t)
 	issues := "?surface=local-store&mode=issues&workspaceId=" + workspace.ID
 	read := func(handler http.Handler, query string) *httptest.ResponseRecorder {

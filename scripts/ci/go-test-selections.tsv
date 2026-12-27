@@ -728,6 +728,7 @@ dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
+dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
@@ -1023,6 +1024,8 @@ dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPeerSnapshotAtRest
+dialect	./cmd/server	TestPeerSnapshotInstalledRetry
+dialect	./cmd/server	TestPeerSnapshotLateWrite
 dialect	./cmd/server	TestPeerSnapshotRefreshRace
 dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
@@ -1242,6 +1245,7 @@ dialect	./cmd/server	TestResourceReadWhenEpochMoves
 dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
+dialect	./cmd/server	TestResourceWindowManifestInstalledRetry
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
 dialect	./cmd/server	TestResourceWindowSettingsChanges
 dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads

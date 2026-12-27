@@ -244,14 +244,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No source, data or callback escapes via the header.
 		// A bounded read is asked to leave them out of its own projection
 		// (a context flag only; no new source, scope filter or carrier).
-		"../../cmd/server/issue_bootstrap_stream.go": "7d1fa802970015b094a9f083e89718d47a8c7313001f949c0ed189b6b1087c85",
+		"../../cmd/server/issue_bootstrap_stream.go": "c5d28b9e7e11afbb72ec072d04cde64d9bc72f0bbb8719ccbb9738a3862508fd",
 		"../../cmd/server/issue_create_targets.go":   "ae31c4be51a160361baa5abc8b6b5f72f0c14de3cd4b1ac25b1ccbbcfc4c0f55",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "67c91ee9aec3b1b518daa7fbdc41da3cbe63aa4ff06fb48e14fce4c66cfe8a2b",
+		"../../cmd/server/issue_record_authorization_read.go": "c7bc4cb1f08a114b133f1b5435f4ce4ac09c8032d6c9f42ebbe171d934d3c5f3",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "4a93cc85a4a9de38666443db8a5785fc22eed0afeb46542a1d7b1cce9ab71fb6",

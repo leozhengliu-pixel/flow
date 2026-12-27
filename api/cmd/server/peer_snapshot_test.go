@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,11 +93,10 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + task.ID + "?after=", s.getApplicationAgentTask},
 		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
 		{"GET /api/issue-records/{id}/comment-actions", "/api/issue-records/" + issue + "/comment-actions", s.issueRecordAlias(s.listCommentActions)},
-		// Compare admission only for streams, batched projections and writes.
-		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", nil},
-		{"GET /api/issue-records/bootstrap", "", nil},
-		{"POST /api/recent", "", nil},
-		{"POST /api/realtime/presence", "/api/realtime/presence?issues=paged", nil},
+		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", s.realtimeEvents},
+		{"GET /api/issue-records/bootstrap", "", s.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap)).ServeHTTP},
+		{"POST /api/recent", "", s.recordRecentResource},
+		{"POST /api/realtime/presence", "/api/realtime/presence?issues=paged", s.updatePresence},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			method, path, _ := strings.Cut(tc.pattern, " ")
@@ -105,16 +105,23 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				target = path
 			}
 			checkPeerRouteModes(t, s, f.key, tc.pattern, method, target)
-			run := func(control bool) int64 {
+			run := func(control bool) []string {
 				t.Helper()
-				var count atomic.Int64
-				ctx := store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) })
+				var mu sync.Mutex
+				var statements []string
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					mu.Lock()
+					defer mu.Unlock()
+					statements = append(statements, q)
+				})
 				body := `{"ids":["` + issue + `"]}`
 				if path == "/api/recent" {
 					body = `{"type":"issue","id":"` + issue + `"}`
 				}
 				if path == "/api/realtime/presence" {
-					body = "{}"
+					body = `{"clientId":"browser","active":false}`
 				}
 				req := httptest.NewRequestWithContext(ctx, method, f.host.URL+target, nil)
 				if method == "POST" {
@@ -138,39 +145,49 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 					if r.Context().Value(issueReadSnapshotKey{}) != nil || r.Context().Value(realtimeSessionKey{}) != nil || sessionBootstrapFor(r) != nil || writeAdmissionFrom(r.Context()) != nil {
 						t.Errorf("expected installed authorization (control=%t)", control)
 					}
-					if tc.handle != nil {
-						tc.handle(w, r)
-					} else {
-						w.WriteHeader(http.StatusOK)
-					}
+					tc.handle(w, r)
 				})
-				// The control uses the installed rule with the same authenticated
-				// route, cold scope and handler. Run serially and restore the entry.
-				auth := s.authenticate(mux)
+				auth := s.authenticate(s.limitAuthenticatedAPI(mux))
 				if control {
-					if tc.handle == nil {
+					// Retain the real cold scope and dispatch mux. Give authorization
+					// no snapshot routes. Settings membership needs its exact pattern.
+					if path == "/api/api-keys" {
+						saved := routeReadModes[tc.pattern]
+						routeReadModes[tc.pattern] = waitSettings
+						defer func() { routeReadModes[tc.pattern] = saved }()
+					} else {
 						installed := auth
 						auth = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							ctx := context.WithValue(r.Context(), coldAuthorizationMuxKey{}, http.NewServeMux())
 							installed.ServeHTTP(w, r.WithContext(ctx))
 						})
-					} else {
-						saved := routeReadModes[tc.pattern]
-						routeReadModes[tc.pattern] = waitResources
-						defer func() { routeReadModes[tc.pattern] = saved }()
 					}
 				}
 				w := httptest.NewRecorder()
-				s.withColdMetadataRouteMux(mux, auth).ServeHTTP(w, req)
-				if calls != 1 || w.Code != http.StatusOK || count.Load() == 0 {
-					t.Fatalf("control=%t calls=%d status=%d statements=%d", control, calls, w.Code, count.Load())
+				var out http.ResponseWriter = w
+				if path == "/api/realtime/events" {
+					out = encodingFlushRecorder{ResponseRecorder: w, onFlush: cancel}
 				}
-				return count.Load()
+				s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, auth)).ServeHTTP(out, req)
+				status := http.StatusOK
+				if path == "/api/recent" {
+					status = http.StatusNoContent
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if calls != 1 || w.Code != status || len(statements) == 0 || path == "/api/realtime/events" && !w.Flushed {
+					t.Fatalf("control=%t calls=%d status=%d statements=%d flushed=%t", control, calls, w.Code, len(statements), w.Flushed)
+				}
+				return slices.Clone(statements)
 			}
 			run(true) // warm caches
 			want := run(true)
-			if got := run(false); got != want {
-				t.Errorf("SQL statements=%d, installed=%d", got, want)
+			if got := run(false); !slices.Equal(got, want) {
+				i := 0
+				for i < min(len(got), len(want)) && got[i] == want[i] {
+					i++
+				}
+				t.Errorf("SQL sequence differs at statement %d (got %d, installed %d)", i+1, len(got), len(want))
 			}
 		})
 	}
@@ -230,6 +247,18 @@ func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target s
 	check("retry", req.WithContext(retry), true)
 }
 
+// WorkspacePeerState compares metadata revisions. Membership changes advance
+// the authorization epoch, so commit a separate metadata edit to establish lag.
+func (p syncChangesPair) advanceMetadata(t *testing.T) {
+	t.Helper()
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.peer_metadata", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name += " updated"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPeerSnapshotRefreshRace(t *testing.T) {
 	p := newSyncChangesPair(t)
 	ws := p.data.Workspace
@@ -240,6 +269,7 @@ func TestPeerSnapshotRefreshRace(t *testing.T) {
 	if err := p.repository.RemoveMember(t.Context(), ws.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	p.advanceMetadata(t)
 	p.assertBehind(t)
 	if _, err := p.peer.coordinator.CacheIncr(t.Context(), p.peer.workspaceVersionKey(ws.URLKey)); err != nil {
 		t.Fatal(err)
@@ -282,6 +312,309 @@ func TestPeerSnapshotRefreshRace(t *testing.T) {
 					}
 					p.assertBehind(t)
 				})
+			}
+		})
+	}
+	t.Run("installed wait keeps the observed version", func(t *testing.T) {
+		t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+		var started atomic.Bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "LEFT JOIN workspace_record_journal_heads j") && started.CompareAndSwap(false, true) {
+				if err := p.peer.coordinator.CacheDel(t.Context(), p.peer.workspaceVersionKey(ws.URLKey)); err != nil {
+					t.Fatal(err)
+				}
+				// A failed load is still registered when the reader joins it.
+				v := &p.peer.workspaceVersions
+				load := &workspaceReload{done: make(chan struct{}), err: context.Canceled}
+				close(load.done)
+				v.mu.Lock()
+				if v.loading == nil {
+					v.loading = make(map[string]*workspaceReload)
+				}
+				v.loading[ws.URLKey] = load
+				v.mu.Unlock()
+				t.Cleanup(func() { v.mu.Lock(); delete(v.loading, ws.URLKey); v.mu.Unlock() })
+			}
+		})
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/notifications/state", func(http.ResponseWriter, *http.Request) { t.Error("dispatched after failed refresh") })
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/notifications/state?other=1", nil)
+		req.Header.Set("X-Workspace-Key", ws.URLKey)
+		for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)).ServeHTTP(w, req)
+		if !started.Load() || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("started=%t status=%d", started.Load(), w.Code)
+		}
+	})
+}
+
+func TestPeerSnapshotLateWrite(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	issue := f.issueOf(t, f.public)
+	for _, tc := range []struct {
+		path, body string
+		handle     http.HandlerFunc
+		status     int
+	}{
+		{"/api/recent", `{"type":"issue","id":"` + issue + `"}`, s.recordRecentResource, http.StatusNoContent},
+		{"/api/realtime/presence", `{"clientId":"browser","active":false}`, s.updatePresence, http.StatusOK},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			var release func()
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if release == nil && strings.Contains(q, "LEFT JOIN workspace_record_journal_heads j") {
+					release = holdRouteRefresh(t, s, f.key)
+				}
+			})
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if release == nil || writeAdmissionFrom(r.Context()) == nil {
+					t.Fatal("missing late admission")
+				}
+				release()
+				if calls == 1 {
+					if !s.restartWrite(r, store.ErrResourceAccessChanged) {
+						t.Error("admission could not restart")
+					}
+					return
+				}
+				tc.handle(w, r)
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, f.host.URL+tc.path, strings.NewReader(tc.body))
+			req.Header.Set("X-Workspace-Key", f.key)
+			req.Header.Set("Content-Type", "application/json")
+			for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+			if calls != 2 || w.Code != tc.status {
+				t.Fatalf("calls=%d status=%d", calls, w.Code)
+			}
+		})
+	}
+}
+
+func TestPeerSnapshotInstalledRetry(t *testing.T) {
+	for _, scenario := range []string{"project", "projection", "replacement", "installed replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			path := "/api/issue-records/bootstrap"
+			pattern := "GET " + path
+			var move func()
+			if scenario == "project" {
+				path = "/api/projects/" + f.project(t, "Read retry", f.public)
+				pattern = "GET /api/projects/{id}"
+				move = f.policyMoves(t)
+			}
+			previous := s.apiRateLimits()
+			defer func() { s.apiRateLimiter = previous }()
+			limits := defaultAPIRateLimitConfig()
+			limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+			buckets := &workspaceReadBuckets{}
+			s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+			calls := 0
+			replace := strings.HasSuffix(scenario, "replacement")
+			mux := http.NewServeMux()
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 2 {
+					if replace || sessionBootstrapFor(r) == nil {
+						t.Error("unexpected bootstrap retry authority")
+					}
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if sessionBootstrapFor(r) != nil || r.Context().Value(issueReadSnapshotKey{}) != nil {
+					t.Fatal("first pass must be installed")
+				}
+				if move != nil {
+					move()
+					holdRouteRefresh(t, s, f.key)
+					s.getProjectRecord(w, r)
+					if r.Context().Value(issueReadSnapshotKey{}) == nil {
+						t.Error("project did not retry on a snapshot")
+					}
+					return
+				}
+				if replace {
+					replacePeerWorkspace(t, f)
+				}
+				if scenario != "installed replacement" {
+					holdRouteRefresh(t, s, f.key)
+				}
+				if !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+					t.Fatal("missing bootstrap retry")
+				}
+			})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, f.host.URL+path, nil)
+			req.Header.Set("X-Workspace-Key", f.key)
+			if move == nil {
+				req.Header.Set("X-Flow-Projection", "issue-detail")
+				req.Header.Set("X-Client-ID", "browser")
+			}
+			for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+			want, status := 1, http.StatusOK
+			if replace {
+				status = http.StatusForbidden
+			} else if move == nil {
+				want = 2
+			}
+			if calls != want || w.Code != status || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
+				t.Errorf("calls=%d status=%d charges=%d", calls, w.Code, len(buckets.keys))
+			}
+		})
+	}
+}
+
+func replacePeerWorkspace(t *testing.T, f initiativeLinkFixture) string {
+	t.Helper()
+	moved := normalizeWorkspaceKey(idgen.New("moved-"))
+	workspace := f.data.Workspace
+	workspace.URLKey = moved
+	if _, err := f.repository.UpdateWorkspace(workspaceFixtureContext(t.Context()), f.key, workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces[0] = moved
+	other, err := f.repository.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", f.key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+	if other.Workspace.URLKey != f.key || other.Workspace.ID == f.data.Workspace.ID {
+		t.Fatal("expected a replacement workspace")
+	}
+	return other.Workspace.ID
+}
+
+func TestInstalledBootstrapDeliveryIdentity(t *testing.T) {
+	for _, delivery := range []string{"projection", "batch"} {
+		t.Run(delivery, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			const path = "/api/issue-records/bootstrap"
+			request := func(ctx context.Context) *http.Request {
+				r := scaleSmallReadRequest(f.scalePlatformFixture, path).WithContext(ctx)
+				r.Header.Set("X-Flow-Projection", "issue-detail")
+				r.Header.Set("X-Client-ID", "browser")
+				return r
+			}
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if sessionBootstrapFor(r) != nil {
+					t.Fatal("expected installed bootstrap")
+				}
+				if calls == 1 {
+					if !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+						t.Fatal("missing authorization retry")
+					}
+					return
+				}
+				// Both admissions have finished. The viewer belongs to both workspaces.
+				other := replacePeerWorkspace(t, f)
+				if delivery == "projection" {
+					s.issueRecordsBootstrap(w, r)
+					return
+				}
+				// Prepare the shared response under a fresh admission at the same key.
+				batch := &issueBootstrapBatch{share: true}
+				producer := s.withColdMetadataRouteMux(mux, s.authenticate(http.HandlerFunc(s.issueRecordsBootstrap)))
+				out := httptest.NewRecorder()
+				producer.ServeHTTP(out, request(context.WithValue(t.Context(), issueBootstrapBatchKey{}, batch)))
+				if batch.file == nil {
+					t.Fatalf("missing shared bootstrap, status=%d", out.Code)
+				}
+				defer removeLegacySpool(batch.file)
+				if batch.workspace != other || !s.deliverIssueBootstrapBatch(w, r, batch, false) {
+					t.Fatal("expected delivery decision for the new workspace")
+				}
+			})
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(mux)).ServeHTTP(w, request(t.Context()))
+			if calls != 2 || w.Code != http.StatusForbidden || w.Header().Get(changeCursorHeader) != "" || strings.Contains(w.Body.String(), "Replacement") {
+				t.Errorf("calls=%d status=%d cursor=%t", calls, w.Code, w.Header().Get(changeCursorHeader) != "")
+			}
+		})
+	}
+}
+
+func TestResourceWindowManifestInstalledRetry(t *testing.T) {
+	scaleOptions(t)
+	for _, scenario := range []string{"installed", "snapshot", "key", "application", "replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			move := f.policyMoves(t)
+			const path = "/api/sync/manifest?surface=resource-window"
+			req := scaleSmallReadRequest(f.scalePlatformFixture, path).WithContext(t.Context())
+			category := apiRateSession
+			if scenario == "key" || scenario == "application" {
+				var token string
+				if scenario == "key" {
+					token = scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil)
+					category = apiRateAPIKey
+				} else {
+					token, _ = f.application(t, "read")
+					category = apiRateOAuth
+				}
+				scaleWarmCredential(t, f.repository, f.key, token)
+				req.Header.Del("Cookie")
+				signedByKey(token)(req)
+			}
+			previous := s.apiRateLimits()
+			defer func() { s.apiRateLimiter = previous }()
+			limits := defaultAPIRateLimitConfig()
+			limits.Budgets[category] = apiRateBudget{Requests: 1}
+			buckets := &workspaceReadBuckets{}
+			s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if pinned := r.Context().Value(issueReadSnapshotKey{}) != nil; pinned != (calls == 2 && scenario == "snapshot") {
+					t.Fatalf("pass %d snapshot=%t", calls, pinned)
+				}
+				if calls > 1 {
+					s.syncManifest(w, r)
+					return
+				}
+				access, ok := s.syncAccess(w, r)
+				if !ok {
+					t.Fatal("missing initial access")
+				}
+				move()
+				if s.validateResourceWindowAccess(w, r, access) {
+					t.Fatal("expected a new authorization attempt")
+				}
+				switch scenario {
+				case "replacement":
+					replacePeerWorkspace(t, f)
+				case "snapshot":
+					holdRouteRefresh(t, s, f.key)
+				}
+			})
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+			want, status := 2, http.StatusOK
+			if scenario == "replacement" {
+				want, status = 1, http.StatusForbidden
+			}
+			if calls != want || w.Code != status || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
+				t.Errorf("calls=%d status=%d charges=%d", calls, w.Code, len(buckets.keys))
 			}
 		})
 	}
