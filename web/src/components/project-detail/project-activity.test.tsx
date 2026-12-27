@@ -326,6 +326,35 @@ describe('ProjectActivity', () => {
     } finally { vi.useRealTimers(); history.replaceState(null, '', original); announceSessionChange() }
   })
 
+  it.each([
+    ['comment', 'saving'], ['comment', 'retrying'],
+    ['project_update', 'saving'], ['project_update', 'retrying'],
+  ] as const)('reopens the pending %s edit while %s', async (type, phase) => {
+    const original = location.href
+    const draft = { id: 'pending-' + type, userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Saved', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+    const open = () => render(<I18nProvider><ProjectActivity {...activityProps()} drafts={[draft]}/></I18nProvider>)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Project comment' : 'Project update') as HTMLElement & { editor: import('@tiptap/react').Editor }
+    let finish!: () => void
+    apiMocks.updateDraft.mockClear().mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => phase === 'retrying' ? reject(new TypeError('offline')) : resolve({ ...draft, updatedAt: '2026-09-02T00:00:00Z' })
+    }))
+    vi.useFakeTimers()
+    try {
+      const page = open()
+      act(() => { field().editor.commands.setContent('<p>Typed</p>') })
+      page.unmount()
+      expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'Typed' }), expect.any(String))
+      if (phase === 'retrying') await act(async () => { finish() })
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      open()
+      expect(field()).toHaveTextContent('Typed')
+      if (phase === 'saving') finish()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(apiMocks.updateDraft).toHaveBeenCalledTimes(phase === 'retrying' ? 2 : 1)
+      expect(apiMocks.updateDraft).toHaveBeenLastCalledWith(draft.id, expect.objectContaining({ body: 'Typed' }), expect.any(String))
+    } finally { vi.useRealTimers(); history.replaceState(null, '', original) }
+  })
+
   it('opens a newer project update without saving it again', async ({ onTestFinished }) => {
     onTestFinished(() => { vi.useRealTimers() })
     const props = activityProps()
