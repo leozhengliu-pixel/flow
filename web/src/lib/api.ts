@@ -2876,10 +2876,9 @@ export function sendAgentMessage(input: {
 }): Promise<import("@/types/flow").AgentChatResponse> {
   return request("/api/agent/chat", jsonRequest("POST", input));
 }
-export function listAgentSessions(): Promise<
-  import("@/types/flow").AgentSession[]
-> {
-  return request("/api/agent/sessions");
+type AgentHistory = import("@/types/flow").AgentSession[];
+export function listAgentSessions(cursor = ""): Promise<AgentHistory | { items: AgentHistory; nextCursor: string }> {
+  return request(`/api/agent/sessions?cursor=${encodeURIComponent(cursor)}`);
 }
 export function getAgentSession(
   id: string,

@@ -235,7 +235,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "beb802b427c197225152bc1c21f4e6af95588db039be187d0ed7d56f83910a76",
+		"auth.go":                               "deefc5171c9810febd9b0cb2c4bf63034c66f78d3d8e36e74821b67199a29412",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -310,7 +310,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
 		"application_access.go":                 "778eae7d48ee1c74f097b807af42713c48c3efce0ba5de277b88279aea8121c2",
 		// The webhook borrows or opens a SQL reader for scope and count. Only the count and access proof leave that read.
-		"application_task_context_read.go": "9e472a1d205e095a830ba5628095b6d65408f3678ec42e25cc363d36064f0b38",
+		"application_task_context_read.go": "9ae5cccd61c1b6be47b47dd3d8d2f529c6965c7442c12a192272c3767a5ccbf2",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":          "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
@@ -336,7 +336,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "37e39e65a4163b287b0f2e6663943bf50088176b256a752ff34394e41dc9cc6e",
-		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
+		"document_read.go":                 "3c13bf587cb4192ab7a72617048e13b22e948ad6d40f527cdda3b102657daf76",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "201322403840dcb84c362a239679c3e74dd82370cc6c505f8c3334bcb39d5a85",

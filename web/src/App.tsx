@@ -196,7 +196,8 @@ import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
 import { rememberUploadLimit } from '@/lib/upload-limit';
 import { fetchUserSettings, fetchWorkspacePreferences, listLoops } from '@/lib/api';
-import { getAgentSession, listAgentSessions, listAgentSkills } from '@/lib/api';
+import { readAgentHistory } from '@/lib/agent-history';
+import { getAgentSession, listAgentSkills } from '@/lib/api';
 import type { AgentSession, ReleasePipeline } from "@/types/flow";
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id';
 import { creatablePipelines, releasesAvailable, routePipeline } from "@/components/command/release-command-model";
@@ -842,6 +843,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [setData]);
   // Agent chats and skills are the viewer's own small records: refresh just the
   // changed chat (or the skill list) instead of the whole workspace bootstrap.
+  const [historyRemoved, setHistoryRemoved] = useState<Set<string>>();
+  const rememberChat = (id: string) => setHistoryRemoved(ids => ids?.has(id) ? new Set([...ids].filter(other => other !== id)) : ids);
+  const forgetChat = (id: string) => setHistoryRemoved(ids => ids && new Set(ids).add(id));
   const reloadAgentRecords = useCallback(async (workspaceKey: string, viewerId: string, event: { type: string; aggregateId?: string }) => {
     const applies = (current: BootstrapData | null) => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId;
     if (event.type.startsWith('agent.skill_')) {
@@ -853,9 +857,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!event.type.startsWith('agent.session_') && !event.type.startsWith('agent.message_')) return;
     const id = event.aggregateId;
     if (!id) {
-      const agentSessions = await listAgentSessions();
-      // Lists send long chats as summaries: chats read whole keep their messages.
-      if (Array.isArray(agentSessions)) setData(current => applies(current) ? { ...current!, agentSessions: mergeAgentSessions(current!.agentSessions, agentSessions) } : current);
+      const before = dataRef.current?.agentSessions;
+      const chats = new Map<string, AgentSession>();
+      await readAgentHistory(items => {
+        if (!applies(dataRef.current) || dataRef.current?.agentSessions !== before) return false;
+        for (const item of items) chats.set(item.id, mergeAgentSession(chats.get(item.id), item));
+        return true;
+      });
+      setData(current => applies(current) && current?.agentSessions === before
+        ? { ...current!, agentSessions: mergeAgentSessions(before, [...chats.values()]) } : current);
       return;
     }
     let session: AgentSession | undefined;
@@ -866,7 +876,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Reads of two quick events can land out of order: the older never replaces the newer.
     setData(current => applies(current) ? withAgentSession(current!, id, session && mergeAgentSession(current!.agentSessions?.find(item => item.id === id), session)) : current);
     // Chat surfaces that hold their own copy (the floating chat, entity and loop panels) follow the reply from it.
-    if (session) pushAgentSession(session);
+    if (session && applies(dataRef.current)) { rememberChat(id); pushAgentSession(session); }
+    else if (applies(dataRef.current)) forgetChat(id);
   }, [setData]);
   const bootstrapRequest = useRef<(BootstrapRequest & { settingsBefore: SettingsAnswers; projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
   useEffect(() => () => bootstrapRequest.current?.controller.abort(), []);
@@ -1933,13 +1944,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [location.pathname, location.search, setCreateOpen]);
   const [floatingAgentOpen, setFloatingAgentOpen] = useState<boolean>();
   // Bottom-right "Chat history" popover; picking a chat opens it in the floating chat (no navigation).
-  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const chatHistoryOpen = !!historyRemoved;
   const [floatingAgentSession, setFloatingAgentSession] = useState<AgentSession>();
   const chatHistoryButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (!floatingAgentOpen) setFloatingAgentSession(undefined); }, [floatingAgentOpen]);
   // A chat deleted from a floating chat leaves the lists; Undo on the toast lists it again and reopens it there.
-  const removeAgentSession = (id: string) => setData(current => current ? withAgentSession(current, id) : current);
+  const removeAgentSession = (id: string) => {
+    forgetChat(id);
+    setData(current => current ? withAgentSession(current, id) : current);
+  };
   const restoreAgentSessionInUi = (session: AgentSession) => {
+    rememberChat(session.id);
     setData(current => current ? withAgentSession(current, session.id, session) : current);
     setClosedAgentSessionIds(current => new Set(current).add(session.id));
     setFloatingAgentRequest(undefined);
@@ -8773,7 +8788,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             aria-expanded={chatHistoryOpen}
             aria-haspopup="dialog"
             aria-label="Chat history"
-            onClick={() => setChatHistoryOpen((value) => !value)}
+            onClick={() => setHistoryRemoved(ids => ids ? undefined : new Set())}
             ref={chatHistoryButtonRef}
             type="button"
           >
@@ -8782,9 +8797,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         </FlowTooltip>
       </div>
       <AgentChatHistoryPopover
+        key={data.workspace.id + "/" + data.viewer.id}
+        removed={historyRemoved}
         anchorRef={chatHistoryButtonRef}
         onClose={(options) => {
-          setChatHistoryOpen(false);
+          setHistoryRemoved(undefined);
           if (options?.restoreFocus) chatHistoryButtonRef.current?.focus();
         }}
         onSelect={(session) => {

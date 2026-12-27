@@ -22,6 +22,7 @@ const (
 // MetadataOnly preserves the paged accessor's native actors and zero counts.
 type ApplicationTaskContextRequest struct {
 	ResourceType, ResourceID, TeamID string
+	ActorIDs                         []string // nil keeps the full membership projection
 	MetadataOnly                     bool
 	NeedProjectIssueCount            bool
 }
@@ -32,6 +33,7 @@ type ApplicationTaskContextRead struct {
 	Data              domain.Bootstrap
 	ProjectIssueCount int
 	owner             *ResourceRead
+	actors            []string
 }
 
 func (r *ApplicationTaskContextRead) Close() {
@@ -119,11 +121,11 @@ func (s *SQLiteStore) BeginApplicationTaskContextRead(ctx context.Context, works
 	}
 	if userID != "" {
 		document := &DocumentRead{Data: read.Data, owner: read.owner}
-		if err = document.documentProjectionWork(ctx, access.WorkspaceID, userID); err != nil {
+		if err = document.documentProjectionWork(ctx, access.WorkspaceID, userID, read.actors...); err != nil {
 			return nil, err
 		}
 		var ok bool
-		read.Data, ok, err = s.projectBootstrapForUser(ctx, read.Data, userID)
+		read.Data, ok, err = s.projectBootstrapForMembership(ctx, read.Data, userID, nil, nil, read.actors...)
 		if err != nil || !ok {
 			if err == nil {
 				err = ErrAuthForbidden
@@ -256,7 +258,6 @@ func (r *ApplicationTaskContextRead) native(ctx context.Context, userID string, 
 		fields []string
 	}{
 		{"teams", []string{"ID", "Name", "Key", "ExternalSource", "Private", "ArchivedAt", "RetiredAt"}},
-		{"users", nil},
 		{"projects", []string{"ID", "TeamIDs"}},
 		{"initiatives", []string{"ID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"}},
 		{"initiativeRelations", nil},
@@ -356,7 +357,54 @@ func (r *ApplicationTaskContextRead) native(ctx context.Context, userID string, 
 		}
 		r.Data = document.Data
 	}
-	return nil
+	// Stored actors refresh embedded references. The authenticated directory
+	// supplies the current identities for the prompt and the viewer's grants.
+	ids := map[string]bool{userID: true}
+	for _, id := range request.ActorIDs {
+		ids[id] = true
+	}
+	for i := range r.Data.Projects {
+		project := &r.Data.Projects[i]
+		for _, id := range projectDetailUserIDs(project) {
+			ids[id] = true
+		}
+		for _, comment := range ChildrenOf(project).Comments() {
+			ids[comment.User.ID] = true
+		}
+	}
+	for _, doc := range r.Data.Documents {
+		ids[doc.Creator.ID] = true
+	}
+	delete(ids, "")
+	if request.ActorIDs != nil {
+		for id := range ids {
+			r.actors = append(r.actors, id)
+		}
+	}
+	return r.owner.visitNative(ctx, "users", func(_ int, node metadataLogicalNode) error {
+		return r.owner.withHeader(ctx, node, []string{"ID"}, func(header reflect.Value) error {
+			if !ids[header.Interface().(domain.User).ID] {
+				return nil
+			}
+			value, err := r.owner.node(ctx, node, true)
+			if err == nil {
+				r.Data.Users = append(r.Data.Users, value.Interface().(domain.User))
+			}
+			return err
+		})
+	})
+}
+
+// Use the same membership selection for admission and projection.
+func taskMemberSelection(workspaceID string, ids []string) (string, []any) {
+	if len(ids) == 0 {
+		return "", []any{workspaceID}
+	}
+	if len(ids) == 1 {
+		return " AND m.user_id=?", []any{workspaceID, ids[0]}
+	}
+	where, args := bindList("m.user_id", ids)
+	return " AND " + where, append([]any{workspaceID}, args...)
 }
 
 func taskContextWorkspaceSettings(settings domain.WorkspaceSettings) domain.WorkspaceSettings {

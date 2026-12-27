@@ -647,7 +647,7 @@ func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLog
 // Preflight the columns actually transferred by the legacy live projector in
 // the same repeatable snapshot. Installation JSON and its derived users have
 // their own reader, registered into this read's output lifetime above.
-func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string) error {
+func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string, actorIDs ...string) error {
 	// ResolveAccess runs before and after projection. Its principal query has
 	// an independent workspace binding and can repeat the user on each grant.
 	if err := r.documentProjectionRows(ctx,
@@ -660,10 +660,10 @@ func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspa
 	if err != nil {
 		return err
 	}
-	return r.documentDirectoryProjectionWork(ctx, userID, role)
+	return r.documentDirectoryProjectionWork(ctx, userID, role, actorIDs...)
 }
 
-func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string) error {
+func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string, actorIDs ...string) error {
 	identity := `COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),'')`
 	memberColumns := []string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "m.joined_at", "m.last_seen_at", identity}
 	var queries []string
@@ -672,10 +672,11 @@ func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, user
 		queries = append(queries, r.documentProjectionQuery(columns, from))
 		bindings = append(bindings, args...)
 	}
-	add(memberColumns, `FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`, r.Data.Workspace.ID)
+	selection, args := taskMemberSelection(r.Data.Workspace.ID, actorIDs)
+	add(memberColumns, `FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`+selection, args...)
 	add(
 		[]string{"team_id", "user_id", "role", "joined_at", "origin"},
-		`FROM team_memberships WHERE workspace_id=?`, r.Data.Workspace.ID)
+		`FROM team_memberships m WHERE workspace_id=?`+selection, args...)
 	add(
 		[]string{"d.id", "d.team_id", "d.resource_type", "d.resource_id", "d.position", "d.created_at", "d.updated_at"},
 		`FROM team_default_favorites d JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=? JOIN workspace_memberships m ON m.workspace_id=tm.workspace_id AND m.user_id=tm.user_id AND m.status='active' WHERE d.workspace_key=?`,
@@ -683,7 +684,7 @@ func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, user
 	add([]string{"resource_type", "resource_id"},
 		`FROM team_default_favorite_overrides WHERE workspace_key=? AND user_id=? AND hidden=1`,
 		r.Data.Workspace.URLKey, userID)
-	if isWorkspaceAdminRole(role) {
+	if isWorkspaceAdminRole(role) && selection == "" {
 		// team_ids is decoded as []string, including short and empty elements.
 		add([]string{"id", "workspace_id", "email", "role", "team_ids", "inviter_id", "status", "expires_at", "created_at", "accepted_at"},
 			`FROM workspace_invitations WHERE workspace_id=?`, r.Data.Workspace.ID)

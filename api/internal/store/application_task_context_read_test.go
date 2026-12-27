@@ -20,14 +20,18 @@ func TestScaleApplicationTaskContextReadNative(t *testing.T) {
 	at := time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC)
 	data := domain.Bootstrap{
 		Workspace: domain.Workspace{ID: "workspace", URLKey: "native\x00workspace", Name: "Native workspace"},
-		Viewer:    domain.User{ID: "viewer"}, Users: []domain.User{{ID: "actor", Name: "First"}, {ID: "actor", Name: "Last\x00actor"}},
+		Viewer:    domain.User{ID: "viewer"}, Users: []domain.User{
+			{ID: "actor", Name: "First"}, {ID: "commenter"}, {ID: "actor", Name: "Last\x00actor"}, {ID: "lead"}, {ID: "unrelated"}, {Name: "Empty"},
+		},
 		Teams: []domain.Team{{ID: "team", Name: "Native team", Key: "NATIVE"}, {ID: "parent", Name: "Parent"}},
 		TeamSettings: map[string]domain.TeamSettings{
 			"team": {ParentTeamID: "parent", AgentGuidance: "Team instructions"}, "parent": {AgentGuidance: "Parent instructions"},
 		},
 		UserSettings: map[string]domain.UserSettings{"viewer": {AgentInstructions: "Personal instructions"}},
 		Projects: []domain.Project{
-			{ID: "project", Name: "Native\x00project", IssueCount: 73, TeamIDs: []string{"team"}, Creator: &domain.User{ID: "actor", Name: "Stale"}},
+			{ID: "project", Name: "Native\x00project", IssueCount: 73, TeamIDs: []string{"team"}, Creator: &domain.User{ID: "actor", Name: "Stale"},
+				Lead: &domain.User{ID: "lead"}, MemberIDs: []string{"unrelated"},
+				Comments: []domain.Comment{{ID: "comment", User: domain.User{ID: "commenter"}, Body: "@unrelated"}}},
 			{ID: "project", Name: "Duplicate project", IssueCount: 83, TeamIDs: []string{"team"}},
 		},
 		Documents: []domain.Document{
@@ -43,7 +47,7 @@ func TestScaleApplicationTaskContextReadNative(t *testing.T) {
 	view.lastWorkspaceKey = "physical\x00"
 	for _, metadata := range []bool{false, true} {
 		for _, kind := range []string{"project", "document", "codingEnvironment"} {
-			request := ApplicationTaskContextRequest{ResourceType: kind, ResourceID: "project", TeamID: "team", MetadataOnly: metadata, NeedProjectIssueCount: true}
+			request := ApplicationTaskContextRequest{ActorIDs: []string{"", ""}, ResourceType: kind, ResourceID: "project", TeamID: "team", MetadataOnly: metadata, NeedProjectIssueCount: true}
 			if kind == "document" {
 				request.ResourceID = "alias"
 			}
@@ -57,7 +61,15 @@ func TestScaleApplicationTaskContextReadNative(t *testing.T) {
 				read.Data.UserSettings["viewer"].AgentInstructions != "Personal instructions" || queries != 0 || view.MetadataWorkUsedForTesting() == 0 {
 				t.Fatal("native task context changed or lacks ownership", kind, metadata, queries)
 			}
+			for _, id := range read.actors {
+				if id == "" {
+					t.Fatal("empty actor in task membership selection", kind)
+				}
+			}
 			if kind == "project" {
+				if !reflect.DeepEqual(read.Data.Users, data.Users[:4]) {
+					t.Fatal("project actor selection changed order or duplicates", read.Data.Users)
+				}
 				wantName := "Last\x00actor"
 				if metadata {
 					wantName = "Stale"

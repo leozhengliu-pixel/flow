@@ -110,6 +110,11 @@ func TestOffloadedBodiesLoadWhereTheyAreServed(t *testing.T) {
 	// Every response that leaves the messages out says so, so the app never
 	// takes the empty list for the conversation; a whole one has no marker.
 	assertAgentSummaryMarked(t, "GET /api/agent/sessions", sessions, session.ID)
+	page := requestJSON[struct{ Items []domain.AgentSession }](t, handler, http.MethodGet, "/api/agent/sessions?cursor=", nil, http.StatusOK)
+	if len(page.Items) != 2 {
+		t.Fatal("missing history summaries")
+	}
+	assertAgentSummaryMarked(t, "GET /api/agent/sessions?cursor=", page.Items, session.ID)
 	assertAgentSummaryMarked(t, "GET /api/bootstrap", requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK).AgentSessions, session.ID)
 	assertAgentSummaryMarked(t, "GET /api/issue-records/bootstrap", requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/issue-records/bootstrap", nil, http.StatusOK).AgentSessions, session.ID)
 	opened := requestJSON[domain.AgentSession](t, handler, http.MethodGet, "/api/agent/sessions/"+session.ID, nil, http.StatusOK)

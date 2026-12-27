@@ -402,7 +402,27 @@ func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, func(sessions []domain.AgentSession) {
+	cursor, err := decodePageCursor(r.URL.Query().Get("cursor"), "updatedAt")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid history cursor")
+		return
+	}
+	var after *domain.AgentSession
+	if cursor != nil {
+		after = &domain.AgentSession{UpdatedAt: cursor.key().At, ID: cursor.ID}
+	} else if r.URL.Query().Has("cursor") {
+		after = &domain.AgentSession{}
+	}
+	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, after, func(sessions []domain.AgentSession, more bool) {
+		if after != nil {
+			next := ""
+			if more && len(sessions) != 0 {
+				last := sessions[len(sessions)-1]
+				next = pageKey{At: last.UpdatedAt, ID: last.ID}.cursor("updatedAt")
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": sessions, "nextCursor": next})
+			return
+		}
 		for i := range sessions {
 			sessions[i] = agentSessionSummary(sessions[i])
 		}

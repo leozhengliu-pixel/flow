@@ -17,6 +17,7 @@ import (
 )
 
 const agentSessionField = "agentSessions"
+const AgentHistoryPageSize = 200
 
 // ErrStoredValueInvalid marks a complete value that cannot be decoded within its fixed limit.
 var ErrStoredValueInvalid = errors.New("invalid stored value")
@@ -113,9 +114,9 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 	return read, nil
 }
 
-// ReadAgentHistory owns the active conversations of one user. Offloaded
-// bodies stay in content storage, just as in the legacy history response.
-func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession)) error {
+// ReadAgentHistory selects summaries and one lookahead row. A nil cursor
+// keeps the full history in stored order with inline messages.
+func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, after *domain.AgentSession, use func([]domain.AgentSession, bool)) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
@@ -125,18 +126,33 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	defer tx.Rollback()
 	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
 		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
-	var size, count int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+work.byteLength("data")+`),0),COUNT(*)`+where, workspace, ownerID).Scan(&size, &count); err != nil {
+	args := []any{workspace, ownerID}
+	projection, order := "data", " ORDER BY collection_order,record_key"
+	sizes := "SELECT " + work.byteLength("data") + " AS bytes_used" + where
+	if after != nil {
+		projection = fmt.Sprintf("CASE WHEN %s<=%d THEN data ELSE %s END", work.byteLength("data"), defaultAgentOffloadBytes, recordWithoutFieldsSQL(s.dialect, []string{"messages", "feedback"}))
+		stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
+		if after.ID != "" {
+			where += " AND (" + stamp + ",record_key)<(?,?)"
+			args = append(args, formatStoredTime(after.UpdatedAt), after.ID)
+		}
+		order = " ORDER BY " + stamp + " DESC,record_key DESC"
+		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + work.byteLength(projection) + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
+		sizes = fmt.Sprintf(`SELECT CASE WHEN SUM(8*n+4096) OVER w <= %d AND ROW_NUMBER() OVER w <= %d THEN n END AS bytes_used
+			FROM (%s) recent WINDOW w AS (ORDER BY stamp_key DESC,record_key DESC)`, min(metadataWorkBytes(), s.metadataRecordWorkLimit())-(64<<10), AgentHistoryPageSize, sizes)
+	}
+	var size, count, found int
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes_used),0),COUNT(bytes_used),COUNT(*) FROM ("+sizes+") page_sizes", args...).Scan(&size, &count, &found); err != nil {
 		return err
 	}
-	if count == 0 {
+	if found == 0 {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		use([]domain.AgentSession{})
+		use([]domain.AgentSession{}, false)
 		return nil
 	}
-	if count > metadataWorkBytes()/4096 {
+	if count == 0 || count > metadataWorkBytes()/4096 {
 		return ErrMetadataWorkBudget
 	}
 	if err := reserveAgentRecord(ctx, work, size); err != nil {
@@ -145,7 +161,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := work.reserve(ctx, uint64(count)*4096); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT data`+where+` ORDER BY collection_order,record_key`, workspace, ownerID)
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+","+work.byteLength("data")+where+order+fmt.Sprintf(" LIMIT %d", count), args...)
 	if err != nil {
 		return err
 	}
@@ -153,12 +169,16 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	sessions := make([]domain.AgentSession, 0, count)
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var stored int
+		if err := rows.Scan(&raw, &stored); err != nil {
 			return err
 		}
 		var session domain.AgentSession
 		if err := json.Unmarshal(raw, &session); err != nil {
 			return err
+		}
+		if after != nil && (stored > defaultAgentOffloadBytes || AgentSessionHasOffloaded(session)) {
+			session.Messages, session.Feedback, session.MessagesOmitted = []domain.AgentMessage{}, nil, true
 		}
 		if session.UserID == ownerID && session.DeletedAt == nil {
 			sessions = append(sessions, session)
@@ -170,7 +190,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	use(sessions)
+	use(sessions, found > count)
 	return nil
 }
 

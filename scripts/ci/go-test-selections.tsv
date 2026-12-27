@@ -142,6 +142,7 @@ dialect	./cmd/server	TestAgentChangeUndoPointWrites
 dialect	./cmd/server	TestAgentChangeWorkspaceBusy
 dialect	./cmd/server	TestAgentConversationDuringPeerLag
 dialect	./cmd/server	TestAgentDocumentAttachment
+dialect	./cmd/server	TestAgentHistoryPages
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream
@@ -210,6 +211,7 @@ dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskDeliveryLog
 dialect	./cmd/server	TestApplicationTaskDeliveryOwnership
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
+dialect	./cmd/server	TestApplicationTaskLargeDirectory
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationTaskRetriesChangedEpoch
 dialect	./cmd/server	TestApplicationTaskRetryCreated
