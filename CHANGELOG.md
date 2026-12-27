@@ -9,7 +9,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The agent switch and overview now use the same workspace preference as the sidebar.
 - Review comments follow the current coding session preference when sending a comment to an agent.
-- The Priority inbox switch in Notifications now updates the same preference as the Inbox display menu.
 - Priority inbox follows the selected notification rules for assignments, resolved document threads and project update reminders.
 - Enabling coding sessions takes effect on the next issue without waiting for the status cache to expire.
 - The coding sessions switch starts off until the workspace enables sessions.

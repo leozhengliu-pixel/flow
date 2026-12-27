@@ -20,7 +20,6 @@ import {
   type ReactNode,
 } from "react";
 import { KnownAppIcon } from "@/components/ui/app-logo";
-import { readInboxDisplayOptions } from '@/components/inbox/inbox-display-options'
 import { PriorityInboxSettings } from '@/components/inbox/hosts'
 import { readPriorityInboxRuleState } from '@/components/inbox/hosts/priority-inbox-settings-metadata'
 import {
@@ -1411,13 +1410,6 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   useResetOnChange([notificationChannel], () => setChannel(notificationChannel ?? null))
   const openChannel = (next: NotificationSettingsView|null) => { setChannel(next); onNavigateNotification?.(next ?? undefined) };
   useResetOnChange([initial], () => setPreferences(initial))
-  const [priorityInbox, setPriorityInbox] = useState(() => readInboxDisplayOptions().priorityInbox);
-  const changePriorityInbox = (enabled: boolean) => {
-    try {
-      localStorage.setItem('flow.inbox.display-options', JSON.stringify({ ...readInboxDisplayOptions(), priorityInbox: enabled }));
-      setPriorityInbox(enabled);
-    } catch { toast.error(p("Could not save settings")); }
-  };
   const [priorityTypes, setPriorityTypes] = useState(() => Object.values(readPriorityInboxRuleState()).filter(Boolean).length);
   useEffect(() => {
     void loadPushSubscriptions().catch(() => undefined);
@@ -1448,8 +1440,8 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
     <button className="settings-notification-back" type="button" onClick={()=>openChannel(null)}><ChevronLeft size={14}/>{p('Notifications')}</button>
     <PersonalPageTitle description={p("Choose which notifications are treated as priority")}>{p("Priority notifications")}</PersonalPageTitle>
     <PriorityInboxSettings
-      priorityInboxEnabled={priorityInbox}
-      onEnablePriorityInbox={() => changePriorityInbox(true)}
+      priorityInboxEnabled={Boolean(values.priorityInbox)}
+      onEnablePriorityInbox={() => setValue("priorityInbox", true)}
       onChange={(rules) => setPriorityTypes(Object.values(rules).filter(Boolean).length)}
     />
   </>;
@@ -1480,18 +1472,18 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
         >
           <SettingsToggle
             label={p("Priority inbox")}
-            checked={priorityInbox}
-            onChange={changePriorityInbox}
+            checked={Boolean(values.priorityInbox)}
+            onChange={(v) => setValue("priorityInbox", v)}
           />
         </PersonalRow>
         <PersonalRow
-          className={priorityInbox ? "personal-row-link" : "personal-row-link is-disabled"}
+          className={values.priorityInbox ? "personal-row-link" : "personal-row-link is-disabled"}
           title={p("Priority notifications")}
           description={p("Choose which notifications are treated as priority")}
           role="button"
-          tabIndex={priorityInbox ? 0 : -1}
-          onClick={() => { if (priorityInbox) openChannel("priority-filter"); }}
-          onKeyDown={(event) => { if (priorityInbox && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openChannel("priority-filter"); } }}
+          tabIndex={values.priorityInbox ? 0 : -1}
+          onClick={() => { if (values.priorityInbox) openChannel("priority-filter"); }}
+          onKeyDown={(event) => { if (values.priorityInbox && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openChannel("priority-filter"); } }}
         >
           <span className="personal-row-link-meta">{phone ? <><span className="personal-priority-count">{priorityTypes} {p("types")}</span><NotificationChevron /></> : <>{priorityTypes} {p("types")}<ChevronRight size={14} /></>}</span>
         </PersonalRow>

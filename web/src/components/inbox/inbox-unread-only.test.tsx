@@ -163,15 +163,3 @@ it('separates update reminders from the Priority project updates rule', async ()
     view.unmount()
   }
 })
-
-it('uses the Priority inbox switch from Notifications when opening Inbox', async () => {
-  const { PersonalSettings } = await import('../settings/personal-settings')
-  const data = makeBootstrap({ userSettings: {}, integrationConnections: [] })
-  const settings = render(<I18nProvider><PersonalSettings page="notifications" data={data} values={{}} setValue={vi.fn()} onNavigate={vi.fn()} onReload={vi.fn()} onBack={vi.fn()} onCustomizeSidebar={vi.fn()}/></I18nProvider>)
-  await userEvent.click(screen.getByRole('checkbox', { name: 'Priority inbox' }))
-  settings.unmount()
-  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([unread[0], { ...unread[1], category: 'reactions', type: 'reaction' }, { ...unread[2], readAt: READ_AT }]))
-  renderInbox()
-  await screen.findByText('Alpha')
-  expect(titles()).toEqual(['Alpha'])
-})
