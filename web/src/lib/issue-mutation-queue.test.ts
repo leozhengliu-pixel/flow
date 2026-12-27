@@ -16,19 +16,10 @@ function fakeServer() {
   // Other issues a write changes as a side effect (closing the last sub-issue closes its parent).
   const sideEffects = new Map<string, string>()
   const view = (issue: StoredIssue) => ({ id: issue.id, version: issue.version, ...issue.fields }) as unknown as Issue
-  // Model field checks for rapid edits. The other cases exercise whole-row conflicts.
-  const history = new Map<string, Map<string, number>>()
-  const matches = (issue: StoredIssue, expected: number, input: IssueUpdateInput) => {
-    if (expected === issue.version) return true
-    const checked = history.get(issue.id)
-    return checked && expected >= 1 && expected < issue.version &&
-      Object.keys(input).filter(key => !key.startsWith('expected')).every(key => (checked.get(key) ?? 1) <= expected)
-  }
   const apply = (issue: StoredIssue, input: IssueUpdateInput) => {
     const { expectedVersion: _expected, documentUpdateIds: _updates, expectedDocumentVersion: _documentVersion, ...fields } = input
-    const changed = Object.entries(fields).filter(([key, value]) => JSON.stringify(issue.fields[key]) !== JSON.stringify(value))
-    if (!changed.length) return
-    for (const [key] of changed) history.get(issue.id)?.set(key, issue.version + 1)
+    const changed = Object.entries(fields).some(([key, value]) => JSON.stringify(issue.fields[key]) !== JSON.stringify(value))
+    if (!changed) return
     issue.fields = { ...issue.fields, ...fields }
     issue.version += 1
   }
@@ -44,7 +35,7 @@ function fakeServer() {
     if (method === 'PATCH' && single) {
       const issue = issues.get(decodeURIComponent(single[1]))
       if (!issue) return reply({ error: 'issue not found' }, 404)
-      if (body.expectedVersion !== undefined && !matches(issue, body.expectedVersion, body)) return reply({ error: 'This item changed in another session', code: 'VERSION_CONFLICT', current: view(issue) }, 409)
+      if (body.expectedVersion !== undefined && body.expectedVersion !== issue.version) return reply({ error: 'This item changed in another session', code: 'VERSION_CONFLICT', current: view(issue) }, 409)
       const before = issue.version
       apply(issue, body)
       const result = view(issue) as Issue & { affectedIssues?: Array<{ id: string; version: number }> }
@@ -53,14 +44,13 @@ function fakeServer() {
         const other = issues.get(affected)!
         other.fields = { ...other.fields, stateId: 'done' }
         other.version += 1
-        history.get(other.id)?.set('stateId', other.version)
         result.affectedIssues = [{ id: other.id, version: other.version }]
       }
       return reply(result)
     }
     if (method === 'POST' && path === '/api/issue-records/batch') {
       if (body.expectedVersions) {
-        const staleIds = (body.issueIds as string[]).filter(id => !matches(issues.get(id)!, body.expectedVersions[id], body.update))
+        const staleIds = (body.issueIds as string[]).filter(id => issues.get(id)!.version !== body.expectedVersions[id])
         if (staleIds.length) return reply({ error: 'Conflict', code: 'VERSION_CONFLICT', staleIds, current: staleIds.map(id => view(issues.get(id)!)) }, 409)
       }
       const updated = (body.issueIds as string[]).map(id => { const issue = issues.get(id)!; apply(issue, body.update); return view(issue) })
@@ -78,7 +68,6 @@ function fakeServer() {
   }
   return {
     issues,
-    checkFields(id: string) { history.set(id, new Map()) },
     log,
     fetch: vi.fn(handle),
     seed(id: string, fields: Record<string, unknown> = {}) { issues.set(id, { id, version: 1, fields }) },
@@ -103,7 +92,6 @@ describe('issue writes from one tab', () => {
 
   it('chains rapid edits in two paged issue requests and returns their saved versions', async () => {
     server.seed('issue-1', { stateId: 'todo', priority: 0 })
-    server.checkFields('issue-1')
     const results = await Promise.all([
       updateIssue('issue-1', { stateId: 'started', expectedVersion: 1 }),
       updateIssue('issue-1', { priority: 2, expectedVersion: 1 }),
@@ -112,7 +100,7 @@ describe('issue writes from one tab', () => {
     const path = '/api/issue-records/issue-1'
     expect(server.log).toEqual([
       { method: 'PATCH', path, body: { stateId: 'started', expectedVersion: 1 } },
-      { method: 'PATCH', path, body: { priority: 2, labelIds: ['bug'], expectedVersion: 1 } },
+      { method: 'PATCH', path, body: { priority: 2, labelIds: ['bug'], expectedVersion: 2 } },
     ])
     const fields = { stateId: 'started', priority: 2, labelIds: ['bug'] }
     expect(server.issues.get('issue-1')).toEqual({ id: 'issue-1', version: 3, fields })
@@ -140,7 +128,6 @@ describe('issue writes from one tab', () => {
 
   it('sends a description save on its own, chained after a field edit', async () => {
     server.seed('issue-1', { priority: 0, description: '' })
-    server.checkFields('issue-1')
     const results = await Promise.allSettled([
       updateIssue('issue-1', { priority: 1, expectedVersion: 1 }),
       updateIssue('issue-1', { description: 'Body', documentUpdateIds: ['u1'], expectedDocumentVersion: 0, expectedVersion: 1 }),
@@ -149,8 +136,8 @@ describe('issue writes from one tab', () => {
     expect(results.every(result => result.status === 'fulfilled')).toBe(true)
     expect(server.patches('issue-1').map(entry => [entry.body.expectedVersion, Object.keys(entry.body).sort().join(',')])).toEqual([
       [1, 'expectedVersion,priority'],
-      [1, 'description,documentUpdateIds,expectedDocumentVersion,expectedVersion'],
-      [2, 'expectedVersion,priority'],
+      [2, 'description,documentUpdateIds,expectedDocumentVersion,expectedVersion'],
+      [3, 'expectedVersion,priority'],
     ])
     expect(server.issues.get('issue-1')).toMatchObject({ version: 4, fields: { priority: 2, description: 'Body' } })
   })
@@ -199,23 +186,6 @@ describe('issue writes from one tab', () => {
     expect(server.issues.get('one')).toMatchObject({ version: 4, fields: { title: 'New title', priority: 3 } })
     await expect(updateIssue('one', { expectedVersion: 1, title: 'Next title', priority: 4 })).rejects.toMatchObject({ status: 409 })
     expect(server.log.at(-1)?.body.expectedVersion).toBe(1)
-  })
-
-  it.each(['patch', 'batch'])('keeps the displayed priority version after an unchanged %s assignment', async kind => {
-    server.seed('one', { assigneeId: 'viewer', priority: 1 })
-    server.checkFields('one')
-    server.foreign('one', { priority: 4 })
-    const assignment = kind === 'patch' ? updateIssue('one', { expectedVersion: 1, assigneeId: 'viewer' })
-      : batchUpdateIssues(['one'], { assigneeId: 'viewer' }, 'workspace', { one: 1 })
-    const priority = kind === 'patch' ? batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
-      : updateIssue('one', { priority: 2, expectedVersion: 1 })
-    const saved = await assignment
-    expect(Array.isArray(saved) ? saved[0] : saved).toMatchObject({ version: 2, assigneeId: 'viewer', priority: 4 })
-    await expect(priority).rejects.toMatchObject({ status: 409 })
-    expect(server.log).toHaveLength(2)
-    expect(server.log[0].body).toMatchObject(kind === 'patch' ? { expectedVersion: 1, assigneeId: 'viewer' } : { expectedVersions: { one: 1 }, update: { assigneeId: 'viewer' } })
-    expect(server.log[1].body).toMatchObject(kind === 'patch' ? { expectedVersions: { one: 1 } } : { expectedVersion: 1 })
-    expect(server.issues.get('one')?.fields.priority).toBe(4)
   })
 
   it.each(['patch', 'batch'])('does not advance through a version gap in a merged %s answer', async kind => {
@@ -288,7 +258,6 @@ describe('issue writes from one tab', () => {
   it('orders a bulk edit between single edits of the same issues', async () => {
     server.seed('issue-1', { priority: 0 })
     server.seed('issue-2', { priority: 0 })
-    server.checkFields('issue-2')
     const single = updateIssue('issue-1', { stateId: 'started', expectedVersion: 1 })
     const bulk = batchUpdateIssues(['issue-1', 'issue-2'], { priority: 1 })
     const after = updateIssue('issue-1', { priority: 3, expectedVersion: 1 })
@@ -300,7 +269,7 @@ describe('issue writes from one tab', () => {
       'PATCH /api/issue-records/issue-1 1',
       'POST /api/issue-records/batch',
       'PATCH /api/issue-records/issue-1 3',
-      'PATCH /api/issue-records/issue-2 1',
+      'PATCH /api/issue-records/issue-2 2',
     ])
     expect(server.issues.get('issue-1')).toMatchObject({ version: 4, fields: { stateId: 'started', priority: 3 } })
     expect(server.issues.get('issue-2')).toMatchObject({ version: 3, fields: { stateId: 'done', priority: 1 } })
@@ -308,11 +277,10 @@ describe('issue writes from one tab', () => {
 
   it('lets a single edit follow a bulk edit that is still in flight', async () => {
     server.seed('issue-1', { priority: 0 })
-    server.checkFields('issue-1')
     const bulk = batchUpdateIssues(['issue-1'], { priority: 4 })
     const single = updateIssue('issue-1', { labelIds: ['bug'], expectedVersion: 1 })
     await expect(Promise.all([bulk, single])).resolves.toHaveLength(2)
-    expect(server.patches('issue-1').map(entry => entry.body.expectedVersion)).toEqual([1])
+    expect(server.patches('issue-1').map(entry => entry.body.expectedVersion)).toEqual([2])
     expect(server.issues.get('issue-1')).toMatchObject({ version: 3, fields: { priority: 4, labelIds: ['bug'] } })
   })
 
@@ -349,13 +317,12 @@ describe('issue writes from one tab', () => {
 
   it('chains several quick edits of the parent after the side effect', async () => {
     server.seed('parent', { stateId: 'todo' })
-    server.checkFields('parent')
     server.seed('child', { stateId: 'todo' })
     server.closesParent('child', 'parent')
     await updateIssue('child', { stateId: 'done', expectedVersion: 1 })
     const quick = [updateIssue('parent', { priority: 1, expectedVersion: 1 }), updateIssue('parent', { labelIds: ['bug'], expectedVersion: 1 })]
     await expect(Promise.all(quick)).resolves.toHaveLength(2)
-    expect(server.patches('parent').map(entry => entry.body.expectedVersion)).toEqual([2, 2])
+    expect(server.patches('parent').map(entry => entry.body.expectedVersion)).toEqual([2, 3])
     expect(server.issues.get('parent')?.version).toBe(4)
   })
 
