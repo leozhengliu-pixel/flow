@@ -20,6 +20,7 @@ type issueCreateSession struct {
 	session                                    projectResourceSession
 	target                                     issueCreateProjectTarget
 	credential                                 projectResourceCredential
+	serialized                                 bool
 }
 
 func simpleIssueCreate(input domain.IssueCreateInput) bool {
@@ -75,7 +76,7 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 	if a.base.workspaceID != b.workspaceID {
 		return time.Time{}, ErrAuthForbidden
 	}
-	if a.base != a.source.Stamp() || a.source.behind.Load() {
+	if !b.serialized && (a.base != a.source.Stamp() || a.source.behind.Load()) {
 		return time.Time{}, errMutationCopyStale
 	}
 	// All session, workspace and team reads use this transaction. SQL
@@ -90,10 +91,16 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 	if !live.Active || live.Deleted || live.App || live.ID != b.actor {
 		return time.Time{}, ErrAuthForbidden
 	}
-	if err := a.owner.reserve(ctx, uint64(len(data.Teams))*4096+64<<10); err != nil {
+	policy := *data
+	if b.serialized {
+		policy, err = a.owner.readAuthorizationTeamDirectory(ctx, a.tx, b.workspace)
+		if err != nil {
+			return time.Time{}, err
+		}
+	}
+	if err := a.owner.reserve(ctx, uint64(len(policy.Teams))*4096+64<<10); err != nil {
 		return time.Time{}, err
 	}
-	policy := *data
 	policy.TeamMembers, policy.Viewer, policy.ViewerRole = members, live, role
 	teams := visibleTeamSet(&policy, b.actor, role)
 	scope := viewerTeamScope(policy, teams, b.actor, role)
@@ -137,6 +144,7 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 // check. In particular, no policy-changing statement follows the shared lock.
 func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, actor domain.User, expires time.Time) error {
 	if b.credential.key.ID != "" {
+		a.tx.familyDeadline = expires
 		authority := WriteAuthority{workspaceID: b.workspaceID, epoch: b.epoch, deadline: expires}
 		err := a.store.lockWriteAuthority(ctx, a.tx, &authority, authzEpochShared)
 		if errors.Is(err, ErrResourceAccessChanged) {

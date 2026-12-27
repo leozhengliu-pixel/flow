@@ -278,13 +278,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_authorization_read.go": "f8e0569e3707c08e10b7f7a23d427c9b4b54dd1641540bdac37bded8f3e23078",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
-		// Personal key checks use the creation transaction. The replay check reads only a count.
+		// Personal key checks and fallback team reads use the creation transaction. The replay check reads only a count.
 		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
 		"issue_delete_point.go":                 "b54114d32dc9e1ac393fe4ff0881c82f779b97658011ce0b2511e2c71ff8205f",
-		"issue_create_session.go":               "82f5d65a70453c7a23fce5c8d3354e7652703da967d5d5e5c5ee45bc182ad2b0",
+		"issue_create_session.go":               "8eda5901356185acd061ae4c9cc25f00192c4bcc298c2f401ea7338a095afd01",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6a4fd2879e0e3895ee9ae09dcd4a7822359b36f70fe2c8f5c9b05d864f534599",
