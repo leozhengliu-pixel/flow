@@ -105,7 +105,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
 
-async function visitInitiative(history?: () => Promise<Response>, unsupported = false) {
+async function visitInitiative(history?: () => Promise<Response>, unsupported = false, direct = false) {
   stubEditorEnvironment()
   Element.prototype.scrollTo = vi.fn()
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
@@ -128,9 +128,9 @@ async function visitInitiative(history?: () => Promise<Response>, unsupported = 
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={['/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[direct ? '/workspace/projects/all' : '/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
   })
-  expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+  if (!direct) expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
 }
 
 it('keeps the posted count when reacting in Pulse before any live echo', async () => {
@@ -147,10 +147,10 @@ it('preserves the missing count in the initiative list without an aggregate', as
   expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
 })
 
-it('orders the September report behind November and keeps its age on preview', async () => {
+it.each([false, true])('keeps project order and age on preview (direct visit: %s)', async direct => {
   localStorage.setItem('flow:projects:view:workspace:workspace:all', JSON.stringify({ ordering: 'Updated', orderingDirection: 'desc', properties: ['Health', 'Lead'] }))
-  await visitInitiative()
-  await userEvent.click(screen.getByText('projects/all'))
+  await visitInitiative(undefined, false, direct)
+  if (!direct) await userEvent.click(screen.getByText('projects/all'))
   const rows = () => Array.from(document.querySelectorAll('.lp-project-row'), row =>
     [row.querySelector('strong')?.textContent, row.querySelector('.lp-project-row__health')?.textContent])
   await screen.findByText('Project 0')
@@ -158,7 +158,7 @@ it('orders the September report behind November and keeps its age on preview', a
   await userEvent.click(screen.getByText('Project 0').closest('.lp-project-row')!.querySelector('.lp-project-row__health')!)
   expect(await screen.findByText('September report')).toBeVisible()
   expect(rows()).toEqual(before)
-  expect(before.at(-1)?.[0]).toBe('Project 0')
+  expect(before.at(direct ? 0 : -1)?.[0]).toBe('Project 0')
 })
 
 it('checks histories instead of editable health when grouped reads are unavailable', async () => {
