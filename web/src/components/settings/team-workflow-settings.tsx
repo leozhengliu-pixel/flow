@@ -2947,7 +2947,7 @@ function StatusesSettings({
                     usage={usage}
                     canModify={canModify}
                     canDelete={canModify&&groupStates.length>1}
-                    canReorder={canModify&&groupStates.length>1}
+                    canReorder={canModify && usage !== undefined && groupStates.length > 1}
                     dragging={dragging === state.id}
                     workspaceKey={data.workspace.urlKey}
                     teamKey={team.key}

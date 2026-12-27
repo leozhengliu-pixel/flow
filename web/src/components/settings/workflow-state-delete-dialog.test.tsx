@@ -26,6 +26,21 @@ async function openDelete(){const title=await screen.findByText('Staged');const 
 async function chooseReplacement(){fireEvent.click(screen.getByRole('combobox',{name:'Replacement status'}));fireEvent.click(await screen.findByRole('option',{name:'In progress'}))}
 
 describe('workflow status deletion',()=>{
+  it('waits for usage before allowing moves and shows the count on deletion', async () => {
+    let finish!: () => void
+    vi.mocked(listIssueRecordGroups).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ groups: [{ value: staged.id, count: 75675 }] })
+    }))
+    vi.mocked(reorderWorkflowStates).mockImplementationOnce(() => new Promise(() => {}))
+    setup()
+    const row = screen.getByText('Staged').closest('.issue-state-row')!
+    fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true })
+    await act(async () => finish())
+    const dialog = await openDelete()
+    expect.soft(dialog).toHaveTextContent('75,675 issues will be moved.')
+    expect(reorderWorkflowStates).not.toHaveBeenCalled()
+  })
+
   it('uses grouped server counts in paged workspaces and requires an explicit replacement',async()=>{
     setup()
     await waitFor(()=>expect(listIssueRecordGroups).toHaveBeenCalledWith({teamId:'team-1',includeSubTeams:false,groupBy:'status',archived:'all'},expect.any(AbortSignal)))
