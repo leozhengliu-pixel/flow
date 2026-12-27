@@ -20,6 +20,15 @@ func (s *server) notificationReadMetadata(r *http.Request) (domain.Bootstrap, bo
 	return access.metadata, ok && access.err == nil
 }
 
+// workspaceReadMetadata copies only the workspace and its settings, except
+// inside a snapshot, whose own policy stays authoritative.
+func (s *server) workspaceReadMetadata(r *http.Request) (domain.Bootstrap, bool) {
+	if r.Context().Value(issueReadSnapshotKey{}) == nil {
+		return s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	}
+	return s.store.IssueAccessMetadata(r.Context(), workspaceKey(r))
+}
+
 func (s *server) validateNotificationRead(w http.ResponseWriter, r *http.Request, err *error) bool {
 	if (*err == nil || errors.Is(*err, store.ErrResourceAccessChanged)) && !s.validateIssueRead(w, r, nil) {
 		return false

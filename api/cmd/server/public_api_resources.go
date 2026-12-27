@@ -176,7 +176,7 @@ func (s *server) getViewer(w http.ResponseWriter, r *http.Request) {
 		response.ExpiresAt = key.ExpiresAt
 	}
 	if workspaceKey(r) != "" {
-		if data, ok := s.store.IssueAccessMetadata(r.Context(), workspaceKey(r)); ok {
+		if data, ok := s.workspaceReadMetadata(r); ok {
 			workspace := data.Workspace
 			response.Workspace = &workspace
 			if s.authDisabled {

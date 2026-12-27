@@ -109,7 +109,7 @@ func (s *server) codingViewerFor(w http.ResponseWriter, r *http.Request) (coding
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Coding sessions are not available", "code": string(domain.CodingErrSandboxDisabled)})
 		return codingViewer{}, false
 	}
-	data, ok := s.store.IssueAccessMetadata(r.Context(), workspaceKey(r))
+	data, ok := s.workspaceReadMetadata(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return codingViewer{}, false

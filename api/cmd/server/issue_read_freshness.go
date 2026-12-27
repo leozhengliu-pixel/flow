@@ -162,7 +162,7 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 					beforeRetry()
 				}
 				// Let the directory release its output leases before the next attempt.
-				if r.URL.Path == "/api/resource-windows/members" && deferAuthorizationRetry(r, err) {
+				if (r.URL.Path == "/api/resource-windows/members" || scaleSyncRequest(r)) && deferAuthorizationRetry(r, err) {
 					return false
 				}
 				if s.retryIssueRead(w, live, read) {
