@@ -209,10 +209,22 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			return err
 		}
 		if shape.String == "array" {
+			if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projectStatuses"}, false); err != nil {
+				return err
+			}
+			field, _, _ := metadataLogicalField("projectStatuses")
+			statuses, err := read.owner.node(ctx, read.owner.source.fields[field], false)
+			if err != nil {
+				return err
+			}
+			read.owner.Data.ProjectStatuses = statuses.Interface().([]domain.ProjectStatus)
+			normalize(&read.owner.Data)
+			// peerDisplayReferences takes the first match. Installation takes the last.
+			slices.Reverse(read.owner.Data.ProjectStatuses)
 			return read.queryRecords(ctx, tx, query, "workspace_metadata_records", "data")
 		}
 		// Older workspaces can keep the project collection in the root.
-		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, false); err != nil {
+		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, true); err != nil {
 			return err
 		}
 	}
@@ -863,6 +875,7 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 	if err := parser.projectFields(part, fields, reflect.ValueOf(&predicate).Elem()); err != nil {
 		return err
 	}
+	peerDisplayReferences(reflect.ValueOf(&predicate).Elem(), p.read.owner.Data)
 	selected, stop := p.accepts(predicate)
 	if stop {
 		return ErrMetadataIterationDone
@@ -878,6 +891,7 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 		output.Close()
 		return err
 	}
+	peerDisplayReferences(reflect.ValueOf(&project).Elem(), p.read.owner.Data)
 	p.read.Page.Items = append(p.read.Page.Items, project)
 	p.read.rows = append(p.read.rows, output)
 	return ctx.Err()

@@ -519,3 +519,59 @@ func TestProjectDirectoryTiedPages(t *testing.T) {
 	}
 	page(cursor, "a")
 }
+
+func TestProjectDirectoryRecoveryStatus(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 5)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer
+	tx := projectFixtureTx(t, f)
+	user.DisplayName = "Updated"
+	journalScalePut(t, tx, ws, "users", user.ID, user)
+	current := domain.ProjectStatus{ID: "edited", Name: "Current", Type: "started", Color: "#225588", Position: 3}
+	journalScalePut(t, tx, ws, "projectStatuses", current.ID, current)
+	for _, i := range []int{0, 1, 3, 4} {
+		projects[i].Status = domain.ProjectStatus{ID: current.ID, Name: "Former", Type: "planned"}
+		if i == 4 {
+			projects[i].Status.ID = "missing"
+		}
+		journalScalePut(t, tx, ws, "projects", projects[i].ID, projects[i])
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(recovering bool) {
+		t.Helper()
+		snap, access, query := projectDeltaAccess(t, t.Context(), view, ws, user.ID)
+		defer snap.Close()
+		query.Limit = 1
+		for _, test := range []struct {
+			filter string
+			total  int64
+			first  int
+			status domain.ProjectStatus
+		}{{"Current", 2, 0, current}, {"started", 2, 0, current}, {"Former", 1, 4, projects[4].Status}, {"", 4, 0, current}} {
+			query.Filters = nil
+			if test.filter != "" {
+				query.Filters = []ProjectDirectoryFilter{{Field: "status", Operator: "is", Values: []string{test.filter}}}
+			}
+			raw := false
+			ctx := WithSQLStatementObserver(snap.Context(), func(q string) {
+				raw = raw || strings.Contains(q, "field='projects' ORDER BY collection_order,")
+			})
+			read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := read.Page
+			if raw != recovering || page.Total != test.total || page.HasMore != (test.total > 1) || len(page.Items) != 1 ||
+				page.Items[0].ID != projects[test.first].ID || page.Items[0].Status != test.status {
+				t.Errorf("filter %q recovery=%t: raw=%t page=%+v", test.filter, recovering, raw, page)
+			}
+			read.Close()
+		}
+	}
+	check(true)
+	if err := view.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
