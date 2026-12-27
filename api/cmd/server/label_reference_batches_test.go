@@ -15,10 +15,13 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 	for _, size := range []int{store.MetadataRecordPageMaxBytes, store.MetadataRecordPageMaxBytes + 1} {
 		for _, group := range []bool{false, true} {
 			t.Run(fmt.Sprintf("bytes-%d/group-%t", size, group), func(t *testing.T) {
-				checkLabelReferenceBytes(t, size, group)
+				checkLabelReferenceBytes(t, size, group, false)
 			})
 		}
 	}
+	t.Run("oversized-last-template", func(t *testing.T) {
+		checkLabelReferenceBytes(t, store.MetadataRecordPageMaxBytes+1, false, true)
+	})
 	for _, route := range []string{"labels", "label-groups", "team/labels", "team/label-groups", "large-projects"} {
 		t.Run(route, func(t *testing.T) {
 			db := newScaleDatabase(t)
@@ -91,7 +94,7 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 	}
 }
 
-func checkLabelReferenceBytes(t *testing.T, size int, group bool) {
+func checkLabelReferenceBytes(t *testing.T, size int, group, oversizedLast bool) {
 	const remove, keep = "wide-remove", "wide-keep"
 	groupID, path := "", "/api/labels/"+remove
 	if group {
@@ -102,16 +105,20 @@ func checkLabelReferenceBytes(t *testing.T, size int, group bool) {
 		{ID: "wide-a", Name: "A", Description: "a", LabelIDs: []string{keep}},
 		{ID: "wide-b", Name: "B", Description: "b", LabelIDs: []string{keep}},
 	}
-	padding := size - len(remove) - len(groupID)
-	for _, row := range rows {
+	rowBytes := func(row domain.ProjectTemplate) int {
 		raw, err := json.Marshal(row)
 		if err != nil {
 			t.Fatal(err)
 		}
-		padding -= len(row.ID) + len(raw)
+		return len(row.ID) + len(raw)
 	}
-	rows[0].Description += strings.Repeat("a", padding/2)
-	rows[1].Description += strings.Repeat("b", padding-padding/2)
+	if oversizedLast {
+		rows[1].Description += strings.Repeat("b", size-rowBytes(rows[1]))
+	} else {
+		padding := size - len(remove) - len(groupID) - rowBytes(rows[0]) - rowBytes(rows[1])
+		rows[0].Description += strings.Repeat("a", padding/2)
+		rows[1].Description += strings.Repeat("b", padding-padding/2)
+	}
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		if group {
 			data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: groupID, Scope: "Workspace", Name: groupID, ResourceType: "project"})
@@ -129,8 +136,15 @@ func checkLabelReferenceBytes(t *testing.T, size int, group bool) {
 	var hooks, realtime []string
 	s.store.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e.ID) })
 	s.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { realtime = append(realtime, e.ID) })
-	requestJSON[any](t, handler, "DELETE", path, nil, 204)
-	if len(hooks) != 1 || !slices.Equal(hooks, realtime) {
+	status, events := 204, 1
+	if oversizedLast {
+		status, events = 500, 0
+		for i := range rows {
+			rows[i].LabelIDs = []string{remove, keep}
+		}
+	}
+	requestJSON[any](t, handler, "DELETE", path, nil, status)
+	if len(hooks) != events || !slices.Equal(hooks, realtime) {
 		t.Fatalf("webhook ids %v, realtime ids %v", hooks, realtime)
 	}
 	for _, state := range []string{"installed", "reloaded"} {
@@ -140,11 +154,14 @@ func checkLabelReferenceBytes(t *testing.T, size int, group bool) {
 			}
 		}
 		data, ok := s.store.WorkspaceMetadata(db.key)
+		if !ok || slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == remove }) != oversizedLast {
+			t.Fatalf("%s label directory disagrees with deletion result", state)
+		}
 		for _, want := range rows {
-			if !ok || !slices.ContainsFunc(data.ProjectTemplates, func(got domain.ProjectTemplate) bool {
+			if !slices.ContainsFunc(data.ProjectTemplates, func(got domain.ProjectTemplate) bool {
 				return got.ID == want.ID && got.Description == want.Description && slices.Equal(got.LabelIDs, want.LabelIDs)
 			}) {
-				t.Fatalf("%s template %s did not retain its description and remaining label", state, want.ID)
+				t.Fatalf("%s template %s has unexpected description or labels", state, want.ID)
 			}
 		}
 	}
