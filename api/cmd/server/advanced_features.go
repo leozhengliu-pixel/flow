@@ -4641,7 +4641,7 @@ func (s *server) runAdvancedSchedulePass(ctx context.Context, key string, now ti
 	needsMutation := len(advancedScheduleSLAIssueIDs(data, now)) > 0
 	settings, _ := data.Settings["projectUpdates"].(map[string]any)
 	defaultCadence := intFromAny(settings["cadenceDays"])
-	leadReminders := settings["reminders"] == nil && defaultCadence > 0 || boolFromAny(settings["reminders"])
+	leadReminders := boolFromAny(settings["reminders"])
 	missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 	const reminderBatchSize = 128
 	var reminderFlags map[string]store.ProjectUpdateReminderFlags
@@ -4752,7 +4752,7 @@ func (s *server) runAdvancedSchedulePass(ctx context.Context, key string, now ti
 		}
 		settings, _ := next.Settings["projectUpdates"].(map[string]any)
 		defaultCadence := intFromAny(settings["cadenceDays"])
-		leadReminders := settings["reminders"] == nil && defaultCadence > 0 || boolFromAny(settings["reminders"])
+		leadReminders := boolFromAny(settings["reminders"])
 		missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 		for projectIndex := range next.Projects {
 			project := &next.Projects[projectIndex]
