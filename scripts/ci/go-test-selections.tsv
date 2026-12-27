@@ -412,6 +412,7 @@ dialect	./cmd/server	TestChatPersonalUnconfirmedRetry
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
+dialect	./cmd/server	TestChatPreviewKeepsLinkedView
 dialect	./cmd/server	TestChatPurgeDrainsExpiredSessions
 dialect	./cmd/server	TestChatQueuedActionReadRetry
 dialect	./cmd/server	TestChatReplacedThreadMessages
