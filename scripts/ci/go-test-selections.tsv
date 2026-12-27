@@ -480,6 +480,7 @@ dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
+dialect	./cmd/server	TestCustomerWebhookReadRetry
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
@@ -2024,6 +2025,7 @@ dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
 dialect	./cmd/server	TestWebhookSLAAssigneeAfterErasure
 dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
+dialect	./cmd/server	TestWebhookSchedulerCatalogRetry
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWelcomeNotificationsSkipUnrelatedIssues

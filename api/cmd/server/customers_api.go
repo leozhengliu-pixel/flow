@@ -115,7 +115,10 @@ func (s *server) upsertCustomer(w http.ResponseWriter, r *http.Request) {
 	// The event type is decided inside the write; the snapshot is checked
 	// first so webhooks receive create vs update.
 	eventType := "customer.updated"
-	if data, ok := s.store.WorkspaceMetadata(workspaceKey(r)); ok && upsertCustomerMatch(&data, input.ID, externalIDs, domains) < 0 {
+	if data, ok, readErr := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "customers"); readErr != nil {
+		writeStoreReadUnavailable(w, store.ErrDatabaseUnavailable)
+		return
+	} else if ok && upsertCustomerMatch(&data, input.ID, externalIDs, domains) < 0 {
 		eventType = "customer.created"
 	}
 	err := s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), eventType, input, func(data *domain.Bootstrap) (string, error) {

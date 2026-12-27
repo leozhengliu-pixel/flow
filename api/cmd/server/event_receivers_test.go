@@ -1730,14 +1730,18 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 		t.Fatal("missing assignment issue")
 	}
 	viewer := f.s.store.Bootstrap().Viewer
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Second)
 	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
 		data.Notifications = append(data.Notifications, domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, now)
+	pass := &webhookPass{}
+	f.s.sweepAppUserNotifications(context.WithValue(refusedHookRead(t, "ResourceComment"), webhookPassKey{}, pass), f.workspace, now)
+	if !pass.retry[webhookDeliveryID(hook.ID, "notification:note:"+now.Format(time.RFC3339Nano))] {
+		t.Fatal("comment read did not request a retry")
+	}
 	if _, ok := f.delivery(t, hook, "notification:note:"); ok {
 		t.Fatal("queued before the comment read succeeded")
 	}
@@ -1757,6 +1761,68 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 		}
 		if d, ok := f.delivery(t, hook, prefix); count != 1 || !ok || !bytes.Contains(d.Payload, []byte(body)) {
 			t.Fatalf("%s: %d deliveries, expected one complete payload", prefix, count)
+		}
+	}
+}
+
+func TestWebhookSchedulerCatalogRetry(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	peer := openScaleServerTestStore(t, config)
+	peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	s := &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}
+	cleanupTestServer(t, s)
+	key := "hook-scheduler"
+	if _, err := writer.CreateWorkspaceWith(store.ContextWithActor(t.Context(), f.data.Viewer), "New workspace", key, "us", func(data *domain.Bootstrap) error {
+		data.OAuthApplications = []domain.OAuthApplication{{ID: "app_shared", ClientID: "client_shared", Name: "Shared"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, key)
+	now := time.Now().UTC()
+	for i := range 3 {
+		ctx := t.Context()
+		if i == 0 {
+			ctx = refusedHookRead(t, "LoadMissingWorkspaces")
+		}
+		if err := s.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), now.Add(time.Duration(i)*time.Minute)); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		registry, err := s.applicationWebhookClients(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		app, ok := registry.apps["client_shared"]
+		registry.close()
+		if ok != (i > 0) || ok && app.ID != "app_shared" {
+			t.Fatalf("minute %d found=%t app=%q", i, ok, app.ID)
+		}
+	}
+}
+
+func TestCustomerWebhookReadRetry(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	var events []string
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if strings.HasPrefix(event.Type, "customer.") {
+			events = append(events, event.Type)
+		}
+	})
+	for i, want := range []int{http.StatusServiceUnavailable, http.StatusCreated} {
+		ctx := t.Context()
+		if i == 0 {
+			ctx = refusedHookRead(t, "waitLegacyViewLane")
+		}
+		ctx = context.WithValue(workspaceFixtureContext(ctx), apiKeyContextKey{}, domain.APIKey{ID: "integration"})
+		r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/customers?workspace="+repo.DefaultWorkspaceKey(), strings.NewReader(`{"name":"New account","externalId":"external-789"}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.upsertCustomer(w, r)
+		if w.Code != want || len(events) != i || i == 1 && events[0] != "customer.created" {
+			t.Fatalf("attempt %d status=%d events=%v", i, w.Code, events)
 		}
 	}
 }

@@ -890,6 +890,7 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
 		} else if !errors.Is(err, sql.ErrNoRows) {
+			retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
 			return
 		}
 	}
