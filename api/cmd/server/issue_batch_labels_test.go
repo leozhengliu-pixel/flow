@@ -55,9 +55,13 @@ func TestIssueLabelIntentValidation(t *testing.T) {
 	if code := authRequestStatus(t, f.admin, http.MethodPost, f.host.URL+"/api/issues/batch", body, f.data.Workspace.URLKey); code != 400 {
 		t.Errorf("mixed batch status=%d", code)
 	}
-	var repeated domain.BatchIssueUpdateInput
-	if json.Unmarshal([]byte(`{"update":{"title":"Change"},"update":{"clearLabels":true}}`), &repeated) == nil {
-		t.Fatal("accepted two different updates")
+	for _, raw := range []string{`{"update":{"title":"Change"},"update":{"clearLabels":true}}`, `{"update":{"addedLabelId\u0073":null}}`} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/issues/batch", strings.NewReader(raw))
+		s.batchUpdate(w, r)
+		if w.Code != 400 || strings.Contains(w.Body.String(), "issueIds are required") {
+			t.Fatalf("expected malformed edit refusal: %d %s", w.Code, w.Body)
+		}
 	}
 	if !reflect.DeepEqual(before, f.state(t)) {
 		t.Fatal("invalid input changed stored state")
@@ -83,7 +87,7 @@ func TestIssueLabelIntentOldPeer(t *testing.T) {
 		var current domain.IssueUpdateInput
 		w = httptest.NewRecorder()
 		r = httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(raw))
-		if !decodeStrictJSON(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
+		if !peekStrictRequestJSON(r, &current) || !checkLabelEdit(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
 			t.Fatalf("current decoder skipped %s: %s", field, w.Body)
 		}
 	}
@@ -773,6 +777,178 @@ func TestIssueLabelIntentDeliveries(t *testing.T) {
 	for _, receiver := range receivers {
 		if got := receiver.count(); got != len(ids) {
 			t.Fatalf("got %d deliveries for %d edits", got, len(ids))
+		}
+	}
+}
+
+// Child routes read their own payload after a permissive issue authorization read.
+func TestIssueLabelIntentPermissionRoute(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	f.editBaseline = func(data *domain.Bootstrap) {
+		issue, _ := issueByID(data, id)
+		issue.Permissions = []domain.IssuePermission{{ID: "grant", IssueID: id, SubjectType: "user", SubjectID: f.principals[2].user.ID, Role: "viewer"}}
+		settings := data.TeamSettings[issue.Team.ID]
+		settings.IssueSharingEnabled = true
+		data.TeamSettings[issue.Team.ID] = settings
+	}
+	f.reset(t, "installed")
+	got := authRequest[domain.IssuePermission](t, f.admin, http.MethodPatch, f.host.URL+"/api/issues/"+id+"/permissions/grant", map[string]any{"role": "commenter"}, f.data.Workspace.URLKey, 200)
+	if got.ID != "grant" || got.Role != "commenter" {
+		t.Fatalf("permission %s role %s", got.ID, got.Role)
+	}
+}
+
+// The ordinary decoder must allocate exactly like the plain struct even for long prose containing null.
+func TestIssueLabelIntentDecodeAllocations(t *testing.T) {
+	type plain domain.IssueUpdateInput
+	for _, raw := range [][]byte{[]byte(`{"priority":2}`), mustJSON(t, map[string]any{"description": strings.Repeat("null addedLabelIds ", 4096)})} {
+		count := func(makeTarget func() any) float64 {
+			return testing.AllocsPerRun(30, func() {
+				b := authorizationBody{raw: raw}
+				if err := b.decode(makeTarget(), true); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		base := count(func() any { return new(plain) })
+		if got := count(func() any { return new(domain.IssueUpdateInput) }); got != base {
+			t.Fatalf("body bytes=%d allocations=%v, plain=%v", len(raw), got, base)
+		}
+	}
+}
+
+func sharedLabelIssue(t *testing.T) (scaleIssueUpdateFixture, *server, domain.User, string) {
+	t.Helper()
+	f := scaleIssueUpdateSetup(t)
+	viewer, id := f.principals[4].user, f.hidden.ID
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		issue, _ := issueByID(data, id)
+		issue.Version = 1
+		issue.Permissions = []domain.IssuePermission{{ID: "share", IssueID: id, SubjectType: "user", SubjectID: viewer.ID, Role: "editor"}}
+		issue.Labels = []domain.IssueLabel{*labelByID(data, "triage-l-private")}
+	}
+	return f, f.reset(t, "installed"), viewer, id
+}
+
+// A direct grant keeps the issue editable, but replies must use the editor's current team visibility.
+func TestBatchLabelIntentReplyAccess(t *testing.T) {
+	f, s, viewer, id := sharedLabelIssue(t)
+	r := f.literalRequest(viewer, nil, nil)
+	_, query, err := s.issueRecordsQuery(r)
+	if err != nil || !slices.Contains(query.Access.VisibleTeamIDs, f.private) {
+		t.Fatalf("initial visibility: %v", err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	add := map[string]any{"addedLabelIds": []string{"triage-l-public"}}
+	for range 2 {
+		w := f.batchRequest(r.Context(), s, viewer, nil, []string{id}, add, nil, false)
+		checkBatchLabels(t, w, map[string][]string{id: {"triage-l-public"}}, 2)
+	}
+	w := f.batchRequest(r.Context(), s, viewer, nil, []string{id}, add, map[string]int64{id: 1}, false)
+	if row := batchConflictRows(t, w, id)[0]; !slices.Equal(issueLabelIDs(row.Labels), []string{"triage-l-public"}) {
+		t.Fatal("conflict projection differs")
+	}
+}
+
+// Naming a label outside the editor's directory must give the unknown-ID response on both paths.
+func TestIssueLabelIntentHiddenNames(t *testing.T) {
+	f, s, viewer, id := sharedLabelIssue(t)
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	before := f.state(t)
+	for _, batch := range []bool{false, true} {
+		for _, key := range []string{"addedLabelIds", "removedLabelIds"} {
+			send := func(label string) *httptest.ResponseRecorder {
+				input := map[string]any{key: []string{label}}
+				if batch {
+					return f.batch(s, viewer, nil, []string{id}, input, false)
+				}
+				return f.patch(s, viewer, nil, id, input, false)
+			}
+			want, got := send("absent"), send("triage-l-private")
+			if want.Code != 400 || got.Code != 400 || got.Body.String() != want.Body.String() || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatalf("batch=%t %s unknown %d %s hidden %d %s", batch, key, want.Code, want.Body, got.Code, got.Body)
+			}
+		}
+	}
+	checkIntentIssue(t, f.patch(s, viewer, nil, id, map[string]any{"addedLabelIds": []string{"triage-l-public"}}, false), 2, "triage-l-public")
+	if row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, id); err != nil || !sameStringSet(issueLabelIDs(row.Labels), []string{"triage-l-private", "triage-l-public"}) {
+		t.Fatalf("stored labels %v: %v", row.Labels, err)
+	}
+	checkIntentIssue(t, f.patch(s, viewer, nil, id, map[string]any{"clearLabels": true}, false), 3)
+	if row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, id); err != nil || row.Version != 3 || len(row.Labels) != 0 {
+		t.Fatalf("stored clear result %v: %v", row.Labels, err)
+	}
+	if w := f.batch(s, viewer, nil, []string{id}, map[string]any{"removedLabelIds": []string{"triage-l-private"}}, false); w.Code != 400 {
+		t.Fatalf("unattached hidden removal status=%d", w.Code)
+	}
+}
+
+// Deferred cleanup and renamed labels must not turn a repeat edit into a write or a stale reply.
+func TestIssueLabelIntentLiveSet(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 5)[2:]
+	ws := f.data.Workspace.URLKey
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		labels := []domain.IssueLabel{{ID: "retiring", Name: "Retiring"}, {ID: "kept", Name: "Earlier name"}}
+		data.Labels = append(data.Labels, labels...)
+		for i, label := range labels {
+			issue, _ := issueByID(data, ids[i])
+			issue.Labels = []domain.IssueLabel{label}
+		}
+	}
+	s := f.reset(t, "installed")
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.label_directory", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = slices.DeleteFunc(data.Labels, func(l domain.IssueLabel) bool { return l.ID == "retiring" })
+		for i := range data.Labels {
+			if data.Labels[i].ID == "kept" {
+				data.Labels[i].Name = "Current name"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "INSERT INTO issue_label_tombstones(workspace_key,label_id,first_label_value,suggested_field) VALUES(?,'retiring','retiring','suggestedLabel:retiring')", ws)
+	before := f.state(t)
+	for i, name := range []string{"Retiring", "Earlier name"} {
+		if !slices.ContainsFunc(before.Issues, func(row []any) bool { return row[0] == ids[i] && strings.Contains(row[3].(string), name) }) {
+			t.Fatalf("missing stored copy of %q", name)
+		}
+	}
+	add := map[string]any{"addedLabelIds": []string{"kept"}}
+	for i, body := range []map[string]any{{"clearLabels": true}, add} {
+		check := func(row domain.Issue) {
+			t.Helper()
+			if row.ID != ids[i] || row.Version != 1 || len(row.Labels) != i || i == 1 && row.Labels[0].Name != "Current name" {
+				t.Fatalf("issue %s version %d labels %v", row.ID, row.Version, row.Labels)
+			}
+		}
+		check(authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issues/"+ids[i], body, ws, 200))
+		var want []string
+		if i == 1 {
+			want = []string{"kept"}
+		}
+		check(checkIntentIssue(t, f.patch(s, f.data.Viewer, nil, ids[i], body, false), 1, want...))
+		batch := func(selection []string) []domain.Issue {
+			w := f.batch(s, f.data.Viewer, nil, selection, body, false)
+			var rows []domain.Issue
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != len(selection) {
+				t.Fatalf("batch status %d: %.240s", w.Code, w.Body.String())
+			}
+			check(rows[0])
+			return rows
+		}
+		batch(ids[i : i+1])
+		if !reflect.DeepEqual(before, f.state(t)) {
+			t.Fatal("unchanged labels wrote issue data, activity or events")
+		}
+		if i == 1 {
+			if changed := batch(ids[1:])[1]; changed.Version != 2 || len(changed.Labels) != 1 || changed.Labels[0].Name != "Current name" {
+				t.Fatalf("mixed batch version %d labels %v", changed.Version, changed.Labels)
+			}
 		}
 	}
 }

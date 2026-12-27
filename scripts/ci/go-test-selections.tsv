@@ -293,6 +293,7 @@ dialect	./cmd/server	TestBatchLabelIntentInheritedRole
 dialect	./cmd/server	TestBatchLabelIntentPeerSLA
 dialect	./cmd/server	TestBatchLabelIntentReceivers
 dialect	./cmd/server	TestBatchLabelIntentReceiversOnPeer
+dialect	./cmd/server	TestBatchLabelIntentReplyAccess
 dialect	./cmd/server	TestBatchLabelIntentRevoked
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
@@ -1003,10 +1004,14 @@ dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
+dialect	./cmd/server	TestIssueLabelIntentDecodeAllocations
 dialect	./cmd/server	TestIssueLabelIntentDeliveries
 dialect	./cmd/server	TestIssueLabelIntentFallbackPeer
+dialect	./cmd/server	TestIssueLabelIntentHiddenNames
 dialect	./cmd/server	TestIssueLabelIntentHistory
+dialect	./cmd/server	TestIssueLabelIntentLiveSet
 dialect	./cmd/server	TestIssueLabelIntentOldPeer
+dialect	./cmd/server	TestIssueLabelIntentPermissionRoute
 dialect	./cmd/server	TestIssueLabelIntentReplay
 dialect	./cmd/server	TestIssueLabelIntentStatements
 dialect	./cmd/server	TestIssueLabelIntentValidation
@@ -3267,6 +3272,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
+dialect	./internal/store	TestIssueLabelIntentBehindDirectory
 dialect	./internal/store	TestIssueLabelProjection
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden

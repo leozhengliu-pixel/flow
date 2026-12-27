@@ -630,7 +630,8 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var input domain.IssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) || !checkIssueUpdateInput(w, input) {
+	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	_, query, err := s.issueRecordsQuery(r)
@@ -708,7 +709,7 @@ func prepareAdmittedIssueUpdate(s *server, w http.ResponseWriter, r *http.Reques
 		writeAuthorizationBodyError(w, r)
 		return false
 	}
-	if !checkIssueUpdateInput(w, input) {
+	if !checkLabelEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
 		return false
 	}
 	bound := r.WithContext(context.WithValue(r.Context(), writeAdmissionKey{}, admitted))
@@ -977,7 +978,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		if err := refuseNewFormerMemberDescriptionMentions(data, issue, input); err != nil {
 			return err
 		}
-		changes, err := applyUpdate(data, issue, input)
+		changes, err := applyUpdate(data, issue, input, &query)
 		if err != nil {
 			return err
 		}

@@ -5355,9 +5355,42 @@ func (s *server) toggleProjectUpdateReaction(w http.ResponseWriter, r *http.Requ
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// Validate only named edits. The ordinary path keeps its one cached strict decode.
+func checkLabelEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdateInput) bool {
+	if !u.EditsLabels() {
+		return true
+	}
+	raw := bufferedAuthorizationJSON(r).raw
+	var fields map[string]json.RawMessage
+	var batch struct{ Update map[string]json.RawMessage }
+	var err error
+	if r.Method == http.MethodPost {
+		err = json.Unmarshal(raw, &batch)
+		fields = batch.Update
+	} else {
+		err = json.Unmarshal(raw, &fields)
+	}
+	bad := err != nil || fields == nil
+	for name, value := range fields {
+		bad = bad || string(value) == "null" || !slices.Contains([]string{"addedlabelids", "removedlabelids", "clearlabels", "expectedversion"}, strings.ToLower(name))
+	}
+	bad = bad || u.AddedLabelsRaw != nil && json.Unmarshal(u.AddedLabelsRaw, &u.AddedLabelIDs) != nil || u.RemovedLabelsRaw != nil && json.Unmarshal(u.RemovedLabelsRaw, &u.RemovedLabelIDs) != nil
+	bad = bad || u.ClearLabels != nil && (string(u.ClearLabels) != "true" || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil)
+	seen := map[string]bool{}
+	for _, id := range slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs) {
+		bad = bad || strings.TrimSpace(id) == "" || seen[id]
+		seen[id] = true
+	}
+	if bad {
+		writeError(w, 400, "Expected a label-only edit with distinct IDs")
+	}
+	return !bad
+}
+
 func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 	var input domain.IssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) {
+	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	if len(input.DocumentUpdateIDs) > 10_000 || slices.ContainsFunc(input.DocumentUpdateIDs, func(id string) bool { return len(id) > 191 }) {
@@ -5461,7 +5494,8 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input domain.BatchIssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) {
+	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input.Update) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	if len(input.IssueIDs) == 0 {
@@ -5490,6 +5524,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	editLabels := input.Update.EditsLabels()
 	var editors issueEditors
+	var labelQuery store.IssueRecordQuery
 	if editLabels {
 		if version := input.Update.ExpectedVersion; version != nil {
 			if input.ExpectedVersions != nil {
@@ -5505,6 +5540,12 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		editors, err = s.issueEditors(r)
 		if err == nil {
 			ctx, err = editors.bind(r)
+		}
+		if err == nil && !s.authDisabled {
+			view := editors.views[0]
+			policy, _, scopeErr := s.store.ProjectDirectoryScope(view)
+			err = scopeErr
+			labelQuery.Access, labelQuery.AllowedTeamIDs = s.issueRecordAccess(r, view.IssueRolePolicy(), policy)
 		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
@@ -5611,12 +5652,13 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if editLabels && !editors.familyEdit(s)(*data, *issue) {
 				return store.ErrAuthForbidden
 			}
+			storedLabels := issue.Labels
 			before, _ := store.MarshalIssueComparisonJSON(issue)
 			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update)
+			changes, err := applyUpdate(data, issue, input.Update, &labelQuery)
 			if err != nil {
 				return err
 			}
@@ -5624,8 +5666,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
-			if bytes.Equal(before, after) {
+			if editLabels && len(changes) == 0 || bytes.Equal(before, after) {
 				updated = append(updated, *issue)
+				issue.Labels = storedLabels
 				continue
 			}
 			changed = true
@@ -5651,8 +5694,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		// parent) and an edit can change an issue outside the batch.
 		for index := range updated {
 			if current, err := issueByID(data, updated[index].ID); err == nil {
-				updated[index] = *current
 				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
+				if !editLabels || postCommit.BatchTargets[current.ID] {
+					updated[index] = *current
+				}
 			}
 		}
 		for _, issue := range data.Issues {
@@ -5717,10 +5762,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
 	}
 	if err == nil && editLabels {
-		metadata, query, readErr := s.issueRecordsQuery(r)
-		err = readErr
-		if err == nil {
-			updated, err = s.projectIssueRecordReferences(r, metadata, query, updated)
+		labelQuery.Workspace = workspaceKey(r)
+		updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, labelQuery, updated)
+		if err == nil && !s.authDisabled {
+			err = s.validateResourceReadAccess(r, editors.views[0])
 		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
@@ -6617,7 +6662,7 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 	notification.UpdatedAt = now
 }
 
-func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput) (map[string]string, error) {
+func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, views ...*store.IssueRecordQuery) (map[string]string, error) {
 	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
@@ -6969,27 +7014,28 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 	if input.EditsLabels() {
 		next := []domain.IssueLabel{}
 		added := labelsByID(data, input.AddedLabelIDs)
-		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) || !labelsAvailableToTeam(data, added, issue.Team.ID) {
+		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) {
 			return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 		}
-		for _, id := range input.RemovedLabelIDs {
-			if label := labelByID(data, id); label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) {
-				return nil, fmt.Errorf("%w: invalid label removal", errInvalid)
+		for _, id := range *input.LabelReferences().LabelIDs {
+			label := labelByID(data, id)
+			if label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) || slices.ContainsFunc(views, func(q *store.IssueRecordQuery) bool {
+				return !labelScopeIsWorkspace(label.Scope) && (q.Access != nil && !q.Access.Admin && !slices.Contains(q.Access.VisibleTeamIDs, label.Scope) || q.AllowedTeamIDs != nil && !slices.Contains(q.AllowedTeamIDs, label.Scope))
+			}) {
+				return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 			}
 		}
-		for _, old := range issue.Labels {
-			if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
+		live := domain.Issue{Labels: issue.Labels}
+		restoreCurrentIssueLabels(data, &live)
+		for i, old := range live.Labels {
+			live.Labels[i].IssueCount = 0
+			if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) ||
+				old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
 				continue
 			}
-			if current := labelByID(data, old.ID); current != nil {
-				old = *current
-				old.IssueCount = 0
-				if old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
-					continue
-				}
-			}
-			next = append(next, old)
+			next = append(next, live.Labels[i])
 		}
+		before.Labels, issue.Labels = live.Labels, live.Labels
 		next = append(next, added...)
 		if !sameStringSet(issueLabelIDs(next), issueLabelIDs(issue.Labels)) {
 			issue.Labels = next
