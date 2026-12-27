@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -33,7 +35,7 @@ func newBulkChannels(t *testing.T, connected bool, private int, closed bool) bul
 	f.ids = scaleIssueBatchBulk(t, f.scaleIssueUpdateFixture, 13+private)[2:]
 	connection := idgen.New("connection-")
 	f.editBaseline = func(data *domain.Bootstrap) {
-		data.Loops, data.IntegrationConnections = nil, nil
+		data.Loops, data.Webhooks, data.IntegrationConnections = nil, nil, nil
 		if connected {
 			data.IntegrationConnections = []domain.IntegrationConnection{{ID: connection, Provider: "slack", Status: "connected", OAuthAuthorized: true}}
 		}
@@ -247,5 +249,181 @@ func TestBulkChannelsCommittedFlags(t *testing.T) {
 	w = f.batch(f.service, f.data.Viewer, nil, f.ids, map[string]any{"stateId": "state_done"}, false)
 	if w.Code != 200 || len(f.sent(t)) != 0 {
 		t.Fatal("disabled notifications should produce no summary")
+	}
+}
+
+func TestBulkChannelsSameAsSingles(t *testing.T) {
+	f := newBulkChannels(t, true, 0, false)
+	ids, edit := f.ids[:10], map[string]any{"stateId": "state_todo"}
+	f.repository.SetWebhookSink(f.service.dispatchDomainEvent)
+	defer f.repository.SetWebhookSink(nil)
+	for _, id := range ids {
+		if w := f.patch(f.service, f.data.Viewer, nil, id, edit, false); w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+	}
+	singles := f.sent(t)
+	if len(singles) != 1 || len(singles["open"]) != 10 {
+		t.Fatalf("single status notifications: %v", singles)
+	}
+	f.service = f.reset(t, "installed")
+	cleanupTestServer(t, f.service)
+	if w := f.batch(f.service, f.data.Viewer, nil, ids, edit, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	bulk := f.sent(t)
+	slices.Sort(bulk["open"])
+	slices.Sort(singles["open"])
+	if len(bulk) != 1 || !slices.Equal(bulk["open"], singles["open"]) {
+		t.Fatalf("bulk %v, singles %v", bulk, singles)
+	}
+}
+
+func TestBulkChannelsCurrentTeam(t *testing.T) {
+	f := newBulkChannels(t, true, 1, false)
+	ws := f.data.Workspace.URLKey
+	var reads atomic.Int64
+	b := f.service.backgroundWork()
+	b.ctx = store.WithSQLStatementObserver(b.ctx, func(q string) {
+		if strings.Contains(q, "FROM issue_records") {
+			reads.Add(1)
+		}
+	})
+	f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+		if e.Type != "issue.batch_updated" {
+			return
+		}
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.current_team", "", nil, func(data *domain.Bootstrap) error {
+			moved, err := issueByID(data, f.ids[0])
+			if err != nil {
+				return err
+			}
+			private, err := issueByID(data, f.ids[11])
+			if err != nil {
+				return err
+			}
+			moved.Team = private.Team
+			moved.Version++
+			data.Issues = slices.DeleteFunc(data.Issues, func(i domain.Issue) bool { return i.ID == f.ids[1] })
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if w := f.batch(f.service, f.data.Viewer, nil, f.ids[:3], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	got := f.sent(t)
+	if len(got) != 1 || len(got["open"]) != 1 || !strings.Contains(got["open"][0], "/issue/PUB-3|") || reads.Load() != 1 {
+		t.Fatalf("posts %v, issue reads %d", got, reads.Load())
+	}
+}
+
+func TestBulkChannelsNoLateLoop(t *testing.T) {
+	f := newBulkChannels(t, true, 0, false)
+	s := newEventLoopServer(f.repository)
+	cleanupTestServer(t, s)
+	ws, loop := f.data.Workspace.URLKey, idgen.New("loop_")
+	f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+		if e.Type != "issue.batch_updated" {
+			return
+		}
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_loop", "", nil, func(data *domain.Bootstrap) error {
+			at := time.Now().UTC()
+			owner := f.principals[2].user
+			data.WorkspaceSettings.FeatureFlags["loops"] = true
+			data.Loops = []domain.Loop{{ID: loop, Name: loop, Status: "published", Enabled: true, Level: "workspace", OwnerID: owner.ID, Creator: owner, Instructions: "Read the issue.", TriggerType: "issue", TriggerConfig: map[string]any{"event": "updated"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if w := f.batch(s, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	bulkLoopRuns(t, s, ws, loop, 0)
+	if len(f.posts) != 1 {
+		t.Fatal("expected one channel post")
+	}
+}
+
+func TestBulkChannelsOutputRetry(t *testing.T) {
+	f := newBulkChannels(t, true, 0, false)
+	ws := f.data.Workspace.URLKey
+	e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, step: 2, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: "batch"}}
+	for _, id := range f.ids[:6] {
+		issue, err := f.repository.IssueRecord(t.Context(), ws, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue.State = domain.WorkflowState{ID: "state_done", Name: "Done", Type: "completed"}
+		raw, _ := json.Marshal(issue)
+		e.bulk = append(e.bulk, domain.DomainEvent{Snapshot: raw, PreviousValues: json.RawMessage(`{"state":{}}`)})
+	}
+	var release func()
+	ctx, _ := f.repository.WithMetadataReadDemand(t.Context())
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if release == nil && strings.Contains(q, "FROM connector_secrets") {
+			var err error
+			release, err = f.repository.HoldMetadataReadWorkForTesting(f.repository.MetadataWorkReadRoomForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	err := f.service.routeEvent(ctx, e, false)
+	if release == nil {
+		t.Fatal("did not reach the last read")
+	}
+	release()
+	if !store.MetadataWorkContended(err) || e.step != 2 || len(f.posts) != 0 {
+		t.Fatalf("before retry: step %d err %v", e.step, err)
+	}
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_closed", "", nil, func(data *domain.Bootstrap) error {
+		data.TeamSettings[f.public].SlackNotifications[slackTeamIssueClosed] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.service.routeEvent(t.Context(), e, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.sent(t)["open"]; len(got) != 6 || strings.Contains(strings.Join(got, "\n"), "was marked") {
+		t.Fatalf("original individual messages: %v", got)
+	}
+}
+
+func TestBulkChannelsInstalledProbe(t *testing.T) {
+	for _, tc := range []struct {
+		provider, status string
+		authorized, want bool
+	}{
+		{"slack", "connected", true, true}, {"slack", "connected", false, false}, {"slack", "disconnected", true, false}, {"other", "connected", true, false},
+	} {
+		f := newBulkChannels(t, true, 0, false)
+		edit := f.editBaseline
+		f.editBaseline = func(data *domain.Bootstrap) {
+			edit(data)
+			c := &data.IntegrationConnections[0]
+			c.Provider, c.Status, c.OAuthAuthorized = tc.provider, tc.status, tc.authorized
+		}
+		f.service = f.reset(t, "installed")
+		cleanupTestServer(t, f.service)
+		var checked atomic.Bool
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if !strings.Contains(q, "oauthAuthorized") || !strings.Contains(q, "workspace_cache_revisions") {
+				return
+			}
+			checked.Store(true)
+			if strings.Count(q, "CASE WHEN rev=") != 2 || len(args) < 8 || fmt.Sprint(args[5]) != "0" || fmt.Sprint(args[6]) != map[bool]string{true: "1", false: "0"}[tc.want] {
+				t.Errorf("expected installed channel decision %v for %+v", tc.want, tc)
+			}
+		})
+		w := f.batchRequest(ctx, f.service, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, nil, false)
+		if w.Code != 200 || !checked.Load() || (len(f.sent(t)["open"]) > 0) != tc.want {
+			t.Fatalf("status %d checked %v case %+v", w.Code, checked.Load(), tc)
+		}
 	}
 }
