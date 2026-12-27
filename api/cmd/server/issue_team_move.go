@@ -127,7 +127,7 @@ func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Te
 		issue.Labels = labels
 	}
 
-	if settings, ok := data.TeamSettings[team.ID]; ok && settings.EstimateType == "notUsed" && issue.Estimate != nil {
+	if issue.Estimate != nil && teamEstimateSettings(data, team.ID).EstimateType == "notUsed" {
 		changes["estimateBefore"], changes["estimate"] = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64), ""
 		issue.Estimate = nil
 	}

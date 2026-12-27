@@ -396,3 +396,21 @@ func TestMCPSaveIssueMovesIssueToAnotherTeam(t *testing.T) {
 		t.Fatalf("a refused move changed the issue: %+v %v", after.Team, err)
 	}
 }
+
+func TestTeamMoveUsesInheritedEstimateType(t *testing.T) {
+	target := domain.Team{ID: "target", Key: "DST"}
+	child := domain.TeamSettings{TeamID: target.ID, ParentTeamID: "parent", EstimateType: "notUsed"}
+	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{
+		"parent": {TeamID: "parent", EstimateType: "fibonacci"},
+	}}
+	for _, inherit := range []bool{false, true} {
+		child.InheritIssueEstimation = inherit
+		data.TeamSettings[target.ID] = child
+		estimate := 3.0
+		issue := domain.Issue{ID: "issue", Team: domain.Team{ID: "source"}, Estimate: &estimate}
+		moveIssueToTeam(&data, &issue, target, nil, map[string]string{})
+		if inherit && (issue.Estimate == nil || *issue.Estimate != estimate) || !inherit && issue.Estimate != nil {
+			t.Errorf("inherit = %t, estimate = %v", inherit, issue.Estimate)
+		}
+	}
+}
