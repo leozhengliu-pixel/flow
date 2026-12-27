@@ -652,7 +652,8 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 			continue
 		}
 		owner, err := s.store.ResolveAccess(ctx, workspace, loop.OwnerID, nil)
-		if store.MetadataWorkContended(err) {
+		err = loopStartReadError(err)
+		if store.MetadataWorkContended(err) || errors.Is(err, store.ErrEventReceiversUnavailable) {
 			return err // Nothing is decided yet, so the next attempt matches again.
 		}
 		owners[loop.OwnerID], refused = owner, errors.Join(refused, err)
