@@ -39,7 +39,7 @@ func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, princip
 	if err != nil {
 		return nil, AccessContext{}, err
 	}
-	if !read.Allowed {
+	if !read.Allowed && !issueRecordSQLSnapshot(ctx) {
 		if err := s.ValidateAccess(ctx, access); err != nil {
 			read.Close()
 			return nil, AccessContext{}, err
@@ -76,14 +76,7 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 			return nil, nil, ErrResourceAccessChanged
 		}
 		tx = snapshot.reader
-		// An issue read observed both values in this same read-only,
-		// repeatable snapshot. End and live authorization still run separately.
-		if authorityOnly && s.RecordJournalReady() {
-			if binding, ok := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); ok && binding.matches(s, snapshot) {
-				epoch, _ = ctx.Value(issueSnapshotEpochKey{binding}).(string)
-				stamp = binding.stamp
-			}
-		}
+		stamp, epoch, _ = s.pinnedSnapshotStamp(ctx, tx, workspace)
 	} else {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
@@ -134,7 +127,7 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		key: resourceAccessCredential(key), metadata: data, projectRef: ref,
 	}
 	teams := projectDetailTeamPolicy{owner: read, principal: data, inline: inline, point: point && epoch != "", rows: map[string]projectDetailTeamRow{}}
-	if authorityOnly {
+	if authorityOnly || issueRecordSQLSnapshot(ctx) {
 		teams.snapshot = tx
 	}
 	contents := map[string]bool{}
@@ -241,9 +234,34 @@ func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceA
 }
 
 func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy *resourceAccessPolicy, ref string) error {
-	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "")
+	pinned := issueRecordSQLSnapshot(ctx)
+	var exact string
+	if pinned {
+		source, err := r.store.retainInstalledSourceAt(ctx, policy.workspace, policy.stamp)
+		if err != nil {
+			return err
+		}
+		// The index can prove a unique exact key even during catalog backfill.
+		// Visibility, team references and the body still come from this transaction.
+		if lookup, _ := savedProjectIndex(source, nil, policy.stamp); lookup != nil {
+			r.source = source
+			if matches := lookup.exactMatches(ref); len(matches) == 1 {
+				exact = lookup.rows[matches[0]].id
+			}
+		} else if source != nil {
+			source.Release()
+		}
+	}
+	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "", exact)
 	if err != nil {
 		return err
+	}
+	// A hidden exact match does not outrank a visible former slug.
+	if exact != "" && (len(candidates) != 1 || !policy.projectVisible(candidates[0])) {
+		keys, candidates, err = r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "", "")
+		if err != nil {
+			return err
+		}
 	}
 	index, allowed := selectResourceProject(policy, candidates, ref)
 	r.Allowed = allowed
@@ -261,9 +279,11 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 	// Freshly written projects can contain values that load-time normalization
 	// would change. Compare with the installed copy before applying defaults.
 	if r.store.BoundedMetadataEnabled() {
-		r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
-		if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
-			return err
+		if !pinned {
+			r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
+			if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
+				return err
+			}
 		}
 		err = r.compatibility(ctx, policy, &source)
 		if errors.Is(err, ErrBoundedMetadataCoverage) && r.source != nil {
@@ -335,12 +355,15 @@ func (r *ResourceRead) projectDetailRecord(ctx context.Context, workspace, key s
 	return project, err
 }
 
-func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspace, ref string, journal bool) ([]string, []domain.Project, error) {
+func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspace, ref string, journal bool, exact string) ([]string, []domain.Project, error) {
 	s := r.store
 	from := " FROM workspace_metadata_records"
 	where := "workspace_key=? AND field='projects'"
 	args := []any{workspace}
-	if journal && tx.journalToken == "" && (!s.db.appCapture.Load() || s.db.captureTriggers.Load()) {
+	if exact != "" {
+		where += " AND " + s.metadataRecordKeyEquals("record_key", "?")
+		args = append(args, exact)
+	} else if journal && tx.journalToken == "" && (!s.db.appCapture.Load() || s.db.captureTriggers.Load()) {
 		var phase, omissions int
 		err := tx.QueryRowContext(ctx, `SELECT phase,omissions FROM metadata_catalog_collections
 			WHERE workspace_key=? AND field='projects'`, workspace).Scan(&phase, &omissions)

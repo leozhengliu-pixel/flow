@@ -962,7 +962,7 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 				continue
 			}
 			same := false
-			err := r.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
+			visit := func(_ int, node metadataLogicalNode) error {
 				var candidate any
 				if kind == "projects" {
 					for _, item := range data.Projects {
@@ -1004,7 +1004,14 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 					}
 				}
 				return nil
-			})
+			}
+			var err error
+			if kind == "projects" && len(data.Projects) == 1 && issueRecordSQLSnapshot(ctx) {
+				field, _, _ := metadataLogicalField(kind)
+				err = r.source.fields[field].visitProjectIDs(ctx, map[string]bool{data.Projects[0].ID: true}, visit)
+			} else {
+				err = r.visitNative(ctx, kind, visit)
+			}
 			if errors.Is(err, ErrMetadataIterationDone) {
 				err = nil
 			}
