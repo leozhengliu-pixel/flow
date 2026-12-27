@@ -88,11 +88,13 @@ func TestCustomerMergeSkipsUnrelatedRows(t *testing.T) {
 			domain.Project{ID: unrelatedMergePrefix + "project", Name: unrelatedMergePrefix, TeamIDs: []string{team.ID}, Customers: []string{other}})
 		data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "request_link", CustomerID: "customer_source", ProjectID: "project_link"},
 			domain.CustomerRequest{ID: unrelatedMergePrefix + "request", CustomerID: other, IssueID: unrelatedMergePrefix + "0"})
+		data.Trash = append(data.Trash, domain.TrashEntry{ID: unrelatedMergePrefix + "trash", ResourceType: "customer_request", ResourceID: other, Payload: json.RawMessage(`{"customerId":"merge-unrelated-customer"}`), DeletedAt: now, ExpiresAt: now.Add(trashRetention)})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for q, want := range map[string]int{
+		"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='trash'":                                        1,
 		"SELECT id FROM issue_records WHERE workspace_key=?":                                                                               size,
 		"SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='comment'":                                                size,
 		"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('customers','customerRequests','projects')": 3,
@@ -299,5 +301,25 @@ func TestCustomerMergeIdentityLimits(t *testing.T) {
 				t.Fatalf("expected a clear limit error and unchanged workspace, got %v", reply)
 			}
 		})
+	}
+}
+
+func TestCustomerMergeRestoresTrashedRequestAtTarget(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+	source := authRequest[domain.Customer](t, f.admin, http.MethodPost, api+"customers", map[string]string{"name": "Source"}, ws, http.StatusCreated)
+	target := authRequest[domain.Customer](t, f.admin, http.MethodPost, api+"customers", map[string]string{"name": "Target"}, ws, http.StatusCreated)
+	req := authRequest[domain.CustomerRequest](t, f.admin, http.MethodPost, api+"customer-requests", map[string]string{"customerId": source.ID, "body": "Keep this request"}, ws, http.StatusCreated)
+	authRequest[any](t, f.admin, http.MethodDelete, api+"customer-requests/"+req.ID, nil, ws, http.StatusNoContent)
+	data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+	i := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == req.ID })
+	if !ok || i < 0 {
+		t.Fatal("request missing from trash")
+	}
+	authRequest[domain.Customer](t, f.admin, http.MethodPost, api+"customers/"+source.ID+"/merge", customerMergeInput{TargetCustomerID: target.ID}, ws, http.StatusOK)
+	restored := authRequest[domain.CustomerRequest](t, f.admin, http.MethodPost, api+"trash/"+data.Trash[i].ID+"/restore", nil, ws, http.StatusOK)
+	if restored.ID != req.ID || restored.CustomerID != target.ID || restored.Body != req.Body {
+		t.Fatalf("restored request = %+v", restored)
 	}
 }

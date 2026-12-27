@@ -451,6 +451,7 @@ dialect	./cmd/server	TestCredentialTelemetryIsFilteredBeforeProjectionAndOldRepl
 dialect	./cmd/server	TestCredentialUseIsRecordedAfterADisconnect
 dialect	./cmd/server	TestCustomerMergeDifferential
 dialect	./cmd/server	TestCustomerMergeIdentityLimits
+dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -72,6 +73,18 @@ func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 				data.CustomerRequests[index].UpdatedAt = now
 				moved++
 			}
+		}
+		for index, entry := range data.Trash {
+			var request domain.CustomerRequest
+			if entry.ResourceType != "customer_request" || json.Unmarshal(entry.Payload, &request) != nil || request.CustomerID != sourceID {
+				continue
+			}
+			request.CustomerID = targetID
+			payload, err := json.Marshal(request)
+			if err != nil {
+				return err
+			}
+			data.Trash[index].Payload = payload
 		}
 		for index := range data.Projects {
 			customers := data.Projects[index].Customers
