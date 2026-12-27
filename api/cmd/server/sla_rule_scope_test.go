@@ -245,7 +245,10 @@ func TestSLARuleWriteDifferential(t *testing.T) {
 	}
 	member, guest, admin := sign("member"), sign("guest"), sign("admin")
 	key := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{public}))
-	handler := f.host.Config.Handler
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Request-ID", "sla-rule-comparison")
+		f.host.Config.Handler.ServeHTTP(w, r)
+	})
 	now := time.Now().UTC()
 	const prior = "sla_rule_prior"
 	audit := func() map[[2]string]int {
