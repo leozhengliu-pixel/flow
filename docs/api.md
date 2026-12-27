@@ -339,11 +339,16 @@ server restart can prevent delivery even though the edit was saved.
 
 The web app sends one request to the internal route
 `POST /api/issue-records/batch/delete` (also `POST /api/issues/batch/delete`).
-It sends `issueIds` and one positive `expectedVersions` entry per distinct ID.
-When supplied, these versions must match exactly. A mismatch returns
-`409 VERSION_CONFLICT` with `staleIds` in request order and no `current` array.
-If any selected issue is missing or hidden, the server returns 404.
-Neither response moves any issues.
+The app sends `issueIds` and one positive integer in `expectedVersions` for
+each distinct ID, even when only one issue is selected. The route also accepts
+requests without `expectedVersions`. An empty selection, missing or extra
+version keys, or a version below one returns 400.
+
+Each supplied version must match exactly, even if only an unrelated field
+changed. A mismatch returns `409 VERSION_CONFLICT` with `staleIds` in request
+order and no `current` array. A missing or hidden issue returns 404. If edit
+access changes before the write, the server can return 403. None of these
+responses move any issues.
 
 A parent and its selected descendants move to trash together. Set
 `keepSubIssues` to true to detach surviving children. Success returns 204.
