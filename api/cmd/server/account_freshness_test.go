@@ -92,9 +92,21 @@ func TestAccountRoutesDuringPeerLag(t *testing.T) {
 	})
 	t.Run("installed metadata required", func(t *testing.T) {
 		authRequest[any](t, member, http.MethodPost, base+"/api/invitations/accept", accept, key, http.StatusServiceUnavailable)
-		authRequest[any](t, member, http.MethodGet, base+"/api/workspaces/"+key+"/access-status", nil, "", http.StatusServiceUnavailable)
+	})
+	t.Run("workspace policy without installation", func(t *testing.T) {
+		status := authRequest[struct {
+			Reason        string
+			Workspace     domain.Workspace
+			HasMembership bool
+		}](t, member, http.MethodGet, base+"/api/workspaces/"+key+"/access-status", nil, "", http.StatusOK)
+		if status.HasMembership || status.Reason != "no_access" || status.Workspace.Name != name {
+			t.Fatal("expected the committed name and withdrawn membership")
+		}
 		// A workspace route without a header still resolves the viewer's last workspace.
-		authRequest[any](t, f.admin, http.MethodGet, base+"/api/viewer", nil, "", http.StatusServiceUnavailable)
+		viewer := authRequest[viewerResponse](t, f.admin, http.MethodGet, base+"/api/viewer", nil, "", http.StatusOK)
+		if viewer.Workspace == nil || viewer.Workspace.Name != name || viewer.User.ID != f.data.Viewer.ID {
+			t.Fatal("expected the inferred workspace and current viewer")
+		}
 	})
 	t.Run("ended session", func(t *testing.T) {
 		if err := writer.Logout(t.Context(), sessionTokenOf(t, member, base)); err != nil {

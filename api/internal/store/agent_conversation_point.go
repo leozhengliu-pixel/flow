@@ -78,17 +78,29 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 			read.Close()
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return nil, err
+	var tx *sqlTx
+	pinned := issueRecordSQLSnapshot(ctx)
+	if pinned {
+		binding, _, err := s.directorySnapshot(ctx, workspace, ownerID)
+		if err != nil {
+			return nil, err
+		}
+		tx = binding.reader
+	} else {
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
 	read.Session, _, err = s.agentSessionPoint(ctx, tx, workspace, ownerID, ref, "", read.owner)
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	if !pinned {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
 	if bodies {
 		if err := read.LoadBodies(ctx, workspace); err != nil {

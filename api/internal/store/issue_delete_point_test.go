@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -90,6 +91,51 @@ func (f *issueDeleteFixture) check(t *testing.T, callbacks, events int) {
 	if rows != 1-events || f.callbacks != callbacks || f.events != events || f.store.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("rows=%d callbacks=%d events=%d work=%d", rows, f.callbacks, f.events, f.store.MetadataWorkUsedForTesting())
 	}
+}
+
+func TestIssueDeleteCanceledBeforeWrite(t *testing.T) {
+	f := newLinkedIssueDeleteFixture(t)
+	// Keep the transaction alive independently of the request. Count entry
+	// into the write path even when the driver would return cancellation.
+	tx, err := f.store.db.BeginTx(t.Context(), f.store.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	id := f.selection.ID
+	p := issueDeleteImage{deleting: map[string]bool{id: true}}
+	loaded := map[string]domain.Issue{id: {ID: id}}
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	writes := tx.metadataWrites
+	_, err = p.persistDeleted(ctx, tx, f.data.Workspace.URLKey, loaded)
+	if !errors.Is(err, context.Canceled) || tx.issueCounts != nil || tx.metadataWrites != writes || len(loaded) != 1 {
+		t.Fatalf("canceled delete: err=%v queued counts=%t writes=%d remaining=%d", err, tx.issueCounts != nil, tx.metadataWrites-writes, len(loaded))
+	}
+	tx.Rollback()
+	f.check(t, 0, 0)
+
+	// Cancel the actual request after link selection and before persistence.
+	request, disconnect := context.WithCancel(f.ctx)
+	defer disconnect()
+	deletes := 0
+	request = WithSQLStatementObserver(request, func(q string) {
+		if strings.HasPrefix(q, "DELETE FROM issue_") {
+			deletes++
+		}
+	})
+	err = f.remove(request, func(data *domain.Bootstrap) error {
+		if len(data.SLAEvents) != 1 || data.SLAEvents[0].IssueID != id {
+			return errors.New("missing associated event")
+		}
+		data.SLAEvents = nil
+		disconnect()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || deletes != 0 {
+		t.Fatalf("disconnected request: err=%v delete statements=%d", err, deletes)
+	}
+	f.check(t, 1, 0)
 }
 
 func TestIssueDeleteSessionCoordinated(t *testing.T) {
@@ -220,11 +266,17 @@ func TestIssueDeleteSessionRevokedDuringCallback(t *testing.T) {
 	})
 }
 
-func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
-	f := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
-		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: data.Issues[0].ID, Type: "started", CreatedAt: data.Issues[0].CreatedAt})
+func newLinkedIssueDeleteFixture(t *testing.T) *issueDeleteFixture {
+	t.Helper()
+	return newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
+		issue := data.Issues[0]
+		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: issue.ID, Type: "started", CreatedAt: issue.CreatedAt})
 		return nil
 	})
+}
+
+func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
+	f := newLinkedIssueDeleteFixture(t)
 	stop := errors.New("selected prior association")
 	locks := 0
 	ctx := WithSQLStatementObserver(f.ctx, func(q string) {
@@ -240,10 +292,13 @@ func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
 		if f.store.dialect != "sqlite" && locks != 3 {
 			t.Fatalf("expected activity, comment and notification locks before the family callback, got %d", locks)
 		}
-		if f.store.writeMu.TryLock() {
-			f.store.writeMu.Unlock()
-			return errors.New("associated issue used fast path")
+		if f.coordinated != 2 {
+			return errors.New("associated issue did not restart with the family writer")
 		}
+		if !f.store.writeMu.TryLock() {
+			return errors.New("associated issue held the process lock during the callback")
+		}
+		f.store.writeMu.Unlock()
 		if len(data.SLAEvents) != 1 || data.SLAEvents[0].IssueID != f.selection.ID {
 			return errors.New("lost associated event")
 		}
@@ -253,6 +308,66 @@ func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check(t, 1, 0)
+}
+
+func TestIssueDeleteLinkedDuringEdit(t *testing.T) {
+	f := newLinkedIssueDeleteFixture(t)
+	ws := f.data.Workspace.URLKey
+	n, err := f.create(f.bind(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, _ := rotationMember(t, scaleFixture{f.store.testViewOwner, f.data}, false)
+	ctx, err := f.store.WithIssueDeleteSession(f.ctx, ws, f.data.Workspace.ID, f.token, f.selection, allowProjectFixtureMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, trace := newMutationTrace(ctx, time.Now())
+	otherID, title := fmt.Sprintf("issue_%d", n), "Another member's edit"
+	before, edited, lockedSQL := f.coordinated, false, 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if trace.holdsLock() {
+			lockedSQL++
+		}
+		// The family attempt checks the installed revision before opening
+		// its transaction. Even SQLite's single writer is still available.
+		if edited || f.coordinated-before != 2 || !strings.HasPrefix(q, "SELECT "+metadataStampColumns) {
+			return
+		}
+		edited = true
+		edit, admission := WithInteractiveWrite(ContextWithActor(t.Context(), member), time.Now())
+		got, err := f.store.UpdateIssueRecord(edit, ws, otherID, nil,
+			IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}},
+			func(_ *domain.Bootstrap, issue *domain.Issue) error { issue.Title = title; return nil })
+		if _, waits := admission.LockWait(); err != nil || waits != 0 || got.Title != title {
+			t.Errorf("edit during delete: waits=%d title=%q err=%v", waits, got.Title, err)
+		}
+	})
+	if err := f.remove(ctx, func(data *domain.Bootstrap) error {
+		if !edited || len(data.SLAEvents) != 1 || data.SLAEvents[0].IssueID != f.selection.ID {
+			return errors.New("expected the concurrent edit and the selected link")
+		}
+		data.SLAEvents = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	locks := 0
+	for i, stage := range trace.stages {
+		if stage.name == "lock_wait" {
+			locks++
+			if i == 0 || trace.stages[i-1].name != "issue-delete-committed" {
+				t.Error("process lock taken before commit")
+			}
+		}
+	}
+	if lockedSQL != 0 || locks != 1 || trace.holdsLock() {
+		t.Fatalf("statements under process lock=%d lock acquisitions=%d", lockedSQL, locks)
+	}
+	if saved, err := f.store.IssueRecord(t.Context(), ws, otherID); err != nil || saved.Title != title {
+		t.Fatalf("saved edit after delete: title=%q err=%v", saved.Title, err)
+	}
+	f.check(t, 1, 1)
 }
 
 func TestIssueDeleteSessionInstallFailure(t *testing.T) {
@@ -304,10 +419,7 @@ func TestIssueDeleteSessionReleaseFailure(t *testing.T) {
 }
 
 func TestIssueDeleteSessionRevokedOnFallback(t *testing.T) {
-	f := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
-		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: data.Issues[0].ID, Type: "started", CreatedAt: data.Issues[0].CreatedAt})
-		return nil
-	})
+	f := newLinkedIssueDeleteFixture(t)
 	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
 		err := run()
 		if errors.Is(err, errIssueDeleteComplex) {

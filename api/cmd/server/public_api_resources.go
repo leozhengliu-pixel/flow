@@ -176,7 +176,7 @@ func (s *server) getViewer(w http.ResponseWriter, r *http.Request) {
 		response.ExpiresAt = key.ExpiresAt
 	}
 	if workspaceKey(r) != "" {
-		if data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r)); ok {
+		if data, ok := s.workspaceReadMetadata(r); ok {
 			workspace := data.Workspace
 			response.Workspace = &workspace
 			if s.authDisabled {
@@ -193,7 +193,7 @@ func (s *server) getViewer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	s.writeIssueRead(w, r, response)
 }
 
 // GET /api/organization
@@ -530,7 +530,7 @@ func (s *server) workflowDirectoryCatalog(w http.ResponseWriter, r *http.Request
 		return data, func() {}, true
 	}
 	if !s.store.BoundedMetadataEnabled() {
-		catalog, err := s.issueWorkflowCatalog(data.Workspace.URLKey)
+		catalog, err := s.issueWorkflowCatalog(r.Context(), data.Workspace.URLKey)
 		if err != nil {
 			publicDirectoryError(w, r, err)
 			return domain.Bootstrap{}, nil, false

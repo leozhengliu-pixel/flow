@@ -375,7 +375,7 @@ func TestRevocationDuringLastRefreshBuild(t *testing.T) {
 				var joined sync.WaitGroup
 				during := make([]revocationAnswer, len(requests))
 				p.revokeInLastBuild(t, tc, member, func() {
-					p.send(t, client, token, p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved"})
+					p.send(t, client, token, p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved/relations"})
 				}, func() {
 					for i, q := range requests {
 						joined.Go(func() { during[i] = p.send(t, client, token, p.readerURL, q) })
@@ -428,7 +428,7 @@ func TestRevocationDuringLastRefreshBuildReachesStreams(t *testing.T) {
 				}
 
 				p.revokeInLastBuild(t, tc, member, func() {
-					p.send(t, client, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved"})
+					p.send(t, client, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved/relations"})
 				}, func() {})
 				after, status := p.stream(t, client)
 				if tc.everything && status < 300 {

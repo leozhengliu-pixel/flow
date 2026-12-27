@@ -37,7 +37,7 @@
     "beginSettingsReadSource": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains the installed logical source and validates the request's workspace identity before any record selection.",
+      "reason": "Validates workspace identity before selection. API key reads use the authorization transaction and its exact generation when pinned. Other reads retain the installed logical source.",
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Shared owned source for settings reads."

@@ -246,7 +246,7 @@ func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx,
 			}
 		}
 	}
-	return lockIssuePreimages(ctx, tx, workspace, raw, nil)
+	return lockIssuePreimages(ctx, tx, workspace, raw, nil, false)
 }
 
 // A full replacement can rebase a record or rewrite the collection order

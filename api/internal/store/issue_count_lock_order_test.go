@@ -219,11 +219,15 @@ func TestIssueDeleteInlineTrashLockOrder(t *testing.T) {
 // Use the original session, bound before the storage change.
 func TestIssueDeleteInlineTrashAfterBinding(t *testing.T) {
 	d := inlineTrashDeleteFixture(t)
+	before := d.coordinated
 	if err := d.remove(d.ctx, func(*domain.Bootstrap) error {
-		if d.store.writeMu.TryLock() {
-			d.store.writeMu.Unlock()
-			return errors.New("inline trash used the standalone writer")
+		if d.coordinated-before != 2 {
+			return errors.New("inline trash did not restart with the family writer")
 		}
+		if !d.store.writeMu.TryLock() {
+			return errors.New("inline trash held the process lock during the callback")
+		}
+		d.store.writeMu.Unlock()
 		return nil
 	}); err != nil {
 		t.Fatal(err)

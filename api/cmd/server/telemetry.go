@@ -152,6 +152,7 @@ func telemetryHandler(rec *telemetry.Recorder, mux *http.ServeMux, next http.Han
 			w.Header().Set("Flow-Telemetry-Route", route)
 		}
 		ctx := rec.BeginRequest(r.Context(), route, r.Method)
+		project := pattern == "GET /api/projects" || pattern == "GET /api/projects/{id}"
 		code, written := 0, int64(0)
 		busy := false
 		writeHeader := func(status int) {
@@ -179,12 +180,18 @@ func telemetryHandler(rec *telemetry.Recorder, mux *http.ServeMux, next http.Han
 			WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
 				return func(status int) {
 					writeHeader(status)
+					if project {
+						defer telemetry.Begin(ctx, telemetry.ProjectWrite).End()
+					}
 					next(status)
 				}
 			},
 			Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
 				return func(p []byte) (int, error) {
 					writeHeader(http.StatusOK)
+					if project {
+						defer telemetry.Begin(ctx, telemetry.ProjectWrite).End()
+					}
 					n, err := next(p)
 					written += int64(n)
 					return n, err
@@ -193,6 +200,9 @@ func telemetryHandler(rec *telemetry.Recorder, mux *http.ServeMux, next http.Han
 			ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
 				return func(src io.Reader) (int64, error) {
 					writeHeader(http.StatusOK)
+					if project {
+						defer telemetry.Begin(ctx, telemetry.ProjectWrite).End()
+					}
 					n, err := next(src)
 					written += n
 					return n, err

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"flow/api/internal/telemetry"
 )
 
 // The legacy-view lane (coldAccessorView) bounds the replica's concurrent
@@ -91,6 +93,7 @@ func (r *metadataResidency) waitLegacyViewLane(ctx context.Context, lane chan st
 		return nil
 	default:
 	}
+	defer telemetry.Begin(ctx, telemetry.ColdViewWait).End()
 	limits := r.legacyViewLimits()
 	request := requestColdWait(ctx)
 	if limits.waiting.Add(1) > limits.limit.Load() && request != nil {

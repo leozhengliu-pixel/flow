@@ -108,6 +108,11 @@ func (s *server) pulseSummaryRequestContext(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) getPulseCapabilities(w http.ResponseWriter, r *http.Request) {
+	if access, ok := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess); ok && access.err == nil && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		data := access.metadata
+		s.writeIssueRead(w, r, map[string]bool{"aiSummaries": s.pulseAIAllowed(data.WorkspaceSettings, data.ViewerRole), "audio": s.pulseAudioAllowed(data.WorkspaceSettings, data.ViewerRole)})
+		return
+	}
 	snapshot, viewer, ok := s.pulseSummaryRequestContext(w, r)
 	if !ok {
 		return

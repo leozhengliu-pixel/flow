@@ -261,6 +261,7 @@ func TestMCPSlowRequestAttributes(t *testing.T) {
 	t.Cleanup(func() { startedRecorders.Add(-1) })
 	for _, tc := range []struct{ name, category, wantName, wantCategory string }{
 		{"list_issues", "deadline", "list_issues", "deadline"},
+		{"list_issues", "timeout", "list_issues", "timeout"},
 		{"private_name", "private_error", "other", "other"},
 	} {
 		ctx := r.BeginRequest(t.Context(), "/mcp", "POST")
@@ -289,6 +290,40 @@ func TestMCPSlowRequestAttributes(t *testing.T) {
 			if where == "event" && values["flow.stage.mcp.tool_us"].GetIntValue() != 201000 {
 				t.Error("missing total tool duration")
 			}
+		}
+	}
+}
+
+func TestMCPSlowRequestBeforeDispatch(t *testing.T) {
+	r, err := New(Options{Enabled: true, SlowRequest: time.Millisecond, Routes: []string{"/mcp"},
+		Targets: [3]Target{logs: {URL: "http://127.0.0.1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedRecorders.Add(1)
+	t.Cleanup(func() { startedRecorders.Add(-1) })
+	ctx := r.BeginRequest(t.Context(), "/mcp", "POST")
+	fromContext(ctx).start = time.Now().Add(-time.Second)
+	r.EndRequest(ctx, 429, false, 0)
+	log := r.logData([]event{<-r.eventQueue}).(*logsservice.ExportLogsServiceRequest).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	values := map[string]*common.AnyValue{}
+	for _, a := range log.Attributes {
+		values[a.Key] = a.Value
+	}
+	if values["flow.kind"].GetStringValue() != "other" || values["flow.mcp.error"].GetStringValue() != "busy" ||
+		values["flow.mcp.calls"] == nil || values["flow.mcp.calls"].GetIntValue() != 0 {
+		t.Fatal("expected an admission refusal without a tool call")
+	}
+	ctx = r.BeginRequest(t.Context(), "/mcp", "POST")
+	BeginOperation(ctx, MCP, "private_name").EndMCP("private_error")
+	r.EndRequest(ctx, 200, false, 0)
+	key := seriesKey{mcpDuration, labels{route: "/mcp", kind: "other"}}
+	if h := r.instruments.hist[key]; h == nil || h.count != 1 {
+		t.Fatal("expected one call outside the tool inventory")
+	}
+	for k := range r.instruments.hist {
+		if k.measure == mcpDuration && k != key {
+			t.Fatal("unexpected MCP metric labels")
 		}
 	}
 }

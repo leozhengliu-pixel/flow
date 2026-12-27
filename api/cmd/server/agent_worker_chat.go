@@ -2248,7 +2248,7 @@ func (s *server) updateWorkerChatBudget(ctx context.Context, run store.AgentRun,
 		return workerChatBudgetEncode(budget, state)
 	})
 	if err != nil {
-		log.Printf("agent run %s: tool budget not saved: %v", run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool budget not saved", "run_id", run.ID, "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 }
 

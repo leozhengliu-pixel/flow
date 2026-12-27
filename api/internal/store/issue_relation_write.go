@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -71,7 +72,7 @@ func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, i
 		return nil, fmt.Errorf("issue mutation scope exceeds 1000 records")
 	}
 	if parent {
-		if err := lockDiscoveredIssues(ctx, rows, records); err != nil {
+		if err := lockDiscoveredIssues(ctx, rows, records, false); err != nil {
 			return nil, err
 		}
 	}
@@ -80,7 +81,7 @@ func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, i
 
 // The caller discovered these rows without locks. Take one sorted pass
 // before the callback and restart if any of its inputs changed.
-func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records map[string]storedIssueRecord) error {
+func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records map[string]storedIssueRecord, noWait bool) error {
 	if rows.tx.dialect == "sqlite" {
 		return nil
 	}
@@ -88,15 +89,18 @@ func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records 
 	for id, record := range records {
 		raw[id] = record.raw
 	}
-	return lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, rows.owner.reserve)
+	return lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, rows.owner.reserve, noWait)
 }
 
-func lockIssuePreimages(ctx context.Context, tx *sqlTx, workspace string, raw map[string][]byte, reserve func(context.Context, uint64) error) error {
+func lockIssuePreimages(ctx context.Context, tx *sqlTx, workspace string, raw map[string][]byte, reserve func(context.Context, uint64) error, noWait bool) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	locked, err := readIssueRows(ctx, tx, workspace, sortedKeys(raw), true, reserve)
+	locked, err := readIssueRowsOwned(ctx, tx, workspace, sortedKeys(raw), true, noWait, reserve, nil)
 	if err != nil {
+		if noWait && deleteLockError(err) == ErrConcurrentWrite {
+			return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
+		}
 		return err
 	}
 	for id, before := range raw {

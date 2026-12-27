@@ -1,0 +1,204 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/coding"
+	appconfig "flow/api/internal/config"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestProjectUpdatesDuringPeerLag(t *testing.T) {
+	scaleOptions(t)
+	p := newBrowserPeer(t)
+	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("updates-")+"@example.test", "member", p.data.Teams[0].ID)
+	const project = "updates-project"
+	body := strings.Repeat("window", 50000)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.updates", project, nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Updates", TeamIDs: []string{p.data.Teams[0].ID}}, domain.Project{ID: "private-project", Name: "Private", TeamIDs: []string{p.private}})
+		if data.ProjectUpdates == nil {
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		}
+		now := time.Now().UTC()
+		for i := range 21 {
+			update := domain.ProjectUpdate{ID: fmt.Sprintf("update-%02d", i), ProjectID: project, Body: "Progress", User: data.Viewer, CreatedAt: now.Add(-time.Duration(i) * time.Hour)}
+			if i == 0 {
+				update.Body = body
+			}
+			data.ProjectUpdates[project] = append(data.ProjectUpdates[project], update)
+		}
+		data.ProjectUpdates["private-project"] = []domain.ProjectUpdate{{ID: "private-update", ProjectID: "private-project", Body: "Restricted", User: data.Viewer, CreatedAt: now}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/projects/" + project + "/updates"
+	checkBrowserPeerPage(t, p, handler, member, path, "update-20", "private-update")
+	const window = path + "?window=1&limit=20"
+	first := decodeRecorder[scaleUpdatePage](t, checkBrowserPeerPage(t, p, handler, member, window, "update-00", "update-20", "private-update"), 200)
+	if !first.Details["update-00"] || !first.HasMore || first.NextCursor == "" || first.Total != 21 || len(first.Items) != 20 {
+		t.Fatal("missing project window continuation or detail")
+	}
+	checkBrowserPeerPage(t, p, handler, member, window+"&cursor="+first.NextCursor, "update-20", "update-00", "private-update")
+	const detail = path + "?window=1&update=update-00"
+	var reconstructed []byte
+	for page, next := 0, detail; ; page++ {
+		if page > 12 {
+			t.Fatal("fragment continuation did not end")
+		}
+		part := decodeRecorder[struct {
+			Data, Revision, AuthzEpoch, NextCursor string
+			Offset                                 int
+			HasMore                                bool
+		}](t, checkBrowserPeerPage(t, p, handler, member, next, "base64-json"), 200)
+		if part.Offset != len(reconstructed) || part.AuthzEpoch != first.AuthzEpoch || part.Revision != first.Revision {
+			t.Fatal("fragment authority or offset changed")
+		}
+		chunk, err := base64.StdEncoding.DecodeString(part.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconstructed = append(reconstructed, chunk...)
+		if !part.HasMore {
+			break
+		}
+		if part.NextCursor == "" {
+			t.Fatal("missing fragment cursor")
+		}
+		next = detail + "&cursor=" + part.NextCursor
+	}
+	var update domain.ProjectUpdate
+	if err := json.Unmarshal(reconstructed, &update); err != nil || update.ID != "update-00" || update.Body != body {
+		t.Fatalf("incomplete update: %v", err)
+	}
+	if w := browserPeerGET(t, p, handler, member, "/api/projects/private-project/updates"); w.Code != 403 || strings.Contains(w.Body.String(), "private-update") {
+		t.Fatalf("private project updates: %d", w.Code)
+	}
+	revokeBrowserPeerRead(t, p, member, user, "/api/projects/{id}/updates", path, p.peer.listProjectUpdates, "update-00")
+}
+
+func TestProjectHistoryDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	team := p.data.Teams[0].ID
+	admin, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Admin", idgen.New("history-")+"@example.test", "admin", team)
+	member, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("history-")+"@example.test", "member", team)
+	const project = "history-project"
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.history", project, nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "History", TeamIDs: []string{team}}, domain.Project{ID: "history-private", Name: "Private", TeamIDs: []string{p.private}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{project, "history-private"} {
+		if err := p.repository.AppendAuditEntries(t.Context(), p.data.Workspace.ID, domain.AuditLogEntry{ID: idgen.New("audit-"), Actor: p.data.Viewer, Action: "updated", ResourceType: "project", ResourceID: id, Metadata: map[string]any{"title": "Activity " + id}, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/projects/" + project + "/history?limit=200"
+	checkBrowserPeerPage(t, p, handler, admin, path, "Activity "+project, "history-private")
+	checkBrowserPeerPage(t, p, handler, member, path, `"total":0`, "Activity", "history-private")
+	if w := browserPeerGET(t, p, handler, admin, "/api/projects/history-private/history?limit=200"); w.Code != 403 || strings.Contains(w.Body.String(), "history-private") {
+		t.Fatalf("private project history: %d", w.Code)
+	}
+	revokeBrowserPeerRead(t, p, admin, user, "/api/projects/{id}/history", path, p.peer.projectHistory, "Activity")
+}
+
+func TestCodingStatusDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	p.peer.initCoding(appconfig.CodingConfig{Enabled: true, Provider: appconfig.CodingProviderFake})
+	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("status-")+"@example.test", "member", p.data.Teams[0].ID)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.status", "", nil, func(data *domain.Bootstrap) error {
+		if data.WorkspaceSettings.FeatureFlags == nil {
+			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+		}
+		data.WorkspaceSettings.FeatureFlags[coding.FeatureFlag] = true
+		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: "status-connection", Provider: domain.CodeHostGitLab, Status: "connected"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/coding/status"
+	admin := checkBrowserPeerPage(t, p, handler, p.admin, path, `"enabled":true`, "status-connection")
+	status := decodeRecorder[struct {
+		Preflight []any
+		CodeHosts []struct {
+			CodeHost  string
+			Connected bool
+		}
+	}](t, admin, 200)
+	connected := false
+	for _, host := range status.CodeHosts {
+		if host.CodeHost == domain.CodeHostGitLab {
+			connected = host.Connected
+		}
+	}
+	if !connected || len(status.Preflight) == 0 {
+		t.Fatal("missing current connection or admin preflight")
+	}
+	checkBrowserPeerPage(t, p, handler, member, path, `"preflight":[]`, "status-connection")
+	revokeBrowserPeerRead(t, p, member, user, path, path, p.peer.getCodingStatus, "preflight")
+}
+
+// Calling authenticate with no snapshot routing mux selects the base
+// installed authorization path for exactly the same URL and handler.
+func TestBrowserPeerIdleStatements(t *testing.T) {
+	scaleOptions(t)
+	p := newBrowserPeer(t)
+	p.peer.initCoding(appconfig.CodingConfig{})
+	key := p.data.Workspace.URLKey
+	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
+	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
+	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/issue-records/{id}/context", p.peer.getIssueRecordContext)
+	mux.HandleFunc("GET /api/issue-records/{id}/related", p.peer.getIssueRecordRelated)
+	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
+	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
+	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
+	mux.HandleFunc("GET /api/coding/status", p.peer.getCodingStatus)
+	base := p.peer.authenticate(mux)
+	routed := p.peer.withColdMetadataRouteMux(mux, base)
+	count := func(handler http.Handler, path string) int64 {
+		var statements atomic.Int64
+		observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) })
+			handler.ServeHTTP(w, r.WithContext(ctx))
+		})
+		if w := browserPeerGET(t, p, observe, p.admin, path); w.Code != 200 {
+			t.Fatalf("%s: status %d", path, w.Code)
+		}
+		return statements.Load()
+	}
+	for _, path := range []string{
+		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
+		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
+		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
+		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
+	} {
+		count(base, path)
+		count(routed, path)
+		want, got := count(base, path), count(routed, path)
+		t.Logf("%s: installed %d, browser %d statements", path, want, got)
+		if want == 0 || got != want {
+			t.Errorf("%s idle SQL count changed", path)
+		}
+	}
+}

@@ -834,9 +834,17 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return stopped()
 	})
+	var window store.RealtimeReplayWindow
 	admitted, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, admitted.userID, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
 		if !negotiated {
+			if session != nil && durable {
+				// Sample the replay boundary after registration and before the
+				// session recheck. The same subscriber buffers everything newer.
+				var err error
+				window, err = s.store.OpenRealtimeReplay(r.Context(), metadata.Workspace.ID, replaySeq)
+				return window.Head, err
+			}
 			if session != nil {
 				return s.store.RealtimeSubscriptionHead(r.Context(), metadata.Workspace.ID)
 			}
@@ -932,7 +940,12 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if durable {
-		cursor, ok := s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
+		var cursor int64
+		if session != nil && !negotiated {
+			cursor, ok = s.replayBudgetedWindow(w, r, window, replaySeq)
+		} else {
+			cursor, ok = s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
+		}
 		// After a restore, let every tab reconnect from its refreshed
 		// snapshot before delivering changes with lower sequence numbers.
 		if !ok || cursor < replaySeq {
@@ -1319,13 +1332,16 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 	active := input.Active == nil || *input.Active
 	minimal := minimalPresenceRequest(r)
 	var point *store.PointAuthorization
-	if s.pointRoute(r) && presencePointRequest(r) && (!minimal || active && (input.IssueID != "" || input.DocumentID != "")) {
+	if s.pointRoute(r) && presencePointRequest(r) && (writeAdmissionFrom(r.Context()) != nil || !r.URL.Query().Has("issues")) && (!minimal || active && (input.IssueID != "" || input.DocumentID != "")) {
 		issueID, documentID := input.IssueID, input.DocumentID
 		if !active {
 			issueID, documentID = "", ""
 		}
 		var err error
 		point, err = s.presencePointAuthority(r, issueID, documentID)
+		if s.restartWrite(r, err) {
+			return
+		}
 		if err != nil {
 			writePresenceAuthorizationError(w, err)
 			return

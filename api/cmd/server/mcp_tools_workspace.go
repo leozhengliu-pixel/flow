@@ -1005,7 +1005,7 @@ func (s *server) saveMCPView(ctx context.Context, actor mcpActor, data domain.Bo
 	rawFilters, hasFilters := args["filters"]
 	rawAdvanced, hasAdvanced := args["advancedFilters"]
 	if hasFilters || hasAdvanced {
-		data.States, err = s.issueWorkflowFilterStates(data, teamID)
+		data.States, err = s.issueWorkflowFilterStates(ctx, data, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -1112,7 +1112,7 @@ func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain
 	if issue.State.Type != "backlog" || issue.TriagedAt != nil || issue.ArchivedAt != nil {
 		return nil, fmt.Errorf("issue %s is not in triage", issue.Identifier)
 	}
-	teamStates, err := s.issueWorkflow(data.Workspace.URLKey, issue.Team.ID)
+	teamStates, err := s.issueWorkflow(ctx, data.Workspace.URLKey, issue.Team.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1641,7 +1641,7 @@ func (s *server) saveMCPTemplate(ctx context.Context, actor mcpActor, data domai
 			if stateTeam == "" {
 				return nil, fmt.Errorf("team is required to set a template state")
 			}
-			stateID, err := s.resolveMCPStateID(data.Workspace.URLKey, stateTeam, value)
+			stateID, err := s.resolveMCPStateID(ctx, data.Workspace.URLKey, stateTeam, value)
 			if err != nil {
 				return nil, err
 			}

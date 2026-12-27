@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -32,17 +33,18 @@ func (s *server) listDrafts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	drafts, err := s.store.UserDrafts(r.Context(), access)
-	if deferAuthorizationRetry(r, err) {
+	if deferAuthorizationRetry(r, err) || errors.Is(err, store.ErrAccessPolicyMoved) &&
+		(!s.validateIssueRead(w, r, nil) || s.writePolicyMoved(w, r, &err)) {
 		return
 	}
 	if err != nil {
 		writeSyncError(w, err)
 		return
 	}
-	if !s.validateResourceWindowAccess(w, r, access) {
+	if r.Context().Value(issueReadSnapshotKey{}) == nil && !s.validateResourceWindowAccess(w, r, access) {
 		return
 	}
-	writeJSON(w, http.StatusOK, drafts)
+	s.writeIssueRead(w, r, drafts)
 }
 
 func (s *server) draftRecordValidator(r *http.Request, repo *store.SQLiteStore) (func(*domain.Bootstrap, domain.Draft) error, error) {

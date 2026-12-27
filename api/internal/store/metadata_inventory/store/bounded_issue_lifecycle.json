@@ -5,7 +5,7 @@
     "DeleteIssueScoped": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads explicit issues, their parents, the child hierarchy and relation endpoints of every issue selected for deletion before the ordered issue lock pass. Descendant endpoints are read in batches after the family limit check. Link headers on the installed metadata select the affected records. The transaction rechecks access and writes deletions, stats, metadata patches, typed trash and event data before installing the committed generation.",
+      "reason": "Reads explicit issues, their parents, the child hierarchy and relation endpoints of every issue selected for deletion before the ordered issue lock pass. Descendant endpoints are read in batches after the family limit check. Link headers on the installed metadata select the affected records. The transaction rechecks access and cancellation before writing deletions, stats, metadata patches, typed trash and event data. Coordinated deletes take the process lock to install against the retained generation after commit.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "Closed issue-delete profile with admitted selected inputs and transactional publication.",

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -23,11 +24,35 @@ type realtimeSession struct {
 }
 
 func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" ||
-		r.URL.RawQuery != "" || r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
-		r.Header.Get("Authorization") != "" || workspace == "" || r.Header.Get("X-Workspace-Key") != workspace ||
+	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" || workspace == "" ||
+		r.URL.RawQuery != "" && !s.peerSnapshot(r, workspace) ||
+		r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
 		s.authDisabled || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
 		return false
+	}
+	// Match EventSource's parameter order. realtimeEvents checks the ID
+	// against the snapshot before registering the subscriber.
+	header := r.Header.Get("X-Workspace-Key")
+	if r.URL.RawQuery == "" {
+		if header != workspace {
+			return false
+		}
+	} else {
+		query := "workspace=" + url.QueryEscape(workspace) + "&issues=paged"
+		values := r.URL.Query()
+		if id := values.Get("workspaceId"); id != "" {
+			query += "&workspaceId=" + url.QueryEscape(id)
+			if since := values.Get("since"); since != "" {
+				seq, err := strconv.ParseUint(since, 10, 63)
+				if err != nil {
+					return false
+				}
+				query += "&since=" + strconv.FormatUint(seq, 10)
+			}
+		}
+		if header != "" || r.URL.RawQuery != query {
+			return false
+		}
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
 	if mux == nil {
@@ -37,12 +62,8 @@ func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
 	if pattern != "GET /api/realtime/events" {
 		return false
 	}
-	user := authUser(r)
-	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	cookie, err := r.Cookie(sessionCookieName)
-	_, chat := chatIdentityFromRequest(r)
-	return err == nil && !chat && user.ID != "" && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
-		credential.apiKey == nil && credential.userID == user.ID && credential.sessionToken != "" && credential.sessionToken == cookie.Value
+	_, run := agentRunFrom(r.Context())
+	return !run && (&writeAdmission{rule: personalPointWrite}).bindCredential(r)
 }
 
 // End the SQL snapshot before Redis, registration or any network write.
@@ -54,6 +75,16 @@ func (s *server) endRealtimeSessionRead(w http.ResponseWriter, r *http.Request, 
 		attempt.Close()
 		issueRecordsErrorFor(w, r, err)
 		return false
+	}
+	// Inbox and drafts own separate SQL reads. Keep the policy for delivery.
+	if r.URL.Path != "/api/realtime/events" {
+		attempt.detached = live
+		ctx := context.WithValue(live, issueRequestAccessKey{}, r.Context().Value(issueRequestAccessKey{}))
+		if point := projectPointReadFor(r); point != nil {
+			ctx = context.WithValue(ctx, projectPointReadKey{}, point)
+		}
+		*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
+		return true
 	}
 	session := &realtimeSession{workspaceID: data.Workspace.ID, read: attempt.IssueReadSnapshot, metadata: data, access: access}
 	*r = *r.WithContext(context.WithValue(live, realtimeSessionKey{}, session))
@@ -219,39 +250,52 @@ func (s *server) sessionDocumentPresence(r *http.Request, session *realtimeSessi
 	return filtered, point.Validate(ctx)
 }
 
+// sessionPresenceRoster filters one roster for the session. A stale answer
+// means that it must be filtered again, a refusal ends the stream.
+func (s *server) sessionPresenceRoster(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
+	access, err := s.resolveSyncAccess(r)
+	if err != nil {
+		return event, false, err
+	}
+	if access.WorkspaceID != session.workspaceID {
+		return event, false, store.ErrAuthForbidden
+	}
+	data, query, err := access.RealtimePolicy()
+	if err != nil {
+		return event, false, err
+	}
+	projected, visible, err := s.projectPresenceRoster(r, event, data, query)
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		// Only a still-authorized session should retry the changed roster.
+		if refusal := s.freshStreamCredentialError(r.Context()); refusal != nil {
+			return event, false, refusal
+		}
+		return event, false, store.ErrEventAccessStale
+	}
+	if err != nil {
+		return event, false, err
+	}
+	if err = s.issueReadCredentialValid(r.Context(), r); err != nil {
+		return event, false, err
+	}
+	if err = access.Validate(r.Context()); err != nil {
+		return event, false, err
+	}
+	return projected, visible, nil
+}
+
 // writeSharedEventFrame already tried the common projection. Session
 // streams never negotiate summaries, so use the dedicated projections once.
 func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
 	if event.Type == "presence.updated" {
-		access, err := s.resolveSyncAccess(r)
-		if err != nil {
-			return event, false, err
-		}
-		if access.WorkspaceID != session.workspaceID {
-			return event, false, store.ErrAuthForbidden
-		}
-		data, query, err := access.RealtimePolicy()
-		if err != nil {
-			return event, false, err
-		}
-		projected, visible, err := s.projectPresenceRoster(r, event, data, query)
-		if errors.Is(err, store.ErrResourceAccessChanged) {
-			// Only a still-authorized session should retry the changed roster.
-			if refusal := s.freshStreamCredentialError(r.Context()); refusal != nil {
-				return event, false, refusal
+		// Any concurrent edit moves the revision this roster was checked
+		// against. Filter it again from current access before giving up.
+		for attempt := 1; ; attempt++ {
+			projected, visible, err := s.sessionPresenceRoster(r, session, event)
+			if !errors.Is(err, store.ErrEventAccessStale) || attempt == syncAccessAttempts || r.Context().Err() != nil {
+				return projected, visible, err
 			}
-			return event, false, store.ErrEventAccessStale
 		}
-		if err != nil {
-			return event, false, err
-		}
-		if err = s.issueReadCredentialValid(r.Context(), r); err != nil {
-			return event, false, err
-		}
-		if err = access.Validate(r.Context()); err != nil {
-			return event, false, err
-		}
-		return projected, visible, nil
 	}
 	check := func() (store.EventSourceVersion, string, error) {
 		// Personal events use the viewer's identity. Inbox rows also check
@@ -270,7 +314,11 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			}
 			return store.EventSourceVersion{WorkspaceID: id}, epoch, err
 		}
-		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+		version, epoch, err := s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+		if errors.Is(err, store.ErrEventAccessStale) {
+			s.startWorkspacePeerRefresh(workspaceKey(r))
+		}
+		return version, epoch, err
 	}
 	// A concurrent write can move the revision during projection. Recheck
 	// access and rebuild the event before returning anything to the stream.

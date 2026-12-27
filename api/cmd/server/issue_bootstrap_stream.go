@@ -89,11 +89,11 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer read.Close()
+	_, epoch := read.DeliveryAuthority()
+	if !s.allowSessionBootstrapDelivery(w, r, read.Data.Workspace.ID, epoch) {
+		return
+	}
 	if sessionBootstrapFor(r) != nil {
-		workspaceID, epoch := read.DeliveryAuthority()
-		if !s.allowSessionBootstrapDelivery(w, r, workspaceID, epoch) {
-			return
-		}
 		w.Header().Set(changeCursorHeader, strconv.FormatInt(read.EventHead(), 10))
 	}
 	if floor > 0 {

@@ -590,11 +590,11 @@ func (t *traceRecord) firstByteDeadlineAttrs() []*common.KeyValue {
 
 var scope = &common.InstrumentationScope{Name: "flow.telemetry", Version: "1"}
 
-var mcpErrors = []string{"none", "invalid", "denied", "busy", "deadline", "canceled", "internal", "tool"}
+var mcpErrors = []string{"none", "invalid", "denied", "busy", "deadline", "timeout", "canceled", "internal", "tool"}
 
 // Repeated calls share one stage. Its name and error describe the longest call.
 func (r *Recorder) mcpAttrs(stage stageSample) []*common.KeyValue {
-	if stage.count == 0 {
+	if stage.detail == "" && stage.count == 0 {
 		return nil
 	}
 	return []*common.KeyValue{strAttr("flow.kind", r.safeTool(stage.kind)),
@@ -714,6 +714,19 @@ func (r *Recorder) logData(events []event) proto.Message {
 				record.TraceId, record.SpanId = t.id[:], t.root[:]
 			}
 			record.Attributes = append(t.labels.attrs(), intAttr("flow.duration_ms", t.end.Sub(t.start).Milliseconds()))
+			// Slow logs split the nested intervals. Trace spans retain their actual boundaries.
+			if t.method == "GET" && (t.route == "/api/projects" || t.route == "/api/projects/{id}") {
+				policy := t.stages[Authorization]
+				policy.total -= policy.writesAtEnd + t.stages[WorkspaceFreshness].total + t.stages[ProjectDetailPointRead].total + t.stages[ProjectDetailFallbackAccess].total
+				if policy.total > 0 {
+					t.stages[ProjectPolicy] = policy
+				}
+				for _, step := range []Stage{ProjectListEncode, ProjectDetailEncode, DirectoryEncode} {
+					// Encoding follows authorization and ends before the compression flush.
+					inside := max(0, t.stages[step].writesAtEnd-policy.writesAtEnd)
+					t.stages[step].total = max(0, t.stages[step].total-inside)
+				}
+			}
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))
@@ -723,9 +736,6 @@ func (r *Recorder) logData(events []event) proto.Message {
 						if stage.examinedCount > 0 {
 							record.Attributes = append(record.Attributes, intAttr(prefix+".rows_examined", stage.examined), intAttr(prefix+".rows_examined_samples", stage.examinedCount))
 						}
-					}
-					if Stage(i) == MCP {
-						record.Attributes = append(record.Attributes, r.mcpAttrs(stage)...)
 					}
 					if Stage(i) == WriteRefused {
 						// The admission stage that refused the write, and why.
@@ -738,6 +748,7 @@ func (r *Recorder) logData(events []event) proto.Message {
 					}
 				}
 			}
+			record.Attributes = append(record.Attributes, r.mcpAttrs(t.stages[MCP])...)
 			record.Attributes = append(record.Attributes, t.bootstrapImage.attrs()...)
 			record.Attributes = append(record.Attributes, t.firstByteDeadlineAttrs()...)
 		case highWater, previousProcess:

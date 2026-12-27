@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -38,27 +39,47 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	}
 	started := time.Now()
 	ctx, release, err := s.toolCalls().acquire(ctx)
+	telemetry.Record(ctx, telemetry.MCPSlotWait, started, time.Since(started))
 	if err != nil {
 		logToolFailure(ctx, name, started, err)
 		return nil, publicToolError(ctx, name, err)
 	}
 	defer release()
+	defer telemetry.Begin(ctx, telemetry.MCPRun).End()
 	result, err := s.runFlowTool(ctx, actor, name, args)
-	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
-		// Read again under the same admitted bearer. The first attempt has
-		// already released its output and did not run a mutation.
+	retryBearer := actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged)
+	if retryBearer || retryIssueProject(name, args, err) && ctx.Value(agentRunContextKey{}) == nil {
+		// The run handler reauthenticates its own grant before retrying.
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
-	if err != nil {
+	if context.Cause(ctx) == errPublicReadTimeout {
+		err = errPublicReadTimeout
+	}
+	if err != nil && (ctx.Value(agentRunContextKey{}) == nil || ctx.Value(mcpReportedKey{}) == nil || requestErrorCode(err) != "access_changed") {
 		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
 }
 
-func logToolName(name string) string {
-	name = agentToolBaseName(name)
-	if _, known := agentChangeToolAccess()[name]; known {
-		return name
+func retryIssueProject(name string, args map[string]any, err error) bool {
+	return err != nil && name == "list_issues" && stringArg(args, "project") != "" &&
+		(errors.Is(err, store.ErrAccessPolicyMoved) || errors.Is(err, store.ErrResourceAccessChanged))
+}
+
+type mcpLogToolKey struct{}
+type mcpReportedKey struct{}
+
+func logToolName(ctx context.Context, name string) string {
+	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok {
+		reported.Store(true)
+	}
+	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)
+	name = agentToolBaseName(firstNonEmpty(name, fallback))
+	// Return the table's own name: what a caller sent never reaches the log.
+	for known := range agentChangeToolAccess() {
+		if known == name {
+			return known
+		}
 	}
 	return "other"
 }
@@ -66,11 +87,11 @@ func logToolName(name string) string {
 func logToolFailure(ctx context.Context, name string, started time.Time, err error) {
 	logger := requestLoggerFrom(ctx)
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
-		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
+		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds(), "tool", logToolName(ctx, name), "cause", requestErrorCode(err))
 		return
 	}
-	tool := logToolName(name)
-	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
+	tool := logToolName(ctx, name)
+	logger = logger.With("duration_ms", time.Since(started).Milliseconds())
 	if databaseUnavailable(err) {
 		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
 		return
@@ -79,7 +100,9 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
 		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))
+		return
 	}
+	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "cause", requestErrorCode(err))
 }
 
 // requesterView is the workspace as the person sees it for whom an application
@@ -298,7 +321,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		return s.issueWorkflow(data.Workspace.URLKey, team.ID)
+		return s.issueWorkflow(ctx, data.Workspace.URLKey, team.ID)
 	case "get_issue_status":
 		team, err := mcpFindTeam(data, stringArg(args, "team"))
 		if err != nil {
@@ -311,7 +334,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if id != "" && nameArg != "" {
 			return nil, fmt.Errorf("provide either id or name, not both")
 		}
-		states, err := s.issueWorkflow(data.Workspace.URLKey, team.ID)
+		states, err := s.issueWorkflow(ctx, data.Workspace.URLKey, team.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -614,6 +637,33 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		fields = append(fields, "releasePipelines")
 	}
 	fields = internalIssueToolFields(name, args, fields)
+	filter := store.IssueProjectFilter{Teams: access.VisibleTeamIDs, Label: stringArg(args, "label"), Data: &data}
+	// Keep all requested catalogs on one generation, including joint label and project lookups.
+	if name == "list_issues" && s.store.BoundedMetadataEnabled() && filter.Label != "" && len(fields) == 1 {
+		if err := s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, &filter); err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		fields = nil
+	}
+	if name == "list_issues" && slices.Contains(fields, "projects") &&
+		(len(fields) == 1 || len(fields) == 2 && filter.Label != "") {
+		policy, err := s.store.ResolveProjectDirectoryAccess(ctx, actor.WorkspaceKey, userID, &actor.APIKey)
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		ref := stringArg(args, "project")
+		id, choices, err := s.store.InternalProjectLookup(ctx, policy, ref, mcpSlugRef(ref, "project"), &filter)
+		if err == nil {
+			err = s.store.ValidateAccess(ctx, policy)
+		}
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		// Without a certified index the ordinary projection reads both together.
+		if id != "" || choices != nil {
+			fields = nil
+		}
+	}
 	if len(fields) > 0 {
 		catalog, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, actor.WorkspaceKey, fields...)
 		if err != nil {
@@ -623,9 +673,14 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}
 		data.Users, data.Members = catalog.Users, catalog.Members
-		data.Labels = catalog.Labels
+		if slices.Contains(fields, "labels") {
+			data.Labels = catalog.Labels
+		}
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
-		data.Projects, data.Releases = catalog.Projects, catalog.Releases
+		if slices.Contains(fields, "projects") {
+			data.Projects = catalog.Projects
+		}
+		data.Releases = catalog.Releases
 		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
@@ -1176,7 +1231,7 @@ func (s *server) applyMCPIssueFilters(ctx context.Context, q *store.IssueRecordQ
 		add("team", teamID)
 	}
 	if value := stringArg(args, "state"); value != "" {
-		states, err := s.issueWorkflowFilterStates(data, teamID)
+		states, err := s.issueWorkflowFilterStates(ctx, data, teamID)
 		if err != nil {
 			return err
 		}

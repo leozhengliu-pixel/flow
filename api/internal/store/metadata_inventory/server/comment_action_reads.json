@@ -14,7 +14,7 @@
     "commentActionReadSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses the existing current-installed scalar settings selector on owned issue reads, or the proven independent settings-only AccountCollectionRead for caller-owned legacy handoffs. The literal contextless/current source and UserID-presence rule are preserved using WithoutCancel with no passkey read. comment action reads proves preference and actor/source gate equivalence; existing issue authorization policy/account collection read establish each selected settings primitive and comment action issue headers covers containing read ownership. Settings reads close after the gate or response.",
+      "reason": "Browser lists use the preference from the pinned issue policy during refresh. The installed path uses the existing current-installed scalar settings selector on owned issue reads, or the proven independent settings-only AccountCollectionRead for caller-owned legacy handoffs. The literal contextless/current source and UserID-presence rule are preserved using WithoutCancel with no passkey read. comment action reads proves preference and actor/source gate equivalence; existing issue authorization policy/account collection read establish each selected settings primitive and comment action issue headers covers containing read ownership. Settings reads close after the gate or response.",
       "accessors": ["BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Fresh actor preference check before comment-action reads/start.",
@@ -23,8 +23,8 @@
     "listCommentActionsBounded": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses one fresh contextless installed generation for exact ordered action rows and compact raw validation directories, independently of earlier projected issue data. Preserves all original status, comment version/error, accepted bypass, target-user and duplicate behavior; FormerMembers remains absent. comment action reads's 41 route/gate pairs compare complete JSON and handed-generation cases. comment action read proves raw selectors, global CommentID existence and lazy same-source validation, warm/reloaded/unknown state, cancellation, quotas, output transfer, persistent SQLite twice and race. Output ownership lasts through JSON. Request-context SQL is 26 to 26 in the measured pair; separate installed selection/validation measures zero SQL, with admitted compact headers bounded by the shared work budget.",
-      "accessors": ["BeginInstalledMetadataRead", "ReadCommentActions", "LoadValidationHeaders"],
+      "reason": "During refresh the browser list selects proposals and validation headers from the authorization snapshot and rechecks access before delivery. The idle path uses one fresh contextless installed generation for exact ordered action rows and compact raw validation directories, independently of earlier projected issue data. Preserves all original status, comment version/error, accepted bypass, target-user and duplicate behavior; FormerMembers remains absent. comment action reads's 41 route/gate pairs compare complete JSON and handed-generation cases. comment action read proves raw selectors, global CommentID existence and lazy same-source validation, warm/reloaded/unknown state, cancellation, quotas, output transfer, persistent SQLite twice and race. Output ownership lasts through JSON. Request-context SQL is 26 to 26 in the measured pair; separate installed selection/validation measures zero SQL, with admitted compact headers bounded by the shared work budget.",
+      "accessors": ["BeginInstalledMetadataRead", "ReadCommentActions", "SnapshotCommentActions", "LoadValidationHeaders"],
       "temperature": "hot",
       "temperatureReason": "Issue activity comment-action list output.",
       "callers": ["server/comment_actions.go:listCommentActions"]

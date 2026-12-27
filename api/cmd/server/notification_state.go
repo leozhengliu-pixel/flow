@@ -19,7 +19,7 @@ type notificationStateRetryKey struct{}
 // sync authorization registers GET /api/notifications/state inside the authenticated
 // workspace middleware and adds it to the internal route inventory.
 func (s *server) notificationState(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	data, ok := s.notificationReadMetadata(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -39,6 +39,9 @@ func (s *server) notificationState(w http.ResponseWriter, r *http.Request) {
 			state, err = s.store.ReadableNotificationState(r.Context(), query)
 			return err
 		})
+		if r.Context().Value(issueReadSnapshotKey{}) != nil && !s.validateNotificationRead(w, r, &err) {
+			return
+		}
 		if err != nil && !accessRefused(err) {
 			issueRecordsError(w, err)
 			return

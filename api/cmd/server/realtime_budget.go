@@ -579,13 +579,17 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, workspaceID string, since int64) (int64, bool) {
-	cursor := since
 	window, err := s.store.OpenRealtimeReplay(r.Context(), workspaceID, since)
 	if err != nil {
 		retry := writeRealtimeRetry(w, err)
 		noteSSEExit(w, "replay", "", err, retry)
-		return cursor, false
+		return since, false
 	}
+	return s.replayBudgetedWindow(w, r, window, since)
+}
+
+func (s *server) replayBudgetedWindow(w http.ResponseWriter, r *http.Request, window store.RealtimeReplayWindow, since int64) (int64, bool) {
+	cursor := since
 	// The event sequencer numbers each workspace consecutively. Replay
 	// requires every number through this fixed head, even for hidden events.
 	const pageSize = 64

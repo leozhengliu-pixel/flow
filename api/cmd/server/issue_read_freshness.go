@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -14,12 +15,21 @@ import (
 
 type issueReadSnapshotKey struct{}
 type issueReadRetryKey struct{}
+type installedAnchorKey struct{}
+
+type issueReadRetry struct {
+	workspaceID string
+	anchorRetry bool
+	rate        *apiRateDecision
+}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
+	detached                      context.Context
 	request                       http.Request
 	collections                   store.WriteCollections
 	detail                        issueDetailStart
+	anchorRetry                   error
 	browser, browserPolicyChecked bool
 	// moved can answer when the policy moved again during the rerun and the
 	// caller still has access. It receives the live request context.
@@ -32,7 +42,7 @@ func pinnedProjectList(r *http.Request) bool {
 }
 
 func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace string) bool {
-	fields := store.WriteCollections{DocumentDetail: r.Method == http.MethodGet && documentPointRead(r)}
+	fields := store.WriteCollections{ProjectDetail: projectDetailRequest(r), DocumentDetail: r.Method == http.MethodGet && documentPointRead(r)}
 	if body := requestDocumentBody(r); body != nil && documentBodyRoute(r) {
 		fields.Documents = true
 		fields.Projects = r.Method == http.MethodPatch || body.input.ProjectIDs != nil
@@ -62,6 +72,18 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		issueRecordsErrorFor(w, r, store.ErrBoundedMetadataCoverage)
 		return false
 	}
+	retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
+	original, folded := r.Context().Value(searchCheckpointAttemptKey{}).(string)
+	if again || folded {
+		if id, _ := read.Authority(); id == "" || again && (retry.anchorRetry || id != retry.workspaceID) || folded && id != original {
+			writeError(w, http.StatusForbidden, "Workspace access required")
+			return false
+		}
+	}
+	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r) ||
+		r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/resource-windows/members") {
+		outer.read.workspaceID, _ = read.Authority()
+	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
 	// Only the authenticated browser session can lend its unfiltered
 	// principal and session row to other reads of this snapshot.
@@ -73,7 +95,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		}
 	}
 	ctx := read.Context()
-	if r.URL.Path == "/api/search" {
+	if r.URL.Path == "/api/search" || r.URL.Path == "/api/search/semantic" {
 		ctx = read.SearchContext()
 	}
 	*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
@@ -89,8 +111,18 @@ func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any
 // validateIssueRead ends the pinned transaction and rechecks the live
 // credential and epoch. False means a denial or retry took over the response.
 func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, beforeRetry func()) bool {
-	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
-		live, err := read.End()
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	anchor, installed := r.Context().Value(installedAnchorKey{}).(*store.IssueReadSnapshot)
+	if pinned || installed {
+		live, err := r.Context(), error(nil)
+		switch {
+		case !pinned:
+			read = &issueReadAttempt{IssueReadSnapshot: anchor, request: *r}
+		case read.detached != nil:
+			live = read.detached
+		default:
+			live, err = read.End()
+		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return false
@@ -102,13 +134,17 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 		}
 		if !s.authDisabled {
 			if err := s.issueReadCredentialValid(live, r); err != nil {
-				issueRecordsErrorFor(w, r, err)
+				if r.Pattern != "GET /api/agent-tasks" && r.Pattern != "GET /api/agent-tasks/{id}" {
+					issueRecordsErrorFor(w, r, err)
+				} else if !writeAuthCheckFailure(w, err) {
+					writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+				}
 				return false
 			}
 			// A browser project list uses the policy admitted in this
 			// snapshot. A moved epoch below repeats admission. Chat and
 			// issue reads also check time-dependent evidence at delivery.
-			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && !(pinnedProjectList(r) && read.browserPolicyChecked) {
+			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && r.Pattern != "GET /api/workspaces/{workspaceKey}/access-status" && !(pinnedProjectList(r) && read.browserPolicyChecked) {
 				data, _, err := s.requestIssueQueryAccess(r)
 				if err != nil {
 					issueRecordsErrorFor(w, r, err)
@@ -119,11 +155,16 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 				}
 			}
 		}
-		if err := read.Validate(); err != nil {
+		if err := cmp.Or(read.Validate(), read.anchorRetry); err != nil {
 			if errors.Is(err, store.ErrResourceAccessChanged) {
 				// Discard the rejected page before the retry reserves a new budget.
 				if beforeRetry != nil {
 					beforeRetry()
+				}
+				// Let the directory release its output leases before the next attempt.
+				firstManifest := r.URL.Path == "/api/sync/manifest" && live.Value(issueReadRetryKey{}) == nil
+				if (r.URL.Path == "/api/resource-windows/members" || scaleSyncRequest(r) || firstManifest) && deferAuthorizationRetry(r, err) {
+					return false
 				}
 				if s.retryIssueRead(w, live, read) {
 					return false
@@ -144,16 +185,23 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 	return true
 }
 
-// Reauthorize and rerun the GET once using a fresh snapshot when policy
-// changes during the read. The request's rate limit was
-// already charged, and the first attempt wrote no response.
+// A policy change permits one new snapshot. Either snapshot may discover
+// an anchor requiring a final installed read. All attempts share one charge.
 func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, read *issueReadAttempt) bool {
 	mux, ok := live.Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
-	if !ok || live.Value(issueReadRetryKey{}) != nil || live.Err() != nil {
+	retry, retried := live.Value(issueReadRetryKey{}).(issueReadRetry)
+	if !ok || live.Err() != nil || retried && (retry.anchorRetry || read.anchorRetry == nil) {
 		return false
 	}
 	read.Close()
-	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, true))
+	if !retried {
+		retry.workspaceID, _ = read.Authority()
+	}
+	retry.anchorRetry = read.anchorRetry != nil
+	if retry.anchorRetry {
+		live = context.WithValue(live, installedAnchorKey{}, read.IssueReadSnapshot)
+	}
+	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, retry))
 	if s.authorizeWorkspaceRequest(w, req, authUser(req)) {
 		mux.ServeHTTP(w, req)
 	}
@@ -395,7 +443,8 @@ func (s *server) authorizeAfterSearchCheckpoints(w http.ResponseWriter, r *http.
 		issueRecordsErrorFor(w, r, store.ErrPeerSnapshotRequired)
 		return false
 	}
-	req := read.request.WithContext(context.WithValue(live, searchCheckpointAttemptKey{}, true))
+	original, _ := read.Authority()
+	req := read.request.WithContext(context.WithValue(live, searchCheckpointAttemptKey{}, original))
 	if !s.authDisabled {
 		if err := s.issueReadCredentialValid(live, req); err != nil {
 			issueRecordsErrorFor(w, req, err)

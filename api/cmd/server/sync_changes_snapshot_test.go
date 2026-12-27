@@ -28,7 +28,11 @@ type syncChangesPair struct {
 
 func newSyncChangesPair(t *testing.T) syncChangesPair {
 	t.Helper()
-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	return syncChangesPairWithConfig(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+}
+
+func syncChangesPairWithConfig(t *testing.T, config store.DatabaseConfig) syncChangesPair {
+	t.Helper()
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	workspace := f.data.Workspace.URLKey
 	private := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams",

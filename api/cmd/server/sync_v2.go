@@ -348,8 +348,8 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 }
 
 func pinnedSyncChanges(ctx context.Context) bool {
-	_, pinned := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-	return pinned
+	read, _ := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	return read != nil && read.detached == nil
 }
 
 func (s *server) writeSyncChangesPage(w http.ResponseWriter, r *http.Request, result syncV2ChangesResponse, encoding *realtimeJSONEncoding) {

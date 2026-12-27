@@ -111,7 +111,10 @@ func TestMemberWebhookChangeDuringRetry(t *testing.T) {
 			}
 			<-time.After(applicationMemberPause)
 			synctest.Wait()
-			if !state.started.Equal(time.Now()) {
+			state.mu.Lock()
+			started := state.started
+			state.mu.Unlock()
+			if !started.Equal(time.Now()) {
 				t.Fatalf("%s did not run on its tick", pass)
 			}
 		}

@@ -198,7 +198,7 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 			ref = stringArg(args, "project")
 		}
 		var project domain.Project
-		projectID, choices, err := s.store.InternalProjectLookup(ctx, access, ref, mcpSlugRef(ref, "project"))
+		projectID, choices, err := s.store.InternalProjectLookup(ctx, access, ref, mcpSlugRef(ref, "project"), nil)
 		if err != nil {
 			return nil, true, err
 		}
@@ -256,6 +256,28 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 }
 
 func internalIssueToolFields(name string, args map[string]any, fields []string) []string {
+	if name == "get_issue" && stringArg(args, "project") == "" {
+		// The detail adds cycle dates. People and labels come from the authorized record.
+		return []string{"cycles"}
+	}
+	if name == "list_issues" {
+		fields = nil
+		for _, key := range []string{"assignee", "delegate"} {
+			if value := stringArg(args, key); value != "" && value != "null" && !equalFoldAny(strings.TrimPrefix(value, "@"), "me") {
+				fields = append(fields, "users")
+				break
+			}
+		}
+		for _, key := range []string{"label", "cycle", "project", "release"} {
+			if stringArg(args, key) != "" {
+				fields = append(fields, key+"s")
+			}
+		}
+		if slices.Contains(stringsArg(args, "fields"), "triageIntel") {
+			fields = append(fields, "issueSuggestions")
+		}
+		return fields
+	}
 	if mcpIssueQueryTool(name) {
 		if stringArg(args, "project") == "" {
 			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" })

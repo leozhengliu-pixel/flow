@@ -137,6 +137,36 @@ func TestIssueReadFreshnessDuringPeerLag(t *testing.T) {
 			})
 		})
 	})
+	t.Run("visibility replays IDs after a team change", func(t *testing.T) {
+		mux := http.NewServeMux()
+		attempts := 0
+		mux.HandleFunc("POST /api/issue-records/visibility", func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts == 1 {
+				if err := writer.store.SetTeamMembership(t.Context(), workspaceID, private, user.ID, "member", false); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := writer.store.SetTeamMembership(t.Context(), workspaceID, private, user.ID, "member", true); err != nil {
+						t.Fatal(err)
+					}
+				}()
+			}
+			peer.issueRecordVisibility(w, r)
+		})
+		body := strings.NewReader(`{"ids":["` + restricted.ID + `","` + visible.ID + `"]}`)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, second.URL+"/api/issue-records/visibility", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Workspace-Key", workspace)
+		for _, cookie := range member.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, req)
+		if attempts != 2 || w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"ids":["`+visible.ID+`"]}` {
+			t.Fatalf("expected only the public issue after retry, status %d attempts %d", w.Code, attempts)
+		}
+	})
 	t.Run("private team membership revoked", func(t *testing.T) {
 		testIssueReadDuringChange(t, peer, second.URL, workspace, restricted.ID, member, http.StatusNotFound, 2, func() error {
 			return writer.store.SetTeamMembership(t.Context(), workspaceID, private, user.ID, "member", false)
