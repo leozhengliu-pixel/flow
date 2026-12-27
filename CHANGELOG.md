@@ -91,6 +91,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Restoring a customer request after a merge now returns it to the surviving customer.
 - Customer merges keep both sets of external IDs and domains. The merge stops if either list would exceed 50.
 - You can delete labels and label groups used by more than 50 projects or templates. The size limit on the combined changes still applies.
+- Fixed missing status notifications in a team's Slack channel when the workspace had no webhook, loop or other chat connection.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - Document pages filter by creator ID, icon and title before pagination.
 - New document cursors require matching filters. Older cursors still work with the filters they supported.

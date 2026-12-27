@@ -1979,6 +1979,7 @@ dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamAlertRetriesBeforePosting
+dialect	./cmd/server	TestTeamChannelOnlyReceiver
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
