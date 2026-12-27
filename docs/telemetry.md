@@ -270,6 +270,22 @@ pressure condition. A 503 without that header can indicate a hard budget limit,
 an unconfigured feature or an unconfirmed commit (`write_unconfirmed`). Stream lifetimes appear in HTTP metrics and are excluded from
 slow-request events.
 
+### MCP requests
+
+For `POST /mcp`, `flow.kind` and `flow.mcp.error` stay together. When a
+request records several calls, the longest supplies both fields. The first
+recorded call wins a tie. Durations are summed across calls. A delete with
+several targets counts as one call. A request without a decoded tool call
+reports `other` and zero calls, including a refusal before authentication.
+Names outside the tool inventory also appear as `other`.
+
+Within `mcp.tool`, `authorization.workspace_freshness` checks the server's
+copy before dispatch. For Flow tools, `mcp.slot_wait` measures admission
+and `mcp.run` starts only after admission. A running tool can wait for a
+workspace view (`cold.view_wait`), a COLD slot (`cold.slot_wait`) or an
+image build (`bootstrap.image.wait`). Those waits are nested, so adding
+them to the run time would count them twice.
+
 ### Write admission
 
 Every API request that is not a `GET`, `HEAD` or `OPTIONS` is treated as a

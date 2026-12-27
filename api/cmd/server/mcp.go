@@ -73,6 +73,19 @@ type mcpActor struct {
 func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 	tools := flowToolContract()
 	return func(w http.ResponseWriter, r *http.Request) {
+		op := telemetry.BeginOperation(r.Context(), telemetry.MCPProtocol, "")
+		status := &statusRecorder{ResponseWriter: w}
+		call := &mcpCallWriter{ResponseWriter: status, category: "none"}
+		w = call
+		defer func() {
+			if status.status >= 400 {
+				call.category = firstNonEmpty(map[int]string{401: "denied", 403: "denied", 429: "busy", 500: "internal", 503: "busy"}[status.status], "invalid")
+			}
+			op.EndMCP(call.category)
+			if call.category != "none" {
+				requestLoggerFrom(r.Context()).WarnContext(r.Context(), "mcp request failed", "tool", logToolName(r.Context(), ""), "cause", call.category)
+			}
+		}()
 		timing := telemetry.Begin(r.Context(), telemetry.Authentication)
 		actor, ok := s.authenticateMCP(w, r)
 		timing.End()
@@ -122,6 +135,15 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 			s.writeMCPError(w, nil, -32600, "Invalid Request", nil)
 			return
 		}
+		var params mcpToolParams
+		if request.Method == "tools/call" {
+			params.err = json.Unmarshal(request.Params, &params)
+			if params.Arguments == nil {
+				params.Arguments = map[string]any{}
+			}
+			r = r.WithContext(context.WithValue(r.Context(), mcpLogToolKey{}, logToolName(r.Context(), params.Name)))
+			op = telemetry.BeginOperation(r.Context(), telemetry.MCP, params.Name)
+		}
 		// Key authentication already checked live SQL. The handshake and
 		// public tool list are static. Run tools and their lists use workspace data.
 		static := actor.Run == nil && (request.Method == "initialize" || request.Method == "notifications/initialized" ||
@@ -142,19 +164,6 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				s.writeMCPError(w, nil, -32600, "Request ID is required", nil)
 			}
 			return
-		}
-		var params mcpToolParams
-		if request.Method == "tools/call" {
-			params.err = json.Unmarshal(request.Params, &params)
-			if params.Arguments == nil {
-				params.Arguments = map[string]any{}
-			}
-			if telemetry.FromContext(r.Context()) != nil {
-				op := telemetry.BeginOperation(r.Context(), telemetry.MCP, params.Name)
-				call := &mcpCallWriter{ResponseWriter: w, category: "none"}
-				defer func() { op.EndMCP(call.category) }()
-				w = call
-			}
 		}
 		if actor.Run != nil && (request.Method == "tools/list" || request.Method == "tools/call") {
 			if info, loop := workerLoopInfo(actor.Run.run); loop {
@@ -656,9 +665,9 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		requestID = id
 	}
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
-		logger.ErrorContext(ctx, "loop tool internal error")
+		logger.ErrorContext(ctx, "loop tool internal error", "tool", logToolName(ctx, tool), "cause", requestErrorCode(err))
 	} else {
-		logger.ErrorContext(ctx, "flow tool internal error", "tool", logToolName(tool), "cause", requestErrorCode(err))
+		logger.ErrorContext(ctx, "flow tool internal error", "tool", logToolName(ctx, tool), "cause", requestErrorCode(err))
 	}
 	tool = strings.TrimPrefix(tool, "mcp__flow.")
 	return &toolInternalError{requestID: requestID, read: agentChangeToolAccess()[tool] == "read"}
@@ -808,7 +817,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 			defer cancel()
 			if err := s.store.ReplaceAgentRunKey(ctx, grant.run, "mcp:"+key, raw); err != nil {
-				requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool receipt could not be saved", "run_id", grant.run.ID)
+				requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool receipt could not be saved", "tool", logToolName(ctx, tool.Name), "cause", requestErrorCode(err))
 			}
 		}
 	}

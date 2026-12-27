@@ -194,7 +194,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - If Flow cannot load your workspace memberships during sign-in, try again. For a new account, this lets Flow apply your identity provider’s role.
-- Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
+- Slow MCP requests show the call count, the longest call’s tool and error category, and separate timings for admission, workspace waits and execution. Failure logs include the tool and error category even for early refusals.
 - Creating a coding environment saves all its secrets in the same transaction. If a lock timeout rolls it back, you can retry with the same repository and idempotency key.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.

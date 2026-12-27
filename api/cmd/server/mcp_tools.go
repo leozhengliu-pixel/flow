@@ -38,11 +38,13 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	}
 	started := time.Now()
 	ctx, release, err := s.toolCalls().acquire(ctx)
+	telemetry.Record(ctx, telemetry.MCPSlotWait, started, time.Since(started))
 	if err != nil {
 		logToolFailure(ctx, name, started, err)
 		return nil, publicToolError(ctx, name, err)
 	}
 	defer release()
+	defer telemetry.Begin(ctx, telemetry.MCPRun).End()
 	result, err := s.runFlowTool(ctx, actor, name, args)
 	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
 		// Read again under the same admitted bearer. The first attempt has
@@ -55,8 +57,11 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	return result, publicToolError(ctx, name, err)
 }
 
-func logToolName(name string) string {
-	name = agentToolBaseName(name)
+type mcpLogToolKey struct{}
+
+func logToolName(ctx context.Context, name string) string {
+	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)
+	name = agentToolBaseName(firstNonEmpty(name, fallback))
 	if _, known := agentChangeToolAccess()[name]; known {
 		return name
 	}
@@ -66,10 +71,10 @@ func logToolName(name string) string {
 func logToolFailure(ctx context.Context, name string, started time.Time, err error) {
 	logger := requestLoggerFrom(ctx)
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
-		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
+		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds(), "tool", logToolName(ctx, name), "cause", requestErrorCode(err))
 		return
 	}
-	tool := logToolName(name)
+	tool := logToolName(ctx, name)
 	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
 	if databaseUnavailable(err) {
 		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))

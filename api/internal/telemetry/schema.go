@@ -170,6 +170,10 @@ const (
 	ProjectListCustomers
 	ProjectListAccessCheck
 	ProjectListEncode
+	MCPProtocol
+	MCPSlotWait
+	ColdViewWait
+	MCPRun
 	stageCount
 )
 
@@ -213,6 +217,7 @@ var stageNames = [stageCount]string{
 	"bootstrap.batch.wait", "bootstrap.batch.encode",
 	"project.list.access", "project.list.page", "project.list.issue_counts", "project.list.customers",
 	"project.list.access_check", "project.list.encode",
+	"mcp.protocol", "mcp.slot_wait", "cold.view_wait", "mcp.run",
 }
 
 func (s Stage) authorizationTable() string {
