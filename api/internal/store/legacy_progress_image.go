@@ -444,22 +444,38 @@ func (g *legacyProgressGroup) historicalStates(ctx context.Context, activities m
 }
 
 func (g *legacyProgressGroup) teamSettings(ctx context.Context, teams map[string]bool) error {
-	for id := range teams {
-		node, found, err := g.index.lookup(ctx, "teamSettings", id)
+	for pending := sortedKeys(teams); len(pending) != 0; {
+		id := pending[0]
+		pending = pending[1:]
+		if _, loaded := g.inputs.data.TeamSettings[id]; loaded {
+			continue
+		}
+		node, found := g.inputs.progressTeams[id]
+		var err error
+		if g.index != nil {
+			node, found, err = g.index.lookup(ctx, "teamSettings", id)
+		}
 		if err != nil {
 			return err
 		}
 		if !found {
 			continue
 		}
-		value, err := g.project(ctx, node, "EstimateCountUnestimated")
+		value, err := g.project(ctx, node, "EstimateCountUnestimated", "ParentTeamID", "InheritIssueEstimation")
 		if err != nil {
 			return err
 		}
 		if g.inputs.data.TeamSettings == nil {
 			g.inputs.data.TeamSettings = map[string]domain.TeamSettings{}
 		}
-		g.inputs.data.TeamSettings[id] = value.Interface().(domain.TeamSettings)
+		row := value.Interface().(domain.TeamSettings)
+		g.inputs.data.TeamSettings[id] = row
+		if parent := row.ParentTeamID; row.InheritIssueEstimation && parent != "" && !teams[parent] {
+			if err := g.inputs.addKey(ctx, teams, parent); err != nil {
+				return err
+			}
+			pending = append(pending, parent)
+		}
 	}
 	return ctx.Err()
 }

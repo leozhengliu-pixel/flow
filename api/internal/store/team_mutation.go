@@ -1165,6 +1165,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	var err error
 	var parentSettings map[string]domain.TeamSettings
+	var refreshEstimates bool
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
@@ -1175,6 +1176,8 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 				}
 			}
 		}
+		refreshEstimates = change["estimateCountUnestimated"] != nil || change["inheritIssueEstimation"] != nil ||
+			change["parentTeamId"] != nil && next.TeamSettings[event.AggregateID].InheritIssueEstimation
 	}
 	if cascade != nil && len(cascade.issues) > 0 {
 		metadata := next
@@ -1307,6 +1310,16 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		row := domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, Payload: []byte(event.Payload), PreviousValues: []byte(event.PreviousValues), CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: next.Workspace.ID}
 		if tx.journalToken != "" {
 			row.WorkspaceKey = workspaceKey
+		}
+		if refreshEstimates && tx.journalToken != "" {
+			for teams := range slices.Chunk(teamSubtreeIncludingRetired(&next, event.AggregateID), 500) {
+				where, args := bindList("team_id", teams)
+				ids, err := txStrings(ctx, tx, "SELECT DISTINCT project_id FROM issue_records WHERE workspace_key=? AND "+where, append([]any{workspaceKey}, args...)...)
+				if err != nil {
+					return 0, err
+				}
+				tx.progressJobs = append(tx.progressJobs, ids...)
+			}
 		}
 		if _, err := insertDomainEvent(ctx, tx, row); err != nil {
 			return 0, err

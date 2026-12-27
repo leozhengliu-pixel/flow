@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -92,11 +91,6 @@ func queuedStateType(kind string) string {
 	}
 }
 
-func queuedEstimateBefore(metadata domain.ActivityMetadata) (float64, bool) {
-	before, err := strconv.ParseFloat(strings.TrimSpace(metadata["estimateBefore"]), 64)
-	return max(before, 0), err == nil
-}
-
 type queuedHistory struct {
 	states           map[string]domain.WorkflowState
 	settings         map[string]domain.TeamSettings
@@ -138,12 +132,14 @@ func (h *queuedHistory) stateBefore(metadata domain.ActivityMetadata) (string, b
 	return queuedStateType(kind), kind != ""
 }
 
-func (h *queuedHistory) transition(ctx context.Context, created time.Time, metadata domain.ActivityMetadata) error {
+func (h *queuedHistory) transition(ctx context.Context, teamID string, created time.Time, metadata domain.ActivityMetadata) error {
 	day := utcDay(created)
 	if err := h.state.fill(ctx, h.grid, day, metadata, h.stateBefore); err != nil {
 		return err
 	}
-	return h.estimate.fill(ctx, h.grid, day, metadata, queuedEstimateBefore)
+	return h.estimate.fill(ctx, h.grid, day, metadata, func(m domain.ActivityMetadata) (float64, bool) {
+		return progressEstimateBefore(m, unestimatedPoints(h.settings, teamID))
+	})
 }
 
 func (h *queuedHistory) add(ctx context.Context, issue progressIssue) error {

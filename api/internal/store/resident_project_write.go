@@ -185,18 +185,7 @@ func (s *SQLiteStore) rebuildScopedProjectStartDate(ctx context.Context, tx *sql
 		return err
 	}
 	work := &issueProgressWork{inputs: inputs, states: map[string]domain.WorkflowState{}, seen: map[string]bool{}}
-	work.prepareTeams = func(ctx context.Context, issues []progressIssue) error {
-		teams, err := inputs.keys(ctx)
-		if err != nil {
-			return err
-		}
-		for _, issue := range issues {
-			if err := inputs.addKey(ctx, teams, issue.teamID); err != nil {
-				return err
-			}
-		}
-		return inputs.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
-	}
+	work.prepareTeams = inputs.prepareProgressTeams
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
 	now := time.Now().UTC()
 	start, err := projectProgressStart(ctx, tx, workspace, *project)

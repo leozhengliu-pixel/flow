@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,5 +78,90 @@ func TestProjectProgressEstimateRecords(t *testing.T) {
 	project := domain.Project{ID: issue.Project.ID}
 	if _, err := rebuildProjectProgress(ctx, view.db, ws, &domain.Bootstrap{}, &project, nil, time.Now().UTC()); err != nil || len(project.ScopeHistory) < 2 || project.ScopeHistory[0].Value != 1 || project.ScopeHistory[1].Value != 0 {
 		t.Fatalf("expected unset then zero: %+v, %v", project.ScopeHistory, err)
+	}
+}
+
+func TestProjectProgressEstimateRebuilds(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		t.Run(fmt.Sprint("compact=", compact), func(t *testing.T) {
+			f, view, issue, parent := estimateHistoryFixture(t, true, compact)
+			ws, ctx := f.data.Workspace.URLKey, t.Context()
+			at := issue.CreatedAt
+			events := []domain.ActivityEvent{
+				{ID: "title", Type: "issue.updated", CreatedAt: at.AddDate(0, 0, 1), Metadata: domain.ActivityMetadata{"title": "Changed"}},
+				{ID: "invalid", Type: "issue.updated", CreatedAt: at.AddDate(0, 0, 2), Metadata: domain.ActivityMetadata{"estimateBefore": "bad"}},
+				{ID: "zero", Type: "issue.updated", CreatedAt: at.AddDate(0, 0, 7), Metadata: domain.ActivityMetadata{"estimateBefore": "", "estimate": "0"}},
+				{ID: "five", Type: "issue.updated", CreatedAt: at.AddDate(0, 0, 14), Metadata: domain.ActivityMetadata{"estimateBefore": "0", "estimate": "5"}},
+			}
+			estimate := new(5.0)
+			updated, err := view.UpdateIssueRecord(ctx, ws, issue.ID, &issue.Version, IssueMutationScope{Payload: domain.IssueUpdateInput{Estimate: estimate}}, func(data *domain.Bootstrap, current *domain.Issue) error {
+				current.Estimate = estimate
+				data.Activities[issue.ID] = events
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runProjectProgressFixture(t, view, ws)
+			for _, count := range []bool{true, false} {
+				if !count {
+					err := view.MutateWorkspace(WithColdWork(ctx, "team fixture"), ws, "team.settings_updated", parent, domain.TeamSettingsMutationInput{EstimateCountUnestimated: new(false)}, func(data *domain.Bootstrap) error {
+						root := data.TeamSettings[parent]
+						root.EstimateCountUnestimated = new(false)
+						data.TeamSettings[parent] = root
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					settleWorkflowProgress(t, view, ws, issue.Project.ID)
+				}
+				got := documentPointStoredProject(t, f, issue.Project.ID)
+				if got.ProgressHistoryCompact != compact || len(got.ProgressHistory) < 2 {
+					t.Fatalf("worker history %+v", got.ProgressHistory)
+				}
+				now := got.ProgressHistory[len(got.ProgressHistory)-1].Date
+				first := 0.0
+				if count {
+					first = 1
+				}
+				for i, want := range []float64{first, 0, 5} {
+					if point := progressSampleAt(got.ProgressHistory, at.AddDate(0, 0, 7*i)); point.ScopeEstimate != want || point.StartedEstimate != want || point.ScopeCount != 1 {
+						t.Fatalf("count=%t week=%d got %+v want %v", count, i, point, want)
+					}
+				}
+				data := domain.Bootstrap{Workspace: f.data.Workspace, Projects: []domain.Project{got}, Issues: []domain.Issue{updated}, States: []domain.WorkflowState{issue.State}, Activities: map[string][]domain.ActivityEvent{issue.ID: events}, TeamSettings: map[string]domain.TeamSettings{
+					issue.Team.ID: {ParentTeamID: "middle", InheritIssueEstimation: true, EstimateCountUnestimated: new(false)},
+					"middle":      {ParentTeamID: parent, InheritIssueEstimation: true, EstimateCountUnestimated: new(false)},
+					parent:        {EstimateCountUnestimated: new(count)},
+				}}
+				project := domain.Project{ID: got.ID}
+				if _, err := rebuildProjectProgress(ctx, view.db, ws, &data, &project, progressStates(data), now); err != nil || !sameProjectProgressHistories(project, got) {
+					t.Fatalf("synchronous and worker histories differ: %v, %+v", err, project.ProgressHistory)
+				}
+				source, _ := legacyProgressImageSource(t, data, true)
+				plan, err := view.prepareLegacyProgressImage(ctx, source, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer plan.Close()
+				if changed, err := plan.HasProject(ctx, got.ID); err != nil || changed {
+					t.Fatalf("legacy image differs: %v, changed=%t", err, changed)
+				}
+				group, err := newLegacyProgressGroup(ctx, view, source, plan.index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer group.close()
+				tx := legacyActorWriteBegin(t, f)
+				project = domain.Project{ID: got.ID}
+				if _, err := group.rebuildSQL(ctx, tx, ws, &project, now); err != nil || !sameProjectProgressHistories(project, got) {
+					t.Fatalf("legacy SQL differs: %v, %+v", err, project.ProgressHistory)
+				}
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

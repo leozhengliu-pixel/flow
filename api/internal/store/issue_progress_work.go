@@ -103,6 +103,35 @@ type issueProgressWork struct {
 	weeklyPrefix map[string]bool
 }
 
+func (r *issueHotInputs) prepareProgressTeams(ctx context.Context, issues []progressIssue) error {
+	teams := map[string]bool{}
+	for _, issue := range issues {
+		if err := r.addKey(ctx, teams, issue.teamID); err != nil {
+			return err
+		}
+	}
+	return r.selectProgressTeams(ctx, teams)
+}
+
+// Index the frame keys once per input, then project only the selected chains.
+func (r *issueHotInputs) selectProgressTeams(ctx context.Context, teams map[string]bool) error {
+	group := legacyProgressGroup{inputs: r}
+	if len(teams) != 0 && r.progressTeams == nil {
+		r.progressTeams = map[string]metadataLogicalNode{}
+		index, _, _ := metadataLogicalField("teamSettings")
+		if err := r.source.fields[index].MapEntries(ctx, func(key, node metadataLogicalNode) error {
+			id, err := group.scalar(ctx, key)
+			if err == nil {
+				r.progressTeams[id.String()] = node
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return group.teamSettings(ctx, teams)
+}
+
 func issueProgressWorkFrom(ctx context.Context) *issueProgressWork {
 	work, _ := ctx.Value(issueProgressWorkKey{}).(*issueProgressWork)
 	return work

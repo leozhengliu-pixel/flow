@@ -753,7 +753,7 @@ func scopedIssueReactionTeams(ctx context.Context, inputs *issueHotInputs, befor
 	if inputs.data.TeamSettings == nil {
 		inputs.data.TeamSettings = map[string]domain.TeamSettings{}
 	}
-	return inputs.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
+	return inputs.selectProgressTeams(ctx, teams)
 }
 
 func (s *SQLiteStore) prepareScopedIssueReactionProgress(ctx context.Context, source *metadataLogicalSource, before, after []domain.Issue) (_ *scopedIssueReactionProgress, err error) {
@@ -861,18 +861,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 	data := inputs.data
 	before := slices.Clone(data.Projects)
 	work := &issueProgressWork{inputs: inputs, states: map[string]domain.WorkflowState{}, seen: map[string]bool{}, weeklyPrefix: map[string]bool{}}
-	work.prepareTeams = func(ctx context.Context, issues []progressIssue) error {
-		teams, err := inputs.keys(ctx)
-		if err != nil {
-			return err
-		}
-		for _, issue := range issues {
-			if err := inputs.addKey(ctx, teams, issue.teamID); err != nil {
-				return err
-			}
-		}
-		return inputs.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
-	}
+	work.prepareTeams = inputs.prepareProgressTeams
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
 	// Synchronous progress reads the remaining issues from SQL. Consume
 	// the deletion here instead of at the first metadata write.

@@ -3970,6 +3970,7 @@ dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
 dialect	./internal/store	TestProjectProgressCompactWriter
 dialect	./internal/store	TestProjectProgressCompactionMaintenance
+dialect	./internal/store	TestProjectProgressEstimateRebuilds
 dialect	./internal/store	TestProjectProgressEstimateRecords
 dialect	./internal/store	TestProjectProgressEstimateStatements
 dialect	./internal/store	TestProjectProgressHiddenFromOlderWorkers

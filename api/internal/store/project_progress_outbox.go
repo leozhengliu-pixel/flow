@@ -486,18 +486,7 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 	input.source, policy.source = policy.source, nil
 	input.data.TeamSettings = map[string]domain.TeamSettings{}
 	work := &issueProgressWork{inputs: input, states: map[string]domain.WorkflowState{}}
-	work.prepareTeams = func(ctx context.Context, issues []progressIssue) error {
-		teams, err := input.keys(ctx)
-		if err != nil {
-			return err
-		}
-		for _, issue := range issues {
-			if err := input.addKey(ctx, teams, issue.teamID); err != nil {
-				return err
-			}
-		}
-		return input.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
-	}
+	work.prepareTeams = input.prepareProgressTeams
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
 	p.changed, err = work.rebuildQueuedProject(ctx, tx, workspace, &p.project, time.Now().UTC())
 	if err == nil && p.changed && p.inline.size != 0 {
