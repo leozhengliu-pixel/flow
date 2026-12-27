@@ -1,3 +1,4 @@
+import { listIssueRecords } from '@/lib/api'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,6 +46,21 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('insights over a team and its sub-teams', () => {
+  it('counts paged statuses without reading issue links and restores full rows when drilling', async () => {
+    const readLinks = vi.fn(() => [] as Issue['relations'])
+    const items = issues.slice(0, 5).map(item => ({ ...item, get relations() { return readLinks() } }))
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items, total: items.length, hasMore: false })
+    const onDrillChange = vi.fn()
+    const view = { id: 'status-merge', name: 'Parent issues', insights: { slice: 'status', segment: 'none' } } as unknown as SavedView
+    render(<MemoryRouter><I18nProvider><SavedViewInsightsPanel data={data} allRows={[]} rows={[]} query={{}} view={view} onSave={vi.fn()} onClose={vi.fn()} onDrillChange={onDrillChange}/></I18nProvider></MemoryRouter>)
+    const done = await screen.findByRole('button', { name: 'Done, Issue count: 3' })
+    expect(tableLines()).toEqual([['Todo', '2'], ['Done', '3']])
+    expect(readLinks).not.toHaveBeenCalled()
+    fireEvent.click(done)
+    expect(onDrillChange.mock.calls.at(-1)?.[0]).toEqual(allRows.slice(0, 3))
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+
   it('shows one row per status name and type, and drills into every team’s issues in it', () => {
     const onDrillChange = vi.fn()
     setup({ slice: 'status' }, onDrillChange)

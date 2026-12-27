@@ -2,7 +2,7 @@ import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { ProjectGlyph } from '@/components/views/project-glyph'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
@@ -309,6 +309,16 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
     </section>
 }
 
+// The virtual list revisits visible indices as its viewport moves. The
+// renderer changes whenever the column receives new actions or state.
+const VisibleCard = memo(function VisibleCard({ issue, index, renderCard }: {
+  issue: MyIssuesRowData
+  index: number
+  renderCard: (issue: MyIssuesRowData, index: number) => ReactNode
+}) {
+  return renderCard(issue, index)
+})
+
 function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
   /** A row's cell under the shared column header: the cards only. */
   cell?: boolean
@@ -354,7 +364,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
           computeItemKey={(_index, issue) => issue.id}
           defaultItemHeight={CARD_ESTIMATED_SIZE}
           increaseViewportBy={CARD_OVERSCAN}
-          itemContent={(index, issue) => card(issue, index)}
+          itemContent={(index, issue) => <VisibleCard issue={issue} index={index} renderCard={card}/>}
           style={{ flex: '1 1 auto', minHeight: 120, height: '100%' }}
         />
       ) : group.issues.map((issue, index) => card(issue, index))}

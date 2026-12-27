@@ -95,7 +95,10 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     ...(patch.segment !== undefined && patch.segment !== value.segment ? { hideEmptySegment: false } : {}),
     ...patch,
   }))
-  const remote = useInsightSource(data, query ? { ...query, archived: config.showArchived ? 'all' : 'false', includeStatusHistory: config.measure === 'timeInStatus' } : undefined, refreshKey)
+  const countsOnly = config.measure === 'issueCount' && [config.slice, config.segment].every(
+    dimension => dimension === 'status' || dimension === 'statusType' || dimension === 'priority' || dimension === 'none',
+  )
+  const remote = useInsightSource(data, query ? { ...query, archived: config.showArchived ? 'all' : 'false', includeStatusHistory: config.measure === 'timeInStatus' } : undefined, refreshKey, countsOnly)
   const source = query ? remote.rows : config.showArchived ? allRows : rows
   const insight = useMemo(() => { void refreshKey; return buildInsightData(source, config, data) }, [config, data, refreshKey, source])
   const personal = insightsConfigKey(config) !== sharedKey
@@ -124,7 +127,10 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   })
   const selectedSlice = insight.rows.find(item => item.id === target?.slice)
   const selectedSegment = insight.segments.find(item => item.id === target?.segment)
-  const selectedRows = useMemo(() => insight.samples.filter(sample => !target || insightTargetMatches(sample, target)).map(sample => sample.item), [insight, target])
+  const { detail } = remote
+  const selectedRows = useMemo(() => target
+    ? insight.samples.filter(sample => insightTargetMatches(sample, target)).map(({ item }) => detail?.(item) ?? item)
+    : [], [insight, target, detail])
   const issueCount = target ? selectedRows.length : insight.samples.length
   const timeInStatusKey = JSON.stringify(config.timeInStatusIds)
   const aggregationsKey = JSON.stringify(config.aggregations)

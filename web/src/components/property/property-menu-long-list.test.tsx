@@ -178,3 +178,24 @@ it.each([30, 200, 201, 3000])('reveals the last of %i projects from the keyboard
   expect(last).toHaveAttribute('aria-selected', 'true')
   expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
 })
+
+it('keeps unchanged label buttons stable while selection and callbacks change', () => {
+  const renderRow = vi.fn((option: typeof projects[number]) => option)
+  const choices = projects.map(p => ({ ...p, color: '#333', renderRow: () => renderRow(p) }))
+  const menu = (selectedIds: string[], onChange: (id: string) => void) => <I18nProvider>
+    <PropertyMenu embedded label="Labels" multiple options={choices.map(choice => ({ ...choice }))} selectedIds={selectedIds} onChange={onChange}/>
+  </I18nProvider>
+  const before = vi.fn(), after = vi.fn()
+  const { rerender } = render(menu(['p1'], before))
+  const option = (id: string) => document.querySelector<HTMLButtonElement>(`button[role=option][id$="-${id}"]`)!
+  const unchanged = option('p200')
+  expect(renderRow).toHaveBeenCalled()
+  renderRow.mockClear()
+  rerender(menu(['p1', 'p239'], after))
+  expect(option('p239')).toHaveAttribute('aria-checked', 'true')
+  expect(renderRow).toHaveBeenCalledTimes(1)
+  expect(option('p200')).toBe(unchanged)
+  fireEvent.click(unchanged)
+  expect(after).toHaveBeenCalledWith('p200')
+  expect(before).not.toHaveBeenCalled()
+})

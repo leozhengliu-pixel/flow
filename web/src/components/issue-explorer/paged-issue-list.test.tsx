@@ -1,3 +1,4 @@
+import * as board from './issue-board'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -24,7 +25,10 @@ vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: 
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
-    Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => <>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>,
+    Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => {
+      const [, refresh] = React.useReducer(n => n + 1, 0)
+      return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
+    },
     GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     const [start, setStart] = React.useState(0)
     let offset = 0
@@ -43,6 +47,25 @@ afterEach(() => clearPagedIssueListCache())
 
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('does not redraw retained board cards on viewport updates and still handles new selections', async () => {
+    const card = vi.spyOn(board, 'IssueBoardCard')
+    const issues = [makeIssue({ state: backlog }), makeIssue({ id: 'second', title: 'Second', state: backlog })]
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 2 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const view = (selectedIds: Set<string>) => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" selectedIds={selectedIds} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view(new Set()))
+      const second = (await screen.findByText('Second')).closest('[data-board-card]')
+      expect(card).toHaveBeenCalled()
+      card.mockClear()
+      fireEvent.click(screen.getByText('Refresh board viewport'))
+      expect(card).not.toHaveBeenCalled()
+      rerender(view(new Set(['second'])))
+      expect(second).toHaveAttribute('data-selected', 'true')
+    } finally { card.mockRestore() }
+  })
 
   it('rebuilds only the changed mounted model and shares empty nesting guides', async () => {
     const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')

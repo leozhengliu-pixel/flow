@@ -866,7 +866,7 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
   } catch (error) { if (!readFailed) throw error; return null }
 }
 
-function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
+export function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
 
 /**
  * Agent Session filter: `state:<id>` is the reference app's Active, Error, Dismissed or Merged (legacy saved state values map
