@@ -159,6 +159,15 @@ var aggregateEventKinds = map[string]string{
 
 // eventAggregateRef is the reference an event's aggregate ID names.
 func eventAggregateRef(event, id string) RecordKey {
+	// Managed reconciliation publishes a batch, but its stored event
+	// keeps the original NULL aggregate_field.
+	if event == "webhook.updated" && id == "application_webhooks" {
+		return RecordKey{Kind: aggregateExternal, ID: id}
+	}
+	return storedEventAggregateRef(event, id)
+}
+
+func storedEventAggregateRef(event, id string) RecordKey {
 	// Triage uses the same event for a single issue and a batch marker.
 	if event == "issue.suggestions_generated" && id == "issue_suggestions_batch" {
 		return RecordKey{Kind: aggregateExternal, ID: id}
