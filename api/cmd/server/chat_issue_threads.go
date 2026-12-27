@@ -642,6 +642,9 @@ func (s *server) chatThreadReplyCommandReason(ctx context.Context, record domain
 		return chatInboundCommand{}, "", chatThreadCommand
 	}
 	thread, err := s.store.ChatThreadForRoot(ctx, record.WorkspaceKey, record.ConnectionID, message.RootID)
+	if errors.Is(err, store.ErrChatRecordDecode) {
+		return chatInboundCommand{}, "", "thread_decode_error"
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return chatInboundCommand{}, "", chatThreadLookupFailure
 	}

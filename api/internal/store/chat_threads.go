@@ -95,7 +95,7 @@ func (s *SQLiteStore) scanChatThread(row *sql.Row) (domain.ChatThread, error) {
 	var item domain.ChatThread
 	err := row.Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &item)
+		err = decodeChatRecord(raw, &item)
 	}
 	return item, err
 }

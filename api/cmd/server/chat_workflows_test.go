@@ -904,3 +904,32 @@ func TestChatGroupConversationReadRetry(t *testing.T) {
 		t.Fatalf("got %d replies, session=%q err=%v", len(jobs), reply.SessionID, err)
 	}
 }
+
+func TestChatWebhookStoredRecordDecode(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	f.enableRequests(t, &domain.ChatBindingRequests{Enabled: true, Emoji: "DONE"}, nil)
+	actionID := chatKey(f.record.ConnectionID, "button")
+	personalCheck(t, f.s.chatDMPutState(t.Context(), f.record, f.identity.UserID, actionID, chatDMAction{Kind: "dm_workspace", OpenID: f.identity.OpenID, PersonalChatID: chatDMTestChat, PersonalMessage: "om_choice"}))
+	reply := f.groupMessage("om_reply", "text", chatTextContent("Confirmed"))
+	reply.Event.Message.RootID = "om_root"
+	_, err := db.repo.PutChatThread(t.Context(), db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "om_root", BindingID: f.binding.ID, SyncFrom: time.Now()})
+	personalCheck(t, err)
+	for _, tc := range []struct {
+		table, reason string
+		event         any
+	}{
+		{"chat_actions", "card_action_unknown", f.cardTriggerEvent(f.identity.OpenID, chatDMTestChat, "om_choice", actionID, "", "evt_choice", nil)},
+		{"chat_bindings", "binding_decode_error", f.reactionEnvelope(f.identity.OpenID, "om_reaction", "DONE")},
+		{"chat_threads", "thread_decode_error", reply},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			logs := captureChatLogs(t)
+			_, err := replayLimitDB(t, db).Exec("UPDATE "+tc.table+" SET payload=? WHERE connection_id=?", []byte("{"), f.record.ConnectionID)
+			personalCheck(t, err)
+			w := f.callback(t, tc.event, time.Now(), true)
+			if w.Code != http.StatusOK || f.chatInboundJobs(t) != 0 || !strings.Contains(logs.String(), tc.reason) {
+				t.Fatalf("status=%d expected logged reason %s and no work", w.Code, tc.reason)
+			}
+		})
+	}
+}

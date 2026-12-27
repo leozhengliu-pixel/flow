@@ -221,7 +221,7 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	diagnostic := chatCallbackLog{RequestID: requestIDFrom(r.Context()), Provider: r.PathValue("provider"), ConnectionID: r.PathValue("id"), Format: chatCallbackFormatUnknown}
 	record, err := s.store.ChatIntegrationByID(ctx, r.PathValue("provider"), r.PathValue("id"))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrChatRecordDecode) {
 		writeReceiverFailure(w, errors.Join(store.ErrDatabaseUnavailable, err), "chat integration unavailable")
 		return
 	}
@@ -368,6 +368,9 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 			return chatInboundCommand{}, "", "chat_type_unsupported", nil
 		}
 		command, dedup, threadReason := s.chatThreadReplyCommandReason(ctx, record, envelope)
+		if threadReason == "thread_decode_error" {
+			return chatInboundCommand{}, "", threadReason, nil
+		}
 		if threadReason == chatThreadLookupFailure {
 			return chatInboundCommand{}, "", threadReason, store.ErrDatabaseUnavailable
 		}
@@ -378,7 +381,7 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 		// A reply in a thread the bot started continues its conversation,
 		// with or without a mention (chat_group_agent.go).
 		if ok && !mentioned && threadReason != chatThreadNotThread {
-			if thread, err := s.chatGroupThreadFor(ctx, record, event.Message.RootID); err != nil && !isNoRows(err) {
+			if thread, err := s.chatGroupThreadFor(ctx, record, event.Message.RootID); err != nil && !isNoRows(err) && !errors.Is(err, store.ErrChatRecordDecode) {
 				return chatInboundCommand{}, "", chatThreadLookupFailure, errors.Join(store.ErrDatabaseUnavailable, err)
 			} else if thread.Started && thread.ChatID == event.Message.ChatID {
 				if command, dedup, accepted := chatGroupAgentCommand(record, envelope, text, false); accepted {
@@ -432,7 +435,7 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 			return chatInboundCommand{}, "", "card_action_invalid", chatInvalid("invalid card action")
 		}
 		stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, actionID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrChatRecordDecode) {
 			return chatInboundCommand{}, "", "card_lookup_error", errors.Join(store.ErrDatabaseUnavailable, err)
 		}
 		var action chatCardAction

@@ -381,6 +381,7 @@ dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
 dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWebhookReadRetry
+dialect	./cmd/server	TestChatWebhookStoredRecordDecode
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration

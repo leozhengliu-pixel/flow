@@ -228,7 +228,7 @@ func (s *SQLiteStore) ChatBindings(ctx context.Context, workspace, connection st
 		if err = rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(raw, &item); err != nil {
+		if err = decodeChatRecord(raw, &item); err != nil {
 			return nil, err
 		}
 		item.NormalizeProjects()
@@ -463,7 +463,7 @@ func (s *SQLiteStore) GetChatAction(ctx context.Context, workspace, connection, 
 	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection, id, time.Now().UnixMilli()})
 	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_actions WHERE workspace_key=? AND connection_id=? AND id=? AND expires_at>?`+filter, args...).Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &item)
+		err = decodeChatRecord(raw, &item)
 	}
 	return item, err
 }
