@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 48,
+		waitEvents.reason:    7, waitResources.reason: 26, waitSettings.reason: 48,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -60,6 +60,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
+		"documents/{id}/comments",
+		"documents/{id}/permissions",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -89,6 +91,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 	release := holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/documents/{id}/comments",
+		"GET /api/documents/{id}/permissions",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -287,6 +291,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		path string
 		mode routeReadMode
 	}{
+		{"/api/documents/d/comments", snapshotOnly},
+		{"/api/documents/d/comments?limit=1", installedWait},
+		{"/api/documents/d/permissions", snapshotOnly},
+		{"/api/documents/d/permissions?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

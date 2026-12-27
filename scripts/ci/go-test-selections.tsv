@@ -573,6 +573,7 @@ dialect	./cmd/server	TestDocumentNoticeMemberRemoval
 dialect	./cmd/server	TestDocumentNoticeParentRetry
 dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
+dialect	./cmd/server	TestDocumentPanelsDuringPeerLag
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount

@@ -125,8 +125,14 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 			request.SkipProjects = len(request.ProjectIDs) == 0
 		}
 		credential := documentRecordCredential(r)
+		begin := s.store.BeginDocumentRead
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && request.ReadOnly && len(parts) == 4 && (parts[3] == "comments" || parts[3] == "permissions") {
+			// Select the visible header and its grants in the policy transaction.
+			begin = s.store.BeginDocumentDetailRead
+			request.AuthorizationOnly, request.Trash = true, false
+		}
 		for attempt := 0; attempt < 3; attempt++ {
-			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, credential, request)
+			read, err := begin(r.Context(), workspace, userID, credential, request)
 			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
 				if request.PointPolicy && credential != nil {
 					// Internal tool calls carry the authenticated key rather than the
