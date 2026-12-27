@@ -236,7 +236,7 @@
       "temperature": "hot",
       "temperatureReason": "Shared HOT read helper; bounded HOT callers now use owned early branches or the matching one-shot team-member handoff. Remaining full fallbacks belong to independently classified COLD callers.",
       "callers": [
-        "server/link_previews.go:getLinkPreview:35",
+        "server/link_previews.go:writeLinkPreview:88",
         "server/main.go:listNotifications:2601",
         "server/project_directory_api.go:listProjectRecords:18",
         "server/public_api_records.go:getTeamRecord:27",
