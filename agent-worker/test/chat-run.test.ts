@@ -3,6 +3,7 @@
  * worker posts for the reply, and a chat run's suspend and resume with per-call decisions. Run: npm test
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -319,6 +320,7 @@ function turnCall(context: FlowRunContext, tool: string, args: unknown): TurnCal
 test('an approved repeat keeps its key across worker versions', async () => {
   const name = 'external_deploy'
   const repeat = () => functionCall(name, {}, { callId: 'call_0' })
+  let numberedNextId = ''
   let saved: { state: string } | undefined
   const suspended: SuspendedStore = {
     save: async (state, meta) => { saved = { ...meta, state } },
@@ -340,6 +342,12 @@ test('an approved repeat keeps its key across worker versions', async () => {
       const call = turnCall(context, toolName, args)
       if (!call) return undefined
       const earlier = context.turns.flat()
+      if (version === 'numbered') {
+        // The numbered worker counts saved IDs only, then rewrites the next call for the SDK.
+        const occurrence = earlier.filter(item => item.callId === 'call_0' && item.name === name && item.arguments === '{}').length
+        const next = idempotencyKey('', 'call_0', name, {}, occurrence)
+        numberedNextId = 'call_' + createHash('sha256').update(next).digest('hex').slice(0, 32)
+      }
       const count = earlier.slice(0, earlier.indexOf(call)).filter(item => item.callId === call.callId && item.name === call.name && item.arguments === call.arguments).length
       const key = version === 'numbered' ? idempotencyKey('run', call.callId, toolName, args, count) : idempotencyKey('run', call.callId, toolName, args)
       return { 'flow/approved': true, 'flow/idempotency-key': key }
@@ -349,16 +357,16 @@ test('an approved repeat keeps its key across worker versions', async () => {
       history: new MemorySession('chat'), mcpServers: [server], suspended,
     })
   }
-  const first = await session(new ScriptedModel([[repeat()]]), 'original').send('Deploy twice')
+  const first = await session(new ScriptedModel([[repeat()]]), 'original').send('Deploy three times')
   assert.equal(first.status, 'awaiting')
   const second = await session(new ScriptedModel([[repeat()]])).resumeWith({ call_0: 'approved' })
   assert.equal(second.status, 'awaiting')
   assert.ok(second.elicitation?.kind === 'approval')
   const id = second.elicitation.callIds[0]!
   assert.notEqual(id, 'call_0')
-  const resume = async (version: 'current' | 'numbered' | 'original') => {
+  const resume = async (version: 'current' | 'numbered' | 'original', callId = id) => {
     const run = session(new ScriptedModel([[assistantMessage('Done.')]]), version)
-    assert.equal((await run.resumeWith({ [id]: 'approved' })).status, 'response')
+    assert.equal((await run.resumeWith({ [callId]: 'approved' })).status, 'response')
   }
   await resume('original')
   await resume('numbered')
@@ -366,11 +374,23 @@ test('an approved repeat keeps its key across worker versions', async () => {
   assert.equal(keys[0], idempotencyKey('run', 'call_0', name, {}))
   assert.deepEqual(keys.slice(1), Array(3).fill(idempotencyKey('run', id, name, {})))
 
-  // The previous numbered worker saved provider IDs in turns and the SDK ID in the interruption.
   assert.ok(saved)
-  saved.state = JSON.stringify(JSON.parse(saved.state), (key, value) => key === 'turns'
+  const secondApproval = saved
+  assert.ok(numberedNextId)
+  const oldId = numberedNextId
+  const next = functionCall(name, {}, { callId: oldId })
+  const third = await session(new ScriptedModel([[next], [assistantMessage('Done.')]]), 'numbered').resumeWith({ [id]: 'approved' })
+  assert.equal(third.status, 'awaiting')
+  assert.ok(third.elicitation?.kind === 'approval')
+  assert.deepEqual(third.elicitation.callIds, [oldId])
+  assert.notEqual(oldId, id)
+  assert.equal(keys[4], keys[1])
+
+  // The previous numbered worker saved provider IDs in turns and the SDK ID in the interruption.
+  saved = secondApproval
+  saved.state = JSON.stringify(JSON.parse(saved.state.replaceAll(id, oldId)), (key, value) => key === 'turns'
     ? value.map((turn: TurnCall[]) => turn.map(() => ({ name, callId: 'call_0', arguments: '{}' }))) : value)
-  await resume('numbered')
-  await resume('current')
-  assert.deepEqual(keys.slice(4), [keys[0] + ':1', keys[0] + ':1'])
+  await resume('numbered', oldId)
+  await resume('current', oldId)
+  assert.deepEqual(keys.slice(5), [keys[0] + ':1', keys[0] + ':1'])
 })
