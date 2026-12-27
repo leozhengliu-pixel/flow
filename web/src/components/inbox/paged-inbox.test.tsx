@@ -237,6 +237,24 @@ describe('paged inbox', () => {
     else expect(screen.getByText('Issue is no longer available')).toBeVisible()
   })
 
+  it.each(['visible', 'snoozed', 'deleted', 'forbidden'])('rechecks one off-page link on refresh when %s', async state => {
+    history.replaceState(null, '', desktopInboxLink('workspace', dailyPulse.id))
+    const lookup = vi.fn().mockResolvedValueOnce(list([dailyPulse])).mockImplementation(async () => {
+      if (state === 'forbidden') throw new Error('Forbidden')
+      return list([{ ...dailyPulse, ...(state === 'snoozed' ? { snoozedUntil: '2099-01-01T00:00:00Z' }
+        : state === 'deleted' ? { deletedAt: '2026-10-01T08:00:00Z' } : {}) }])
+    })
+    vi.mocked(fetchInboxNotifications).mockImplementation(async query =>
+      new URLSearchParams(query).get('id') === dailyPulse.id ? lookup() : list([assignment], { hasMore: true, nextCursor: 'more' }))
+    renderInbox(pagedData())
+    await screen.findByRole('heading', { name: 'Daily Pulse' })
+    for (let refresh = 1; refresh <= 2; refresh++) {
+      await act(async () => { window.dispatchEvent(new Event('online')) })
+      expect(Boolean(screen.queryByRole('heading', { name: 'Daily Pulse' }))).toBe(state === 'visible')
+      expect(lookup).toHaveBeenCalledTimes(state === 'visible' ? refresh + 1 : 2)
+    }
+  })
+
   it('opens a linked notification outside the first page', async () => {
     const data = pagedData()
     const address = new URL(desktopInboxLink(data.workspace.urlKey, dailyPulse.id), location.origin)

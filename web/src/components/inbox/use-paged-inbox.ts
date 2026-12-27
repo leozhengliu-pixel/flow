@@ -38,7 +38,7 @@ function query(limit: number, cursor?: string) {
  * first page on realtime activity, and loads the summaries of issues the
  * loaded notifications point at that the app does not hold.
  */
-export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null }) {
+export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId, activeId }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null; activeId?: string | null }) {
   const scopeKey = `${workspaceKey}\0${viewerId}`
   const scopeRef = useLatestRef(scopeKey)
   const [page, setPage] = useState<PageState>(() => ({ scope: scopeKey, items: EMPTY_NOTIFICATIONS, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false }))
@@ -47,6 +47,8 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     [enabled, page, scopeKey],
   )
   const pageRef = useLatestRef(activePage)
+  const active = useLatestRef(activeId)
+  const offPage = useRef<string | undefined>(undefined)
   const generation = useRef(0)
   const morePending = useRef(false)
 
@@ -78,6 +80,16 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         // A page can come back empty before the end: its rows are closed to the reader.
       } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
+      const id = offPage.current
+      if (id && active.current === id && !items.some(item => item.id === id)) {
+        const params = new URLSearchParams({ id, limit: '1' })
+        const row = await fetchInboxNotifications(`?${params}`, undefined, workspaceKey)
+          .then(result => result.notifications[0]).catch(() => undefined)
+        if (run !== generation.current || scopeRef.current !== targetScope) return
+        if (active.current === id && row?.id === id && !row.deletedAt && !row.archivedAt &&
+            !(row.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now())) items.push(row)
+        else offPage.current = undefined
+      }
       setPage({ scope: targetScope, run, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
@@ -86,10 +98,11 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
           : { scope: targetScope, run, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
       }
     }
-  }, [applyCount, pageRef, scopeKey, scopeRef, workspaceKey])
+  }, [active, applyCount, pageRef, scopeKey, scopeRef, workspaceKey])
 
   const cancel = useCallback(() => { generation.current++ }, [])
   useEffect(() => {
+    offPage.current = undefined
     seenLive.current.clear()
     requested.current.clear()
     if (!enabled) return
@@ -180,7 +193,10 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (abort.signal.aborted) return
         // A reload that started meanwhile may have taken the row away.
         if (run !== generation.current) read()
-        else if (page.notifications[0]?.id === selectedId) upsert(page.notifications[0])
+        else if (page.notifications[0]?.id === selectedId) {
+          offPage.current = selectedId
+          upsert(page.notifications[0])
+        }
         else setMissing({ scope: scopeKey, id: selectedId })
       }).catch(() => {
         if (!abort.signal.aborted) setMissing({ scope: scopeKey, id: selectedId })
