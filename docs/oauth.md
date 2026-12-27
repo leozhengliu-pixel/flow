@@ -437,11 +437,14 @@ the `admin` scope); they are part of the public contract (tag
 | Request | Effect |
 | --- | --- |
 | `POST /api/oauth-applications/manifest/validate` | `{"valid": bool, "issues": [{"path", "message"}], "application": preview}`; never saves. |
-| `POST /api/oauth-applications/manifest` | Creates the application. `201` with the application, including `clientSecret` and, when the webhook is enabled, `webhookSecret` (the signing secret: `webhook.secret` when given, otherwise a new one). |
-| `PUT /api/oauth-applications/{id}/manifest` | Replaces the configuration; client ID and secret are kept. Omitted optional blocks (`display`, `webhook`, `agent`, `github`) are cleared. Returns `webhookSecret` the first time a webhook is enabled. |
+| `POST /api/oauth-applications/manifest` | Save the application ID and `clientSecret` from the `201` response. |
+| `PUT /api/oauth-applications/{id}/manifest` | Send the full configuration. You keep the client ID and secret. Omitted optional blocks are cleared. |
 | `GET /api/oauth-applications/{id}/webhook/secret` | `{"secret": "flow_wh_…"}`, the current webhook signing secret (`404` when there is none). Administrators signed in, or an admin API key (see [Credentials and API keys](#credentials-and-api-keys)). |
 | `GET /api/oauth-applications/{id}/manifest` | Exports the application as a manifest. |
 | `GET /api/oauth-applications/{id}/installs` | This workspace's active user authorizations and app installations of the application. |
+
+Keep any `webhookSecret` returned on creation or update. On [a signing warning](api.md#oauth-applications),
+use PUT with the returned application ID to confirm signing.
 
 Invalid manifests return `400` with `{"error": "...", "issues": [...]}`.
 

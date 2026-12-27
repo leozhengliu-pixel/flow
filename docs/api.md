@@ -104,8 +104,9 @@ Document pages and the array form match `creatorId` and `icon` exactly after
 trimming the supplied value, and ignore blanks. In pages, `q` matches a
 case-insensitive substring of the title. In the array it searches title and
 content. Use `query` for indexed keyword search across titles and content in
-pages. Filters apply together. Keep them unchanged when using a cursor. To page
-with `limit` and `cursor`, also set `connection=1`.
+pages. To page with `limit` and `cursor`, also set `connection=1`. Keep the same
+filters, including the order of team IDs and the exact `filter` JSON. If you
+get `400 INVALID_INPUT` for a filter mismatch, restart without the cursor.
 
 The array accepts one `teamId`, `archived` (`false`, `true` or `all`), `q`,
 `creatorId` and `icon`. With `creatorId`, set `includeMissingCreator=true` to
@@ -272,7 +273,7 @@ milestones, resources, relations and updates, initiatives, labels, teams and
 team settings, workflow and project statuses, cycles (settings and capacity),
 views, customers (including `PUT /api/customers` on a match), customer
 requests, releases, release pipelines and release notes, templates, webhooks,
-OAuth applications (and their webhook and manifest), API keys, SLA rules,
+OAuth applications (except [signing secret creation](#oauth-applications)), API keys, SLA rules,
 favorites, subscriptions, notifications and notification preferences, account
 and workspace settings, members and team memberships, and link attachments.
 Setting a state that is already set (favoriting a favorite, muting a muted
@@ -713,6 +714,14 @@ manifest format and consent flow are in [oauth.md](oauth.md)):
 | `GET /api/oauth-applications/{id}/failures` | Webhook delivery failures. |
 | `GET`/`PUT /api/oauth-applications/{id}/webhook`, `POST …/webhook/rotate-secret`, `GET …/webhook/secret` | The application webhook and its signing secret. |
 | `GET …/client-secret`, `POST …/rotate-secret`, `GET`/`POST …/developer-token` | Credentials (below). |
+
+Check for `Warning: 199 Flow` even on success. Repeating a PUT can create a missing signing secret.
+
+- Webhook PUT (`200`) can return `secret` even if `installations` is unknown.
+  On a warning, repeat the PUT to confirm signing or the installation count.
+- Manifest POST (`201`) returns `clientSecret`. Save any `webhookSecret` from POST or PUT (`200`).
+  On a warning, PUT the full manifest to the returned app ID to confirm signing.
+  Omitted optional blocks are cleared. Invalid manifests return `400` with `issues`.
 
 ```bash
 curl --fail-with-body "$FLOW_BASE_URL/api/oauth-applications/$APP_ID/client-secret" \

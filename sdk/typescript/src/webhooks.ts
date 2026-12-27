@@ -123,7 +123,7 @@ export function constructWebhookEvent(
 
 /** Delivery metadata from the request headers (not signed: do not trust it for decisions). */
 export interface WebhookContext {
-  /** `Flow-Delivery`: one delivery and its retries. */
+  /** Trace one delivery. Use the verified eventId to deduplicate agent prompts across deliveries. */
   deliveryId?: string
   /** `Flow-Event`: the payload type. */
   eventName?: string

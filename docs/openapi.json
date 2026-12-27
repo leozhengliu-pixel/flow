@@ -8428,7 +8428,7 @@
     },
     "/api/documents": {
       "get": {
-        "description": "Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.",
+        "description": "Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.",
         "operationId": "get_documents",
         "parameters": [
           {
@@ -22981,7 +22981,7 @@
         "x-flow-source": "oauth_platform.go"
       },
       "put": {
-        "description": "Omitted optional blocks (display, webhook, agent, github) are cleared; client ID and secret are kept. webhookSecret is returned the first time the webhook is enabled. 400 with issues when the manifest is invalid. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.",
+        "description": "Send the full manifest. Omitted optional blocks are cleared. You keep the client ID and secret. When Flow creates a signing secret, you receive webhookSecret. On 200 with Warning 199 Flow, repeat the PUT to confirm signing. Invalid manifests return 400 with issues.",
         "operationId": "put_oauth_applications_id_manifest",
         "parameters": [
           {
@@ -23331,7 +23331,7 @@
         "x-flow-source": "main.go"
       },
       "put": {
-        "description": "Enabling the webhook for the first time creates the application's signing secret, returned once. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.",
+        "description": "Save your settings. An enabled webhook returns secret when Flow creates it. A 200 with Warning 199 Flow means signing or the installation count is unconfirmed. Keep any secret and repeat the PUT to confirm.",
         "operationId": "put_oauth_applications_id_webhook",
         "parameters": [
           {
@@ -23644,7 +23644,7 @@
     },
     "/api/oauth-applications/manifest": {
       "post": {
-        "description": "The response carries the client secret and, when the webhook is enabled, its signing secret (Cache-Control: no-store). 400 with issues when the manifest is invalid.",
+        "description": "Save clientSecret and any webhookSecret from the 201 response (Cache-Control: no-store). With Warning 199 Flow, confirm signing by sending the full manifest by PUT to the returned application ID. Invalid manifests return 400 with issues.",
         "operationId": "post_oauth_applications_manifest",
         "requestBody": {
           "content": {
@@ -48161,7 +48161,7 @@
         "type": "object"
       },
       "ManifestApplication": {
-        "description": "ManifestApplication is an application saved from a manifest, with the webhook signing secret the first time its webhook is enabled.",
+        "description": "ManifestApplication includes webhookSecret when your save creates a signing secret.",
         "properties": {
           "clientId": {
             "type": "string"

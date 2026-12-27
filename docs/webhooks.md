@@ -307,8 +307,9 @@ Verify every request before acting on it:
 2. Reject the request when `webhookTimestamp` (from the verified body) is more
    than 60 seconds away from your clock, to prevent replays. Prefer the body
    field over the `Flow-Timestamp` header: only the body is signed.
-3. Deduplicate on `Flow-Delivery` (one delivery retried) or `eventId` (one
-   change delivered to several webhooks or redelivered).
+3. Expect repeats, even after you send a 2xx response. When present, use the
+   signed `eventId` to record the change once per workspace. Use `Flow-Delivery`
+   to trace attempts in the log.
 
 Node.js (Express):
 
@@ -404,8 +405,8 @@ loopback and link-local addresses, and does not follow redirects to them.
 ## Retries, delivery log and disabling
 
 A delivery fails when the endpoint cannot be reached, does not answer within
-5 seconds, or answers with a non-`2xx` status. A failed delivery is retried
-**after 1 minute, after 1 hour and after 6 hours** (4 attempts in total). Each
+5 seconds, or answers with a non-`2xx` status. For queued data changes, Flow
+schedules retries **after 1 minute, after 1 hour and after 6 hours**. Each
 attempt has a fresh `Flow-Timestamp`, `webhookTimestamp` and signature, and the
 same `Flow-Delivery`. A retry can reflect changes since the original event.
 Issue labels omit `issueCount` and deleted labels are removed, including
@@ -448,11 +449,11 @@ ones:
 | `permission_changes` | `PermissionChange` | The teams the application can access changed |
 | `oauth_app` | `OAuthApp` | `revoked`: always sent when a workspace uninstalls or revokes the application |
 
-Saving the first time creates the application's signing secret, shown once;
-**Rotate** issues a new one. The same configuration can come from an
+Keep any signing secret you receive. If Settings asks you to confirm, repeat
+your choice. **Rotate** issues a new secret. You can also configure it with an
 [application manifest](oauth.md) (`webhook.enabled`, `webhook.url`,
 `webhook.resourceTypes`), or over the API with
-`PUT /api/oauth-applications/{id}/webhook`.
+[`PUT /api/oauth-applications/{id}/webhook`](api.md#oauth-applications).
 
 When a workspace installs the application (`actor=app`) or a person authorizes
 it (`actor=user`), Flow creates a managed webhook in that workspace. It delivers
@@ -528,10 +529,11 @@ the work asynchronously.
   each rule is at most 8,000 characters.
 - `agentActivity` is the person's prompt, on `prompted` events only.
 
-The delivery is signed like every other webhook (`Flow-Signature`,
-`Flow-Timestamp`, `webhookTimestamp`); `Flow-Delivery` and `eventId` are
-`<session id>:<version>`. Through the application webhook, the delivery also
-appears in the managed webhook's delivery log.
+After verification, use `eventId` (`<session id>:<version>`) to enqueue work
+once. A direct installation webhook uses that value for `Flow-Delivery`.
+An application webhook can log a new delivery ID for the same event on
+each attempt. Return 2xx for work you already accepted. A new prompt has
+a new version. See [session retries](application-agents.md#receive-work).
 
 ### Session timing
 

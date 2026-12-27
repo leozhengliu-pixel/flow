@@ -1511,7 +1511,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the connection form; `getDocumentsLegacy` returns the original response.
    */
   getDocuments(request?: GetDocumentsRequest, options?: RequestOptions): Promise<DocumentConnection> {
@@ -1521,7 +1521,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the original response (no pagination arguments); `getDocuments` returns the connection form.
    */
   getDocumentsLegacy(request?: GetDocumentsLegacyRequest, options?: RequestOptions): Promise<Document[]> {
@@ -1941,7 +1941,7 @@ export class FlowApi {
   /**
    * `PUT /api/oauth-applications/{id}/manifest`
    * Replace an application's configuration from a manifest
-   * Omitted optional blocks (display, webhook, agent, github) are cleared; client ID and secret are kept. webhookSecret is returned the first time the webhook is enabled. 400 with issues when the manifest is invalid. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.
+   * Send the full manifest. Omitted optional blocks are cleared. You keep the client ID and secret. When Flow creates a signing secret, you receive webhookSecret. On 200 with Warning 199 Flow, repeat the PUT to confirm signing. Invalid manifests return 400 with issues.
    */
   putOauthApplicationsIdManifest(request: PutOauthApplicationsIdManifestRequest, options?: RequestOptions): Promise<ManifestApplication> {
     return this.transport.request({ method: "PUT", path: "/api/oauth-applications/{id}/manifest", pathParams: request.path, body: request.body, ...options })
@@ -1967,7 +1967,7 @@ export class FlowApi {
   /**
    * `PUT /api/oauth-applications/{id}/webhook`
    * Configure the webhook of an OAuth application
-   * Enabling the webhook for the first time creates the application's signing secret, returned once. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.
+   * Save your settings. An enabled webhook returns secret when Flow creates it. A 200 with Warning 199 Flow means signing or the installation count is unconfirmed. Keep any secret and repeat the PUT to confirm.
    */
   putOauthApplicationsIdWebhook(request: PutOauthApplicationsIdWebhookRequest, options?: RequestOptions): Promise<ApplicationWebhookSettings> {
     return this.transport.request({ method: "PUT", path: "/api/oauth-applications/{id}/webhook", pathParams: request.path, body: request.body, ...options })
@@ -1994,7 +1994,7 @@ export class FlowApi {
   /**
    * `POST /api/oauth-applications/manifest`
    * Create an application from a manifest
-   * The response carries the client secret and, when the webhook is enabled, its signing secret (Cache-Control: no-store). 400 with issues when the manifest is invalid.
+   * Save clientSecret and any webhookSecret from the 201 response (Cache-Control: no-store). With Warning 199 Flow, confirm signing by sending the full manifest by PUT to the returned application ID. Invalid manifests return 400 with issues.
    */
   postOauthApplicationsManifest(request: PostOauthApplicationsManifestRequest, options?: RequestOptions): Promise<ManifestApplication> {
     return this.transport.request({ method: "POST", path: "/api/oauth-applications/manifest", idempotentCreate: true, body: request.body, ...options })

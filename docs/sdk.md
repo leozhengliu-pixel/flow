@@ -418,6 +418,9 @@ text, nothing, or the `Response`. Absolute URLs must be on the API origin.
 
 ## Webhooks
 
+Use `client.request<Response>` with `expect: 'response'` to check
+[save warnings](api.md#oauth-applications) in `response.headers.get('Warning')`.
+
 [Webhooks](webhooks.md) are signed with a hex HMAC-SHA256 of the raw body in
 `Flow-Signature`, and carry a signed `webhookTimestamp`. The webhook helpers
 verify both and give you typed events. They are in `@flow/sdk/webhooks`
@@ -454,6 +457,9 @@ Pass an array of secrets to accept the old and the new secret while you
 rotate. Use `toleranceMs` to change the replay window or `null` to skip it.
 
 ### A receiver with typed handlers
+
+Handlers can run more than once. For `AgentSessionEvent`, store the verified
+`event.eventId` with your queued work. A repeat can have a new `deliveryId`.
 
 ```ts
 import express from 'express'

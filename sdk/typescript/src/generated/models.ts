@@ -1933,7 +1933,7 @@ export interface LinkAttachmentInput {
   url: string
 }
 
-/** ManifestApplication is an application saved from a manifest, with the webhook signing secret the first time its webhook is enabled. */
+/** ManifestApplication includes webhookSecret when your save creates a signing secret. */
 export interface ManifestApplication {
   clientId: string
   clientSecret?: string

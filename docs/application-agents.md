@@ -125,11 +125,13 @@ reauthorization preserves the configured webhook and secret.
 ```
 
 Verify `X-Flow-Signature` as hex HMAC-SHA256 of the **raw request body** using the
-installation signing secret. Use constant-time comparison. Deduplicate by
-`X-Flow-Delivery` / `eventId`: delivery is at least once. A 2xx response acknowledges
-delivery, not task completion. Non-2xx deliveries are retried after a minute.
-Unacknowledged task execution can be redispatched after a day. Replies and retries
-produce `action: prompted` with a new event ID.
+installation signing secret. Use constant-time comparison. Store the verified
+`eventId` with the queued work before you return 2xx. Return 2xx for duplicates
+too. An application webhook can repeat an event with a different delivery ID.
+For a pending, unacknowledged prompt, Flow schedules retries after 1 minute,
+1 hour and 6 hours. A fourth recorded failure ends the task with an error.
+Even after a 2xx, you can receive the same pending prompt again after a day.
+Report progress separately. A person's reply or retry gets a new event ID.
 
 ## Report Progress and Results
 

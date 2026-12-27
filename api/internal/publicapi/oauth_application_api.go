@@ -143,8 +143,7 @@ type OAuthAppManifestValidation struct {
 	Application *domain.OAuthApplication `json:"application,omitempty"`
 }
 
-// ManifestApplication is an application saved from a manifest, with the
-// webhook signing secret the first time its webhook is enabled.
+// ManifestApplication includes webhookSecret when your save creates a signing secret.
 type ManifestApplication struct {
 	domain.OAuthApplication
 	WebhookSecret string `json:"webhookSecret,omitempty"`
