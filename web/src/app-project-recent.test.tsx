@@ -18,10 +18,10 @@ vi.mock('@/lib/route-pages', async original => ({
   </>,
   WorkspaceSearchPage: ({ onOpenResult }: { onOpenResult: (result: SearchResult) => void }) =>
     <button onClick={() => onOpenResult({ type: 'project', id: project.id, title: project.name, score: 1 })}>Open result</button>,
-  ProjectDetailPage: () => <>
+  ProjectDetailPage: Object.assign(() => <>
     <Link to={projectsPath('workspace')}>Back to projects</Link>
     <Link to={searchPath('workspace')}>Search projects</Link>
-  </>,
+  </>, { preload: async () => {} }),
 }))
 
 afterEach(() => {
