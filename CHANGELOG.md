@@ -12,7 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When loading more projects or sending a queued coding message fails, Flow waits a few seconds before it tries again. Scrolling or pressing Send tries at once.
 - Application webhooks issue the first signing key even when the installation count is unavailable. The settings page flags saves that need confirmation.
 - When loading more projects fails, Flow waits a few seconds before trying again. Scrolling retries at once.
-- Queued coding messages keep the same request key on retry. After a refusal or six failed attempts, the queue marks the message “Not sent” and keeps its text and files for Send.
+- Queued coding messages keep the same request key on retry. After a permanent refusal, the message and files wait for you to press Send.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.

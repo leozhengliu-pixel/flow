@@ -486,45 +486,6 @@ describe('composer', () => {
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
-  it('stops unconfirmed prompt retries and keeps the key, text and files for Send', async () => {
-    vi.useFakeTimers()
-    announceSessionChange(viewer.id)
-    onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
-    const data = makeBootstrap({ reviews: [] })
-    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
-    const files = [{ name: 'notes.md', contentType: 'text/markdown', size: 5, url: '/uploads/notes.md' }]
-    const message = { id: 'q-pending', text: 'Read notes', files, createdAt: '' }
-    writeQueuedMessages(key, 'cs-1', [message])
-    const prompt = vi.mocked(api.promptCodingSession).mockRejectedValue(new ApiError('Pending', 503))
-    const idle = makeSession({ state: 'complete', phase: 'idle' })
-    const view = renderConversation(idle, data)
-    for (let i = 0; i < 3; i++) await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
-    view.unmount()
-    renderConversation(idle, data)
-    for (let i = 0; i < 8; i++) await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
-    expect(prompt).toHaveBeenCalledTimes(6)
-    expect(readQueuedMessages(key, 'cs-1')).toMatchObject([{ ...message, refused: true }])
-    const queue = screen.getByRole('list', { name: 'Queued messages' })
-    expect(queue).toHaveTextContent('Not sent')
-    prompt.mockResolvedValue(makeSession())
-    await act(async () => within(queue).getByRole('button', { name: 'Send' }).click())
-    expect(prompt).toHaveBeenCalledTimes(7)
-    for (const args of prompt.mock.calls) expect(args).toEqual(['cs-1', message.text, undefined, files, { idempotencyKey: message.id }])
-    expect(readQueuedMessages(key, 'cs-1')).toEqual([])
-  })
-
-  it('sends the next queued prompt after a final refusal', async () => {
-    announceSessionChange(viewer.id)
-    onTestFinished(() => announceSessionChange())
-    const data = makeBootstrap({ reviews: [] })
-    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
-    writeQueuedMessages(key, 'cs-1', [{ id: 'old', text: 'Earlier', createdAt: '' }, { id: 'new', text: 'Next', createdAt: '' }])
-    const prompt = vi.mocked(api.promptCodingSession).mockRejectedValueOnce(new ApiError('Invalid', 400)).mockResolvedValue(makeSession())
-    renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data)
-    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(2))
-    expect(readQueuedMessages(key, 'cs-1')).toMatchObject([{ id: 'old', refused: true }])
-  })
-
   it('paces retries of a refused queued prompt and allows Send', async () => {
     vi.useFakeTimers()
     announceSessionChange(viewer.id)

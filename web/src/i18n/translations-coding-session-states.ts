@@ -49,7 +49,6 @@ export const codingSessionStatesZhCN: Record<string, string> = {
   "Copy message": "复制消息",
   "Copied message": "已复制消息",
   "Could not copy": "无法复制",
-  "Not sent": "未发送",
   "Could not send message": "无法发送消息",
   "This session comes from an external source. A member must approve it before the agent starts.": "此会话来自外部来源。需要成员批准后 Agent 才会开始工作。",
   "Flow requested {name} to connect their {provider} account.": "Flow 请求 {name} 连接其 {provider} 账号。",
