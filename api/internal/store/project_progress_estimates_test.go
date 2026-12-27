@@ -33,22 +33,29 @@ func estimateHistoryFixture(t *testing.T, inherit, compact bool) (scaleFixture, 
 	return f, scaleIssuePersistenceView(t, f, true, true), issue, parent
 }
 
+type estimateEditStatements struct {
+	total, historyReads atomic.Int64
+}
+
+func (e *estimateEditStatements) observe(q string) {
+	e.total.Add(1)
+	if strings.Contains(q, "FROM issue_records i LEFT JOIN issue_attribute_records") && strings.Contains(q, "i.project_id=?") ||
+		strings.Contains(q, "FROM workspace_content_records a") && strings.Contains(q, "JOIN issue_records i") {
+		e.historyReads.Add(1)
+	}
+}
+
 func TestProjectProgressEstimateStatements(t *testing.T) {
 	var before int64
 	for _, inherit := range []bool{false, true} {
 		f, view, issue, parent := estimateHistoryFixture(t, inherit, false)
-		var statements, historyReads atomic.Int64
-		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
-			statements.Add(1)
-			if strings.Contains(q, "FROM issue_records i LEFT JOIN issue_attribute_records") && strings.Contains(q, "i.project_id=?") || strings.Contains(q, "FROM workspace_content_records a") && strings.Contains(q, "JOIN issue_records i") {
-				historyReads.Add(1)
-			}
-		})
+		var edit estimateEditStatements
+		ctx := WithSQLStatementObserver(t.Context(), edit.observe)
 		scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, false, ctx)
-		got := statements.Load()
-		t.Logf("inherited=%t issue edit statements=%d history reads=%d", inherit, got, historyReads.Load())
-		if got == 0 || historyReads.Load() != 0 || inherit && got != before {
-			t.Fatalf("statements before=%d after=%d history reads=%d", before, got, historyReads.Load())
+		got := edit.total.Load()
+		t.Logf("inherited=%t issue edit statements=%d history reads=%d", inherit, got, edit.historyReads.Load())
+		if got == 0 || edit.historyReads.Load() != 0 || inherit && got != before {
+			t.Fatalf("statements before=%d after=%d history reads=%d", before, got, edit.historyReads.Load())
 		}
 		before = got
 
@@ -297,5 +304,88 @@ func TestProjectProgressEstimateWarmCheck(t *testing.T) {
 	meta["estimateBefore"] = ""
 	if before == image.digest(project) {
 		t.Error("estimate-only edit reused the history check")
+	}
+}
+
+func TestProjectProgressEstimateMove(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		var baseline int64
+		for _, mode := range []string{"own", "same inherited", "different inherited", "different with edit"} {
+			t.Run(fmt.Sprintf("compact=%t/%s", compact, mode), func(t *testing.T) {
+				f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+				f.db.projectProgressCompaction = compact
+				ws, ctx := f.data.Workspace.URLKey, t.Context()
+				parent := f.data.Teams[0].ID
+				dest := domain.Team{ID: "destination", Key: "DST", Name: "Destination"}
+				state := domain.WorkflowState{ID: "dst-started", TeamID: dest.ID, Name: "Started", Type: "started"}
+				same := mode == "own" || mode == "same inherited"
+				settings := map[string]domain.TeamSettings{
+					parent:  {TeamID: parent, EstimateCountUnestimated: new(mode == "same inherited")},
+					dest.ID: {TeamID: dest.ID, ParentTeamID: parent, InheritIssueEstimation: mode != "own", EstimateCountUnestimated: new(true)},
+				}
+				if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "progress.seed", "", nil, func(data *domain.Bootstrap) error {
+					data.Teams = append(data.Teams, dest)
+					data.States = append(data.States, state)
+					data.TeamSettings[parent], data.TeamSettings[dest.ID] = settings[parent], settings[dest.ID]
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				view := scaleIssuePersistenceView(t, f, true, true)
+				set := domain.IssueUpdateInput{Estimate: new(5.0)}
+				before, err := view.UpdateIssueRecord(ctx, ws, issue.ID, &issue.Version, IssueMutationScope{Payload: set}, func(data *domain.Bootstrap, current *domain.Issue) error {
+					current.Estimate = set.Estimate
+					data.Activities[issue.ID] = []domain.ActivityEvent{{ID: "five", Type: "issue.updated", CreatedAt: issue.CreatedAt.AddDate(0, 0, 7), Metadata: domain.ActivityMetadata{"estimateBefore": "", "estimate": "5"}}}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runProjectProgressFixture(t, view, ws)
+				prior := documentPointStoredProject(t, f, issue.Project.ID)
+				if len(prior.ProgressHistory) < 2 || prior.ProgressHistory[0].ScopeEstimate != 1 {
+					t.Fatalf("before move %+v", prior.ProgressHistory)
+				}
+				var move estimateEditStatements
+				input := domain.IssueUpdateInput{TeamID: &dest.ID, StateID: &state.ID}
+				wantToday := 5.0
+				if mode == "different with edit" {
+					wantToday = 8
+					input.Estimate = &wantToday
+				}
+				after, err := view.UpdateIssueRecord(WithSQLStatementObserver(ctx, move.observe), ws, issue.ID, &before.Version, IssueMutationScope{Payload: input}, func(_ *domain.Bootstrap, current *domain.Issue) error {
+					current.Team, current.State = dest, state
+					if input.Estimate != nil {
+						current.Estimate = input.Estimate
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := move.total.Load()
+				t.Logf("move statements=%d history reads=%d", n, move.historyReads.Load())
+				if n == 0 || move.historyReads.Load() != 0 || mode == "same inherited" && n != baseline {
+					t.Errorf("move statements=%d baseline=%d history reads=%d", n, baseline, move.historyReads.Load())
+				}
+				if same {
+					baseline = n
+					requireNoEstimateJob(t, view, ws)
+				} else {
+					settleWorkflowProgress(t, view, ws, prior.ID)
+				}
+				stored := documentPointStoredProject(t, f, prior.ID)
+				data := domain.Bootstrap{Projects: []domain.Project{prior}, States: []domain.WorkflowState{state}, TeamSettings: settings}
+				now := prior.ProgressHistory[len(prior.ProgressHistory)-1].Date
+				changed, err := refreshIssueProjectProgress(ctx, view.db, ws, &data, []domain.Issue{before}, []domain.Issue{after}, now)
+				if err != nil || changed == same || !sameProjectProgressHistories(data.Projects[0], stored) {
+					t.Fatalf("synchronous changed=%t err=%v history=%+v worker=%+v", changed, err, data.Projects[0].ProgressHistory, stored.ProgressHistory)
+				}
+				points := stored.ProgressHistory
+				if len(points) < 2 || !same && points[0].ScopeEstimate != 0 || points[len(points)-1].ScopeEstimate != wantToday {
+					t.Fatalf("after move %+v", points)
+				}
+			})
+		}
 	}
 }
