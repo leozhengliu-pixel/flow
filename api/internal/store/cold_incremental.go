@@ -1176,6 +1176,7 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	source.checkSessionLayout(ctx, after)
 	source.pinFenceState(workspace, after)
 	return source, after, plan, changes, nil
 }
@@ -1979,7 +1980,16 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		if plan.rebuild[name] {
 			return n.field(normalizeCtx, b, name, raw.fields[index])
 		}
-		return s.patchColdPublicationField(normalizeCtx, b, name, node, plan, patched[name])
+		if err := s.patchColdPublicationField(normalizeCtx, b, name, node, plan, patched[name]); err != nil || name != agentSessionField {
+			return err
+		}
+		// coldPublishOrdersFrom shares its slice only for unchanged keys and order numbers.
+		prior, before, order := node.sessionLayout(), plan.before[name], plan.order[name]
+		if prior == nil || prior.count != len(before) || len(plan.keys[name]) > 128 {
+			return nil
+		}
+		b.source.fields[index].patchSessionLayout(normalizeCtx, prior, before, order, patched[name], after.records[name])
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -2085,6 +2095,7 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 				position[key] = index
 			}
 		}
+		var sessions map[string]int
 		// A successful display check has walked the entire project row.
 		// Use its key only on the same immutable frame and exact child.
 		var verified *documentProjectIndex
@@ -2093,6 +2104,10 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 				if display := prior.display.Load(); display != nil && display.current {
 					verified = prior
 				}
+			}
+		} else if name == agentSessionField {
+			if layout := node.sessionLayout(); layout != nil {
+				sessions = layout.ids
 			}
 		}
 		run := metadataLogicalCopyRun{b: b}
@@ -2137,7 +2152,7 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if verified == nil || verified.rows[index].id != key || verified.rows[index].node != item {
+			if at, known := sessions[key]; (!known || at != index) && (verified == nil || verified.rows[index].id != key || verified.rows[index].node != item) {
 				if match, err := coldPublishItemID(ctx, item, key); err != nil {
 					return err
 				} else if !match {

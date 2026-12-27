@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type RunStatus } from '../src/runtime-client.js'
-import { FlowAgentWorker, type SessionOptions } from '../src/worker.js'
+import { FlowAgentWorker, type ActivitySink, type SessionOptions } from '../src/worker.js'
 
 type Answer = number | Error | 'cancel' | 'ok' | 'slow' | 'hang'
 type Start = {
@@ -17,6 +17,9 @@ type Start = {
   cancel?: boolean
   stall?: boolean
   finishLoop?: boolean
+  responseErrors?: number[]
+  earlyDelta?: boolean
+  stalledActivity?: boolean
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -89,6 +92,13 @@ async function queue(t: TestContext, answers: Answer[], options: {
     return { cancel: answer === 'cancel', leaseUntil: 100_000 }
   })
   const completions: RunStatus[] = [], posts: number[] = []
+  const activities: unknown[] = []
+  if (start?.responseErrors) t.mock.method(client, 'activity', async (_: string, activity: unknown) => {
+    activities.push(activity)
+    const code = start.responseErrors!.shift()
+    if (code) throw new RuntimeApiError(code, 'busy')
+    return {}
+  })
   let stoppedAt: number | undefined
   const errors: string[] = [], prompts: string[] = []
   if (!start?.attempts && !options.stallRequests) t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
@@ -100,9 +110,11 @@ async function queue(t: TestContext, answers: Answer[], options: {
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
   const session = t.mock.method(FlowAgentWorker.prototype, 'session', (options: SessionOptions) => ({
-    send: (prompt: string) => new Promise(resolve => {
+    send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
+      if (start?.earlyDelta) sink({ type: 'text.delta', at: 0, delta: 'Ready', ephemeral: true })
+      if (start?.responseErrors || start?.stalledActivity) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
       if (start?.finishLoop) {
         resolve(options.guard!({ op: 'finish', phase: 'reply', text: 'report' }).then(answer =>
           answer.error ? { status: 'error', body: answer.error } : { status: 'response' }))
@@ -116,8 +128,8 @@ async function queue(t: TestContext, answers: Answer[], options: {
   const running = import(`../src/queue-worker.ts?case=${encodeURIComponent(t.name)}`).then(() => { ended = true })
   await Promise.race([ready, running])
   if (start) await new Promise<void>(resolve => setImmediate(resolve))
-  const step = start ? start.payloadMs ?? 250 : 15_000
-  for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && stoppedAt === undefined; i++) {
+  const step = start?.stalledActivity ? 2_000 : start ? start.payloadMs ?? 250 : 15_000
+  for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && (stoppedAt === undefined || start?.stalledActivity); i++) {
     elapsed = claimMs + (i + 1) * step
     t.mock.timers.tick(step)
     await new Promise<void>(resolve => setImmediate(resolve))
@@ -130,7 +142,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   }
   await running
   const optionsUsed = session.mock.calls[0]?.arguments[0]
-  return { beats, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: optionsUsed?.suspended, optionsUsed }
+  return { beats, activities, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: optionsUsed?.suspended, optionsUsed }
 }
 
 const startup = (t: TestContext, start: Start) => queue(t, [], { start })
@@ -432,3 +444,62 @@ test('queue aborts stalled heartbeat and completion before lease expiry', async 
   assert.deepEqual(aborted, sent)
   assert.ok(performance.now() < leaseMs)
 })
+
+for (const refusals of [1, 3, 4]) {
+  test(`chat retries the same response across ${refusals} refusals before completion`, async t => {
+    const result = await startup(t, {
+      kind: 'chat', responseErrors: Array(refusals).fill(503),
+      details: { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } },
+    })
+    assert.deepEqual(result.activities, Array(Math.min(refusals + 1, 4)).fill({
+      seq: 1, type: 'response', activityId: 'end', body: 'Ready.',
+    }))
+    assert.deepEqual(result.completions, refusals === 4 ? [] : ['done'])
+  })
+}
+
+const chatDetails = { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } }
+
+test('chat completes after a refused delta and a saved response', async t => {
+  const result = await startup(t, { kind: 'chat', details: chatDetails, earlyDelta: true, responseErrors: Array(4).fill(503) })
+  assert.equal(result.activities.length, 5)
+  assert.deepEqual(result.activities.at(-1), { seq: 2, type: 'response', activityId: 'end', body: 'Ready.' })
+  assert.deepEqual(result.completions, ['done'])
+})
+
+for (const settled of [false, true]) {
+  test(`recovered chat checks settlement before opening a session (${settled})`, async t => {
+    const completions: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/complete')) completions.push(JSON.parse(String(init.body)).status)
+      return Response.json(url.endsWith('/token') ? { token: 'test' } : {})
+    })
+    const result = await startup(t, { kind: 'chat', attempts: 2, details: { ...chatDetails, settled } })
+    assert.equal(result.sessions, settled ? 0 : 1)
+    assert.deepEqual(completions, ['done'])
+  })
+}
+
+for (const cancel of [false, true]) {
+  test(`chat bounds unanswered activity requests and still reports after a cancel (cancel=${cancel})`, async t => {
+    const requests: unknown[] = [], aborted: number[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      assert.ok(url.endsWith('/activities'))
+      requests.push(JSON.parse(String(init.body)))
+      const sent = performance.now()
+      if (cancel && requests.length > 1) return Response.json({})
+      return { ok: true, text: () => new Promise<string>((resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          aborted.push(performance.now() - sent)
+          reject(init.signal?.reason)
+        })
+        setTimeout(() => resolve('{}'), 12_000)
+      }) }
+    })
+    const result = await queue(t, cancel ? ['cancel'] : [], { start: { kind: 'chat', details: chatDetails, stalledActivity: true } })
+    assert.deepEqual(aborted, cancel ? [10_000] : [10_000, 10_000, 10_000, 10_000])
+    assert.deepEqual(requests, Array(cancel ? 2 : 4).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
+    // The answer was complete before the cancel and reached Flow.
+    assert.deepEqual(result.completions, cancel ? ['done'] : [])
+  })
+}

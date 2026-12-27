@@ -369,13 +369,13 @@ func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap,
 }
 
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
-func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
+func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool, error) {
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID, false)
+		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
 	}
 	data, ok := s.store.WorkspaceMetadataFields(workspace, "agentSessions")
 	if !ok {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, false, nil
 	}
 	for _, session := range data.AgentSessions {
 		if session.ID != sessionID || session.UserID != owner {
@@ -383,41 +383,40 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 		}
 		for _, message := range session.Messages {
 			if message.ID == messageID {
-				return message, message.Status == agentMessageStreaming
+				return message, message.Status == agentMessageStreaming, nil
 			}
 		}
 	}
-	return domain.AgentMessage{}, false
+	return domain.AgentMessage{}, false, nil
 }
 
 // A refused read keeps a poll open. Writers still require a streaming message.
-func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string, polling bool) (domain.AgentMessage, bool) {
+func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool, error) {
 	ctx := context.Background()
 	sessions, found, err := s.store.BeginAgentSessionRead(ctx, workspace)
 	if err != nil || !found {
-		return domain.AgentMessage{}, polling && err != nil
+		return domain.AgentMessage{}, false, err
 	}
 	defer sessions.Close()
 	point, found, err := sessions.FirstMessage(ctx, sessionID, owner, messageID)
 	if err != nil || !found {
 		point.Close()
-		return domain.AgentMessage{}, polling && err != nil
+		return domain.AgentMessage{}, false, err
 	}
 	if err := point.TransferOutput(outputCtx); err != nil {
-		return domain.AgentMessage{}, polling
+		return domain.AgentMessage{}, false, err
 	}
-	return point.Data, point.Data.Status == agentMessageStreaming
+	return point.Data, point.Data.Status == agentMessageStreaming, nil
 }
 
 func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, sessionID, owner, messageID string) bool {
 	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 		defer closeReply()
-		_, streaming := s.workerChatStoredReplyBounded(owned, workspace, sessionID, owner, messageID, true)
-		return streaming
+		ctx = owned
 	}
-	_, streaming := s.workerChatStoredReply(ctx, workspace, sessionID, owner, messageID)
-	return streaming
+	_, streaming, err := s.workerChatStoredReply(ctx, workspace, sessionID, owner, messageID)
+	return streaming || err != nil
 }
 
 func (s *server) saveWorkerChatPrompt(ctx context.Context, run store.AgentRun, prompt agentRunPromptContext) error {
@@ -532,6 +531,7 @@ type workerChatReply struct {
 	run   store.AgentRun
 	info  workerChatRunInfo
 	owner domain.User
+	retry int
 }
 
 // workerChatGapWait is how long applying waits for a missing activity (a post that has not arrived yet) before it
@@ -543,6 +543,18 @@ const workerChatUpdateAttempts = 20
 
 // errWorkerChatStale: the saved reply changed after it was read.
 var errWorkerChatStale = errors.New("the worker chat reply kept changing while it was updated")
+
+func writeWorkerChatUnavailable(w http.ResponseWriter, err error) bool {
+	if writeStoreReadUnavailable(w, err) {
+		return true
+	}
+	if authorizationRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) || errors.Is(err, store.ErrTransactionWriteBudget) ||
+		errors.Is(err, store.ErrAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved) {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return true
+	}
+	return false
+}
 
 // workerChatReplyFor is the reply run writes. errAgentLiveSkip: the conversation no longer holds it streaming.
 func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (*workerChatReply, error) {
@@ -556,7 +568,9 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	}
 	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
-	if _, streaming := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); !streaming {
+	if _, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
+		return nil, err
+	} else if !streaming {
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -627,7 +641,15 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 		ctx = owned
 		defer closeReply()
 	}
-	stored, streaming := c.s.workerChatStoredReply(ctx, c.run.WorkspaceKey, c.run.SessionID, c.owner.ID, c.info.MessageID)
+	stored, streaming, err := c.s.workerChatStoredReply(ctx, c.run.WorkspaceKey, c.run.SessionID, c.owner.ID, c.info.MessageID)
+	if err != nil {
+		if !final && change == nil && ctx.Err() == nil && c.retry < 3 {
+			next := *c
+			next.retry++
+			next.updateLater("save", agentLiveSaveInterval<<c.retry)
+		}
+		return false, err
+	}
 	if !streaming {
 		return true, errAgentLiveSkip
 	}
@@ -1223,13 +1245,13 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err != nil {
-		if !writeReceiverConflict(w, err) {
+		if !writeWorkerChatUnavailable(w, err) && !writeReceiverConflict(w, err) {
 			writeError(w, http.StatusConflict, "the run's reply cannot be written")
 		}
 		return
 	}
 	stored, err := reply.resolve(ctx, input)
-	if err != nil && writeStoreReadUnavailable(w, err) {
+	if err != nil && writeWorkerChatUnavailable(w, err) {
 		return
 	}
 	var data []byte
@@ -1261,6 +1283,9 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 			settled, err = true, nil
 		}
 		if err != nil {
+			if input.Seq > 0 && writeWorkerChatUnavailable(w, err) {
+				return
+			}
 			log.Printf("worker chat run %s: reply not updated: %v", run.ID, err)
 		}
 	}
@@ -1720,7 +1745,12 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 	if err != nil {
 		return false
 	}
-	_, err = reply.update(ctx, true, func(d *workerChatDraft) {
+	return reply.settle(ctx, status, failure)
+}
+
+func (reply *workerChatReply) settle(ctx context.Context, status, failure string) bool {
+	s, run, info := reply.s, reply.run, reply.info
+	_, err := reply.update(ctx, true, func(d *workerChatDraft) {
 		duration := reply.durationMS()
 		switch status {
 		case store.AgentRunAwaiting:
@@ -1799,10 +1829,8 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 	if err != nil {
 		return domain.AgentMessage{}, false
 	}
-	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID, false)
-	}
-	return s.workerChatStoredReply(context.Background(), run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
+	message, open, _ := s.workerChatStoredReply(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
+	return message, open
 }
 
 // workerChatRunOf is the latest run of a worker reply.

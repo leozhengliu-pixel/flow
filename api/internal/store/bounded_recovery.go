@@ -1020,6 +1020,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 				}
 				sources[key] = source
 				if state := s.coldPublishReloadState(ctx, tx, key, source); state != nil {
+					source.checkSessionLayout(ctx, state)
 					states[key] = state
 				}
 			} else {
@@ -1332,6 +1333,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 			return err
 		}
 	}
+	source.checkSessionLayout(ctx, state)
 	var expected *metadataLogicalSource
 	if optimistic {
 		if hook := residentReloadBeforeInstall.Load(); hook != nil {

@@ -56,6 +56,12 @@ func TestAgentSessionReadPointEvent(t *testing.T) {
 	if err := view.MarkAgentSessionRead(ctx, workspace, session.ID, read); err != nil {
 		t.Fatal(err)
 	}
+	installedReplyFrame(t, view, workspace, func(frame metadataLogicalNode) {
+		layout := frame.sessionLayout()
+		if layout == nil || layout.ids[session.ID] != 1 {
+			t.Fatal("read marker dropped session layout")
+		}
+	})
 	session.LastReadAt = &mark
 	want := enrichRealtimePayload(json.RawMessage("null"), realtimeJSONValue(session), "agent.session_read")
 	if len(events) != 1 || events[0].Type != "agent.session_read" || events[0].AggregateID != session.ID || events[0].ActorID != viewer.ID || !bytes.Equal(events[0].Payload, want) || string(previous) != `{"lastReadAt":"2026-11-10T06:00:00Z"}` {

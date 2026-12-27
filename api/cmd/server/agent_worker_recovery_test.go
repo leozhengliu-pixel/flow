@@ -70,7 +70,7 @@ func TestWorkerChatPollRetriesRefusedRead(t *testing.T) {
 		open := poll()
 		reply, guardErr := s.workerChatReplyFor(t.Context(), run, info)
 		restore()
-		if !errors.Is(refusal, store.ErrMetadataWorkBudget) || reply != nil || guardErr == nil {
+		if !errors.Is(refusal, store.ErrMetadataWorkBudget) || reply != nil || !errors.Is(guardErr, store.ErrMetadataWorkBudget) {
 			t.Fatalf("read=%v writer admitted=%t guard=%v", refusal, reply != nil, guardErr)
 		}
 		if !open || !poll() {
@@ -121,7 +121,7 @@ func TestWorkerChatRecoveryAfterFinish(t *testing.T) {
 				t.Fatalf("swept %d replies", n)
 			}
 			owned, closeReply := beginIndependentMetadataOutputReads(ctx)
-			final, open := h.s.workerChatStoredReply(owned, key, sessionID, owner, mid)
+			final, open, _ := h.s.workerChatStoredReply(owned, key, sessionID, owner, mid)
 			if open || final.Outcome == nil || final.Outcome.Status != tc.want {
 				t.Errorf("%s: reply open %t, outcome %+v", tc.status, open, final.Outcome)
 			}

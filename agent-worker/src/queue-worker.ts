@@ -66,7 +66,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   cancels.started()
   let refusal: number | undefined
   let requestError: unknown
-  let lost = false
+  let lost = false, activityUnavailable = false
   async function retry<T>(request: () => Promise<T>, completing = false) {
     const remaining = () => {
       if (lost || (!completing && (canceled || abort.signal.aborted))) return 0
@@ -92,6 +92,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     try { return await send(controller.signal) } finally { clearTimeout(timer) }
   }
   async function complete(status: RunStatus, extra?: Parameters<FlowRuntimeClient['complete']>[2]) {
+    if (activityUnavailable) return // Leave the chat to lease recovery.
     requestError = undefined
     await retry(() => withinLease(signal => client.complete(run.id, status, extra, signal)), true)
     if (requestError) log(`${run.id} completion failed${errorDetail(requestError)}`)
@@ -106,6 +107,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     await complete('canceled')
     return
   }
+  if (run.kind === 'chat' && run.attempts > 1 && details?.settled) return complete('done')
   for (const notice of details?.notices ?? []) log(`${run.id} notice${isLoop ? '' : `: ${notice}`}`)
   // A chat reply (chat-run.ts): its conversation comes from Flow, and its activities write the reply on Flow.
   const chat = run.kind === 'chat' ? details?.chat : undefined
@@ -137,21 +139,32 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   }
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
+  // A canceled or timed out run still reports what it already did. Without its lease or its reply nothing may be posted.
+  const stop = () => session?.stop()
+  const abandon = () => { abort.abort(); stop() }
+  const post = async (activity: unknown) => {
+    if (abort.signal.aborted) return
+    try { return await withinLease(signal => client.activity(run.id, activity, AbortSignal.any([signal, abort.signal]))) }
+    catch (error) { if (!abort.signal.aborted) throw error }
+  }
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
   const poster: { push(activity: FlowActivity): void; drain(): Promise<void> } | undefined = chat
-    ? new ChatActivityPoster(activity => client.activity(run.id, activity), {
-      onError,
+    ? new ChatActivityPoster(post, {
+      onError(error, activity) {
+        if (activity.type === 'response' && retryablePostError(error)) activityUnavailable = true
+        onError(error)
+      },
       // The reply was settled on Flow (stopped, edited away): the run stops too.
-      onSettled: () => session?.stop(),
+      onSettled: abandon,
     })
     : thread
-      ? new ThreadActivityPoster(activity => client.activity(run.id, activity), {
+      ? new ThreadActivityPoster(post, {
         attempt: run.attempts,
         onError,
         // The session no longer takes the run's activities (stopped, or waiting for the person): the run stops too.
-        onRejected: () => session?.stop(),
+        onRejected: abandon,
       })
-      : loop ? new ChatActivityPoster(activity => client.activity(run.id, activity), { onError }) : undefined
+      : loop ? new ChatActivityPoster(post, { onError }) : undefined
   let finishRound = 0
   let unconfirmedRound: number | undefined
   session = worker.session({
@@ -185,9 +198,9 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     ...(loop ? { allTools: true, serialCalls: true, stopAtTools: ['finish_run'], elicitations: undefined, inspectLoopAttachments: true } : {}),
     hostedWebSearch: Boolean(chat?.hostedWebSearch ?? thread?.hostedWebSearch),
   })
-  sessions.set(run.id, session)
+  sessions.set(run.id, { stop })
   cancels.started()
-  const loseLease = () => { lost = true; session.stop() }
+  const loseLease = () => { lost = true; abandon() }
   let pending = false
   const heartbeat = setInterval(async () => {
     if (pending) {
@@ -200,7 +213,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     try {
       const beat = await withinLease(signal => client.heartbeat(run.id, signal))
       lastBeat = sent
-      if (beat.cancel) { log(`${run.id} cancel requested (heartbeat)`); session.stop() }
+      if (beat.cancel) { log(`${run.id} cancel requested (heartbeat)`); stop() }
     } catch (error) {
       log(`${run.id} heartbeat failed${errorDetail(error)}`)
       const status = error instanceof RuntimeApiError ? error.status : 0
@@ -212,7 +225,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const t0 = Date.now()
   // A loop run has its wall-clock limit (FLOW_LOOP_RUN_TIMEOUT).
   let timedOut = false
-  const timeout = loop?.timeoutMs ? setTimeout(() => { timedOut = true; log(`${run.id} timed out`); session.stop() }, Math.max(loop.timeoutMs - (Date.now() - loop.started), 0)) : undefined
+  const timeout = loop?.timeoutMs ? setTimeout(() => { timedOut = true; log(`${run.id} timed out`); stop() }, Math.max(loop.timeoutMs - (Date.now() - loop.started), 0)) : undefined
   try {
     log(`${run.id} start (attempt ${run.attempts}, session ${run.sessionId}${chat ? `, chat reply ${chat.messageId}` : thread || loop ? `, ${run.kind}` : ''}${flowRun?.resume ? ' resumed' : ''})`)
     const sink = (activity: FlowActivity) => {
@@ -225,9 +238,9 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     const outcome = flowRun?.resume ? await session.resumeWith(flowRun.resume.decisions, sink) : await session.send(conversation ? conversation.request : payload.prompt ?? '', sink, conversation?.input)
     await poster?.drain()
     if (lost) return
-    let status = statusOf[outcome.status]
+    let status: RunStatus = abort.signal.aborted ? 'canceled' : statusOf[outcome.status]
     if (timedOut && status === 'canceled') status = 'failed'
-    if (flowRun && outcome.status === 'awaiting' && outcome.elicitation?.kind === 'select') {
+    if (flowRun && status === 'awaiting' && outcome.status === 'awaiting' && outcome.elicitation?.kind === 'select') {
       // ask_user ends a chat reply (or a thread run) with its question; the answer is the person's next message (a new
       // run).
       await flowSuspendedStore(client, run.id).clear()

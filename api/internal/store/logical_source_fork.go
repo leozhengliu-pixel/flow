@@ -247,6 +247,12 @@ func (s *metadataLogicalSource) Fork(ctx context.Context, before, next domain.Bo
 			ids = append(ids, write.ID)
 		}
 		hinted, _ := residentSelectedOrdinals(ctx, name, node, ids)
+		if name == agentSessionField && len(ids) == 1 {
+			if layout := node.sessionLayout(); layout != nil && layout.ids != nil {
+				ordinal, known := layout.ids[ids[0]]
+				hinted = map[int]bool{ordinal: known}
+			}
+		}
 		var projectIndex *documentProjectIndex
 		if name == "projects" && scopedSelectionWrite(ctx) {
 			projectIndex = node.documentProjectIndex()

@@ -119,7 +119,7 @@ export class ChatActivityPoster {
 
   constructor(
     private readonly post: ChatPost,
-    private readonly options: { intervalMs?: number; retryDelaysMs?: number[]; onError?: (error: unknown) => void; onSettled?: () => void } = {},
+    private readonly options: { intervalMs?: number; retryDelaysMs?: number[]; onError?: (error: unknown, activity: ChatActivity) => void; onSettled?: () => void } = {},
   ) {}
 
   push(activity: FlowActivity) {
@@ -205,7 +205,7 @@ export class ChatActivityPoster {
           this.options.onSettled?.()
         }
       })
-      .catch(error => this.options.onError?.(error))
+      .catch(error => this.options.onError?.(error, numbered))
   }
 
   /** Posts one numbered activity, again with the same number while it fails in a way a retry may fix. */
@@ -219,7 +219,7 @@ export class ChatActivityPoster {
         if (attempt >= delays.length) {
           if (activity.type !== 'action.result' || !(activity.change || activity.changes?.length)) throw error
           // Keep the numbered result even when the receipts for Undo remain unavailable.
-          const { change, changes, ...result } = activity
+          const { change: _change, changes: _changes, ...result } = activity
           return this.post(result)
         }
         await new Promise(resolve => setTimeout(resolve, delays[attempt]))
