@@ -13,6 +13,17 @@ import (
 	"flow/api/internal/store"
 )
 
+func workerReadDatabase(t *testing.T) (*scaleDatabase, workerLoopHarness, domain.Bootstrap) {
+	t.Helper()
+	db := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+	db.repo = openScaleServerTestStore(t, db.config)
+	h, data := workerRunFixture(t, db.repo)
+	db.key = data.Workspace.URLKey
+	reader := db.sqlDB(t)
+	t.Cleanup(func() { _ = reader.Close() })
+	return db, h, data
+}
+
 func unreadableWorkerSession(t *testing.T, db *scaleDatabase, run store.AgentRun, owner string) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"id": run.SessionID, "userId": owner, "messages": false})
@@ -27,10 +38,26 @@ func unreadableWorkerSession(t *testing.T, db *scaleDatabase, run store.AgentRun
 }
 
 func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
+	for _, status := range []string{store.AgentRunQueued, store.AgentRunInterrupted} {
+		t.Run(status, func(t *testing.T) {
+			db, h, data := workerReadDatabase(t)
+			run := claimedWorkerChat(t, h, db.key, data.Viewer.ID)
+			if status == store.AgentRunInterrupted {
+				if err := db.repo.MarkAgentRunWrote(t.Context(), run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refused := refuseWorkerRead(t, "FROM agent_runs WHERE id=?", "")
+			queued, stopped, err := db.repo.ReleaseExpiredAgentRuns(refused, time.UnixMilli(run.LeaseUntil+1), 2)
+			released := append(queued, stopped...)
+			if err == nil || len(released) != 1 || released[0].ID != run.ID || released[0].Status != status || released[0].LeaseOwner != "" {
+				t.Fatalf("queued=%d interrupted=%d err=%v", len(queued), len(stopped), err)
+			}
+		})
+	}
 	for _, caller := range []string{"store", "server"} {
 		t.Run(caller, func(t *testing.T) {
-			db := newScaleDatabase(t)
-			h, data := workerRunFixture(t, db.repo)
+			db, h, data := workerReadDatabase(t)
 			ctx, key, owner := t.Context(), data.Workspace.URLKey, data.Viewer.ID
 			bad := claimedWorkerChat(t, h, key, owner)
 			retry := claimedWorkerChat(t, h, key, owner)
@@ -68,8 +95,7 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 }
 
 func TestWorkerClaimEndsUnreadableChat(t *testing.T) {
-	db := newScaleDatabase(t)
-	h, data := workerRunFixture(t, db.repo)
+	db, h, data := workerReadDatabase(t)
 	first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
 	run := reclaimWorkerLoop(t, db.repo, first)
 	unreadableWorkerSession(t, db, run, data.Viewer.ID)
@@ -120,10 +146,18 @@ func TestWorkerChatCorruptReplyBody(t *testing.T) {
 	}
 	objects.corrupt.Store(true)
 	finished, err := reply.update(t.Context(), false, nil)
-	objects.corrupt.Store(false)
 	if err != nil || !finished {
 		t.Fatalf("finished=%v err=%v", finished, err)
 	}
+	damaged, err := repo.ReadAgentConversation(t.Context(), run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+	if err != nil {
+		t.Fatal("read failed reply", err)
+	}
+	if msg := lastAgentMessage(damaged.Session); msg.Outcome == nil || msg.Outcome.Status != agentOutcomeFailed {
+		t.Fatal("missing failure outcome")
+	}
+	damaged.Close()
+	objects.corrupt.Store(false)
 	read, err := repo.ReadAgentConversation(t.Context(), run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
 	if err != nil {
 		t.Fatal(err)
@@ -182,8 +216,7 @@ func TestWorkerQuestionChecksCurrentStop(t *testing.T) {
 }
 
 func TestCodingAnchorDeliveryChecksExistence(t *testing.T) {
-	db := newScaleDatabase(t)
-	h, data := workerRunFixture(t, db.repo)
+	db, h, data := workerReadDatabase(t)
 	ctx, key, id := t.Context(), data.Workspace.URLKey, idgen.New("session-")
 	task := domain.AgentTask{ID: "task-" + id, WorkspaceKey: key, AppUserID: "agent", CreatorID: data.Viewer.ID, CodingSessionID: id, Status: "active"}
 	session := domain.CodingSession{ID: id, WorkspaceKey: key, AgentSessionID: task.ID, CreatorID: task.CreatorID, Phase: domain.CodingPhaseRunning, CreatedAt: time.Now().UTC()}
