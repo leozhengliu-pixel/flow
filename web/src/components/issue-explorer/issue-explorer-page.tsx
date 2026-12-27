@@ -922,9 +922,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value, confirmDelete) => {
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value) => {
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
-      void executeExplorerBulkAction({ action, deleteRows, confirmDelete, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
+      void executeExplorerBulkAction({ action, deleteRows, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
     }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }

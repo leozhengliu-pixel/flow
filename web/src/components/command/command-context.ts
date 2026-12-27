@@ -19,7 +19,7 @@ export interface IssueCommandContext {
   issues: CommandIssueRef[]
   /** Single-issue surfaces route updates through their own (optimistic, autosaving) handler. */
   onUpdate?: (input: IssueUpdateInput) => Promise<unknown>
-  onDelete?: (confirm?: () => Promise<boolean>) => Promise<void>
+  onDelete?: () => Promise<void>
   onRelation?: (type: IssueRelationType, relatedIssueId: string) => Promise<void>
 }
 

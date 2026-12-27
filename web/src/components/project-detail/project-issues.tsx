@@ -57,7 +57,7 @@ import type {
 } from "@/components/my-issues/my-issues-surface";
 import { IssueBoard } from "@/components/issue-explorer/issue-board";
 import { PagedIssueList } from "@/components/issue-explorer/paged-issue-list";
-import { ApiError, currentReadSession } from "@/lib/api-client";
+import { currentReadSession } from "@/lib/api-client";
 import type { IssueQueryInput } from "@/lib/api";
 import { ViewIconPicker } from "@/components/views/view-icon-picker";
 import type {
@@ -354,7 +354,7 @@ export function ProjectIssues({
   milestoneScope,
   onClearMilestoneScope,
   onCreateIssue,
-  onDeleteIssues, onReconcileIssues,
+  onDeleteIssues,
   onDisplayChange,
   onFiltersChange,
   onGroupSummariesChange,
@@ -670,7 +670,7 @@ export function ProjectIssues({
           loading={editingLists}
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
-          onAction={async (action, deleteRows, value, confirmDelete) => {
+          onAction={async (action, deleteRows, value) => {
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
             const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
@@ -680,11 +680,11 @@ export function ProjectIssues({
             const writes: Promise<Issue>[] = [];
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
-            const prepared = new Map<string, Issue>();
             let records = rowIssues;
-            const readSelection = async () => {
+            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
+            if (issueData.issueCollectionPaged && needsLists) {
               try {
-                const missing = ids.map(id => rowIssues.get(id)!).filter(row => action === "delete" || row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
                 records = new Map(rowIssues);
                 await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session, issue => {
                   const { id, labels, subscriberIds, version } = issue;
@@ -692,42 +692,35 @@ export function ProjectIssues({
                   const moved = project.id !== issue.project?.id || row.team.id !== issue.team.id ||
                     (milestoneScope && issue.projectMilestoneId !== milestoneScope.id) || (display.nestedSubIssues && issue.parentId !== row.parentId);
                   if (moved || version < row.version) return records.delete(id);
-                  if (action === "delete" || version !== row.version) {
+                  if (version !== row.version) {
                     const updated = issueToExplorerRow(issue, issueData.workspace.urlKey, loadedIssues, issueData);
                     const shown = buildIssueGroups([updated], display, { data: issueData }).some(group =>
                       group.issues.length && (usesPagedList ? visibleGroup(updated) : !display.hiddenGroupIds.includes(group.parentGroupId ?? group.id)));
                     if (!shown || !applyExplorerFilters([issue], filters, issueData).length) return records.delete(id);
                   }
                   records.set(id, { ...row, labels, subscriberIds, version });
-                }, id => prepared.get(id));
-              } catch (error) {
-                if (!session.aborted && action === "delete" && error instanceof ApiError && error.status === 404) { toast.error("Could not delete issues"); return onReconcileIssues?.(ids); }
-                if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
+                });
+              } catch { if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
               if (session.aborted || latestSelection.current !== selected) { setEditingLists(false); return; }
               if (ids.some(id => !records.has(id))) {
                 toast.error("Issue changed in another session");
                 ids = ids.filter(id => records.has(id));
                 setSelected(new Set(ids));
               }
-              return true;
-            };
-            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
-            if (issueData.issueCollectionPaged && needsLists && !await readSelection()) return;
+            }
             void executeExplorerBulkAction({
-              action, ids, deleteRows, prepared, confirmDelete,
+              action, ids, deleteRows,
               value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
               onDeleteIssues: async (targets, versions) => {
-                if (session.aborted) return;
-                if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
-                if (issueData.issueCollectionPaged && (!await readSelection() || ids.length !== targets.length)) return;
-                await onDeleteIssues(targets, versions);
-                if (!session.aborted) clearActed();
+                if (session.aborted) return null;
+                if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return null; }
+                return onDeleteIssues(targets, versions);
               },
-            }).then(result => { if (action !== "delete" && result !== null && !session.aborted) clearActed(); }, () => {})
+            }).then(result => { if (result !== null && !session.aborted) clearActed(); }, () => {})
               .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}
           onClear={() => setSelected(new Set())}

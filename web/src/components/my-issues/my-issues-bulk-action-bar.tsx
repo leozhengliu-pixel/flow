@@ -29,7 +29,7 @@ export interface MyIssuesBulkActionBarProps {
   loading?: boolean
   error?: string
   actionOptions?: (action: MyIssuesBulkAction) => MyIssuesBulkActionOption[] | undefined
-  onAction: (action: MyIssuesBulkAction, issues: MyIssuesRowData[], value?: string, confirmDelete?: () => Promise<boolean>) => void
+  onAction: (action: MyIssuesBulkAction, issues: MyIssuesRowData[], value?: string) => void
   onAskFlow?: (issues: MyIssuesRowData[]) => void
   onClear: () => void
   /** Destructive actions are listed only when the host can perform them. */
@@ -69,7 +69,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (!selectedIssues.length) setOpen(false)
   }
   // ⌘K acts on the selection too: it lists issue actions for these rows first.
-  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', onDelete: destructiveActions.includes('delete') ? async confirm => { if (!loading) onAction('delete', selectedIssues, undefined, confirm) } : undefined, issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
+  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
   const [seenOpen, setSeenOpen] = useState(open)
   if (seenOpen !== open) {
     setSeenOpen(open)
