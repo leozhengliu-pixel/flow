@@ -330,30 +330,46 @@ func TestBulkChannelsCurrentTeam(t *testing.T) {
 }
 
 func TestBulkChannelsNoLateLoop(t *testing.T) {
-	f := newBulkChannels(t, true, 0, false)
-	s := newEventLoopServer(f.repository)
-	cleanupTestServer(t, s)
-	ws, loop := f.data.Workspace.URLKey, idgen.New("loop_")
-	f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
-		if e.Type != "issue.batch_updated" {
-			return
-		}
-		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_loop", "", nil, func(data *domain.Bootstrap) error {
+	for _, project := range []bool{false, true} {
+		t.Run(fmt.Sprintf("project=%t", project), func(t *testing.T) {
+			f := newBulkChannels(t, true, 0, false)
+			s := newEventLoopServer(f.repository)
+			cleanupTestServer(t, s)
+			ws, loop := f.data.Workspace.URLKey, idgen.New("loop_")
 			at := time.Now().UTC()
 			owner := f.principals[2].user
-			data.WorkspaceSettings.FeatureFlags["loops"] = true
-			data.Loops = []domain.Loop{{ID: loop, Name: loop, Status: "published", Enabled: true, Level: "workspace", OwnerID: owner.ID, Creator: owner, Instructions: "Read the issue.", TriggerType: "issue", TriggerConfig: map[string]any{"event": "updated"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at}}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if w := f.batch(s, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
-		t.Fatal(w.Code)
-	}
-	bulkLoopRuns(t, s, ws, loop, 0)
-	if len(f.posts) != 1 {
-		t.Fatal("expected one channel post")
+			published := domain.Loop{ID: loop, Name: loop, Status: "published", Enabled: true, Level: "workspace", OwnerID: owner.ID, Creator: owner, Instructions: "Read the issue.", TriggerType: "issue", TriggerConfig: map[string]any{"event": "updated"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at}
+			if project {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.project_loop", "", nil, func(data *domain.Bootstrap) error {
+					other := published
+					other.ID, other.TriggerType = idgen.New("loop_"), "project"
+					data.WorkspaceSettings.FeatureFlags["loops"] = true
+					data.Loops = []domain.Loop{other}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+				if e.Type != "issue.batch_updated" {
+					return
+				}
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_loop", "", nil, func(data *domain.Bootstrap) error {
+					data.WorkspaceSettings.FeatureFlags["loops"] = true
+					data.Loops = append(data.Loops, published)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if w := f.batch(s, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
+				t.Fatal(w.Code)
+			}
+			bulkLoopRuns(t, s, ws, loop, 0)
+			if len(f.posts) != 1 {
+				t.Fatal("expected one channel post")
+			}
+		})
 	}
 }
 
