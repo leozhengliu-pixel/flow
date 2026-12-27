@@ -426,7 +426,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if full {
 		err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "review.submitted", current.ID, input, mutate)
 	} else {
-		err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.submitted", current.ID, input, scope, mutate)
+		err = s.store.MutateWorkspaceScopedWithFallback(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.submitted", current.ID, input, scope, mutate)
 	}
 	if err == errConflict {
 		writeError(w, http.StatusConflict, "closed reviews cannot be submitted")
@@ -473,7 +473,7 @@ func (s *server) commentOnReview(w http.ResponseWriter, r *http.Request) {
 	var updated domain.CodeReview
 	var eventID string
 	scope := reviewWriteScope(current.ID)
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.commented", current.ID, input, scope, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspaceScopedWithFallback(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.commented", current.ID, input, scope, func(data *domain.Bootstrap) error {
 		index := reviewIDIndex(*data, current.ID)
 		if index < 0 {
 			return errNotFound
@@ -567,7 +567,7 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 	var rootID string
 	var push bool
 	scope := reviewWriteScope(current.ID)
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.thread_resolved", current.ID, input, scope, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspaceScopedWithFallback(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.thread_resolved", current.ID, input, scope, func(data *domain.Bootstrap) error {
 		index := reviewIDIndex(*data, current.ID)
 		if index < 0 {
 			return errNotFound

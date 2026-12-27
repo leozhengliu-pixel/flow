@@ -1,6 +1,6 @@
 {
   "source": "store/scoped_access.go",
-  "unmigrated": 0,
+  "unmigrated": 1,
   "consumers": {
     "mutateWorkspaceScopedWithAggregate": {
       "owner": "P21",
@@ -48,7 +48,16 @@
       "accessors": [
         "MutateWorkspace"
       ],
-      "reason": "Shared scoped adapter with legacy dispatch when residency is off, explicit selection, bounded admission and canonical writes. Customer merges also use the original writer for explicit authorization fences or an unsupported selection before commit. TestCustomerMergeDifferential checks both writers. TestReviewApprovalEventPageBudget, TestReviewLargeSyncedDiscussion and TestReviewDiscussionDecodeAllowance check the full local writer for precommit page and review input size refusals."
+      "reason": "Shared scoped adapter with legacy dispatch when residency is off, explicit selection, bounded admission and canonical writes."
+    },
+    "MutateWorkspaceScopedWithFallback": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": ["MutateWorkspaceScoped", "MutateWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "The full writer handles customer merges and review actions outside the scoped limits.",
+      "callers": ["server/server.mergeCustomer", "server/server.submitReview", "server/server.commentOnReview", "server/server.resolveReviewThread", "server/server.writeBackReviewChange"],
+      "reason": "Customer merges also use the original writer for explicit authorization fences or an unsupported selection before commit. TestCustomerMergeDifferential checks both writers. TestReviewApprovalEventPageBudget, TestReviewLargeSyncedDiscussion and TestReviewDiscussionDecodeAllowance check the full local writer for precommit page and review input size refusals."
     },
     "MutateWorkspaceScopedWithAggregate": {
       "owner": "P21",

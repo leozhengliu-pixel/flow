@@ -8,7 +8,7 @@
       "reason": "TestCustomerMergeSkipsUnrelatedRows checks the SQL selection. TestCustomerMergeDifferential compares the original callback on the full writer and scoped writer, including preference cleanup, archived requests and publication.",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspaceScoped"
+        "MutateWorkspaceScopedWithFallback"
       ],
       "temperature": "cold",
       "temperatureReason": "Customer merges retain the cold writer for direct project links without requests, selections outside the record limits and contexts with explicit authorization fences.",

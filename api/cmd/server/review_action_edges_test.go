@@ -163,7 +163,7 @@ func TestReviewSyncExactID(t *testing.T) {
 				data.Reviews[1].Files = nil
 			})
 		}
-		got := authRequest[domain.CodeReview](t, f.admin, http.MethodPost, f.host.URL+"/api/reviews/connected-slug/sync", map[string]bool{"force": true}, f.key, http.StatusOK)
+		got := authRequest[domain.CodeReview](t, f.admin, http.MethodPost, f.host.URL+"/api/reviews/connected/sync", map[string]bool{"force": true}, f.key, http.StatusOK)
 		data, ok := f.repository.BootstrapFor(f.key)
 		if !ok || got.ID != "connected" || len(got.Files) != 3 || data.Reviews[0].SyncedAt != nil || len(data.Reviews[0].Files) != 0 || data.Reviews[1].ID != got.ID || len(data.Reviews[1].Files) != 3 {
 			t.Fatalf("sync did not update only the selected review (large=%t)", large)
@@ -271,7 +271,7 @@ func TestReviewDiscussionDecodeAllowance(t *testing.T) {
 	host := connectReviewFixture(t, f.scalePlatformFixture)
 	ctx := store.WithScopedSelectionWrite(workspaceFixtureContext(t.Context()))
 	calls := 0
-	err := f.repository.MutateWorkspaceScoped(ctx, f.key, "review.commented", "connected", nil, reviewWriteScope("connected"), func(*domain.Bootstrap) error {
+	err := f.repository.MutateWorkspaceScopedWithFallback(ctx, f.key, "review.commented", "connected", nil, reviewWriteScope("connected"), func(*domain.Bootstrap) error {
 		calls++
 		return store.ErrMetadataWorkBudget
 	})

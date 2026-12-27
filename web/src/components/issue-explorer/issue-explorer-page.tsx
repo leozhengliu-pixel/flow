@@ -383,7 +383,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .catch(() => toast.error('Could not save team default'))
   } : undefined
   const menuGroups = usesPagedList ? pagedGroups : groupSummaries(groups)
-  const listGroups = groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? ''))
+  const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const displayModified = !issueDisplayEqual(display, viewDefault)
   const displayMenuProps = {
     phoneIssueMenu: true,
@@ -611,7 +611,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const filtersChanged = editorMode !== 'edit' || !savedView || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(filtersFromSavedView(savedView)))
   const suggestion = useMemo(() => editorMode && filtersChanged ? suggestView(filters, { states: data.states, locale }) : {}, [data.states, editorMode, filters, filtersChanged, locale])
   const shownSavedView = savedView && editorMode === 'edit' && editorDraft ? { ...savedView, name: editorDraft.name.trim() || savedView.name, description: editorDraft.description, icon: editorDraft.visual.icon, color: editorDraft.visual.color } : savedView
-  const visibleCount = usesPagedList ? pagedTotal : new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size
+  const visibleCount = usesPagedList ? pagedTotal : summaryRows.length
   const hiddenByFilters = clearableFilters.length ? Math.max(0, (data.issueCollectionPaged ? baseTotal ?? 0 : clientBaseCount ?? 0) - visibleCount) : 0
   const clearPersonalFilters = () => { if (bandActive) setExtraFilters([]); else persistFilters([]) }
   const filteredEmptyState = effectiveFilters.length ? <NoMatchingIssues hidden={hiddenByFilters} onClear={clearPersonalFilters}/> : undefined
@@ -778,6 +778,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
         onSelectIssue={selection.selectIssue}
+        onSelectIssues={selection.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
       /> : scopedDisplayResult.loading || scopedDisplayResult.error || display.layout !== 'board' || (desktop && filteredEmptyState && visibleCount === 0) ? <MyIssuesList
@@ -801,6 +802,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onPropertyChange={changeProperty}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
         onSelectIssue={selection.selectIssue}
+        onSelectIssues={selection.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
       /> : <IssueBoard
         groups={groups}

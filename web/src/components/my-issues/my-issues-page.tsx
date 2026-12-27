@@ -313,6 +313,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
         onSelectIssue={controller.selectIssue}
+        onSelectIssues={controller.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
       /> : controller.display.layout === 'board' && !controller.scopedDisplay.loading && !controller.scopedDisplay.error ? <IssueBoard
@@ -349,6 +350,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onPropertyChange={changeProperty}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
         onSelectIssue={controller.selectIssue}
+        onSelectIssues={controller.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         hideGroupHeaders={controller.display.grouping === 'none'}
       />}

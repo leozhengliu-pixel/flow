@@ -9,6 +9,7 @@ import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
 import { getCommandContext } from '@/components/command/command-context'
+import * as model from './issue-explorer-model'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
 
 vi.mock('./issue-explorer-surface', () => ({
@@ -49,6 +50,42 @@ describe('complete issue grouping', () => {
     if (timing === 'after') refresh()
     expect(getCommandContext()).toMatchObject({ source: 'selection', issues: [{ id: confirmed.id, version: 2 }] })
     expect(row()).toMatchObject({ priority: 4, version: 2 })
+  })
+
+  it('makes no full row passes when checking one windowed issue', async () => {
+    const build = vi.spyOn(model, 'buildExplorerIssueGroups')
+    try {
+      const { container } = render(page({ ...dataWithGroups(100, 0), teamSettings: {} }, { windowedList: true, defaultDisplayOverrides: { grouping: 'status', ordering: 'dueDate' } }))
+      const checkbox = (await screen.findAllByRole('checkbox', { name: 'Select issue' }))[0]
+      const groups = build.mock.results.at(-1)!.value as ReturnType<typeof model.buildExplorerIssueGroups>
+      const rows = groups.flatMap(group => group.issues)
+      expect(rows).toHaveLength(100)
+      const tail = rows[99]
+      expect(container.querySelector(`[data-issue-row-id="${tail.id}"]`)).toBeNull()
+      // Entry keys, identifier samples, selection and estimate totals all reach the last row on a full pass.
+      const reads = { id: 0, identifier: 0, teamId: 0 }
+      for (const key of ['id', 'identifier', 'teamId'] as const) {
+        const value = tail[key]
+        Object.defineProperty(tail, key, { get() { reads[key]++; return value } })
+      }
+      build.mockClear()
+      fireEvent.click(checkbox)
+      expect(build).not.toHaveBeenCalled()
+      expect(checkbox).toHaveAttribute('aria-checked', 'true')
+      expect(reads).toEqual({ id: 0, identifier: 0, teamId: 0 })
+    } finally { build.mockRestore() }
+  })
+
+  it('keeps prior selections and anchors Shift at the last group row', async () => {
+    render(page({ ...dataWithGroups(3, 3), teamSettings: {} }))
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    const checked = () => boxes.map(box => box.getAttribute('aria-checked') === 'true')
+    fireEvent.click(boxes[5])
+    fireEvent.contextMenu(boxes[0].closest('section')!.querySelector('header')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    expect(checked()).toEqual([true, true, true, false, false, true])
+    fireEvent.click(boxes[5], { shiftKey: true })
+    expect(checked()).toEqual([true, true, false, false, false, false])
   })
 
   it('shows the desktop backlog introduction and creates in the scoped backlog', () => {

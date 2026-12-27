@@ -38,7 +38,7 @@ func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 	var scope store.MetadataRecordScope
 	scope.Read = []store.RecordKey{{Kind: "workspaceSettings", ID: "featureSettings"}}
 	scope.Write = []store.RecordKey{{Kind: "customers", ID: sourceID}, {Kind: "customers", ID: targetID}}
-	err := s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "customer.merged", sourceID, input, scope, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspaceScopedWithFallback(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "customer.merged", sourceID, input, scope, func(data *domain.Bootstrap) error {
 		if err := manualCustomerEditAllowed(r.Context(), data); err != nil {
 			return err
 		}

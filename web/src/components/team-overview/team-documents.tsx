@@ -201,7 +201,8 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
     if (next === ordering) setDescending(value => !value)
     else { setOrdering(next); setDescending(next === 'created' || next === 'updated') }
   }
-  const documentOptions = useCallback((field: MyIssuesFilterKey) => documentFilterOptions(field, data), [data])
+  const projectOptions = useMemo(() => documentFilterOptions('project', data), [data])
+  const documentOptions = useCallback((field: MyIssuesFilterKey) => field === 'project' ? projectOptions : documentFilterOptions(field, data), [data, projectOptions])
   const toggleFilter = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     const label = DOCUMENT_FILTER_LABELS[field]
     if (label) setFilters(current => toggleFilterOption(current, field, label, option))
