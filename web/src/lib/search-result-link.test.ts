@@ -24,7 +24,7 @@ it('opens the member handle and keeps that member in the issue trail', () => {
   expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: user.displayName, href: path })
 })
 
-it.each(['a'.repeat(79) + '𐀀'])('keeps the issue identifier for a title of %s', title => {
+it.each(['..', 'index.js', 'a'.repeat(79) + '𐀀'])('keeps the issue identifier for a title of %s', title => {
   const data = makeBootstrap()
   const result = { type: 'issue' as const, identifier: 'TST-1', title, id: 'one', score: 1 }
   for (const url of [undefined, '/workspace/issue/TST-1/' + encodeURIComponent(title)]) {

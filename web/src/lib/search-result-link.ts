@@ -3,6 +3,7 @@ import { customerPath, documentPath, initiativePath, issuePath, memberProfileHan
 
 export function searchResultLink(data: BootstrapData, result: SearchResult): string {
   const workspace=data.workspace.urlKey
+  if (result.type === 'issue' && result.identifier && result.title.includes('.')) return issuePath(workspace, { identifier: result.identifier, title: result.title })
   const saved = result.type === 'view' && data.savedViews.find(item => item.id === result.id)
   if (saved) return savedViewLink(data, saved)
   if(result.url?.startsWith(`/${encodeURIComponent(workspace)}/`) && !result.url.includes('\\')) {

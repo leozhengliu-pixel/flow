@@ -127,6 +127,22 @@ func TestSearchFiltersSortAndArchiveRunBeforeCandidateLimit(t *testing.T) {
 	data := repo.Bootstrap()
 	handler := newHandler(&server{store: repo, authDisabled: true})
 	base := data.Issues[0]
+	service := &server{store: repo, staticPath: securityStaticDir(t)}
+	pages := service.withStaticFiles(http.NotFoundHandler())
+	for _, title := range []string{"..", "index.js"} {
+		items := []domain.SearchResult{{Type: "issue", Identifier: base.Identifier, Title: title}}
+		service.attachSearchResultLinks(httptest.NewRequest(http.MethodGet, "/api/search", nil), items, data)
+		page, err := url.Parse(items[0].URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := (&url.URL{Path: "/"}).ResolveReference(page)
+		response := httptest.NewRecorder()
+		pages.ServeHTTP(response, httptest.NewRequest(http.MethodGet, address.String(), nil))
+		if response.Code != http.StatusOK || !strings.Contains(address.Path, "/issue/"+base.Identifier+"/") {
+			t.Fatalf("search issue route %q returned %d", address.Path, response.Code)
+		}
+	}
 	base.ID = "search-old"
 	base.Identifier = "FIND-1"
 	base.Title = "Query needle old"
