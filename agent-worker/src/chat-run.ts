@@ -219,7 +219,7 @@ export class ChatActivityPoster {
         if (attempt >= delays.length) {
           if (activity.type !== 'action.result' || !(activity.change || activity.changes?.length)) throw error
           // Keep the numbered result even when the receipts for Undo remain unavailable.
-          const { change, changes, ...result } = activity
+          const { change: _change, changes: _changes, ...result } = activity
           return this.post(result)
         }
         await new Promise(resolve => setTimeout(resolve, delays[attempt]))

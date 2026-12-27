@@ -19,6 +19,7 @@ type Start = {
   finishLoop?: boolean
   responseErrors?: number[]
   earlyDelta?: boolean
+  stalledActivity?: boolean
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -113,7 +114,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
       prompts.push(prompt)
       finish = status => resolve({ status })
       if (start?.earlyDelta) sink({ type: 'text.delta', at: 0, delta: 'Ready', ephemeral: true })
-      if (start?.responseErrors) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
+      if (start?.responseErrors || start?.stalledActivity) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
       if (start?.finishLoop) {
         resolve(options.guard!({ op: 'finish', phase: 'reply', text: 'report' }).then(answer =>
           answer.error ? { status: 'error', body: answer.error } : { status: 'response' }))
@@ -127,7 +128,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   const running = import(`../src/queue-worker.ts?case=${encodeURIComponent(t.name)}`).then(() => { ended = true })
   await Promise.race([ready, running])
   if (start) await new Promise<void>(resolve => setImmediate(resolve))
-  const step = start ? start.payloadMs ?? 250 : 15_000
+  const step = start?.stalledActivity ? 2_000 : start ? start.payloadMs ?? 250 : 15_000
   for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && stoppedAt === undefined; i++) {
     elapsed = claimMs + (i + 1) * step
     t.mock.timers.tick(step)
@@ -476,5 +477,27 @@ for (const settled of [false, true]) {
     const result = await startup(t, { kind: 'chat', attempts: 2, details: { ...chatDetails, settled } })
     assert.equal(result.sessions, settled ? 0 : 1)
     assert.deepEqual(completions, ['done'])
+  })
+}
+
+for (const cancel of [false, true]) {
+  test(`chat bounds unanswered activity requests during drain (cancel=${cancel})`, async t => {
+    const requests: unknown[] = [], aborted: number[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      assert.ok(url.endsWith('/activities'))
+      requests.push(JSON.parse(String(init.body)))
+      const sent = performance.now()
+      return { ok: true, text: () => new Promise<string>((resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          aborted.push(performance.now() - sent)
+          reject(init.signal?.reason)
+        })
+        setTimeout(() => resolve('{}'), 12_000)
+      }) }
+    })
+    const result = await queue(t, cancel ? ['cancel'] : [], { start: { kind: 'chat', details: chatDetails, stalledActivity: true } })
+    assert.deepEqual(aborted, cancel ? [10_000, 4_000] : [10_000, 10_000, 10_000, 10_000])
+    assert.deepEqual(requests, Array(aborted.length).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
+    assert.deepEqual(result.completions, cancel ? ['canceled'] : [])
   })
 }
