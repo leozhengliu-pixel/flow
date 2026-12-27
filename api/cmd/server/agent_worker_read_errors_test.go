@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
@@ -110,6 +111,32 @@ func TestWorkerChatStopRetriesRunRead(t *testing.T) {
 		}
 		if current, err := repo.AgentRun(t.Context(), run.ID); err != nil || !current.CancelRequested {
 			t.Fatal("stop not recorded", err)
+		}
+	}
+}
+
+func TestWorkerChatStopWithUnreadablePayload(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key := data.Workspace.URLKey
+		id := newWorkerChatRunID()
+		session := domain.AgentSession{ID: "session-" + id, UserID: data.Viewer.ID, Messages: []domain.AgentMessage{{ID: "agent_message_" + id, Status: agentMessageStreaming}}}
+		input := store.AgentRunInput{ID: id, WorkspaceKey: key, SessionID: session.ID, Kind: store.AgentRunKindChat, Payload: json.RawMessage(`{"chat":42}`)}
+		if _, created, err := repo.EnqueueAgentRun(t.Context(), input); err != nil || !created {
+			t.Fatal("enqueue", err)
+		}
+		input.ID = newWorkerChatRunID()
+		if _, created, err := repo.EnqueueAgentRun(t.Context(), input); err != nil || !created {
+			t.Fatal("enqueue other", err)
+		}
+		if stopped, err := h.s.stopWorkerChat(t.Context(), session, key, false); err != nil || !stopped {
+			t.Fatal("stop", err)
+		}
+		if saved, err := repo.AgentRun(t.Context(), id); err != nil || saved.Status != store.AgentRunCanceled {
+			t.Fatal("expected canceled run", err)
+		}
+		if other, err := repo.AgentRun(t.Context(), input.ID); err != nil || other.Status != store.AgentRunQueued {
+			t.Fatal("expected unrelated run to stay queued", err)
 		}
 	}
 }

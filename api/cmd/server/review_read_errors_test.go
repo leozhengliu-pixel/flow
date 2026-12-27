@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func refuseQuery(ctx context.Context, method string) *settingsReadFault {
@@ -111,5 +112,18 @@ func TestReviewCommentRetriesInstallationRead(t *testing.T) {
 	}
 	if ref, err := post(t.Context()); err != nil || ref == nil || ref.ID != "99" || posts.Load() != 1 {
 		t.Fatal("expected one remote comment", err)
+	}
+}
+
+func TestReviewImportAdvancesPastUnreadableMembers(t *testing.T) {
+	fake := newFakeImportHost(t, false)
+	fake.open(33, "Review", "topic")
+	handler, s, repo := newReviewImportServer(t, fake, nil)
+	approveImport(t, handler, "github", "acme/store", "acme/other")
+	fault := refuseQuery(t.Context(), ".CodeHostAccountsByLogin")
+	fault.cause = store.ErrMetadataWorkBudget
+	result, err := s.runReviewImport(fault, "test-workspace", "manual")
+	if err != nil || !fault.fired.Load() || len(result.Errors) == 0 || result.Repositories != 2 || len(importedReviews(repo, "github")[33]) != 0 {
+		t.Fatalf("expected both repository scans, got %d: %v", result.Repositories, err)
 	}
 }

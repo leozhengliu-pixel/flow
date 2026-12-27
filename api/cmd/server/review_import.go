@@ -701,7 +701,7 @@ func (run *reviewImportRun) scanRepository(ctx context.Context, data domain.Boot
 		batch.linked, err = run.s.importLinkedMembers(ctx, run.workspace, repository, candidates)
 		if err != nil {
 			run.addError(reviewImportFailure{Target: label, Code: reviewImportCodeUnknown, Message: "could not read linked members"})
-			return batch, nil, false, true
+			return batch, nil, true, false
 		}
 		now := time.Now().UTC()
 		for _, pull := range candidates {

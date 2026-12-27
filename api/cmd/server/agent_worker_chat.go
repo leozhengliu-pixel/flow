@@ -1836,13 +1836,15 @@ func (s *server) workerChatRunOf(ctx context.Context, workspace, sessionID, mess
 	if err != nil {
 		return store.AgentRun{}, workerChatRunInfo{}, false
 	}
-	return workerChatRunIn(runs, messageID)
+	return workerChatRunIn(runs, messageID, false)
 }
 
-func workerChatRunIn(runs []store.AgentRun, messageID string) (store.AgentRun, workerChatRunInfo, bool) {
+func workerChatRunIn(runs []store.AgentRun, messageID string, stopping bool) (store.AgentRun, workerChatRunInfo, bool) {
 	for _, run := range runs {
 		if info, ok := workerChatInfo(run); ok && info.MessageID == messageID {
 			return run, info, true
+		} else if stopping && !ok && run.Kind == store.AgentRunKindChat && "agent_message_"+run.ID == messageID {
+			return run, workerChatRunInfo{MessageID: messageID}, true
 		}
 	}
 	return store.AgentRun{}, workerChatRunInfo{}, false
@@ -1859,7 +1861,7 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 		if err != nil && !stopped {
 			return false, err
 		}
-		run, info, ok := workerChatRunIn(runs, message.ID)
+		run, info, ok := workerChatRunIn(runs, message.ID, true)
 		if !ok {
 			continue
 		}
