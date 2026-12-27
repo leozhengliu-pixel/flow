@@ -486,6 +486,7 @@ func (r *PulseRead) sourceHeaders(ctx context.Context, projectFields, initiative
 				}
 				if commentID != "" {
 					if err := r.findComment(ctx, node, commentID, &initiative.Comments); !errors.Is(err, errPulseFieldsRead) {
+						r.releaseSince(start)
 						return err
 					}
 				}

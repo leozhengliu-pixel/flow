@@ -436,6 +436,19 @@ func TestProjectDirectoryDeltaCumulativeWork(t *testing.T) {
 	// Each item fits separately. Together their strings alone cost 40 MiB.
 	LowerMetadataOperationWorkForTesting(t, 32<<20)
 	checkProjectDeltaFallback(t, view, ws, f.data.Viewer.ID, projects[0].ID)
+
+	// Browser reads have no page of their own and wait for the installation.
+	snap, _, _ := projectDeltaAccess(t, t.Context(), view, ws, f.data.Viewer.ID)
+	defer snap.Close()
+	stamp, _, ok := view.pinnedSnapshotStamp(snap.Context(), snap.tx, ws)
+	if !ok {
+		t.Fatal("missing pinned stamp")
+	}
+	owner := &ResourceRead{store: view, deltaOnly: true}
+	defer owner.Close()
+	if err := owner.recoverDirectorySource(snap.Context(), snap.tx, ws, stamp, []string{"workspace", "projects"}, true); !errors.Is(err, ErrPeerSnapshotRequired) {
+		t.Fatalf("large delta returned %v", err)
+	}
 }
 
 func checkProjectDeltaFallback(t *testing.T, view *SQLiteStore, ws, viewer, first string) {

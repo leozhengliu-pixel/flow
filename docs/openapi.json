@@ -15919,6 +15919,14 @@
             }
           },
           {
+            "description": "Only issues of these releases (comma-separated ids or slugs).",
+            "in": "query",
+            "name": "releaseId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Only issues in these workflow states (comma-separated ids).",
             "in": "query",
             "name": "stateId",

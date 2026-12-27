@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -255,7 +256,7 @@ func visitPlanNodes(plan any, visit func(map[string]any)) {
 
 // Require both equality keys on the same index access. A candidate index
 // or a filter above the scan does not establish a two-key lookup.
-func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []any, table, index, second string) {
+func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []any, table, index, second string, from ...string) {
 	t.Helper()
 	explain := "EXPLAIN FORMAT=JSON "
 	if s.dialect == "postgres" {
@@ -275,6 +276,11 @@ func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []a
 			parts, _ := node["used_key_parts"].([]any)
 			found = node["key"] == index && (node["access_type"] == "ref" || node["access_type"] == "range") &&
 				len(parts) >= 2 && parts[0] == "workspace_key" && parts[1] == second
+			// A joined key names the column that supplies its value.
+			refs, _ := node["ref"].([]any)
+			for _, column := range from {
+				found = found && slices.ContainsFunc(refs, func(ref any) bool { return ref == column })
+			}
 		}
 		if node["Relation Name"] == table && node["Index Name"] == index {
 			cond, _ := node["Index Cond"].(string)

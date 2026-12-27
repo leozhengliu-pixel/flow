@@ -155,6 +155,7 @@ var Operations = []Operation{
 		{Name: "orderDirection", Enum: []string{"asc", "desc"}, Description: "Alias of direction."},
 		{Name: "q", Description: "Text search over title and identifier."}, teamParam,
 		{Name: "projectId", Description: "Only issues of these projects (comma-separated ids)."},
+		{Name: "releaseId", Description: "Only issues of these releases (comma-separated ids or slugs)."},
 		{Name: "stateId", Description: "Only issues in these workflow states (comma-separated ids)."},
 		{Name: "archived", Enum: []string{"false", "true", "all"}, Description: "false (default) returns active issues, true only archived ones, all both. includeArchived=true is the same as archived=all."},
 		{Name: "includeTotal", Type: "boolean", Description: "Count all matching issues: `total` in the legacy page, `totalCount` in a connection."},

@@ -158,3 +158,30 @@ func TestPulseCommentFirstMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseCommentReleasesOtherInitiatives(t *testing.T) {
+	var held [2]int
+	for i, others := range []int{0, 20} {
+		data := domain.Bootstrap{}
+		for n := range others {
+			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: fmt.Sprint("other-", n), Name: "Other", Comments: []domain.Comment{{ID: fmt.Sprint("comment-", n)}}})
+		}
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "target", Name: "Target", Comments: []domain.Comment{{ID: "match"}}})
+		source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: "pulse-comments", revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: &SQLiteStore{}}
+		t.Cleanup(r.Close)
+		if err := r.LoadCommentTargets(t.Context(), "", "match"); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Snapshot.Initiatives) != 1 || r.Snapshot.Initiatives[0].ID != "target" {
+			t.Fatalf("selected %d initiatives", len(r.Snapshot.Initiatives))
+		}
+		held[i] = len(r.releases)
+	}
+	if held[0] != held[1] {
+		t.Fatalf("reservations with other initiatives=%d, without=%d", held[1], held[0])
+	}
+}

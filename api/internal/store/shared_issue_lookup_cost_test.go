@@ -148,7 +148,7 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 			plans[i] = sharedLookupPlan(t, f, statement, values, roots)
 		}
 		if f.dialect == "mysql" && w.size == 20000 && w.children == 1 {
-			requireIndexLookup(t, f, statements[0], values, "child", "issue_records_parent_idx", "parent_id")
+			requireIndexLookup(t, f, statements[0], values, "child", "issue_records_parent_idx", "parent_id", "parent.id")
 		}
 		control := ""
 		if kind == "count" && grants == 1 && f.dialect != "sqlite" {

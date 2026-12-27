@@ -541,6 +541,8 @@ export interface GetIssueRecordsQuery {
   teamId?: string
   /** Only issues of these projects (comma-separated ids). */
   projectId?: string
+  /** Only issues of these releases (comma-separated ids or slugs). */
+  releaseId?: string
   /** Only issues in these workflow states (comma-separated ids). */
   stateId?: string
   /** false (default) returns active issues, true only archived ones, all both. includeArchived=true is the same as archived=all. */
@@ -576,6 +578,8 @@ export interface GetIssueRecordsLegacyQuery {
   teamId?: string
   /** Only issues of these projects (comma-separated ids). */
   projectId?: string
+  /** Only issues of these releases (comma-separated ids or slugs). */
+  releaseId?: string
   /** Only issues in these workflow states (comma-separated ids). */
   stateId?: string
   /** false (default) returns active issues, true only archived ones, all both. includeArchived=true is the same as archived=all. */
