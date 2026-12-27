@@ -693,6 +693,21 @@ func issueContentPage(ctx context.Context, tx *sqlTx, enabled bool) (*issueConte
 	return &issueContentBatch{limit: contentRecordWriteBatchSize}, release
 }
 
+// A mandatory reservation before any write takes precedence over the optional page.
+func (b *issueContentBatch) writeRow(ctx context.Context, tx *sqlTx, release func(), write func() error) error {
+	writes := tx.metadataWrites
+	err := write()
+	if b != nil && b.limit > 1 && tx.metadataWrites == writes && errors.Is(err, ErrMetadataWorkBudget) {
+		if err := b.flush(ctx, tx); err != nil {
+			return err
+		}
+		release()
+		b.limit = 1
+		return write()
+	}
+	return err
+}
+
 func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
@@ -811,7 +826,8 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 				if batch != nil {
 					locked = []lockedContentRow{{exists: before != nil, batch: batch}}
 				}
-				if err := writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...); err != nil {
+				write := func() error { return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...) }
+				if err := batch.writeRow(ctx, tx, release, write); err != nil {
 					return err
 				}
 			}

@@ -161,7 +161,9 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 			}
 		}
 		if index := changes[key]; index >= 0 {
-			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], before); err != nil {
+			item := items[resource][index]
+			write := func() error { return writeContentRecord(ctx, tx, workspace, kind, resource, item, before) }
+			if err := batch.writeRow(ctx, tx, release, write); err != nil {
 				return err
 			}
 		} else if !deletePage {
