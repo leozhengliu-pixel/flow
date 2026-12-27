@@ -147,6 +147,7 @@ type Props = {
   onEditAPIKey?: (key: APIKey) => void;
   onLogout?: () => Promise<void>;
   onReload: () => Promise<void>;
+  onWorkspaceLeft?: () => void;
   onBack: () => void;
   onCustomizeSidebar: () => void;
   onOpenCodingTools?: () => void;
@@ -1063,7 +1064,7 @@ function Preferences({
   );
 }
 
-function Profile({ data, onReload, onBack, p }: PersonalProps) {
+function Profile({ data, onReload, onBack, onWorkspaceLeft, p }: PersonalProps) {
   const { t } = useI18n();
   const desktop = useDesktopSettings();
   const current = data.userSettings[data.viewer.id];
@@ -1103,7 +1104,7 @@ function Profile({ data, onReload, onBack, p }: PersonalProps) {
     try {
       await removeMember(data.workspace.urlKey, data.viewer.id);
       setLeaveOpen(false);
-      onBack();
+      (onWorkspaceLeft ?? onBack)();
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : p("Could not leave workspace"),
