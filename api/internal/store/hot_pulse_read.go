@@ -979,6 +979,10 @@ func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error)
 	if err := r.project(ctx, rows[len(rows)-1].node, reflect.ValueOf(user).Elem(), []string{"Name", "DisplayName", "AvatarURL", "Deleted"}); err != nil {
 		return nil, err
 	}
+	if user.Deleted {
+		erased := domain.DeletedUserIdentity(id)
+		user.Name, user.DisplayName, user.AvatarURL = erased.Name, erased.DisplayName, erased.AvatarURL
+	}
 	if len(r.authors) < 256 {
 		r.authors[id] = user
 	}
