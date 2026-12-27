@@ -158,6 +158,41 @@ describe('project template editor', () => {
     expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Sized issue', estimate: 0 })
   })
 
+  it('counts off-scale estimates like project creation after an inherited scale change', () => {
+    const template = projectTemplate({ issues: [0, 21, 3].map(estimate => ({
+      id: String(estimate), title: 'Item ' + estimate, priority: 0, labelIds: [], teamId: 'team-1', estimate,
+    })) })
+    const data = fixture([template])
+    data.teamSettings = {
+      'team-1': { parentTeamId: 'parent', inheritIssueEstimation: true } as TeamSettings,
+      parent: { estimateType: 'fibonacci', estimateCountUnestimated: true } as TeamSettings,
+    }
+    render(settings(data, 'edit', template.id))
+    expect(screen.getByLabelText('Estimate 5')).toBeInTheDocument()
+  })
+
+  it.each(['composer', 'row'])('clears zero on a template team change in the %s', async surface => {
+    const user = userEvent.setup()
+    const template = projectTemplate({ issues: [{ id: 'one', title: 'Sized', priority: 0, labelIds: [], teamId: 'team-1', estimate: 0 }] })
+    const data = fixture([template])
+    data.teams = [...data.teams, { ...data.teams[0], id: 'other', key: 'OTH', name: 'Other team' }]
+    data.teamSettings = {
+      'team-1': { estimateType: 'flow', estimateAllowZero: true } as TeamSettings,
+      other: { estimateType: 'flow', estimateAllowZero: false } as TeamSettings,
+    }
+    render(settings(data, 'edit', template.id))
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
+    const edit = () => user.click(screen.getByRole('button', { name: 'Sized' }))
+    if (surface === 'composer') await edit()
+    await user.click(screen.getByRole('combobox', { name: 'Set team' }))
+    await user.click(await screen.findByRole('option', { name: /Other team/ }))
+    if (surface === 'row') {
+      expect(screen.getByLabelText('Estimate 1')).toBeInTheDocument()
+      await edit()
+    }
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toHaveTextContent(/^Estimate$/)
+  })
+
   it('saves every preset, milestones, issues, dependencies and the team visibility', async () => {
     const user = userEvent.setup()
     const onReload = vi.fn(async () => {})
