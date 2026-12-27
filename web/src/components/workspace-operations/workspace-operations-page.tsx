@@ -14,7 +14,7 @@ import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import { hasFormAnswers } from '@/lib/template-form'
-import { composerDraftKey, draftCleanup, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
 import { forgetDraft, isDraftOlder, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -81,8 +81,8 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
       const copies = id && [key, ...sources.get(key) ?? []].filter(source => {
         const value = ClientStorage.get<{ remoteId?: string; clientKey?: string }>(source)
         return value?.remoteId ? value.remoteId === id : value?.clientKey && value.clientKey === serverDrafts.get(id)?.clientKey
-      }).map(source => draftCleanup(source))
-      clear = copies ? () => copies.forEach(remove => remove()) : prepareClear(key)
+      })
+      clear = prepareClear(key, copies || undefined)
     }
     if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear = prepareClear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
     return () => { clear?.(); forgetDraft(serverDraftId(draft)) }

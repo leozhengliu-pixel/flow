@@ -191,7 +191,10 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
-    const saved = parentDrafts[nextType]
+    const selected = parentDrafts[nextType]
+    const revision = linked && selected === linked && drafts.find(item =>
+      item.id === linked.linkedId && item.type === nextType && item.resourceId === project.id)
+    const saved = revision ? { ...revision, linkedId: linked.linkedId } : selected
     const pending = posting.current?.edit.type === nextType ? posting.current.edit : undefined
     const autosave = pending ? draftAutosaves[nextType] : composerDraftAutosave(nextType, 'project', project.id, workspaceId, saved)
     if (autosave !== draftAutosaves[nextType]) setDraftAutosaves(current => ({ ...current, [nextType]: autosave }))

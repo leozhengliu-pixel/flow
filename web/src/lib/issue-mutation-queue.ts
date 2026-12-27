@@ -25,7 +25,7 @@ import type { Issue, IssueUpdateInput } from '@/types/flow'
  * edit of the parent made before the realtime update arrives is not a 409.
  */
 
-type Lineage = { from: number; to: number; fields?: Map<string, number> }
+type Lineage = { from: number; to: number; fields?: Map<string, { from: number; to: number }> }
 const editFields = (input: IssueUpdateInput) => Object.entries(input).flatMap(([key, value]) => value == null || key.startsWith('expected') ? [] : [key])
 type Conflict = { version: number; error: ApiError<Issue> }
 type WaitingUpdate = { path: string; input: IssueUpdateInput; promise: Promise<Issue> }
@@ -69,7 +69,8 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
 function versionToSend(id: string, expected: number | undefined, input: IssueUpdateInput) {
   if (expected === undefined) return undefined
   const lineage = lineages.get(id)
-  return lineage && expected < lineage.to && editFields(input).every(key => expected >= (lineage.fields?.get(key) ?? lineage.from)) ? lineage.to : expected
+  const versions = lineage && editFields(input).map(key => lineage.fields?.get(key) ?? lineage)
+  return versions?.length ? Math.max(expected, Math.min(...versions.map(range => expected >= range.from ? range.to : expected))) : expected
 }
 
 function versionOf(value: unknown) {
@@ -89,7 +90,7 @@ function recordAffected(workspace: string, result: unknown) {
 }
 
 /** Records the version a successful write of this tab produced. */
-function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input: IssueUpdateInput = {}) {
+function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input: IssueUpdateInput = {}, batch = false) {
   recordAffected(workspace, result)
   const version = versionOf(result)
   if (version === undefined) return
@@ -97,15 +98,18 @@ function recordWrite(workspace: string, id: string, sent: number | undefined, re
   if (sent !== undefined) {
     // Unchanged (a repeat of stored values keeps the version).
     if (version <= sent) return
-    const prior: Lineage = lineage?.to === sent ? lineage : { from: sent, to: sent }
-    if (version === sent + 1) lineages.set(id, { ...prior, to: version })
-    else lineages.set(id, { from: version, to: version, fields: new Map(editFields(input).map(key => [key, prior.fields?.get(key) ?? prior.from])) })
+    const advance = (prior?: Lineage) => ({ from: prior?.to === sent ? prior.from : sent, to: version })
+    if (!batch && !lineage?.fields && version === sent + 1) return void lineages.set(id, advance(lineage))
+    const fields = new Map(lineage?.fields)
+    for (const key of editFields(input)) fields.set(key, advance(fields.get(key) ?? lineage))
+    lineages.set(id, { from: lineage?.from ?? sent, to: lineage?.to ?? sent, fields })
     return
   }
   // A write without a version merges into the stored issue; one that changed
   // it moved the version from `version - 1`.
   if (lineage && version <= lineage.to) return
-  lineages.set(id, lineage && lineage.to === version - 1 ? { ...lineage, to: version } : { from: version - 1, to: version })
+  if (lineage?.fields) for (const range of lineage.fields.values()) if (range.to === version - 1) range.to = version
+  lineages.set(id, { ...lineage, from: lineage?.to === version - 1 ? lineage.from : version - 1, to: version })
 }
 
 function recordFailure(id: string, error: unknown) {
@@ -181,7 +185,7 @@ export function queueIssuesWrite(ids: string[], input: IssueUpdateInput, write: 
     const sent = versions && ids.every(id => Number.isSafeInteger(versions[id]) && versions[id] > 0)
       ? Object.fromEntries(ids.map(id => [id, versionToSend(issueQueueKey(workspace, id), versions[id], input)!])) : undefined
     return write(sent).then(
-      issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue, input); return issues },
+      issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue, input, true); return issues },
       error => { if (epoch === sessionEpoch && error instanceof ApiError) for (const id of error.staleIds ?? []) recordFailure(issueQueueKey(workspace, id), error); throw error },
     )
   })
