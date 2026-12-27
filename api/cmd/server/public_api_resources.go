@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -821,6 +822,18 @@ func (s *server) listInitiativesConnection(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+type documentPageFilter struct{ CreatorID, Icon, Title string }
+
+func documentPageFilters(q url.Values) documentPageFilter {
+	return documentPageFilter{strings.TrimSpace(q.Get("creatorId")), strings.TrimSpace(q.Get("icon")), strings.ToLower(strings.TrimSpace(q.Get("q")))}
+}
+
+func (f documentPageFilter) matches(d domain.Document) bool {
+	return (f.CreatorID == "" || d.Creator.ID == f.CreatorID) &&
+		(f.Icon == "" || d.Icon == f.Icon) &&
+		(f.Title == "" || strings.Contains(strings.ToLower(d.Title), f.Title))
+}
+
 // GET /api/documents?first=…
 
 func (s *server) listDocumentsConnection(w http.ResponseWriter, r *http.Request) {
@@ -837,8 +850,9 @@ func (s *server) listDocumentsConnection(w http.ResponseWriter, r *http.Request)
 	filterTeams := queryValues(r, "teamId")
 	items := []domain.Document{}
 	visible := s.projectedDocumentVisibility(data)
+	documentFilter := documentPageFilters(r.URL.Query())
 	for _, document := range data.Documents {
-		if !visible(document) || !archived && document.ArchivedAt != nil {
+		if !visible(document) || !archived && document.ArchivedAt != nil || !documentFilter.matches(document) {
 			continue
 		}
 		if len(filterTeams) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }) {
@@ -1033,6 +1047,10 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 	teams := visibleTeamSet(read.Data)
 	names := map[string]string{}
 	visibleDocument := s.projectedDocumentVisibility(read.Data)
+	var documentFilter documentPageFilter
+	if kind == "documents" {
+		documentFilter = documentPageFilters(r.URL.Query())
+	}
 	coarse := func(value *store.ResourceDirectoryValue) bool {
 		archived, filterTeams := includeArchived(r), queryValues(r, "teamId")
 		switch kind {
@@ -1058,7 +1076,8 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			return len(filterTeams) == 0 || slices.Contains(filterTeams, label.Scope) || labelScopeIsWorkspace(label.Scope) && r.URL.Query().Get("includeWorkspace") != "false"
 		case "documents":
 			d := value.Document
-			return visibleDocument(d) && (archived || d.ArchivedAt == nil) && (len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
+			return visibleDocument(d) && (archived || d.ArchivedAt == nil) && documentFilter.matches(d) &&
+				(len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
 		}
 		return true
 	}
@@ -1275,7 +1294,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 	}
 	info := pageInfo{HasPreviousPage: from > 0, HasNextPage: from+len(winners) < total}
 	if len(winners) > 0 {
-		first, last := winners[0].key.cursor(args.OrderBy), winners[len(winners)-1].key.cursor(args.OrderBy)
+		first, last := args.cursor(winners[0].key), args.cursor(winners[len(winners)-1].key)
 		info.StartCursor, info.EndCursor = &first, &last
 	}
 	if kind == "labels" || kind == "projects" && !s.authDisabled && len(winners) > 0 {

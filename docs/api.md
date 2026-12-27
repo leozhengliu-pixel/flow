@@ -86,7 +86,7 @@ that existed when the cursor was issued. A cursor only works with the
 | `GET /api/projects` ¹ | Project | `teamId` |
 | `GET /api/project-milestones` | ProjectMilestone | `projectId` |
 | `GET /api/initiatives` | Initiative | |
-| `GET /api/documents` ¹ | Document | `teamId` |
+| `GET /api/documents` ¹ | Document | `teamId`, `creatorId`, `icon`, `q`, `query` |
 | `GET /api/comments` | Comment | exactly one of `issueId`, `documentId`, `projectId`, `initiativeId` |
 | `GET /api/attachments` | Attachment | `issueId` and/or `url` |
 | `GET /api/customers` | Customer | |
@@ -100,10 +100,16 @@ directory page) unless a pagination argument (`first`, `last`, `after`,
 `before` or `orderBy`) or `connection=1` is present. The OpenAPI document
 describes both shapes (`oneOf`, and `x-flow-response-shapes` for generators).
 
-The array form of `GET /api/documents` accepts `creatorId` and `icon` alongside
-`q`, `teamId` and `archived`. Both filters trim the supplied value, ignore blanks
-and match exactly, including case. With `creatorId`, set `includeMissingCreator=true`
-to also return visible documents with no creator ID. For example,
+Document pages and the array form match `creatorId` and `icon` exactly after
+trimming the supplied value, and ignore blanks. In pages, `q` matches a
+case-insensitive substring of the title. In the array it searches title and
+content. Use `query` for indexed keyword search across titles and content in
+pages. Filters apply together. Keep them unchanged when using a cursor. To page
+with `limit` and `cursor`, also set `connection=1`.
+
+The array accepts one `teamId`, `archived` (`false`, `true` or `all`), `q`,
+`creatorId` and `icon`. With `creatorId`, set `includeMissingCreator=true` to
+also return visible documents with no creator ID. For example,
 `GET /api/documents?archived=false&creatorId=u1&icon=Diary&includeMissingCreator=true`
 returns active Diary entries by `u1` and those with no creator ID.
 
