@@ -989,11 +989,12 @@ func (s *SQLiteStore) releaseAssociatedIssueIDs(ctx context.Context, workspace s
 	ids := []string{}
 	_, data, ok := s.workspaceReadSource(ctx, workspace)
 	if !ok && s.BoundedMetadataEnabled() {
-		var err error
-		data, ok, err = s.WorkspaceMetadataFieldsScoped(ctx, workspace, MetadataRecordScope{Fields: []string{"releases"}}, "releases")
-		if err != nil {
-			return nil, err
+		read, found, err := s.BeginSettingsDirectory(ctx, workspace, "releases")
+		if err != nil || !found {
+			return ids, err
 		}
+		defer read.Close()
+		data, ok = read.Data, true
 	}
 	if !ok {
 		return ids, nil

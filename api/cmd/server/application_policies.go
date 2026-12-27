@@ -99,6 +99,13 @@ func setApplicationPolicies(data *domain.Bootstrap, items []applicationPolicy) {
 	data.Settings["applicationPolicies"] = items
 }
 
+func connectorPolicyScope() store.MetadataRecordScope {
+	return store.MetadataRecordScope{Read: []store.RecordKey{
+		{Kind: "workspaceSettings", ID: "mcpConnectors"}, {Kind: "workspaceSettings", ID: "hipaaCompliance"},
+		{Kind: "workspaceSettings", ID: "allowedMcpConnectors"}, {Kind: "settings", ID: "applicationPolicies"},
+	}}
+}
+
 func applicationPolicyScope() store.MetadataRecordScope {
 	return store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "settings", ID: "applicationPolicies"}}}
 }
@@ -162,7 +169,7 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Authentication headers require an MCP connector")
 			return
 		}
-		scope.Fields = []string{"workspaceSettings"}
+		scope = connectorPolicyScope()
 	}
 	view, ok := s.workspaceDataScoped(w, r, scope)
 	if !ok {

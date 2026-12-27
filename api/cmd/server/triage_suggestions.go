@@ -360,7 +360,7 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 	if !found {
 		return nil, store.ErrNoMutation
 	}
-	core, err := installed.Select(reads, store.MetadataRecordScope{Fields: []string{"workspaceSettings"}})
+	core, err := installed.Select(reads, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "featureFlags"}, {Kind: "workspaceSettings", ID: "featureSettings"}}})
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +780,10 @@ func (s *server) runTriageIntelligenceBounded(ctx context.Context, actor mcpActo
 	if found {
 		defer installed.Close()
 		policy, err := installed.Select(reads, store.MetadataRecordScope{
-			Fields: []string{"workspaceSettings"}, Read: []store.RecordKey{{Kind: "teamSettings", ID: issue.Team.ID}},
+			Read: []store.RecordKey{
+				{Kind: "workspaceSettings", ID: "featureFlags"}, {Kind: "workspaceSettings", ID: "featureSettings"},
+				{Kind: "workspaceSettings", ID: "hipaaCompliance"}, {Kind: "teamSettings", ID: issue.Team.ID},
+			},
 		})
 		if err != nil {
 			return domain.Issue{}, nil, err

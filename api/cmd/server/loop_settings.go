@@ -89,7 +89,7 @@ func (s *server) getLoopConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getLoopConfigWithStore(w http.ResponseWriter, r *http.Request, repo *store.SQLiteStore) {
-	data, ok, err := repo.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{Fields: []string{"workspaceSettings", "members", "integrationConnections"}})
+	read, ok, err := repo.BeginSettingsDirectory(r.Context(), workspaceKey(r), "workspaceSettings", "members", "integrationConnections")
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
@@ -98,7 +98,8 @@ func (s *server) getLoopConfigWithStore(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.loopConfig(data))
+	defer read.Close()
+	writeJSON(w, http.StatusOK, s.loopConfig(read.Data))
 }
 
 type loopSettingsInput struct {

@@ -72,7 +72,13 @@ func (s *SQLiteStore) decodeWorkspaceMetadata(ctx context.Context, workspace str
 		packedOwner = &ResourceRead{store: s}
 		defer packedOwner.Close()
 	}
-	if scoped {
+	writing, _ := ctx.Value(scopedMetadataWriteKey{}).(bool)
+	if scoped && writing && (slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) ||
+		slices.Equal(scope.Fields, []string{"workspaceSettings", "members", "integrationConnections"}) ||
+		slices.Equal(scope.Fields, []string{"webhooks", "webhookFailureEvents"}) ||
+		len(scope.Fields) == 1 && slices.Contains([]string{"workspaceSettings", "integrationConnections", "webhooks", "cycleSettings", "projectDisplayDefault"}, scope.Fields[0])) {
+		recordRows, err = s.loadSettingsWriteRows(ctx, workspace, reader, header.Collections, scope, &budget, packedOwner)
+	} else if scoped {
 		recordRows, err = s.loadScopedMetadataRecordRows(ctx, workspace, reader, header.Collections, scope, &budget, packedOwner)
 	} else {
 		recordRows, err = s.loadMetadataRecordRows(ctx, workspace, reader, header.Collections, packedOwner)
@@ -318,4 +324,58 @@ func decodeArrayFields(fields map[string]reflect.Value, arrays map[string][]json
 	default:
 		return nil
 	}
+}
+
+// Restore collection order before decoding the callback's stored preimage.
+func (s *SQLiteStore) loadSettingsWriteRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string, scope MetadataRecordScope, budget *metadataHydrationBudget, owner *ResourceRead) ([]metadataCacheRow, error) {
+	if err := validateMetadataRecordScope(scope); err != nil {
+		return nil, err
+	}
+	fields := metadataRecordFields(scope)
+	slices.Sort(fields)
+	var result []metadataCacheRow
+	table, order := metadataRowLockOrder(s.dialect)
+	query := `SELECT record_key,collection_order,CASE WHEN LENGTH(data)<=? THEN data END FROM ` + table + ` WHERE workspace_key=? AND field=?`
+	for _, field := range fields {
+		shape, split := collections[field]
+		if !split {
+			continue
+		}
+		if !slices.Contains(scope.Fields, field) {
+			rows, err := s.loadScopedMetadataRecordRows(ctx, workspace, reader, map[string]string{field: shape}, scope, budget, owner)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, rows...)
+			continue
+		}
+		for seek, args := "", []any{workspace, field}; ; {
+			rows, err := reader.QueryContext(ctx, query+seek+" ORDER BY "+order+" LIMIT 50"+s.lockClause(), append([]any{budget.bytes}, args...)...)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for ; n < MetadataRecordBatchMaxKeys && rows.Next(); n++ {
+				row := metadataCacheRow{Field: field}
+				if err := rows.Scan(&row.Key, &row.Order, &row.Data); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if row.Data == nil || budget.consume(row.Data) != nil {
+					rows.Close()
+					return nil, ErrMetadataPageBudget
+				}
+				result = append(result, row)
+			}
+			if err := legacyMetadataDeltaRowsError(rows); err != nil {
+				return nil, err
+			}
+			if n < MetadataRecordBatchMaxKeys {
+				break
+			}
+			seek, args = " AND "+order+">?", []any{workspace, field, result[len(result)-1].Key}
+		}
+	}
+	sortMetadataRecordRows(result)
+	return result, nil
 }

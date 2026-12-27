@@ -193,6 +193,7 @@ dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
 dialect	./cmd/server	TestApplicationDeliveryWithForeignResync
+dialect	./cmd/server	TestApplicationDocumentGrantedTeams
 dialect	./cmd/server	TestApplicationIdentityDifferential
 dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
@@ -233,6 +234,10 @@ dialect	./cmd/server	TestAttachmentVisibilityBoundary
 dialect	./cmd/server	TestAttachmentVisibilityDifferential
 dialect	./cmd/server	TestAttachmentVisibilityRetriesPolicyChange
 dialect	./cmd/server	TestAttachmentWritesCheckTheStoredIssue
+dialect	./cmd/server	TestAuditStreamCollectionWrites
+dialect	./cmd/server	TestAuditStreamDeliveryDirectory
+dialect	./cmd/server	TestAuditStreamFailureDirectory
+dialect	./cmd/server	TestAuditStreamSettingsDirectory
 dialect	./cmd/server	TestAuthenticationPolicyDifferential
 dialect	./cmd/server	TestAuthorizationCancellationAndBoundaries
 dialect	./cmd/server	TestAuthorizationFallbackClosure
@@ -401,6 +406,7 @@ dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
+dialect	./cmd/server	TestCodingPolicySettingKeys
 dialect	./cmd/server	TestCodingPromptReceipt
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingStartFreshAuthorization
@@ -463,6 +469,7 @@ dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential
 dialect	./cmd/server	TestConcurrentWorkers
+dialect	./cmd/server	TestConnectorPolicySettingKeys
 dialect	./cmd/server	TestConnectorRegistrationReplay
 dialect	./cmd/server	TestConnectorRegistrationWithHeadersRollsBack
 dialect	./cmd/server	TestConsentClientReadRecovery
@@ -624,6 +631,7 @@ dialect	./cmd/server	TestDocumentNoticeMemberRemoval
 dialect	./cmd/server	TestDocumentNoticeParentRetry
 dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
+dialect	./cmd/server	TestDocumentPermissionsUserDirectory
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount
@@ -999,6 +1007,8 @@ dialect	./cmd/server	TestLoopRunRestartAfterCommit
 dialect	./cmd/server	TestLoopRunStartOutcomes
 dialect	./cmd/server	TestLoopScheduleReadRecovery
 dialect	./cmd/server	TestLoopScheduleRefreshRechecksOccurrence
+dialect	./cmd/server	TestLoopSettingsMemberDirectory
+dialect	./cmd/server	TestLoopSettingsSaveConnections
 dialect	./cmd/server	TestLoopSettingsSourceHold
 dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
@@ -1175,6 +1185,7 @@ dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
+dialect	./cmd/server	TestProjectDisplayDefaultDirectory
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
 dialect	./cmd/server	TestProjectEditClearsLastLiveLink
@@ -1321,6 +1332,7 @@ dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleaseArrayCountsSelectedTeamIssues
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseDelegatedReply
+dialect	./cmd/server	TestReleaseDirectoryIssueList
 dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues
 dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
@@ -1823,6 +1835,7 @@ dialect	./cmd/server	TestScaleWorkReservationsReleaseOnPanic
 dialect	./cmd/server	TestScaleWorkerChatSweepOutcomes
 dialect	./cmd/server	TestScaleWriteAndFlushDeadline
 dialect	./cmd/server	TestScheduledNotifyPeerTicket
+dialect	./cmd/server	TestScopedCollectionWriteInputs
 dialect	./cmd/server	TestSearchDuringPeerLag
 dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
@@ -2011,6 +2024,7 @@ dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
 dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
+dialect	./cmd/server	TestTriagePolicySettingKeys
 dialect	./cmd/server	TestTriageProjectAcceptanceRenameRetry
 dialect	./cmd/server	TestTriageRecoveryCursorReplacement
 dialect	./cmd/server	TestTriageRecoveryCursorRetirement
@@ -2048,6 +2062,7 @@ dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUploadWithOldStoredSettings
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
+dialect	./cmd/server	TestUsernameDirectoryWrite
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds

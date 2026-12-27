@@ -118,7 +118,7 @@ func (s *server) connectorForRequest(r *http.Request) (domain.Bootstrap, applica
 		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 			key = &credential
 		}
-		scope := store.MetadataRecordScope{Fields: []string{"workspaceSettings"}, Read: []store.RecordKey{{Kind: "settings", ID: "applicationPolicies"}}}
+		scope := connectorPolicyScope()
 		var err error
 		if s.authDisabled {
 			var ok bool

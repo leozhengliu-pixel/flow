@@ -3,16 +3,17 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"flow/api/internal/domain"
 )
 
-// cycleSettingsDefaultsScenario seeds one team whose stored cycle settings
+// cycleSettingsDefaultsScenario seeds teams whose stored cycle settings
 // predate the capacity setting (no "capacity" key) and one whose settings carry
 // capacity 0 with autoCreate off, re-arms the migration, reopens the store
-// through open and checks that only the first team gets the old defaults.
+// through open and checks that only legacy teams get the old defaults.
 func cycleSettingsDefaultsScenario(t *testing.T, workspace string, create func() *SQLiteStore, open func() *SQLiteStore) {
 	t.Helper()
 	ctx := context.Background()
@@ -25,6 +26,11 @@ func cycleSettingsDefaultsScenario(t *testing.T, workspace string, create func()
 		next.TeamSettings["team_explicit_cycles"] = next.TeamSettings[next.Teams[0].ID]
 		if next.CycleSettings == nil {
 			next.CycleSettings = map[string]domain.CycleSettings{}
+		}
+		for i := range 60 {
+			id := fmt.Sprintf("legacy-cycle-%02d", i)
+			next.Teams = append(next.Teams, domain.Team{ID: id, Key: fmt.Sprintf("L%02d", i), Name: id})
+			next.CycleSettings[id] = legacy
 		}
 		next.CycleSettings["team_legacy_cycles"] = legacy
 		next.CycleSettings["team_explicit_cycles"] = explicit
@@ -47,7 +53,7 @@ func cycleSettingsDefaultsScenario(t *testing.T, workspace string, create func()
 	}
 	delete(fields, "capacity")
 	stripped, _ := json.Marshal(fields)
-	if _, err := repo.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='cycleSettings' AND record_key=?`, stripped, workspace, "team_legacy_cycles"); err != nil {
+	if _, err := repo.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='cycleSettings' AND (record_key=? OR record_key LIKE 'legacy-cycle-%')`, stripped, workspace, "team_legacy_cycles"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, cycleSettingsDefaultsMigrationVersion); err != nil {
@@ -70,6 +76,11 @@ func cycleSettingsDefaultsScenario(t *testing.T, workspace string, create func()
 		}
 		if got := data.CycleSettings["team_legacy_cycles"]; got != wantLegacy {
 			t.Fatalf("%s: legacy settings = %+v, want %+v", stage, got, wantLegacy)
+		}
+		for i := range 60 {
+			if got := data.CycleSettings[fmt.Sprintf("legacy-cycle-%02d", i)]; got != wantLegacy {
+				t.Fatalf("%s: cycle %d = %+v, want %+v", stage, i, got, wantLegacy)
+			}
 		}
 		if got := data.CycleSettings["team_explicit_cycles"]; got != explicit {
 			t.Fatalf("%s: explicit settings = %+v, want %+v", stage, got, explicit)
