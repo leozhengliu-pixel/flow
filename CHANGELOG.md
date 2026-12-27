@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Enabling coding sessions takes effect on the next issue without waiting for the status cache to expire.
 - The coding sessions switch starts off until the workspace enables sessions.
 - A workspace project update schedule reminds project leads before updates are due unless reminders are explicitly disabled.
 - Child teams use inherited estimate options for issue edits, project template issues and cycle graphs.

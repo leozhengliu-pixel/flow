@@ -63,7 +63,7 @@ beforeEach(() => {
 function renderHeader(data = baseData()) {
   const issue = makeIssue()
   const props: ComponentProps<typeof IssueHeader> = { issue, data, states: data.states, activities: [], saveState: 'idle', position: 1, total: 2, onClose: vi.fn(), onNavigate: vi.fn(), onUpdate: vi.fn(async () => undefined), onDelete: vi.fn(async () => undefined), onRelation: vi.fn() }
-  render(<MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  return render(<MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
 }
 
 describe('Work on issue › Start coding session', () => {
@@ -462,4 +462,20 @@ describe('reviews', () => {
     expect(createAgentSession).toHaveBeenCalled()
     expect(api.startReviewCodingSession).not.toHaveBeenCalled()
   })
+})
+
+it('starts a session after enabling coding in the same tab', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.fetchCodingStatus).mockResolvedValueOnce({ enabled: false } as never)
+  vi.mocked(api.fetchCodingEnvironments).mockResolvedValue([env('a', 'acme/app')])
+  const view = renderHeader()
+  await waitFor(() => expect(api.fetchCodingStatus).toHaveBeenCalledOnce())
+  await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+  expect(screen.queryByRole('option', { name: /Start coding session/ })).toBeNull()
+  view.unmount()
+  const settings = { featureFlags: { 'coding-sessions': true } }
+  renderHeader(baseData({ workspaceSettings: settings }))
+  await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+  await user.click(await screen.findByRole('option', { name: /Start coding session/ }))
+  await waitFor(() => expect(api.startIssueCodingSession).toHaveBeenCalledOnce())
 })

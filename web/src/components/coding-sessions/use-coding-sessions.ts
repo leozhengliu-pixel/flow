@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { currentWorkspaceKey } from '@/lib/api-client'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { fetchCodingModels, fetchCodingSession, fetchCodingSessions, fetchCodingStatus } from '@/lib/coding-sessions-api'
@@ -11,7 +12,7 @@ import { isCodingSessionLive } from './coding-session-model'
 export const CODING_SESSION_FALLBACK_POLL_MS = 10_000
 const AVAILABILITY_TTL_MS = 5 * 60_000
 
-let availability: { at: number; promise: Promise<boolean> } | undefined
+let availability: { key: string; at: number; promise: Promise<boolean> } | undefined
 
 /** Clears the cached `/api/coding/status` answer (tests, and after an admin toggles coding sessions). */
 export function resetCodingAvailabilityCache() { availability = undefined; modelOptions = undefined; listRequests.clear() }
@@ -32,10 +33,10 @@ export function useCodingModelLabel(model: string | undefined, harness: string |
   return options?.find(option => option.id === model && !option.auto && (!harness || option.harness === harness))?.label || model
 }
 
-function loadAvailability(): Promise<boolean> {
-  if (availability && Date.now() - availability.at < AVAILABILITY_TTL_MS) return availability.promise
+function loadAvailability(key: string): Promise<boolean> {
+  if (availability?.key === key && Date.now() - availability.at < AVAILABILITY_TTL_MS) return availability.promise
   const promise = fetchCodingStatus().then(status => Boolean(status?.enabled), () => false)
-  availability = { at: Date.now(), promise }
+  availability = { key, at: Date.now(), promise }
   return promise
 }
 
@@ -48,14 +49,15 @@ export const codingFeatureEnabled = (data: Pick<BootstrapData, 'workspaceSetting
  */
 export function useCodingAvailability(data?: Pick<BootstrapData, 'workspaceSettings'>, enabled = true): boolean {
   const flag = codingFeatureEnabled(data)
+  const key = JSON.stringify([currentWorkspaceKey(), data?.workspaceSettings?.featureFlags?.['coding-sessions']])
   const [available, setAvailable] = useState(false)
   useEffect(() => {
     if (!flag || !enabled) return
     let active = true
-    void loadAvailability().then(value => { if (active) setAvailable(value) })
+    void loadAvailability(key).then(value => { if (active) setAvailable(value) })
     // Switching the flag or `enabled` off forgets the answer, so turning it back on starts unavailable again.
     return () => { active = false; setAvailable(false) }
-  }, [flag, enabled])
+  }, [flag, enabled, key])
   return flag && enabled && available
 }
 
