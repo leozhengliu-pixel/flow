@@ -178,6 +178,11 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
 	mux.HandleFunc("GET /api/documents/{id}/comments", p.peer.listDocumentComments)
+	mux.HandleFunc("GET /api/documents/{id}/history", p.peer.documentContentHistory)
+	mux.HandleFunc("GET /api/documents/{id}/history/{revisionId}", p.peer.scaleRevision)
+	mux.HandleFunc("GET /api/initiatives/{id}/history", p.peer.initiativeHistory)
+	mux.HandleFunc("GET /api/pulse/subscriptions/{type}/{id}", p.peer.getPulseSubscription)
+	mux.HandleFunc("GET /api/pulse/subscriptions/initiative/{id}/project-updates", p.peer.getInitiativeProjectUpdatesSubscription)
 	mux.HandleFunc("GET /api/documents/{id}/permissions", p.peer.listDocumentPermissions)
 	mux.HandleFunc("GET /api/initiatives/{id}", p.peer.getInitiativeRecord)
 	mux.HandleFunc("GET /api/pulse/feed", p.peer.getPulseFeed)
@@ -232,6 +237,9 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	for _, path := range []string{
 		"/api/documents/panel-doc/comments",
 		"/api/documents/panel-doc/permissions",
+		historyList + "?projection=summary&limit=200", historyList + "?limit=200", historyList + "/panel-revision",
+		initiativeActivity, pulseChoice, pulseProjects, pulseDraftPage(),
+		"/api/pulse/feed?view=following&limit=30", "/api/pulse/feed?view=popular&limit=30",
 		"/api/initiatives/panel-initiative",
 		"/api/pulse/feed?view=all&limit=30",
 		"/api/pulse/feed?view=created&limit=30",

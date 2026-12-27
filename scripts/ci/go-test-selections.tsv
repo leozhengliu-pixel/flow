@@ -556,6 +556,7 @@ dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentFavoriteWithSelectedTeamKey
+dialect	./cmd/server	TestDocumentHistoryDuringPeerLag
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
@@ -699,6 +700,7 @@ dialect	./cmd/server	TestGuidanceProperties
 dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
 dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
+dialect	./cmd/server	TestHistoryAndPulseRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
@@ -728,6 +730,7 @@ dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
 dialect	./cmd/server	TestInitiativeEditTeamAccessChange
 dialect	./cmd/server	TestInitiativeEditWithoutAccess
+dialect	./cmd/server	TestInitiativeHistoryDuringPeerLag
 dialect	./cmd/server	TestInitiativeLinkAccessChangeInsideWrite
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
@@ -1173,6 +1176,7 @@ dialect	./cmd/server	TestPublicMCPWorkflowDeadline
 dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
+dialect	./cmd/server	TestPulseDeliveryDuringPeerLag
 dialect	./cmd/server	TestPulseFeedDuringPeerLag
 dialect	./cmd/server	TestPulseFeedRetryUsesInstallation
 dialect	./cmd/server	TestPulseFeedWaitsForInstallation
@@ -1184,6 +1188,7 @@ dialect	./cmd/server	TestPulseScheduleTeamTimezone
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPulseSummaryPeerCommit
+dialect	./cmd/server	TestPulseViewsDuringPeerLag
 dialect	./cmd/server	TestPurgeContinuesAfterWorkRefusal
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive

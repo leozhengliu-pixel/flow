@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 41,
+		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 39,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -67,6 +67,11 @@ func TestRouteReadModeGuard(t *testing.T) {
 		// These paths admit only the exact session forms exercised below.
 		// Each handler releases the SQL snapshot before its live access check.
 		"documents/{id}/comments",
+		"documents/{id}/history",
+		"documents/{id}/history/{revisionId}",
+		"initiatives/{id}/history",
+		"pulse/subscriptions/{type}/{id}",
+		"pulse/subscriptions/initiative/{id}/project-updates",
 		"documents/{id}/permissions",
 		"initiatives/{id}",
 		"pulse/feed",
@@ -109,6 +114,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/documents/{id}/comments",
+		"GET /api/documents/{id}/history",
+		"GET /api/documents/{id}/history/{revisionId}",
+		"GET /api/initiatives/{id}/history",
+		"GET /api/pulse/subscriptions/{type}/{id}",
+		"GET /api/pulse/subscriptions/initiative/{id}/project-updates",
 		"GET /api/documents/{id}/permissions",
 		"GET /api/initiatives/{id}",
 		"GET /api/pulse/feed",
@@ -328,7 +338,18 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/initiatives/i?extra=1", installedWait},
 		{"/api/pulse/feed?view=all&limit=30", snapshotOnly},
 		{"/api/pulse/feed?view=created&cursor=abc&limit=30", snapshotOnly},
-		{"/api/pulse/feed?view=popular&limit=30", installedWait},
+		{"/api/pulse/feed?view=popular&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=following&limit=30", snapshotOnly},
+		{pulseSaved, snapshotOnly}, {pulseDraftPage(), snapshotOnly},
+		{pulseChoice, snapshotOnly}, {pulseProjects, snapshotOnly},
+		{pulseChoice + "?extra=1", installedWait}, {pulseProjects + "?extra=1", installedWait},
+		{"/api/pulse/subscriptions/other/i", installedWait},
+		{"/api/pulse/feed?view=all&filter=x&limit=30", installedWait},
+		{"/api/pulse/feed?view=following&viewId=&limit=30", installedWait},
+		{initiativeActivity, snapshotOnly}, {"/api/initiatives/i/history", installedWait},
+		{historyList + "?projection=summary&limit=200", snapshotOnly}, {historyList + "?limit=200", snapshotOnly},
+		{historyList + "?limit=1", installedWait}, {historyList + "/panel-revision", snapshotOnly},
+		{historyList + "/r?extra=1", installedWait}, {historyList + "/r%2Fs", installedWait},
 		{"/api/pulse/feed?view=all&q=x&limit=30", installedWait},
 		{"/api/pulse/feed?view=created&limit=31", installedWait},
 		{"/api/initiatives/i/updates", snapshotOnly},
@@ -539,7 +560,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
-		if req.URL.Path == "/api/pulse/feed" || req.URL.Path == "/api/documents/d/comments" || req.URL.Path == "/api/documents/d/permissions" {
+		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || req.URL.Path == "/api/initiatives/panel-initiative/history" {
 			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
 		}
 		release = holdRouteRefresh(t, svc, "workspace")

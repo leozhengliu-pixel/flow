@@ -108,11 +108,18 @@ func TestInitiativeUpdatesDuringPeerLag(t *testing.T) {
 
 func TestPulseFeedWaitsForInstallation(t *testing.T) {
 	checkBrowserInstall(t, "/api/pulse/feed?view=all&limit=30", "panel-update-00")
+	checkBrowserInstall(t, "/api/pulse/feed?view=following&limit=30", "panel-update-00")
+	checkBrowserInstall(t, pulseChoice, "subscribed")
+	checkBrowserInstall(t, pulseProjects, "subscribed")
 }
 
 func TestBrowserPanelsWaitForInstallation(t *testing.T) {
 	scaleOptions(t)
 	for path, want := range map[string]string{
+		initiativeActivity: "",
+		historyList + "?projection=summary&limit=200":           "panel-revision",
+		historyList + "?limit=200":                              "Earlier content",
+		historyList + "/panel-revision":                         "Earlier content",
 		"/api/initiatives/panel-initiative":                     "Current initiative",
 		"/api/initiatives/panel-initiative/updates":             "panel-update-00",
 		"/api/resource-windows/trash?collection=trash&limit=50": "",
