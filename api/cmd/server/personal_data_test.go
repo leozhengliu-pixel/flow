@@ -163,7 +163,7 @@ func testPersonalDataExport(t *testing.T, repo *store.SQLiteStore) {
 	expect("workspaces/"+f.database.key+"/comments.json", f.comment.ID, "Pat's own comment")
 	expect("workspaces/"+f.database.key+"/agent-chats.json", "Only Pat may read this")
 	expect("workspaces/"+f.database.key+"/search-history.json", "pat's private search")
-	expect("workspaces/"+f.database.key+"/personal.json", saved.ID, "support-form")
+	expect("workspaces/"+f.database.key+"/personal.json", saved.ID, "support-form", "Private form answer")
 	listed := authRequest[[]domain.Draft](t, f.member, http.MethodGet, drafts, nil, f.database.key, http.StatusOK)
 	if !slices.ContainsFunc(listed, func(d domain.Draft) bool {
 		values, _ := d.Metadata["formValues"].(map[string]any)
@@ -172,9 +172,6 @@ func testPersonalDataExport(t *testing.T, repo *store.SQLiteStore) {
 		t.Fatal("expected the saved answer after export")
 	}
 	for name, content := range files {
-		if strings.Contains(content, "Private form answer") {
-			t.Fatalf("%s contains a draft answer", name)
-		}
 		for _, secret := range []string{"secretHash", "passwordHash", "password_hash", "credentialJson", "claimsJson\": \"{"} {
 			if strings.Contains(content, secret) {
 				t.Fatalf("%s carries %s", name, secret)

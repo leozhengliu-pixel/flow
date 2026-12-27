@@ -367,9 +367,9 @@ The web app stores custom form answers in the optional `metadata.formValues`
 object on `POST /api/drafts` and `PATCH /api/drafts/{id}`. Keys are field IDs
 from `metadata.templateId`'s form. Values are strings or, for checkboxes,
 arrays of selected strings. The existing 2 MiB request limit includes metadata.
-`GET /api/drafts` returns the owner's drafts. Personal exports omit these answers.
-Older servers preserve the metadata but may include it in personal exports.
-Older web clients ignore the answers and can drop them when saving again.
+`GET /api/drafts` returns the owner's drafts, and only the owner's personal
+export includes them. Older servers preserve the metadata. Older web clients
+ignore the answers and can drop them when saving again.
 
 ## Rate limits
 
