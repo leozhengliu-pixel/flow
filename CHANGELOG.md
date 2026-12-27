@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent chats, coding sessions and loops retry temporary read failures before continuing.
 - Chat saves your workspace choice before updating the card, skips unreadable linked integrations and acknowledges unusable card and reaction callbacks.
 - Application webhooks keep updating installed workspaces during incomplete discovery. If notification details remain unavailable after five minutes, Flow sends the available fields.
 - Agent chats and loops report unreadable saved content. Scheduled loops recheck the schedule before retrying a delayed start.
