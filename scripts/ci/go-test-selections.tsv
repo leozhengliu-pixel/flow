@@ -2618,6 +2618,7 @@ dialect	./internal/store	TestConcurrentPasswordChanges
 dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestConflictRefreshDoesNotReplaceNewerGeneration
+dialect	./internal/store	TestContentIndexMigrationRewritesRowsUnderTheirStoredKey
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoordinatedSQLiteToolWait
 dialect	./internal/store	TestCoordinatedViewRefresh
@@ -4922,6 +4923,7 @@ dialect	./internal/store	TestWorkflowRetryStreamDifferential
 dialect	./internal/store	TestWorkflowRetryStreamPeerDifferential
 dialect	./internal/store	TestWorkflowRunFailureBoundaries
 dialect	./internal/store	TestWorkflowRunGivesWayToAnIssueEdit
+dialect	./internal/store	TestWorkflowRunKeepsUnchangedCountFrames
 dialect	./internal/store	TestWorkflowRunWaitsAtTheCommit
 dialect	./internal/store	TestWorkflowSQLStageDeclaration
 dialect	./internal/store	TestWorkflowScheduledNotifyInputs

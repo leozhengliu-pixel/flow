@@ -1,6 +1,6 @@
 package main
 
-// Opt in with -run '^TestInviteJoinCost$'.
+// Opt in by exact name or a named dialect selection.
 import (
 	"context"
 	"encoding/json"
@@ -23,15 +23,18 @@ import (
 
 func inviteCostFixture(t *testing.T) (context.Context, scalePlatformFixture, *telemetry.Recorder) {
 	t.Helper()
-	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
-		t.Skip("opt in by exact name")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	run := flag.Lookup("test.run").Value.String()
+	group := strings.TrimSuffix(strings.TrimPrefix(run, "^("), ")$")
+	selected := config.Driver != "sqlite" && run == "^("+group+")$" && slices.Contains(strings.Split(group, "|"), t.Name())
+	if run != "^"+t.Name()+"$" && !selected {
+		t.Skip("opt in by exact name or a named dialect selection")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 260*time.Second)
 	t.Cleanup(cancel)
 	limit := debug.SetMemoryLimit(-1)
 	debug.SetMemoryLimit(min(limit, 2<<30))
 	t.Cleanup(func() { debug.SetMemoryLimit(limit) })
-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	f.repository.SeedAgentBudgetMembersForTesting(t, f.data.Workspace.URLKey, f.data.Workspace.ID, 300)
 	rec, err := telemetry.New(telemetry.Options{Enabled: true})
