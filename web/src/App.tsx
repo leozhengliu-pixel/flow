@@ -1,3 +1,4 @@
+import { forgetDiaryDrafts } from '@/components/diary/diary-drafts';
 import { syncWorkerWorkspaces } from "@/lib/service-worker";
 import { overlayUserSettings, USER_SETTINGS_OVERRIDES_EVENT } from "@/lib/user-settings-overrides";
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentActionResolution } from '@/lib/comment-actions';
@@ -506,6 +507,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, []);
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
     [bootstrapError, setError] = useState<boolean | { projectRequestKey: string } | "unavailable">(false);
+  useEffect(() => {
+    if (account) forgetDiaryDrafts(account.viewer.id, undefined, new Set(account.workspaces.map(item => item.workspace.id)));
+  }, [account]);
   const error = bootstrapError === true || bootstrapError === "unavailable";
   const [{ data: baseData, deletedLabels }, dispatchData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map() }));
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
@@ -632,6 +636,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const current = dataRef.current;
     if (current?.viewer.id !== viewerId || current.workspace.urlKey !== workspaceKey) return;
     if (status === 401) return; // The response layer has already ended the session.
+    if (status === 403 || status === 404) forgetDiaryDrafts(viewerId, workspaceKey);
     if (!keepDatabase) clearNavigationCache(viewerId, workspaceKey);
     bootstrapRequest.current?.controller.abort();
     loadedBootstrapRequestKey.current = '';
@@ -1681,6 +1686,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             dropUnconfirmed();
           }
           if ([401, 403, 404].includes(error.status)) {
+            forgetDiaryDrafts(account.viewer.id, requestedWorkspaceKey);
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             const rejected = syncClientFor(dataRef.current);
             if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();

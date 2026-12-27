@@ -3,7 +3,7 @@
  */
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from '@/lib/toast'
 import { prepareDiaryFields } from '@/components/editor/editor-viewport'
 import { NearTextField } from '@/components/activity/rich-comment'
@@ -23,49 +23,28 @@ import {
 } from './diary-model'
 import './diary.css'
 import { documentContentPending } from '@/lib/resource-bodies'
-import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { diaryStore } from './diary-drafts'
 
-type Draft = { base: DiaryEntry; content: string; replacing?: { key: string; content: string }; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
-const conflicts = new Map<string, Record<string, Draft>>()
-registerSessionCacheClearer((viewer, workspace) => {
-  for (const key of conflicts.keys()) {
-    const [id, , urlKey] = JSON.parse(key)
-    if ((!viewer || viewer === id) && (!workspace || workspace === urlKey)) conflicts.delete(key)
-  }
-})
-
-export function DiaryView({
-  data,
-  onReload,
-}: {
+type Props = {
   data: BootstrapData
   onReload?: () => Promise<void>
-}) {
+}
+
+export function DiaryView(props: Props) {
+  const { viewer, workspace } = props.data
+  const scope = JSON.stringify([viewer.id, workspace.id, workspace.urlKey])
+  return <DiarySession key={scope} scope={scope} {...props}/>
+}
+
+function DiarySession({ data, onReload, scope }: Props & { scope: string }) {
   const { t } = useI18n()
-  const [entries, setEntries] = useState<DiaryEntry[]>(() =>
-    data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
-  )
+  const [store] = useState(() => diaryStore(scope, () => data.documents
+    .filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry)))
+  const { setDraft, setEntries } = store
+  const entries = useSyncExternalStore(store.subscribe, store.entries)
   const page = useRef<HTMLElement>(null)
   useLayoutEffect(() => prepareDiaryFields(page.current!), [entries])
   const [busy, setBusy] = useState(false)
-  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.workspace.urlKey])
-  const saved = useRef<Record<string, Draft>>(conflicts.get(scope) ?? {})
-  useLayoutEffect(() => {
-    const cache = saved.current
-    conflicts.set(scope, cache)
-    return () => {
-      if (!Object.keys(cache).length) conflicts.delete(scope)
-    }
-  }, [scope])
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({ ...conflicts.get(scope) }))
-  const latest = useRef({ ...drafts })
-  const setDraft = useCallback((id: string, draft?: Draft) => {
-    if (draft) latest.current[id] = draft
-    else delete latest.current[id]
-    if (draft?.state === 'conflict') saved.current[id] = draft
-    else delete saved.current[id]
-    setDrafts({ ...latest.current })
-  }, [])
 
   const diaryVersions = useMemo(() => JSON.stringify(data.documents
     .filter(doc => !doc.archivedAt && isDiaryDocument(doc, data.viewer))
@@ -93,25 +72,14 @@ export function DiaryView({
         retry.current = read
         return
       }
-      const present = new Set(items.map(item => item.id))
-      const missing: DiaryEntry[] = []
-      for (const draft of Object.values(latest.current)) {
-        const { base } = draft
-        if (present.has(base.id)) continue
-        if (draft.replacing || (draft.deleting && draft.state)) missing.push(base)
-        else if (draft.content !== base.content || draft.state === 'conflict') {
-          missing.push(base)
-          setDraft(base.id, { ...draft, state: 'conflict' })
-        }
-      }
-      setEntries([...items, ...missing])
+      store.refresh(items)
     }
     const resume = () => retry.current?.()
     window.addEventListener('online', resume, { signal })
     window.addEventListener('focus', resume, { signal })
     void read()
     return () => controller.abort()
-  }, [data.workspace?.id, data.viewer.id, diaryVersions, setDraft])
+  }, [data.workspace?.id, data.viewer.id, diaryVersions, store])
   useEffect(() => { retry.current?.() }, [data.documents])
 
   const weeks = useMemo(() => groupDiaryByWeek(entries), [entries])
@@ -131,7 +99,7 @@ export function DiaryView({
   }
 
   const persistEntry = async ({ id, document }: DiaryEntry) => {
-    const draft = latest.current[id]
+    const draft = store.draft(id)
     if (!draft || draft.state === 'conflict') return
     if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
     const entry = draft.base, content = draft.replacing?.content ?? draft.content
@@ -141,15 +109,19 @@ export function DiaryView({
       try {
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
         if (!draft.replacing) await deleteDocument(entry.id, data.workspace.urlKey)
-        if (!isEmptyDiaryContent(latest.current[id].content)) {
-          setDraft(id, { base: entry, content: latest.current[id].content, replacing: { key: crypto.randomUUID(), content: latest.current[id].content } })
+        const next = store.draft(id)
+        if (!next) return
+        if (!isEmptyDiaryContent(next.content)) {
+          setDraft(id, { base: entry, content: next.content, replacing: { key: crypto.randomUUID(), content: next.content } })
           return void persistEntry(entry)
         }
         setEntries(current => current.filter(item => item.id !== entry.id))
         setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
       } catch (error) {
-        setDraft(id, { ...latest.current[id], state: undefined })
+        const next = store.draft(id)
+        if (!next) return
+        setDraft(id, { ...next, state: undefined })
         toast.error(error instanceof Error ? error.message : t('Could not delete empty diary entry'))
       }
       return
@@ -161,18 +133,22 @@ export function DiaryView({
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
       }, data.workspace.urlKey)
       setEntries(current => current.filter(item => item.id === id || item.id !== updated.id).map(item => item.id === id ? toDiaryEntry(updated) : item))
-      const next = latest.current[id]
+      const next = store.draft(id)
+      if (!next) return
       if (updated.id !== id) setDraft(id)
-      if (updated.id === id || !latest.current[updated.id]) {
+      if (updated.id === id || !store.draft(updated.id)) {
         setDraft(updated.id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
         if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated))
       }
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
-      setDraft(id, { ...latest.current[id], state: latest.current[id].state === 'conflict' || (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
-      if (latest.current[id]?.state === 'conflict') {
+      const next = store.draft(id)
+      if (!next) return
+      setDraft(id, { ...next, state: next.state === 'conflict' || (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
+      if (store.draft(id)?.state === 'conflict') {
         const remote = (error as { current?: DiaryEntry['document'] }).current ?? await getDocument(id, undefined, data.workspace.urlKey).catch(() => undefined)
         if (remote?.id === id) setEntries(items => items.map(item => item.id === id && (remote.version ?? 0) > (item.document.version ?? 0) ? toDiaryEntry(remote) : item))
+        if (!store.draft(id)) return
       }
       toast.error(error instanceof Error ? error.message : t('Could not save diary entry'))
     }
@@ -209,39 +185,50 @@ export function DiaryView({
       {weeks.map(week => (
         <div className="diary-week" key={week.key}>
           <div className="diary-week__label">{week.label}</div>
-          {week.entries.map(entry => {
-            const value = drafts[entry.id]?.content ?? entry.content
-            const refreshed = drafts[entry.id]?.state === 'conflict' && drafts[entry.id].base.document.version !== entry.document.version
-            return (
-              <article className="diary-entry" key={entry.id}>
-                <div className="diary-entry__date">
-                  <CalendarDays size={14} aria-hidden="true" />
-                  <strong>{formatDiaryHeading(entry.date)}</strong>
-                </div>
-                <NearTextField value={value} label={t('Diary entry')} field={{
-                  className: 'diary-entry__editor', eager: entries.length <= 5, keep: !!drafts[entry.id],
-                  plain: /^[\p{L}\p{N} ]+$/u.test(value), onFocus: () => setDraft(entry.id, latest.current[entry.id] ?? { base: entry, content: value }) }}>
-                  {(focus, preview) => <>
-                    {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
-                    {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
-                    <MentionTextField
-                      immediatelyRender
-                      autoFocus={focus}
-                      loadingFallback={preview}
-                      ariaLabel={t('Diary entry')}
-                      onBlur={() => void persistEntry(entry)}
-                      onChange={content => setDraft(entry.id, { ...(refreshed ? { base: entry } : latest.current[entry.id] ?? { base: entry }), content })}
-                      placeholder={t('Write today’s notes…')}
-                      value={value}
-                    />
-                  </>}
-                </NearTextField>
-              </article>
-            )
-          })}
+          {week.entries.map(entry => <DiaryRow key={entry.id} entry={entry} store={store}
+            eager={entries.length <= 5} persist={persistEntry}/>)}
         </div>
       ))}
     </section>
+  )
+}
+
+function DiaryRow({ entry, store, eager, persist }: {
+  entry: DiaryEntry
+  store: ReturnType<typeof diaryStore>
+  eager: boolean
+  persist: (entry: DiaryEntry) => void
+}) {
+  const { t } = useI18n()
+  const draft = useSyncExternalStore(store.subscribe, () => store.draft(entry.id))
+  const { setDraft } = store
+  const value = draft?.content ?? entry.content
+  const refreshed = draft?.state === 'conflict' && draft.base.document.version !== entry.document.version
+  return (
+    <article className="diary-entry">
+      <div className="diary-entry__date">
+        <CalendarDays size={14} aria-hidden="true" />
+        <strong>{formatDiaryHeading(entry.date)}</strong>
+      </div>
+      <NearTextField value={value} label={t('Diary entry')} field={{
+        className: 'diary-entry__editor', eager, keep: !!draft,
+        plain: /^[\p{L}\p{N} ]+$/u.test(value), onFocus: () => setDraft(entry.id, store.draft(entry.id) ?? { base: entry, content: value }) }}>
+        {(focus, preview) => <>
+          {draft?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
+          {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
+          <MentionTextField
+            immediatelyRender
+            autoFocus={focus}
+            loadingFallback={preview}
+            ariaLabel={t('Diary entry')}
+            onBlur={() => void persist(entry)}
+            onChange={content => setDraft(entry.id, { ...(refreshed ? { base: entry } : store.draft(entry.id) ?? { base: entry }), content })}
+            placeholder={t('Write today’s notes…')}
+            value={value}
+          />
+        </>}
+      </NearTextField>
+    </article>
   )
 }
 

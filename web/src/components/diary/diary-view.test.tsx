@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { forgetDiaryDrafts } from './diary-drafts'
 import { DiaryPage } from './diary-page'
 import { DiaryView } from './diary-view'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
@@ -76,7 +77,7 @@ describe('DiaryView', () => {
     resetAgentRecordCache()
     stubEditorEnvironment()
   })
-  afterEach(() => { clearSessionCaches(); vi.unstubAllGlobals() })
+  afterEach(() => { act(() => clearSessionCaches()); vi.unstubAllGlobals() })
 
   it('opens five entries once each and keeps all five ready as new entries arrive', async () => {
     editorViewport()
@@ -236,7 +237,11 @@ describe('DiaryView', () => {
     expect(box).toHaveTextContent('unsent')
     expect(screen.getByText('Could not save')).toBeInTheDocument()
     expect(screen.queryByText('Other')).toBeNull()
+    await user.keyboard(' again')
     await user.tab()
+    await act(async () => rerender(view(untouched)))
+    expect(box).toHaveTextContent('unsent again')
+    expect(screen.getByText('Could not save')).toBeVisible()
     expect(updateDocument).not.toHaveBeenCalled()
     expect(createDocument).not.toHaveBeenCalled()
   })
@@ -265,6 +270,137 @@ describe('DiaryView', () => {
     clearSessionCaches()
     await act(async () => rerender(page('first')))
     expect(screen.getByRole('textbox')).not.toHaveTextContent('unsent')
+  })
+
+  const start = { ...entry(''), version: 1 }
+  const remote = { ...entry('Remote'), version: 2 }
+  const edit = async (box: HTMLElement, text: string) => {
+    const user = userEvent.setup()
+    await user.click(box)
+    if (text) await user.keyboard(text)
+    await user.tab()
+  }
+  const saveAgain = async (box: HTMLElement) => {
+    vi.mocked(updateDocument).mockResolvedValueOnce({ ...entry('New Mine'), version: 3 })
+    await edit(box, 'New ')
+    expect(updateDocument).toHaveBeenLastCalledWith(start.id, expect.objectContaining({ content: 'New Mine', expectedVersion: 2 }), 'alpha')
+    expect(screen.queryByText('Could not save')).toBeNull()
+  }
+
+  it('keeps a late conflict after leaving, then saves against the refreshed list', async () => {
+    let reject!: (error: unknown) => void
+    vi.mocked(listDocuments).mockResolvedValueOnce([start]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const page = render(view(start))
+    await edit(await screen.findByRole('textbox'), 'Mine')
+    page.unmount()
+    await act(async () => reject({ status: 409, current: remote }))
+    render(view(remote))
+    const box = await screen.findByRole('textbox')
+    expect(box).toHaveTextContent('Mine')
+    expect(screen.getByText('Could not save')).toBeVisible()
+    await saveAgain(box)
+  })
+
+  it('shares the pending edit and the resolution, including after the other pane refocuses', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([start])
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: remote })
+    const first = render(view(start))
+    const second = render(view(start))
+    const [a, b] = await screen.findAllByRole('textbox')
+    await edit(a, 'Mine')
+    expect.soft(b).toHaveTextContent('Mine')
+    expect.soft(screen.queryAllByText('Could not save')).toHaveLength(2)
+    await saveAgain(a)
+    expect(b).toHaveTextContent('New Mine')
+    await edit(b, '')
+    expect(updateDocument).toHaveBeenCalledTimes(2)
+    first.unmount()
+    second.unmount()
+    const saved = { ...entry('New Mine'), version: 3 }
+    vi.mocked(listDocuments).mockResolvedValue([saved])
+    render(view(saved))
+    expect(await screen.findByRole('textbox')).toHaveTextContent('New Mine')
+    expect(screen.queryByText('Could not save')).toBeNull()
+  })
+
+  it('keeps a conflict when the second pane closes and workspace caches are refreshed', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([start])
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: remote })
+    const first = render(view(start))
+    const second = render(view(start))
+    await edit((await screen.findAllByRole('textbox'))[0], 'Mine')
+    second.unmount()
+    first.unmount()
+    clearSessionCaches('u1', 'alpha')
+    vi.mocked(listDocuments).mockResolvedValue([remote])
+    render(view(remote))
+    const box = await screen.findByRole('textbox')
+    expect(box).toHaveTextContent('Mine')
+    await saveAgain(box)
+  })
+
+  it('preserves unsent text through workspace invalidation and clears it at session end', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([start])
+    const page = render(view(start))
+    await userEvent.type(await screen.findByRole('textbox'), 'Mine')
+    clearSessionCaches('u1', 'alpha')
+    page.unmount()
+    render(view(start))
+    const box = await screen.findByRole('textbox')
+    expect.soft(box).toHaveTextContent('Mine')
+    await userEvent.type(box, 'More')
+    act(() => clearSessionCaches('u1'))
+    expect(screen.queryByText(/More/)).toBeNull()
+  })
+
+  it('discards the mounted draft and ignores a late save after confirmed loss of access', async () => {
+    let reject!: (error: unknown) => void
+    vi.mocked(listDocuments).mockResolvedValueOnce([start]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const page = render(view(start))
+    await edit(await screen.findByRole('textbox'), 'Mine')
+    act(() => forgetDiaryDrafts('u1', 'other'))
+    expect(screen.getByRole('textbox')).toHaveTextContent('Mine')
+    act(() => forgetDiaryDrafts('u1', 'alpha'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    page.unmount()
+    await act(async () => reject({ status: 409, current: remote }))
+    render(view(remote))
+    expect(await screen.findByRole('textbox')).toHaveTextContent('Remote')
+    expect(screen.queryByText('Could not save')).toBeNull()
+  })
+
+  it.each(['list', 'response'])('ends the conflict on identical text from the %s and saves the next change', async source => {
+    const matching = { ...entry('Mine'), version: 3 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([start]).mockResolvedValue([matching])
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: source === 'response' ? matching : remote })
+    const { rerender } = render(view(start))
+    const box = await screen.findByRole('textbox')
+    await edit(box, 'Mine')
+    if (source === 'list') await act(async () => rerender(view(matching)))
+    expect.soft(screen.queryByText('Could not save')).toBeNull()
+    vi.mocked(updateDocument).mockResolvedValueOnce({ ...entry('Next Mine'), version: 4 })
+    await edit(box, 'Next ')
+    expect(updateDocument).toHaveBeenLastCalledWith(start.id, expect.objectContaining({ content: 'Next Mine', expectedVersion: 3 }), 'alpha')
+  })
+
+  it('scopes an unkeyed view before another viewer sees or edits the same document ID', async () => {
+    const other = { ...entry('Other'), creator: { ...bootstrap().viewer, id: 'u2' }, version: 7 }
+    const account = () => <MentionShell data={mentionFixture()}><DiaryView data={{ ...bootstrap(), viewer: other.creator, documents: [other] }}/></MentionShell>
+    vi.mocked(listDocuments).mockResolvedValueOnce([start]).mockResolvedValue([other])
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: remote })
+    const page = render(view(start))
+    await edit(await screen.findByRole('textbox'), 'Mine')
+    await act(async () => page.rerender(account()))
+    expect.soft(screen.getByRole('textbox')).toHaveTextContent('Other')
+    page.unmount()
+    render(account())
+    const box = await screen.findByRole('textbox')
+    expect(box).not.toHaveTextContent('Mine')
+    vi.mocked(updateDocument).mockResolvedValueOnce({ ...other, version: 8, content: 'New Other' })
+    await edit(box, 'New ')
+    expect(updateDocument).toHaveBeenLastCalledWith(other.id, expect.objectContaining({ content: 'New Other', expectedVersion: 7 }), 'alpha')
   })
 
   it('requests active entries for this viewer, including documents without a creator', async () => {
@@ -575,8 +711,8 @@ describe('Diary field preparation', () => {
     } finally {
       bounds.mockRestore()
       vi.useRealTimers()
+      act(() => clearSessionCaches())
       vi.unstubAllGlobals()
-      clearSessionCaches()
     }
   })
 })
