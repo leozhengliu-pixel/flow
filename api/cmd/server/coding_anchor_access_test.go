@@ -346,6 +346,25 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		if err != nil || count != 1 || got.visible[ids[3]] != "task-"+ids[3] {
 			t.Fatalf("creator's loop history = %v in %d statements: %v", got, count, err)
 		}
+		keys := []store.RecordKey{{Kind: "loops", ID: "loop-" + ids[0]}, {Kind: "loops", ID: "loop-" + ids[1]}}
+		checkSelectionBoundary(t, f.probe, workspace, "loops", keys, func(data *domain.Bootstrap, n int) {
+			for i, key := range keys {
+				index := slices.IndexFunc(data.Loops, func(loop domain.Loop) bool { return loop.ID == key.ID })
+				data.Loops[index].Instructions = strings.Repeat("x", (n+i)/2)
+			}
+		}, func(t *testing.T) {
+			req := f.literalRequest(owner, &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}}, nil)
+			req.Method = http.MethodGet
+			if _, _, err := s.requestIssueQueryAccess(req); err != nil {
+				t.Fatal(err)
+			}
+			statements := 0
+			req = req.WithContext(store.WithSQLStatementObserver(req.Context(), func(string) { statements++ }))
+			got, err := s.visibleCodingLoopAnchors(req, workspace, ids[:2])
+			if err != nil || statements != 1 || len(got.visible) != 1 || got.visible[ids[0]] != "task-"+ids[0] {
+				t.Fatalf("loop anchors %v in %d statements: %v", got, statements, err)
+			}
+		})
 	}
 }
 

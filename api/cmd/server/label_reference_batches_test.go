@@ -1,16 +1,25 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
-	for _, route := range []string{"labels", "label-groups", "team/labels", "team/label-groups"} {
+	for _, size := range []int{store.MetadataRecordPageMaxBytes, store.MetadataRecordPageMaxBytes + 1} {
+		for _, group := range []bool{false, true} {
+			t.Run(fmt.Sprintf("bytes-%d/group-%t", size, group), func(t *testing.T) {
+				checkLabelReferenceBytes(t, size, group)
+			})
+		}
+	}
+	for _, route := range []string{"labels", "label-groups", "team/labels", "team/label-groups", "large-projects"} {
 		t.Run(route, func(t *testing.T) {
 			db := newScaleDatabase(t)
 			const remove, keep = "batch-remove", "batch-keep"
@@ -35,7 +44,11 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 					domain.IssueLabel{ID: keep, Name: keep, Scope: scope, ResourceType: "project"})
 				for i := range 60 {
 					id := fmt.Sprintf("batch-ref-%02d", i)
-					data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: []string{team}, LabelIDs: []string{remove, keep}})
+					project := domain.Project{ID: id, Name: id, TeamIDs: []string{team}, LabelIDs: []string{remove, keep}}
+					if route == "large-projects" {
+						project.Description = strings.Repeat("x", 5<<10)
+					}
+					data.Projects = append(data.Projects, project)
 					data.ProjectTemplates = append(data.ProjectTemplates, domain.ProjectTemplate{ID: id, Name: id, TeamIDs: []string{team}, LabelIDs: []string{keep, remove}})
 				}
 				return nil
@@ -75,5 +88,64 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func checkLabelReferenceBytes(t *testing.T, size int, group bool) {
+	const remove, keep = "wide-remove", "wide-keep"
+	groupID, path := "", "/api/labels/"+remove
+	if group {
+		groupID, path = "wide-group", "/api/label-groups/wide-group"
+	}
+	// Charge the deleted keys and the two replacement rows exactly as published.
+	rows := []domain.ProjectTemplate{
+		{ID: "wide-a", Name: "A", Description: "a", LabelIDs: []string{keep}},
+		{ID: "wide-b", Name: "B", Description: "b", LabelIDs: []string{keep}},
+	}
+	padding := size - len(remove) - len(groupID)
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		padding -= len(row.ID) + len(raw)
+	}
+	rows[0].Description += strings.Repeat("a", padding/2)
+	rows[1].Description += strings.Repeat("b", padding-padding/2)
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		if group {
+			data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: groupID, Scope: "Workspace", Name: groupID, ResourceType: "project"})
+		}
+		data.Labels = append(data.Labels,
+			domain.IssueLabel{ID: remove, Name: remove, GroupID: groupID, Scope: "Workspace", ResourceType: "project"},
+			domain.IssueLabel{ID: keep, Name: keep, Scope: "Workspace", ResourceType: "project"})
+		for _, row := range rows {
+			row.LabelIDs = []string{remove, keep}
+			data.ProjectTemplates = append(data.ProjectTemplates, row)
+		}
+	})
+	s.authDisabled, s.uploadPath = false, t.TempDir()
+	handler := db.handlerFor(t, s, true)
+	var hooks, realtime []string
+	s.store.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e.ID) })
+	s.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { realtime = append(realtime, e.ID) })
+	requestJSON[any](t, handler, "DELETE", path, nil, 204)
+	if len(hooks) != 1 || !slices.Equal(hooks, realtime) {
+		t.Fatalf("webhook ids %v, realtime ids %v", hooks, realtime)
+	}
+	for _, state := range []string{"installed", "reloaded"} {
+		if state == "reloaded" {
+			if err := s.store.ReloadWorkspaceFromSQLForTesting(t.Context(), db.key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, ok := s.store.WorkspaceMetadata(db.key)
+		for _, want := range rows {
+			if !ok || !slices.ContainsFunc(data.ProjectTemplates, func(got domain.ProjectTemplate) bool {
+				return got.ID == want.ID && got.Description == want.Description && slices.Equal(got.LabelIDs, want.LabelIDs)
+			}) {
+				t.Fatalf("%s template %s did not retain its description and remaining label", state, want.ID)
+			}
+		}
 	}
 }
