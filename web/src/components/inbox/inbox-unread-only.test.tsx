@@ -1128,3 +1128,13 @@ it('keeps the visible time and tooltip in sync with the occurrence used for orde
     expect(titles()[0]).toBe('Bravo')
   } finally { vi.useRealTimers() }
 })
+
+it('keeps a shared link to a notification in the other tab', async () => {
+  priorityOn()
+  history.replaceState(null, '', '/workspace/inbox?notification=integration')
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([...unread, other]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  expect(location.search).toBe('?notification=integration')
+  expect(row('Alpha')).not.toHaveAttribute('aria-current')
+})

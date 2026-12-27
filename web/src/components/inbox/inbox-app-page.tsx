@@ -317,7 +317,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     setSelectedId(current => {
       if (!current) return current
       const projection = tabNotifications.find(notification => notification.id === current) ?? sourceByIdRef.current.get(current)
-      return projection && matchesInboxTab(projection, scope) ? current : null
+      return projection && (linkedSession.current || matchesInboxTab(projection, scope)) ? current : null
     })
   }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
   const now = useCurrentTimeMs()
