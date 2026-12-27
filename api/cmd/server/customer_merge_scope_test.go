@@ -154,8 +154,15 @@ func TestCustomerMergeSkipsUnrelatedRows(t *testing.T) {
 // ordered metadata rows and the installed image. Include the indexes as well.
 func TestCustomerMergeDifferential(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
+	// Complete the workspace's first search reconciliation before any run seeds projects.
+	if initial, err := store.OpenDatabase(f.reader.config); err != nil {
+		t.Fatal(err)
+	} else if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
 	ws, user := f.data.Workspace.URLKey, f.data.Viewer
 	const source, target = "customer_source", "customer_target"
+	const search = `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field IN ('customers','customerRequests','projects') ORDER BY field,record_key`
 	fields := []string{"customers", "customerRequests", "projects", "favorites", "subscriptions"}
 	for _, tc := range []struct {
 		name, to                             string
@@ -196,7 +203,13 @@ func TestCustomerMergeDifferential(t *testing.T) {
 				})
 			}
 			legacy := true
+			var before [][]any
 			outcomes := f.coldWritersDifferential(t, tc.name, fields, setup, func(service *server) string {
+				if rows := f.rows(t, search, ws); legacy {
+					before = rows
+				} else if !slices.EqualFunc(before, rows, slices.Equal[[]any]) {
+					t.Fatal("search documents differ before merge")
+				}
 				var key *domain.APIKey
 				if tc.integration {
 					key = &domain.APIKey{ID: "merge-integration", Scopes: []string{"write"}}
@@ -230,7 +243,7 @@ func TestCustomerMergeDifferential(t *testing.T) {
 				legacy = false
 				raw, err := json.Marshal([]any{w.Code, json.RawMessage(w.Body.Bytes()),
 					f.rows(t, `SELECT id,owner_id,status,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' ORDER BY resource_id,id`, ws),
-					f.rows(t, `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field IN ('customers','customerRequests','projects') ORDER BY field,record_key`, ws),
+					f.rows(t, search, ws),
 					f.rows(t, `SELECT customer_id,owner_id,status_value,tier_value,revenue,customer_size FROM customer_filter_records WHERE workspace_key=? ORDER BY customer_id`, ws),
 					f.rows(t, `SELECT request_id,issue_id,customer_id,project_id,important FROM customer_request_filter_records WHERE workspace_key=? ORDER BY request_id`, ws)})
 				if err != nil {
