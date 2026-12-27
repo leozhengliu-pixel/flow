@@ -811,6 +811,7 @@ dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
 dialect	./cmd/server	TestFormerMemberDocumentDifferential
 dialect	./cmd/server	TestFormerMemberProductionCallers
+dialect	./cmd/server	TestFormerMemberReopensWorkspaceFromNewInvitation
 dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
@@ -1151,6 +1152,7 @@ dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
 dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
+dialect	./cmd/server	TestMemberSeesRoleAfterGuestRoundTrip
 dialect	./cmd/server	TestMemberTokenRefreshIsSerializedAcrossReplicas
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
@@ -1516,6 +1518,7 @@ dialect	./cmd/server	TestRestartedWriteSpendsOneRequest
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
 dialect	./cmd/server	TestResultAdmissionFailureBeforeRetryCommit
+dialect	./cmd/server	TestResumedMemberReopensWorkspace
 dialect	./cmd/server	TestResyncFrameAccessReuse
 dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
@@ -2391,6 +2394,7 @@ dialect	./cmd/server	TestWorkspaceStreamHeartbeatDuringMemberChanges
 dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect
+dialect	./cmd/server	TestWorkspaceSwitchReopensSelectedWorkspace
 dialect	./cmd/server	TestWorkspaceTemplateDifferential
 dialect	./cmd/server	TestWorkspaceTemplateScope
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
