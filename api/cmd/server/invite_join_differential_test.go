@@ -48,7 +48,15 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 		if !d.WorkspaceSettings.InviteLinksEnabled {
 			return errInvalid
 		}
+		empty := len(d.Members) == 0
 		materializeDevelopmentMembers(d)
+		if empty {
+			for i := range d.Members {
+				if d.Members[i].User.ID == user.ID {
+					d.Members[i].Role = "member"
+				}
+			}
+		}
 		answer = domain.WorkspaceMembership{Workspace: d.Workspace, IssueCount: len(d.Issues)}
 		for _, member := range d.Members {
 			if member.User.ID == user.ID || strings.EqualFold(member.User.Email, user.Email) {
@@ -70,6 +78,15 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 	if err == errNotFound {
 		writeError(w, http.StatusBadRequest, "This invite link is invalid or has expired")
 		return
+	}
+	if err == nil {
+		// The stored membership decides access and the answered role.
+		if _, _, missing := repo.WorkspaceRole(ctx, ws.ID, user.ID); errors.Is(missing, store.ErrAuthForbidden) {
+			joined, err = true, repo.EnsureWorkspaceMembership(ctx, ws.ID, user.ID)
+		}
+		if err == nil {
+			answer.Role, _, err = repo.WorkspaceRole(ctx, ws.ID, user.ID)
+		}
 	}
 	if err == nil && joined {
 		d, ok := repo.WorkspaceMetadata(ws.URLKey)

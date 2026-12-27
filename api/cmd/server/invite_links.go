@@ -253,6 +253,7 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				needDates = true
 				return store.ErrNoMutation
 			}
+			empty := len(workspace.Members) == 0
 			materializeDevelopmentMembers(workspace)
 			now := time.Now().UTC()
 			memberUser := user
@@ -265,6 +266,11 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				member := workspace.Members[idx]
 				if member.Status == "suspended" {
 					return errInvalid
+				}
+				if empty && !s.authDisabled {
+					// The list was built around the person joining.
+					member.Role = "member"
+					workspace.Members[idx] = member
 				}
 				membership = domain.WorkspaceMembership{
 					Workspace:  workspace.Workspace,
@@ -298,6 +304,7 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			found = true
 			return nil
 		}
+		var result store.InviteLinkResult
 		apply := func() error {
 			scope := store.MetadataRecordScope{
 				Fields: []string{"workspaceInviteLink"},
@@ -307,14 +314,14 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				// Email matching needs the current directory even with no members.
 				scope.Fields = append(scope.Fields, "members", "users")
 			}
-			count, full := -1, false
-			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &count, &full)
+			result = store.InviteLinkResult{Count: -1}
+			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &result)
 			err := s.store.MutateWorkspaceScoped(ctx, key, "workspace_invite_link.joined", "", nil, scope, join)
-			if err == nil && (needDates || full) {
+			if err == nil && (needDates || result.Full) {
 				return s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
 			}
-			if count >= 0 {
-				membership.IssueCount = count
+			if result.Count >= 0 {
+				membership.IssueCount = result.Count
 			}
 			return err
 		}
@@ -326,6 +333,18 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			}
 			checkedID = pendingID
 			err = apply()
+		}
+		if err == nil && found && !s.authDisabled {
+			if result.Role == "" {
+				// The complete writer changes only the directory.
+				if err = s.store.EnsureWorkspaceMembership(r.Context(), membership.Workspace.ID, user.ID); err == nil {
+					result.Role, _, err = s.store.WorkspaceRole(r.Context(), membership.Workspace.ID, user.ID)
+				}
+			}
+			membership.Role = result.Role
+			if result.Added {
+				joined, joinedUserID = true, user.ID
+			}
 		}
 		if err == nil && found {
 			if joined {

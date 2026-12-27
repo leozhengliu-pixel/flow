@@ -154,3 +154,39 @@ func TestWorkspaceInviteLinkDoesNotLeakTokenInEventsOrDisabledBootstrap(t *testi
 		t.Fatalf("bootstrap exposed invite link when inviteLinksEnabled=false: %#v", adminBoot.WorkspaceInviteLink)
 	}
 }
+
+// Joining is complete only when the new member can use the workspace.
+func TestInviteLinkOpensWorkspace(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "invite-link-open.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	host := httptest.NewServer(newHandler(&server{store: repository, uploadPath: t.TempDir()}))
+	defer host.Close()
+	const workspace = "test-workspace"
+	url := func(path string) string { return host.URL + path }
+
+	admin := authClient(t)
+	authRequest[domain.AuthSession](t, admin, http.MethodPost, url("/api/auth/login"), map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
+	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, url("/api/workspace/preferences"), map[string]any{"inviteLinksEnabled": true}, workspace, http.StatusOK)
+	link := authRequest[domain.WorkspaceInviteLink](t, admin, http.MethodPost, url("/api/workspaces/"+workspace+"/invite-link"), map[string]any{}, workspace, http.StatusOK)
+
+	joiner, person := verifiedAuthClient(t, host.URL, "Joiner", "joiner@example.com")
+	if status := authRequestStatus(t, joiner, http.MethodGet, url("/api/bootstrap"), nil, workspace); status == http.StatusOK {
+		t.Fatal("workspace is open before joining")
+	}
+	joined := authRequest[domain.WorkspaceMembership](t, joiner, http.MethodPost, url("/api/invite-links/join"), map[string]string{"token": link.Token}, "", http.StatusOK)
+	if joined.Role != "member" {
+		t.Fatalf("joined with role %q", joined.Role)
+	}
+	role, status, err := repository.WorkspaceRole(t.Context(), joined.Workspace.ID, person.ID)
+	if err != nil || role != "member" || status != "active" {
+		t.Errorf("stored membership role=%q status=%q: %v", role, status, err)
+	}
+	if status := authRequestStatus(t, joiner, http.MethodGet, url("/api/bootstrap"), nil, workspace); status != http.StatusOK {
+		t.Errorf("bootstrap after joining = %d, want 200", status)
+	}
+	authRequest[domain.WorkspaceMembership](t, joiner, http.MethodPost, url("/api/invite-links/join"), map[string]string{"token": link.Token}, "", http.StatusOK)
+}
