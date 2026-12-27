@@ -17,6 +17,25 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func TestTrashWindowRowBudget(t *testing.T) {
+	data := domain.Bootstrap{Trash: []domain.TrashEntry{{ID: "one", Payload: json.RawMessage(`{}`)}}}
+	source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	window := ResourceWindowRead{owner: &ResourceRead{store: store, source: source}}
+	defer window.Close()
+	// Admit the backing slice exactly, then check the first header reservation.
+	backing := uint64(reflect.TypeFor[domain.TrashEntry]().Size())*3 + 256 + 4096
+	window.work = resourceWindowMaxWork - backing
+	fields := []string{"trash"}
+	err = window.readWindowFields(t.Context(), "viewer", fields, fields, nil)
+	if window.work != resourceWindowMaxWork || !errors.Is(err, ErrMetadataWorkBudget) || !errors.Is(resourceWindowBudgetError(err), ErrMetadataPageBudget) {
+		t.Fatalf("window work %d, row admission %v", window.work, err)
+	}
+}
+
 func TestTypedWindowDecodeAdmission(t *testing.T) {
 	for _, raw := range []string{
 		`{"users":[{},null,{},null]}`,

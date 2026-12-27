@@ -3,7 +3,7 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { fetchInitiativeProjectUpdatesSubscription, fetchPulseFeed, markPulseSeen, setInitiativeProjectUpdatesSubscription, uploadInitiativeCommentAttachment, uploadProjectCommentAttachment } from '@/lib/api'
+import { ApiError, fetchInitiativeProjectUpdatesSubscription, fetchPulseFeed, markPulseSeen, setInitiativeProjectUpdatesSubscription, uploadInitiativeCommentAttachment, uploadProjectCommentAttachment } from '@/lib/api'
 import { resetInitiativeProjectUpdatesChoices } from '@/lib/pulse-subscriptions'
 import userEvent from '@testing-library/user-event'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
@@ -234,6 +234,113 @@ describe('Pulse page', () => {
     expect(box).toBeInTheDocument()
     expect(box).toHaveTextContent('Unsent reply')
     expect(within(card).getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
+  it('shows a promotion at rank 45 without remounting reply 50', async () => {
+    const scroll = observePaging()
+    const items = updates(61)
+    const fetch = vi.mocked(fetchPulseFeed).mockImplementation(async ({ limit }) => page(items.slice(0, limit), { nextCursor: 'more' }))
+    renderPage({ view: 'popular' })
+    await screen.findByText('Body of 1')
+    for (let i = 0; i < 5; i++) await scroll()
+    const card = screen.getByText('Body of 50').closest<HTMLElement>('[data-pulse-item]')!
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { box.editor.commands.insertContent('Still writing') })
+    items.splice(44, 0, ...items.splice(60, 1))
+    await probeFeed()
+    expect(fetch.mock.calls.at(-1)?.[0].limit).toBe(60)
+    await act(async () => { fireEvent.click(screen.getByText('New update available')) })
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Still writing')
+    expect(document.querySelectorAll('[data-pulse-item]')[44]?.getAttribute('data-pulse-item')).toBe('61')
+    expect(screen.getByText('Body of 60')).toBeInTheDocument()
+  })
+
+  it('keeps open and drafted Recent threads across complete refreshes', async () => {
+    const scroll = observePaging()
+    const items = updates(9)
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items))
+    renderPage({ view: 'all' })
+    await screen.findByText('Body of 1')
+    await scroll()
+    const thread = (id: string) => within(screen.getByText('Body of ' + id).closest<HTMLElement>('[data-pulse-item]')!)
+    fireEvent.click(thread('7').getByRole('button', { name: 'Leave a comment' }))
+    const open = await thread('7').findByRole('textbox')
+    fireEvent.click(thread('8').getByRole('button', { name: 'Leave a comment' }))
+    const draft = await thread('8').findByRole('textbox') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { draft.editor.commands.insertContent('Saved locally') })
+    fireEvent.click(thread('8').getByRole('button', { name: 'Close comments' }))
+    fetch.mockResolvedValue(page([pulseItem('new', new Date(Date.now() + 1000).toISOString()), ...items.slice(0, 6)]))
+    await probeFeed()
+    expect(open).toBeInTheDocument()
+    expect(screen.queryByText('Body of 9')).not.toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByText('New update available')) })
+    expect(open).toBeInTheDocument()
+    fireEvent.click(thread('8').getByRole('button', { name: 'Leave a comment' }))
+    expect(await thread('8').findByRole('textbox')).toHaveTextContent('Saved locally')
+  })
+
+  it.each(['all', 'following'] as const)('orders %s boundaries by nanoseconds then ID', async view => {
+    const at = '2026-12-01T12:00:00.1234Z'
+    const first = [pulseItem('a', '2026-12-01T12:00:00.123400001Z'), pulseItem('d', at),
+      pulseItem('b', at), pulseItem('z', '2026-12-01T12:00:00.123399999Z')]
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(first, { nextCursor: 'old' }))
+      .mockResolvedValue(page([pulseItem('c', '2026-12-01T07:00:00.123400000-05:00')], { nextCursor: 'next' }))
+    const { result } = await renderFeed(view)
+    await probeFeed()
+    expect(result.current.items.map(item => item.id)).toEqual(['b', 'z'])
+    expect(result.current.newItemsCount).toBe(1)
+    await act(() => result.current.showNewItems())
+    expect(result.current.items.map(item => item.id)).toEqual(['c', 'b', 'z'])
+  })
+
+  it('keeps only local unsubscribe notes when mentions disappear', async () => {
+    const [local, mention] = updates(2)
+    mention.subscribed = false
+    mention.source = { ...mention.source, id: 'other' }
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([local, mention])).mockResolvedValue(page([]))
+    const { result } = await renderFeed('following')
+    act(() => result.current.setSubscribed(local.source.id, false))
+    await probeFeed()
+    expect(result.current.items.map(item => item.id)).toEqual([local.id])
+    act(() => result.current.setSubscribed(local.source.id, true))
+    await probeFeed()
+    expect(result.current.items).toEqual([])
+  })
+
+  it('holds late For me arrivals above yesterday behind the button', async () => {
+    const at = (day: number, hour: number) => new Date(2026, 10, day, hour).toISOString()
+    const today = pulseItem('today', at(5, 12)), yesterday = pulseItem('yesterday', at(4, 12))
+    const late = pulseItem('late', at(5, 11)), older = pulseItem('older', at(4, 10))
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([today, yesterday], { nextCursor: 'next', lastSeenAt: at(4, 16) }))
+      .mockResolvedValue(page([today, late, yesterday, older]))
+    const { result } = await renderFeed('following')
+    await act(() => result.current.loadMore())
+    expect(result.current.lastSeenFeedItemId).toBe(yesterday.id)
+    expect(result.current.items).toEqual([today, yesterday, older])
+    expect(result.current.newItemsCount).toBe(1)
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toEqual([today, late, yesterday, older])
+  })
+
+  it.each([400, 403, 404, 503])('pauses paging on %i until Retry', async status => {
+    const scroll = observePaging()
+    const items = updates(2)
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([items[0]], { nextCursor: 'next' }))
+      .mockRejectedValueOnce(new ApiError('Unavailable', status)).mockResolvedValue(page([items[1]]))
+    renderPage({ view: 'popular' })
+    await screen.findByText('Body of 1')
+    vi.useFakeTimers()
+    await scroll()
+    await act(async () => { await vi.advanceTimersByTimeAsync(61000) })
+    expect(document.querySelector('.pulse-feed-sentinel')).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await act(async () => { fireEvent.click(screen.getByText('Retry')) })
+    if (status === 503) expect(fetch.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 30, cursor: 'next' })
+    expect(screen.getByText('Body of 1')).toBeInTheDocument()
+    expect(screen.getByText('Body of 2')).toBeInTheDocument()
+    expect(screen.queryByText('Retry')).not.toBeInTheDocument()
   })
 
   it('keeps For me notes and appends newly followed updates after a deletion', async () => {
