@@ -2323,6 +2323,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     selectedSavedView?.id ??
     selectedProjectSavedView?.id;
   useEffect(() => {
+    if (data && !viewedResourceType && recordedResource.current.startsWith(`${data.workspace.id}:project:`)) {
+      recordedResource.current = "";
+    }
     if (!data || !viewedResourceType || !viewedResourceId || historyUnverified) return;
     const key = `${data.workspace.id}:${viewedResourceType}:${viewedResourceId}`;
     if (recordedResource.current === key) return;
@@ -6599,12 +6602,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const openProject = (project: Project) => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    rememberResult("project", project.id);
     navigateTo(projectPath(data.workspace.urlKey, project));
   };
   const openProjectIssues = (project: Project) => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    rememberResult("project", project.id);
     navigateTo(projectPath(data.workspace.urlKey, project, "issues"));
   };
   const openInitiative = (
@@ -6615,7 +6616,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     navigateTo(initiativePath(data.workspace.urlKey, initiative, tab));
   };
   const openSearchResult = (result: SearchResult) => {
-    rememberResult(result.type, result.id);
+    if (result.type !== "project") rememberResult(result.type, result.id);
     const target = searchResultLink(data, result);
     const originPath = location.pathname + location.search;
     startTransition(() => {

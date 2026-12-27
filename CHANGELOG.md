@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.
 - Copying issue descriptions, Markdown content or prompts from a paged list now includes the full descriptions and leaves the clipboard unchanged if a read fails.
 - Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones.
