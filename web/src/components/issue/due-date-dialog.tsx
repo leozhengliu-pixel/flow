@@ -1,3 +1,4 @@
+import { firstWeekday, useUserPreferences } from '@/lib/runtime-preferences'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -16,9 +17,9 @@ export function DueDateDialogHost() {
 function monthKey(date: Date) { return new Date(date.getFullYear(), date.getMonth(), 1) }
 function addMonths(date: Date, count: number) { return new Date(date.getFullYear(), date.getMonth() + count, 1) }
 
-/** Weeks of a month starting on Sunday; days outside the month are null. */
-function weeksOf(month: Date) {
-  const first = month.getDay()
+/** Weeks of a month in calendar order, days outside the month are null. */
+function weeksOf(month: Date, weekStart: number) {
+  const first = (month.getDay() - weekStart + 7) % 7
   const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
   const cells: (Date | null)[] = [...Array<null>(first).fill(null), ...Array.from({ length: count }, (_, index) => new Date(month.getFullYear(), month.getMonth(), index + 1))]
   while (cells.length % 7) cells.push(null)
@@ -29,7 +30,8 @@ function weeksOf(month: Date) {
 }
 
 export function DueDateDialog({ value, onSave, onCancel }: { value?: string; onSave: (value: string) => void; onCancel: () => void }) {
-  const { t, formatDate } = useI18n()
+  const { t, formatDate, locale } = useI18n()
+  const weekStart = firstWeekday(useUserPreferences().firstDay, locale)
   const [text, setText] = useState(value ? formatFieldDate(value) : '')
   const [month, setMonth] = useState(() => monthKey(value ? new Date(`${value}T12:00:00`) : new Date()))
   const input = useRef<HTMLInputElement>(null)
@@ -38,7 +40,7 @@ export function DueDateDialog({ value, onSave, onCancel }: { value?: string; onS
   // The menu the dialog was opened from hands focus back to its trigger while it closes; take it after that.
   useEffect(() => { const timer = setTimeout(() => input.current?.focus(), 60); return () => clearTimeout(timer) }, [])
   const months = [month, addMonths(month, 1)]
-  const weekdays = Array.from({ length: 7 }, (_, index) => formatDate(new Date(2026, 0, 4 + index, 12), { weekday: 'short' }).slice(0, 2))
+  const weekdays = Array.from({ length: 7 }, (_, index) => formatDate(new Date(2026, 0, 4 + weekStart + index, 12), { weekday: 'short' }).slice(0, 2))
   const save = () => { if (parsed) onSave(parsed) }
 
   return <Dialog open onOpenChange={open => { if (!open) onCancel() }}>
@@ -59,8 +61,8 @@ export function DueDateDialog({ value, onSave, onCancel }: { value?: string; onS
             </span>}
           </div>
           <table aria-label={formatDate(first, { month: 'long', year: 'numeric' })}>
-            <thead><tr>{weekdays.map((label, index) => <th aria-label={formatDate(new Date(2026, 0, 4 + index, 12), { weekday: 'long' })} key={index}>{label}</th>)}</tr></thead>
-            <tbody>{weeksOf(first).map((week, row) => <tr data-empty={week.length === 0 || undefined} key={row}>{week.length === 0 ? <td colSpan={7}/> : week.map((day, column) => <td key={column}>{day && <button
+            <thead><tr>{weekdays.map((label, index) => <th aria-label={formatDate(new Date(2026, 0, 4 + weekStart + index, 12), { weekday: 'long' })} key={index}>{label}</th>)}</tr></thead>
+            <tbody>{weeksOf(first, weekStart).map((week, row) => <tr data-empty={week.length === 0 || undefined} key={row}>{week.length === 0 ? <td colSpan={7}/> : week.map((day, column) => <td key={column}>{day && <button
               aria-label={formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
               aria-current={isoDate(day) === today ? 'date' : undefined}
               data-today={isoDate(day) === today || undefined}

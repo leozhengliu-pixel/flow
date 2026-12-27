@@ -212,6 +212,7 @@ import { LoadingContainer } from "@/components/ui/loading-caret";
 import { OrganizationNotFound } from "@/components/workspace/organization-not-found";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { toast } from "@/lib/toast";
+import { reportIssueUpdateError } from "@/lib/issue-update-errors";
 import { uploadCreatedIssueFiles } from "@/lib/issue-uploads";
 import { toastInitiativeCreated, toastIssueCreated, toastIssueCreatedInPlace, toastProjectCreated } from "@/lib/created-toasts";
 import type {
@@ -727,7 +728,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const milestoneMoves = useRef(new Map<string, { pending: number; confirmed: string[] }>());
   // Issue edits still waiting for an answer, by issue (see updateIssueById).
   const issueEditBursts=useRef(new Map<string,{pending:number;latest:Issue;settled:Issue}>());
-  const reportedIssueErrors=useRef(new WeakSet<ApiError>());
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
   // The project page shows its initiatives read-only when the viewer cannot edit them.
@@ -3364,7 +3364,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const conflict = error instanceof ApiError && error.status === 409;
         if (refusal) dropInaccessibleIssue(issue.id);
         if (conflict && error.current) replaceIssue(error.current as Issue);
-        toast.error(translateTitle(conflict ? 'Issue changed in another session' : 'Could not update issue'));
+        reportIssueUpdateError(error, translateTitle(conflict ? 'Issue changed in another session' : 'Could not update issue'));
       };
       const durable = await queued.catch(error => { reportFailure(error); throw error });
       if (durable) {
@@ -3440,11 +3440,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         burst.latest = conflict;
       }
       if (finish() || conflict) replaceIssue(burst.settled);
-      // Edits queued behind a conflicting one reject with the same error: say it once.
-      if (error instanceof ApiError && reportedIssueErrors.current.has(error)) throw error;
-      if (error instanceof ApiError) reportedIssueErrors.current.add(error);
       if (!(conflict && input.expectedDocumentVersion !== undefined)) {
-        toast.error(
+        reportIssueUpdateError(error,
           conflict
             ? "Issue changed in another session"
             : "Could not update issue",

@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
+import { setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences'
 import { ApiError } from '@/lib/api-client'
 import * as api from '@/lib/coding-sessions-api'
 import { getApplicationTask, listApplicationTasks, type ApplicationTask } from '@/lib/application-agents'
@@ -63,7 +64,7 @@ beforeEach(() => {
 function renderHeader(data = baseData()) {
   const issue = makeIssue()
   const props: ComponentProps<typeof IssueHeader> = { issue, data, states: data.states, activities: [], saveState: 'idle', position: 1, total: 2, onClose: vi.fn(), onNavigate: vi.fn(), onUpdate: vi.fn(async () => undefined), onDelete: vi.fn(async () => undefined), onRelation: vi.fn() }
-  render(<MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  return render(<MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
 }
 
 describe('Work on issue › Start coding session', () => {
@@ -451,6 +452,24 @@ describe('reviews', () => {
     expect(createAgentSession).not.toHaveBeenCalled()
   })
 
+  it('routes review comments to chat after disabling coding in the same tab', async () => {
+    const user = userEvent.setup()
+    vi.mocked(createAgentSession).mockResolvedValue({ id: 'chat' } as never)
+    setWorkspaceRuntimePreferences({ featureFlags: { 'coding-sessions': true } })
+    const view = render(<I18nProvider><PullRequestCommentActions event={comment} reviewId="review-1"/></I18nProvider>)
+    try {
+      await user.click(screen.getByRole('button', { name: 'Comment actions' }))
+      expect(await screen.findByRole('button', { name: 'Send comment to agent' })).toBeVisible()
+      act(() => setWorkspaceRuntimePreferences({ featureFlags: { 'coding-sessions': false } }))
+      await user.click(screen.getByRole('button', { name: 'Send to agent' }))
+      expect(createAgentSession).toHaveBeenCalledOnce()
+      expect(api.startReviewCodingSession).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      setWorkspaceRuntimePreferences({})
+    }
+  })
+
   it('keeps the chat dispatch when coding sessions are off', async () => {
     const user = userEvent.setup()
     vi.mocked(api.fetchCodingStatus).mockResolvedValue({ enabled: false } as never)
@@ -462,4 +481,46 @@ describe('reviews', () => {
     expect(createAgentSession).toHaveBeenCalled()
     expect(api.startReviewCodingSession).not.toHaveBeenCalled()
   })
+})
+
+it('starts a session after enabling coding in the same tab', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.fetchCodingStatus).mockResolvedValueOnce({ enabled: false } as never)
+  vi.mocked(api.fetchCodingEnvironments).mockResolvedValue([env('a', 'acme/app')])
+  const view = renderHeader()
+  await waitFor(() => expect(api.fetchCodingStatus).toHaveBeenCalledOnce())
+  await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+  expect(screen.queryByRole('option', { name: /Start coding session/ })).toBeNull()
+  view.unmount()
+  const settings = { featureFlags: { 'coding-sessions': true } }
+  renderHeader(baseData({ workspaceSettings: settings }))
+  await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+  await user.click(await screen.findByRole('option', { name: /Start coding session/ }))
+  await waitFor(() => expect(api.startIssueCodingSession).toHaveBeenCalledOnce())
+})
+
+it.each(['issue page', 'settings page'])('checks availability again after switching coding on, off and on from the %s', async page => {
+  const user = userEvent.setup()
+  const enabled = { featureFlags: { 'coding-sessions': true } }
+  const disabled = { featureFlags: { 'coding-sessions': false } }
+  vi.mocked(api.fetchCodingStatus).mockResolvedValueOnce({ enabled: false } as never)
+  vi.mocked(api.fetchCodingEnvironments).mockResolvedValue([env('a', 'acme/app')])
+  if (page === 'settings page') setWorkspaceRuntimePreferences(enabled)
+  try {
+    const view = renderHeader(baseData({ workspaceSettings: enabled }))
+    await waitFor(() => expect(api.fetchCodingStatus).toHaveBeenCalledOnce())
+    view.unmount()
+    if (page === 'issue page') renderHeader(baseData({ workspaceSettings: disabled })).unmount()
+    else {
+      setWorkspaceRuntimePreferences(disabled)
+      setWorkspaceRuntimePreferences(enabled)
+    }
+    expect(api.fetchCodingStatus).toHaveBeenCalledOnce()
+    const reopened = renderHeader(baseData({ workspaceSettings: enabled }))
+    await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+    expect(api.fetchCodingStatus).toHaveBeenCalledTimes(2)
+    await user.click(await screen.findByRole('option', { name: /Start coding session/ }))
+    await waitFor(() => expect(api.startIssueCodingSession).toHaveBeenCalledOnce())
+    reopened.unmount()
+  } finally { setWorkspaceRuntimePreferences({}) }
 })

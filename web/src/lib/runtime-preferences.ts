@@ -4,7 +4,13 @@ import type { User, UserSettings, WorkspaceSettings } from '@/types/flow'
 let current: Partial<UserSettings> = {}
 const listeners = new Set<() => void>()
 let workspace: Partial<WorkspaceSettings> = {}
-export function setWorkspaceRuntimePreferences(next:Partial<WorkspaceSettings>) {workspace=next;for(const listener of listeners)listener()}
+// Remember a switch off even while no coding entry point is mounted.
+export let codingPreferenceRevision = 0
+export function setWorkspaceRuntimePreferences(next:Partial<WorkspaceSettings>) {
+  if (next.featureFlags?.['coding-sessions'] === false && workspace.featureFlags?.['coding-sessions'] !== false) codingPreferenceRevision++
+  workspace = next
+  for (const listener of listeners) listener()
+}
 export function useWorkspacePreferences(){return useSyncExternalStore(listener=>{listeners.add(listener);return()=>listeners.delete(listener)},()=>workspace,()=>workspace)}
 const MONTH_NAMES=['January','February','March','April','May','June','July','August','September','October','November','December']
 /** Index (0-11) of a fiscal-year start month name; an unknown or missing name is January. */
