@@ -218,6 +218,35 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
   })
 
+  it('bounds history opening to 200 rows, scrolls one page and searches through 1,000 chats', async () => {
+    const chats = Array.from({ length: 1000 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
+    let rows = 0
+    api.listAgentSessions.mockImplementation(async (cursor: string) => {
+      const end = Number(cursor) + 200
+      const items = chats.slice(Number(cursor), end)
+      rows += items.length
+      return { items, nextCursor: end < chats.length ? String(end) : '' }
+    })
+    const { onSelect } = renderPopover({ sessions: [sessions[5]], toolbarSessionIds: [sessions[5].id] })
+    await act(async () => {})
+    const cost = { requests: api.listAgentSessions.mock.calls.length, rows }
+    console.info('history open', cost)
+    expect(cost).toEqual({ requests: 1, rows: 200 })
+    const open = screen.getByText('Toolbar').closest('[role=option]')
+    expect(open).toHaveAttribute('data-unread', 'true')
+    const viewport = screen.getByRole('listbox').parentElement!
+    await act(async () => { fireEvent.scroll(viewport, { target: { scrollTop: 400 } }) })
+    expect(screen.getByText('History 399')).toBeVisible()
+    expect(screen.getByText('Toolbar').closest('[role=option]')).toBe(open)
+    expect(viewport.scrollTop).toBe(400)
+    expect(api.listAgentSessions).toHaveBeenCalledTimes(2)
+    const input = screen.getByRole('combobox')
+    await act(async () => { fireEvent.change(input, { target: { value: 'History 999' } }) })
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['200'], ['400'], ['600'], ['800']])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith(chats[999])
+  })
+
   it('searches all 60 chats automatically and waits for the oldest before showing no matches', async () => {
     const chats = Array.from({ length: 60 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
     let finish!: () => void
