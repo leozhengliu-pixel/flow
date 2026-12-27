@@ -791,6 +791,7 @@ dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag
 dialect	./cmd/server	TestIssueBootstrapFirstByteBound
 dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
+dialect	./cmd/server	TestIssueBootstrapMixedRevisions
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
