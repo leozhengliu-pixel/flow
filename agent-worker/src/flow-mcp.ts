@@ -76,22 +76,25 @@ export function idempotencyKey(runId: string, callId: string, tool: string, args
 }
 
 // RunState saves turns through the held call. Only calls before it count on replay.
-function callOccurrence(context: FlowRunContext, call: TurnCall) {
+function callOccurrence(context: FlowRunContext, call: TurnCall, byProviderId = false) {
   const wanted = canonicalJson(parsedArguments(call.arguments))
   let occurrence = 0
   for (const earlier of context.turns.flat()) {
     if (earlier === call) break
-    if ((earlier.providerId ?? earlier.callId) === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
+    if ((earlier.providerId ?? earlier.callId) !== call.callId) continue
+    if (byProviderId || earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
   }
   return occurrence
 }
 
 /** The SDK tracks completed call IDs across turns. Give a later occurrence its own ID there. */
 export function chatCallId(context: FlowRunContext, call: TurnCall) {
-  const occurrence = callOccurrence(context, call)
+  // Approval IDs also identify saved decisions. Keep their argument-sensitive numbering.
+  const approval = approvalKind(context, call.name)
+  const occurrence = callOccurrence(context, call, !approval)
   if (!occurrence) return call.callId
   const key = idempotencyKey('', call.callId, call.name, parsedArguments(call.arguments), occurrence)
-  const prefix = approvalKind(context, call.name) ? 'call_approval_' : 'call_'
+  const prefix = approval ? 'call_approval_' : 'call_'
   return prefix + createHash('sha256').update(key).digest('hex').slice(0, 32)
 }
 

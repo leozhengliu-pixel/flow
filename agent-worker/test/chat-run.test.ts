@@ -248,6 +248,36 @@ test('a message with images runs as an image input', async () => {
   assert.ok(sent.includes('input_image') && sent.includes('data:image/png;base64,iVBORw0K') && sent.includes('What is wrong here?'), sent)
 })
 
+test('reads with a reused provider ID keep both result cards and their argument-specific keys', async () => {
+  const name = 'get_issue'
+  const keys: unknown[] = []
+  const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused', { name: 'chat-reads', runId: 'run' }), {
+    connect: async () => {}, close: async () => {},
+    listTools: async () => [{ name, inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }],
+    callToolResult: async (_name: string, args: unknown, meta?: Record<string, unknown>) => {
+      keys.push(meta?.['flow/idempotency-key'])
+      return { content: [{ type: 'text', text: JSON.stringify(args) }] }
+    },
+  })
+  const inputs = [{ id: 'first' }, { id: 'second' }]
+  const model = new ScriptedModel([...inputs.map(args => [functionCall(name, args, { callId: 'same' })]), [assistantMessage('Done.')]])
+  const session = new FlowAgentWorker(config(), { model }).session({
+    sessionId: 'reads', chat: true, runId: 'run', systemPrompt: 'test', allTools: true,
+    history: new MemorySession('reads'), mcpServers: [server],
+  })
+  const posts: ChatActivity[] = []
+  const poster = new ChatActivityPoster(async post => { posts.push(post); return {} })
+  const outcome = await session.send('Read both issues', activity => poster.push(activity))
+  await poster.drain()
+  assert.equal(outcome.status, 'response', outcome.body)
+  const results = posts.filter(post => post.type === 'action.result')
+  assert.equal(results.length, 2)
+  assert.equal(results[0]!.callId, 'same')
+  assert.notEqual(results[1]!.callId, 'same')
+  assert.deepEqual(results.map(post => post.content?.parameter), inputs)
+  assert.deepEqual(keys, inputs.map(args => idempotencyKey('run', 'same', name, args)))
+})
+
 test('a new call after approval reaches the tool once per replay with the same new key', async () => {
   const name = 'save_comment'
   const comment = () => functionCall(name, {}, { callId: 'call_0' })

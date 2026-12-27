@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
 - Drafts retry automatically after a temporary failure on the first background read.
 - My Issues saves estimates for issues selected in Insights even when their pages haven’t loaded. Failed updates stay selected.
 - Diary saves text typed while an empty entry is being deleted as a new entry for the same day.
