@@ -167,6 +167,37 @@ describe('issue writes from one tab', () => {
     expect(server.issues.get('issue-1')?.fields.priority).toBe(1)
   })
 
+  it.each(['patch', 'batch'])('does not advance through a version gap in a merged %s answer', async kind => {
+    server.seed('one', { priority: 1 })
+    server.foreign('one', { priority: 4 })
+    // Assignment merges with the priority change and returns the resulting version.
+    server.fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.expectedVersions?.one ?? body.expectedVersion).toBe(1)
+      server.foreign('one', { assigneeId: 'viewer' })
+      return Response.json(kind === 'patch' ? { id: 'one', version: 3 } : [{ id: 'one', version: 3 }])
+    })
+    const assignment = kind === 'patch' ? updateIssue('one', { expectedVersion: 1, assigneeId: 'viewer' })
+      : batchUpdateIssues(['one'], { assigneeId: 'viewer' }, 'workspace', { one: 1 })
+    const priority = batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
+    await assignment
+    await expect(priority).rejects.toMatchObject({ status: 409, current: [{ id: 'one', version: 3, priority: 4 }] })
+    expect(server.log[0].body.expectedVersions).toEqual({ one: 1 })
+  })
+
+  it('keeps the confirmed version of a selected issue outside staleIds', async () => {
+    server.seed('one')
+    server.seed('two')
+    server.foreign('two', { priority: 4 })
+    const first = updateIssue('one', { expectedVersion: 1, priority: 1 })
+    const both = batchUpdateIssues(['one', 'two'], { priority: 2 }, 'workspace', { one: 1, two: 1 })
+    const last = batchUpdateIssues(['one'], { priority: 3 }, 'workspace', { one: 1 })
+    await first
+    await expect(both).rejects.toMatchObject({ status: 409, current: [{ id: 'two', version: 2 }] })
+    await expect(last).resolves.toMatchObject([{ id: 'one', version: 3 }])
+    expect(server.log[2].body.expectedVersions).toEqual({ one: 2 })
+  })
+
   it('uses the answers of a pending patch and batch for rapid bulk edits', async () => {
     server.seed('one')
     server.seed('two')

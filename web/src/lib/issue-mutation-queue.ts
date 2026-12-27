@@ -96,6 +96,7 @@ function recordWrite(workspace: string, id: string, sent: number | undefined, re
   if (sent !== undefined) {
     // Unchanged (a repeat of stored values keeps the version).
     if (version <= sent) return
+    if (version !== sent + 1) { lineages.delete(id); return }
     lineages.set(id, lineage && lineage.to === sent ? { from: lineage.from, to: version } : { from: sent, to: version })
     return
   }
@@ -179,7 +180,7 @@ export function queueIssuesWrite(ids: string[], write: (expectedVersions?: Recor
       ? Object.fromEntries(ids.map(id => [id, versionToSend(issueQueueKey(workspace, id), versions[id])!])) : undefined
     return write(sent).then(
       issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue); return issues },
-      error => { if (epoch === sessionEpoch) for (const id of unique) recordFailure(id, error); throw error },
+      error => { if (epoch === sessionEpoch && error instanceof ApiError) for (const id of error.staleIds ?? []) recordFailure(issueQueueKey(workspace, id), error); throw error },
     )
   })
 }
