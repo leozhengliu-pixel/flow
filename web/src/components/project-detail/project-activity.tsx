@@ -69,10 +69,11 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const [deleteTarget, setDeleteTarget] = useState<ProjectUpdate>()
   const [editing, setEditing] = useState<ProjectUpdate>()
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
+  const [openingDrafts] = useState(parentDrafts)
   const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
-  }), [parentDrafts, project.id, workspaceId])
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment, parentDrafts === openingDrafts ? 'open' : 'refresh'),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update, parentDrafts === openingDrafts ? 'open' : 'refresh'),
+  }), [openingDrafts, parentDrafts, project.id, workspaceId])
   // Replies live in the same project comment list (parentId) and render
   // inside their root comment's card thread, never as feed entries. Inline
   // threads on the description stay beside it (the reference app leaves them out of Activity).
