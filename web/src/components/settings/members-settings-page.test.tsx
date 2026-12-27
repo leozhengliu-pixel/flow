@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { VirtuosoMockContext } from "react-virtuoso";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -462,4 +463,40 @@ it("updates member dates when the language or system time zone changes", () => {
   } finally {
     system.mockRestore();
   }
+});
+
+it("windows large groups while counting and searching every member", async ({ onTestFinished }) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const input = props();
+  input.data.members = Array.from({ length: 200 }, (_, i) =>
+    member({ ...teammate, id: String(i), name: `person${i}`, displayName: `Person ${i}` }, "member"),
+  );
+  render(
+    <MemoryRouter>
+      <I18nProvider>
+        <VirtuosoMockContext.Provider value={{ itemHeight: 50, viewportHeight: 500 }}>
+          <SettingsPage {...input} />
+        </VirtuosoMockContext.Provider>
+      </I18nProvider>
+    </MemoryRouter>,
+  );
+  expect(groups()).toContain("Active200");
+  const mounted = () => document.querySelectorAll('[data-member-row="active"]').length;
+  expect(mounted()).toBeGreaterThan(0);
+  expect(mounted()).toBeLessThan(40);
+  const main = document.querySelector<HTMLElement>(".settings-main")!;
+  const trigger = document.querySelector<HTMLButtonElement>('[data-index="4"] .settings-member-more')!;
+  await userEvent.setup().click(trigger);
+  fireEvent.scroll(main, { target: { scrollTop: 5000 } });
+  expect(document.querySelector('[data-index="100"]')).toBeInTheDocument();
+  expect(document.querySelector('[data-index="2"]')).toBeNull();
+  expect(screen.getByRole("menu")).toBeVisible();
+  await userEvent.setup().keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(document.querySelector('[data-index="5"]')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Search by name or email"), { target: { value: "person199" } });
+  expect(groups()).toEqual(["Active1"]);
+  expect(mounted()).toBe(1);
+  expect(screen.getByText("Person 199")).toBeVisible();
 });
