@@ -32,8 +32,19 @@ it('settles just the matching choice over live group membership without changing
   expect(row.labels).toEqual([label])
 })
 
+it('retains the failed issue when two durable receipts settle together', () => {
+  const store = createLabelChoices()
+  const ids = ['issue']
+  const first = store.begin(ids, { addedLabelIds: ['one'] })
+  const second = store.begin(ids, { removedLabelIds: ['one'] })
+  first.settle(ids, true)
+  second.settle(ids)
+  expect(first.finish()).toEqual(new Set(ids))
+  expect(second.finish()).toEqual(new Set(ids))
+  expect(store.snapshot(ids[0])).toBeUndefined()
+})
+
 it('bounds separate edits, settles failures immediately and reserves overlapping queue slots', async () => {
-  const data = makeBootstrap()
   const ids = Array.from({ length: 12 }, (_, n) => String(n))
   const failed = vi.fn(), saved = vi.fn()
   let release!: () => void
@@ -55,7 +66,7 @@ it('bounds separate edits, settles failures immediately and reserves overlapping
     return Response.json(makeIssue({ id }))
   })
   const write = (targets: string[]) => sendLabelChoices(targets, labelChoice(label.id, true), 'workspace', undefined,
-    new AbortController().signal, () => data, saved, failed)
+    new AbortController().signal, saved, failed)
   const first = write(ids), second = write(['1', '13'])
   await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
   expect(batches).toEqual([ids])

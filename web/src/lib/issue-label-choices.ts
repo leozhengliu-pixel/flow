@@ -24,7 +24,7 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 
 // One instance per viewer and workspace. Only chips and menu checks subscribe.
 export function createLabelChoices() {
-  const pending = new Map<string, { choices: IssueUpdateInput[]; failed: boolean }>()
+  const pending = new Map<string, { choices: IssueUpdateInput[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
   let revision = 0
   const notify = () => { revision++; listeners.forEach(listener => listener()) }
@@ -36,7 +36,8 @@ export function createLabelChoices() {
     begin(ids: string[], input: IssueUpdateInput) {
       const token = { ...input }
       for (const id of ids) {
-        const entry = pending.get(id) ?? { choices: [], failed: false }
+        const entry = pending.get(id) ?? { choices: [], failed: false, inFlight: 0 }
+        entry.inFlight++
         entry.choices = [...entry.choices, token]
         pending.set(id, entry)
       }
@@ -47,7 +48,7 @@ export function createLabelChoices() {
           for (const id of ids) {
             const entry = pending.get(id)!
             if (entry.failed || entry.choices.length) keep.add(id)
-            if (!entry.choices.length) pending.delete(id)
+            if (--entry.inFlight === 0) pending.delete(id)
           }
           return keep
         },
