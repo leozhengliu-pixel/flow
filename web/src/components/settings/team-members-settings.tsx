@@ -1,3 +1,4 @@
+import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
@@ -147,12 +148,13 @@ export function TeamMembersSettings({
   );
   const workspace = data.workspace.urlKey;
   // The sub-teams of this team a member also belongs to.
+  const memberTeams = useMemo(() => indexMemberships(data.teamMembers), [data.teamMembers]);
   const subTeamsOf = (userId: string) =>
     data.teams.filter(
       (item) =>
         !item.retiredAt &&
         data.teamSettings?.[item.id]?.parentTeamId === team.id &&
-        data.teamMembers.some((membership) => membership.teamId === item.id && membership.userId === userId),
+        memberTeams.get(userId)?.teams.has(item.id),
     );
   // Explain the removal rules wherever a sync is involved.
   const syncedTeam =

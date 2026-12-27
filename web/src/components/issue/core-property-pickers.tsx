@@ -239,7 +239,8 @@ export const ASSIGNEE_DELEGATE_ROW_ID = '__delegate-row__'
  * Only the human assignee is checked ("No assignee" when there is none). Picking a person assigns them, picking an
  * agent delegates to it; "No assignee" unassigns and then asks "Remove <agent> too?" (the reference app `bB`).
  */
-export function IssueAssigneeMenu({ people, assignee, delegate, viewerId, trigger, triggerClassName, ariaLabel, value, hoverContent, hoverClassName, hoverPlacement, delegateSessionActive = false, onAssign, onDelegate, onRemoveAgent, onUnassignAll, onInvite = openMemberInvite }: {
+export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, viewerId, trigger, triggerClassName, ariaLabel, value, hoverContent, hoverClassName, hoverPlacement, delegateSessionActive = false, onAssign, onDelegate, onRemoveAgent, onUnassignAll, onInvite = openMemberInvite }: {
+  onOpenChange?: (open: boolean) => void
   /** The humans and agents the issue can take (see `assigneeCandidates`). */
   people: User[]
   assignee?: User
@@ -335,6 +336,7 @@ export function IssueAssigneeMenu({ people, assignee, delegate, viewerId, trigge
     hoverPlacement={hoverPlacement}
     label="Assignee"
     menuContext="Assigned users"
+    onOpenChange={onOpenChange}
     onChange={choose}
     options={options}
     searchPlaceholder={t('Assign to…')}

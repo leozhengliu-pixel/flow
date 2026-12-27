@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
@@ -584,6 +585,7 @@ export function ProjectsPage({
     if (currentViewerId) ids.add(currentViewerId)
     return ids
   }, [currentViewerId, presence])
+  const dependencyUsers = useMemo(() => firstById(users), [users])
   const peopleChoices = useMemo(() => projectPeopleChoices(users, invitations, onlineUserIds), [invitations, onlineUserIds, users])
   // The directory lists active projects only: archived ones live in the archive, where they can be restored.
   // The server pages already exclude them; this also covers local data and a project archived while open.
@@ -1096,7 +1098,7 @@ export function ProjectsPage({
       agentSkills={agentSkills}
       initialTemplateId={initialTemplateId ?? (scopeTeamId ? teamSettings?.[scopeTeamId]?.defaultProjectTemplateId || undefined : undefined)}
       defaultStatus={createStatus}
-      dependencies={creationProjects.filter(project => !project.archivedAt).map(project => ({ id: project.id, label: project.name, icon: normalizeProjectIcon(project.icon), color: project.color, group: viewerId && (project.lead?.id === viewerId || (project.memberIds ?? []).includes(viewerId)) ? 'your' : 'other', previewData: { summary: projectSummaryText(project), status: project.status.name, milestone: (project.milestones ?? [])[0]?.name, team: (project.teamIds ?? []).map(id => teams.find(team => team.id === id)?.name).filter(Boolean).join(', '), lead: project.lead?.displayName, member: (project.memberIds ?? []).map(id => users.find(user => user.id === id)?.displayName).find(Boolean), memberId: (project.memberIds ?? []).find(id => users.some(user => user.id === id)), memberAvatarUrl: (project.memberIds ?? []).map(id => users.find(user => user.id === id)?.avatarUrl).find(Boolean), priority: project.priorityLabel, targetDate: project.targetDate, progress: Math.round(project.progress * 100), issueCount: project.issueCount } }))}
+      dependencies={creationProjects.filter(project => !project.archivedAt).map(project => ({ id: project.id, label: project.name, icon: normalizeProjectIcon(project.icon), color: project.color, group: viewerId && (project.lead?.id === viewerId || (project.memberIds ?? []).includes(viewerId)) ? 'your' : 'other', previewData: { summary: projectSummaryText(project), status: project.status.name, milestone: (project.milestones ?? [])[0]?.name, team: (project.teamIds ?? []).map(id => teams.find(team => team.id === id)?.name).filter(Boolean).join(', '), lead: project.lead?.displayName, member: (project.memberIds ?? []).map(id => dependencyUsers.get(id)?.displayName).find(Boolean), memberId: (project.memberIds ?? []).find(id => dependencyUsers.has(id)), memberAvatarUrl: (project.memberIds ?? []).map(id => dependencyUsers.get(id)?.avatarUrl).find(Boolean), priority: project.priorityLabel, targetDate: project.targetDate, progress: Math.round(project.progress * 100), issueCount: project.issueCount } }))}
       initiatives={initiatives.map(initiative => ({ id: initiative.id, label: initiative.name, color: initiative.color, groupLabel: initiative.status ? `${initiative.status[0].toUpperCase()}${initiative.status.slice(1)}` : undefined }))}
       labels={projectLabelOptions(projectLabels, labelGroups)}
       leads={peopleChoices}

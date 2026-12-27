@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id';
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { toggleFavoriteFor } from '@/lib/favorites';
@@ -221,9 +222,10 @@ export function TeamOverviewPage({
   useEffect(() => onTeamResourcesChange(change => {
     if (change.teamId === team.id) setResourceState(current => applyTeamResourcesChange(current, change));
   }), [team.id]);
+  const teamUsers = useMemo(() => firstById(data.users), [data.users]);
   const teamMembers = data.teamMembers
     .filter((item) => item.teamId === team.id)
-    .map((item) => data.users.find((user) => user.id === item.userId))
+    .map((item) => teamUsers.get(item.userId))
     .filter(Boolean);
   const documents = data.documents.filter(
     (document) =>

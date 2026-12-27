@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Cycle, Issue } from '@/types/flow'
-import { canStartCycleToday, cooldownWeeksBetween, cycleDateBounds, cycleDateMoveAffects, cycleListOrder, cycleNeighbors, cycleStats, cycleStatusLabel, formatCycleDay, formatCycleRange, weekdaysLeft } from './cycle-model'
+import { viewer, teammate } from '@/test/fixtures'
+import { cycleMembers, canStartCycleToday, cooldownWeeksBetween, cycleDateBounds, cycleDateMoveAffects, cycleListOrder, cycleNeighbors, cycleStats, cycleStatusLabel, formatCycleDay, formatCycleRange, weekdaysLeft } from './cycle-model'
 import { cyclePlanningRowPercent, cyclePlanningRows } from './cycle-planning-model'
 
 const cycle = {
@@ -145,4 +146,17 @@ describe('cycle model', () => {
     expect(weekdaysLeft(cycle)).toBe(0)
     vi.useRealTimers()
   })
+})
+
+const link = { teamId: 't', userId: viewer.id, role: 'member' as const, joinedAt: '' }
+it('indexes cycle memberships once', () => {
+  const teamMembers = [link], scans = vi.spyOn(teamMembers, 'some')
+  cycleMembers({ teamMembers, users: [teammate, viewer] }, 't')
+  expect(scans).not.toHaveBeenCalled()
+})
+it('keeps renamed people in user order and ignores removed memberships', () => {
+  const first = { ...viewer, displayName: 'Renamed' }
+  const users = [first, teammate, viewer]
+  expect(cycleMembers({ users, teamMembers: [link, link] }, 't')).toEqual([first, viewer])
+  expect(cycleMembers({ users, teamMembers: [] }, 't')).toEqual([])
 })

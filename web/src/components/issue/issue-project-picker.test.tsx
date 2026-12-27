@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
+import * as dialog from '@/components/projects-page/new-project-dialog'
+import { makeBootstrap, makeIssue, project, viewer } from '@/test/fixtures'
 import * as relevance from '@/components/projects-page/projects-relevance'
 import * as bodies from '@/lib/resource-bodies'
 import { IssueProjectPicker } from './issue-project-picker'
@@ -67,4 +68,22 @@ describe('issue project list search', () => {
     expect(input.parentElement).not.toHaveClass('is-visually-hidden')
     expect(within(menu).getByRole('option',{name:'Project 0'})).toBeInTheDocument()
   })
+})
+
+async function preview(users: typeof viewer[]) {
+  const modal = vi.spyOn(dialog, 'NewProjectDialog').mockReturnValue(<></>)
+  onTestFinished(() => { modal.mockRestore() })
+  const data = makeBootstrap({ users, projectTemplates: [], projects: [{ ...project, memberIds: ['gone', viewer.id] }] })
+  render(<I18nProvider><IssueProjectPicker issue={makeIssue({ project: undefined })} data={data} onUpdate={vi.fn()}/></I18nProvider>)
+  await userEvent.click(screen.getByRole('combobox', { name: 'Add to project' }))
+  await userEvent.click(screen.getByRole('option', { name: 'Create new project…' }))
+  return modal.mock.lastCall?.[0].dependencies?.[0].previewData
+}
+it('indexes picker preview members once', async () => {
+  const users = [viewer], scans = vi.spyOn(users, 'find')
+  await preview(users)
+  expect(scans).not.toHaveBeenCalled()
+})
+it('shows the first renamed picker member after a removal', async () => {
+  expect(await preview([{ ...viewer, displayName: 'Renamed' }, viewer])).toMatchObject({ member: 'Renamed', memberId: viewer.id })
 })

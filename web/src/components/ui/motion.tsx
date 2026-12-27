@@ -24,10 +24,10 @@ export function useExitPresence(open: boolean, duration = 420) {
   if (open && !present) setPresent(true)
   else if (!open && reduced && present) setPresent(false)
   useEffect(() => {
-    if (open || reduced) return
+    if (open || reduced || !present) return
     const timer = setTimeout(() => setPresent(false), duration)
     return () => clearTimeout(timer)
-  }, [duration, open, reduced])
+  }, [duration, open, present, reduced])
   return open || (!reduced && present)
 }
 

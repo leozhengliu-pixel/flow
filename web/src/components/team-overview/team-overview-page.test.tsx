@@ -808,3 +808,14 @@ describe('team creates after a confirmed write, with a slow or busy refresh', ()
     })
   }
 })
+
+it('indexes overview members once', () => {
+  const users = [viewer]
+  const scans = vi.spyOn(users, 'find')
+  renderOverview({ users })
+  expect(scans).not.toHaveBeenCalled()
+})
+it('shows the first renamed member in the overview', () => {
+  renderOverview({ users: [{ ...viewer, displayName: 'Renamed' }, viewer] })
+  expect(screen.getByLabelText('Renamed', { selector: 'a' })).toBeVisible()
+})
