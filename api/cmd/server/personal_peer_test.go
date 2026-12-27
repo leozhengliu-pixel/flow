@@ -275,32 +275,36 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 			data.Projects[i].Description = "bulk update"
 		}
 	})
-	bodies := 0
+	bodies, snapshots := 0, 0
 	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
 	req := request(f.admin, "GET", "/api/pulse/unread", "")
 	ctx := store.WithSQLStatementArgsObserverForTesting(req.Context(), func(q string, args []any) {
-		if strings.Contains(q, "FROM workspace_metadata_records WHERE") && (strings.Contains(q, " THEN data") || strings.Contains(q, "CAST(data AS BLOB)") || strings.Contains(q, "record_key,data")) {
-			for _, arg := range args {
-				if arg == "projects" {
-					if strings.Contains(q, "record_key IN (") {
-						bodies += len(args) - 3
-					} else {
-						bodies++
-					}
-				}
-			}
+		if strings.Contains(q, "workspace_authz_epochs") {
+			snapshots++
+		}
+		if !strings.Contains(q, "FROM workspace_metadata_records WHERE") || !slices.Contains(args, any("projects")) {
+			return
+		}
+		switch {
+		case strings.Contains(q, "THEN data END") && strings.Contains(q, "record_key IN ("):
+			_, keys, _ := strings.Cut(q, "record_key IN (")
+			bodies += strings.Count(keys, "?")
+		case strings.Contains(q, "THEN data ELSE"), strings.Contains(q, "THEN CAST(data AS BLOB) ELSE"),
+			strings.HasPrefix(q, "SELECT SUBSTR("), strings.HasPrefix(q, "SELECT record_key,data "),
+			strings.HasPrefix(q, "SELECT record_key,CAST(data AS BLOB) "):
+			bodies++
 		}
 	})
 	w = httptest.NewRecorder()
 	peers.second.Config.Handler.ServeHTTP(w, req.WithContext(ctx))
 	full := store.SnapshotRecoveryStatsForTesting()["fullReads"] - before
-	if w.Code != 503 || w.Header().Get("Retry-After") == "" || bodies != 0 || full != 0 {
-		t.Errorf("bulk project update: status=%d project body reads=%d full recoveries=%d", w.Code, bodies, full)
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" || snapshots == 0 || bodies != 0 || full != 0 {
+		t.Errorf("bulk project update: status=%d policy queries=%d project body reads=%d full recoveries=%d", w.Code, snapshots, bodies, full)
 	}
-
 }
 
 func TestPersonalInboxFirstInstall(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	peers := newScalePeerServers(t)
 	peers.stopListening(1)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
@@ -315,6 +319,7 @@ func TestPersonalInboxFirstInstall(t *testing.T) {
 }
 
 func TestPersonalReadRetry(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	peers := newScalePeerServers(t)
 	peers.stopListening(1)
 	writer, peer := peers.stores[0], peers.servers[1]
