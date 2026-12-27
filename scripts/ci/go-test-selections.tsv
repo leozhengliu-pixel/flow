@@ -2462,6 +2462,7 @@ dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
 dialect	./internal/store	TestBrowserSessionPrincipalGuards
+dialect	./internal/store	TestBulkChannelsTitleScope
 dialect	./internal/store	TestBulkLoopsSnapshotBudget
 dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission

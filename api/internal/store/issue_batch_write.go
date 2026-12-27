@@ -525,15 +525,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		var baseStamp copyStamp
 		listening, probeErr := logicalWebhookRecipients(ctx, stored, "loops")
+		channelRead, _, connectionErr := (&SlackNotificationRead{owner: attempt.owner}).loadConnection(ctx, stored)
 		var connected bool
 		err = tx.QueryRowContext(ctx, `SELECT workspace_id,rev,CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (
 			SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND LOWER(`+s.jsonText("data", "enabled")+`) IN ('true','1')
 			AND COALESCE(`+s.jsonText("data", "status")+`,'')<>'draft' AND `+s.jsonText("data", "triggerType")+`='issue') OR COALESCE(`+s.jsonText("w.data", "loops")+`,'[]')<>'[]' THEN 1 ELSE 0 END,
-			CASE WHEN EXISTS (SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections'
-			AND `+s.jsonText("data", "provider")+`='slack' AND `+s.jsonText("data", "status")+`='connected' AND LOWER(`+s.jsonText("data", "oauthAuthorized")+`) IN ('true','1'))
-			OR COALESCE(`+s.jsonText("w.data", "integrationConnections")+`,'[]')<>'[]' THEN 1 ELSE 0 END
+			CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections' AND `+s.jsonText("data", "provider")+`='slack' AND `+s.jsonText("data", "status")+`='connected' AND LOWER(`+s.jsonText("data", "oauthAuthorized")+`) IN ('true','1')) THEN 1 ELSE 0 END
 			FROM (SELECT `+metadataStampColumns+` AS rev,data FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(tx, "?")+`) w`,
-			stored.Stamp().revision, boolInt(stored.behind.Load()), boolInt(listening || probeErr != nil), workspace, workspace, workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &listening, &connected)
+			stored.Stamp().revision, boolInt(stored.behind.Load()), boolInt(listening || probeErr != nil), workspace, stored.Stamp().revision, boolInt(stored.behind.Load() || connectionErr != nil), boolInt(channelRead != nil && len(channelRead.Data.IntegrationConnections) != 0), workspace, workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &listening, &connected)
 		if err != nil {
 			return err
 		}
@@ -767,15 +766,15 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		if plan := issueOccurrencePlan(ctx); plan != nil {
-			plan.BatchChannel = false
+			plan.BatchChannel, plan.BatchLoops = false, listening
 			for i, issue := range data.Issues {
 				if plan.BatchTargets[issue.ID] && plan.BatchRemaining >= 0 {
 					settings := data.TeamSettings[issue.Team.ID]
 					channel := connected && issue.State != beforeCallback.Issues[i].State &&
-						(stored.lacksCommit(baseStamp) || settings.SlackChannelID != "" || strings.TrimSpace(settings.SlackChannelName) != "")
+						(settings.SlackChannelID != "" || strings.TrimSpace(settings.SlackChannelName) != "")
 					if listening || channel {
 						plan.BatchChannel = plan.BatchChannel || channel
-						plan.captureBatchChange(ctx, s, beforeCallback.Issues[i], issue)
+						plan.captureBatchChange(ctx, s, beforeCallback.Issues[i], issue, channel)
 					}
 				}
 			}
@@ -1336,12 +1335,12 @@ func batchTriggerFields(i domain.Issue) domain.Issue {
 	return out
 }
 
-func (p *PostCommitPlan) captureBatchChange(ctx context.Context, s *SQLiteStore, before, after domain.Issue) {
+func (p *PostCommitPlan) captureBatchChange(ctx context.Context, s *SQLiteStore, before, after domain.Issue, channel bool) {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
 	next := batchTriggerFields(after)
 	payload := next
-	if p.BatchChannel && before.State != after.State {
+	if channel {
 		payload.Title = after.Title
 	}
 	snapshot, previous, err := issueUpdateEventFields(ctx, owner, batchTriggerFields(before), next, payload, true)
