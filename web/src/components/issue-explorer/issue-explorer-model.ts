@@ -146,7 +146,7 @@ function resolveExplorerPullRequestLifecycle(
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
-function explorerRowDependencies(data: BootstrapData): unknown[] {
+export function explorerRowDependencies(data: BootstrapData): unknown[] {
   return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged]
 }
 
@@ -266,7 +266,7 @@ function pushToArrayMap<T>(values: Map<string, T[]>, key: string, value: T) {
   values.set(key, current)
 }
 
-function currentStatusTime(row: MyIssuesRowData) {
+export function currentStatusTime(row: MyIssuesRowData) {
   return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
 

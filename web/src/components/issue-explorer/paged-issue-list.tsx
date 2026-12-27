@@ -12,7 +12,7 @@ import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-colu
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { issueToExplorerRow } from './issue-explorer-model'
+import { currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
@@ -177,12 +177,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // Cached pages that predate the latest refresh: shown as they are until their rows are on screen, then re-fetched in place.
   const staleKeys = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
-  const rowModels = useRef(new WeakMap<Issue, { data: BootstrapData; items: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
+  const dependencies = explorerRowDependencies(data)
+  if (!data.issueCollectionPaged) dependencies.push(data.issues)
+  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
     const cached = rowModels.current.get(issue)
-    if (cached && cached.data === data && cached.items === items) return cached.row
+    const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
+    if (cached && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
+      dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
-    rowModels.current.set(issue, { data, items, row })
+    rowModels.current.set(issue, { dependencies, hierarchy, row })
     return row
   }
   const renderedSignature = useRef(signature)
