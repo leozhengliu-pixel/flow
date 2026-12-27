@@ -5652,6 +5652,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if editLabels && !editors.familyEdit(s)(*data, *issue) {
 				return store.ErrAuthForbidden
 			}
+			storedLabels := issue.Labels
 			before, _ := store.MarshalIssueComparisonJSON(issue)
 			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
@@ -5665,8 +5666,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
-			if bytes.Equal(before, after) {
+			if editLabels && len(changes) == 0 || bytes.Equal(before, after) {
 				updated = append(updated, *issue)
+				issue.Labels = storedLabels
 				continue
 			}
 			changed = true
@@ -5692,8 +5694,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		// parent) and an edit can change an issue outside the batch.
 		for index := range updated {
 			if current, err := issueByID(data, updated[index].ID); err == nil {
-				updated[index] = *current
 				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
+				if !editLabels || postCommit.BatchTargets[current.ID] {
+					updated[index] = *current
+				}
 			}
 		}
 		for _, issue := range data.Issues {
@@ -7021,19 +7025,17 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 				return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 			}
 		}
-		for _, old := range issue.Labels {
-			if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
+		live := domain.Issue{Labels: issue.Labels}
+		restoreCurrentIssueLabels(data, &live)
+		for i, old := range live.Labels {
+			live.Labels[i].IssueCount = 0
+			if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) ||
+				old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
 				continue
 			}
-			if current := labelByID(data, old.ID); current != nil {
-				old = *current
-				old.IssueCount = 0
-				if old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
-					continue
-				}
-			}
-			next = append(next, old)
+			next = append(next, live.Labels[i])
 		}
+		before.Labels, issue.Labels = live.Labels, live.Labels
 		next = append(next, added...)
 		if !sameStringSet(issueLabelIDs(next), issueLabelIDs(issue.Labels)) {
 			issue.Labels = next

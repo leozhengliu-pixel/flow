@@ -777,6 +777,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	restoreUnlistedMetadata(&metadata, storedMetadata, fields)
 	if err != nil {
+		if errors.Is(err, ErrNoMutation) && w.scope.Payload.(domain.IssueUpdateInput).EditsLabels() {
+			w.result.Labels = target.Labels
+		}
 		if refused := w.refuse(ctx, tx, err); refused != err || !errors.Is(err, ErrNoMutation) || w.mutationKey == "" {
 			return refused
 		}

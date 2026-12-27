@@ -713,6 +713,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if err != nil {
 			if errors.Is(err, ErrNoMutation) {
 				result = original
+				if editLabels {
+					result.Labels = target.Labels
+				}
 				if mutationKey != "" {
 					if finishPolicy != nil {
 						if err := finishPolicy(); err != nil {

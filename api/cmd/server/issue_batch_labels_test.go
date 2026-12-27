@@ -884,3 +884,71 @@ func TestIssueLabelIntentHiddenNames(t *testing.T) {
 		t.Fatalf("unattached hidden removal status=%d", w.Code)
 	}
 }
+
+// Deferred cleanup and renamed labels must not turn a repeat edit into a write or a stale reply.
+func TestIssueLabelIntentLiveSet(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 5)[2:]
+	ws := f.data.Workspace.URLKey
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		labels := []domain.IssueLabel{{ID: "retiring", Name: "Retiring"}, {ID: "kept", Name: "Earlier name"}}
+		data.Labels = append(data.Labels, labels...)
+		for i, label := range labels {
+			issue, _ := issueByID(data, ids[i])
+			issue.Labels = []domain.IssueLabel{label}
+		}
+	}
+	s := f.reset(t, "installed")
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.label_directory", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = slices.DeleteFunc(data.Labels, func(l domain.IssueLabel) bool { return l.ID == "retiring" })
+		for i := range data.Labels {
+			if data.Labels[i].ID == "kept" {
+				data.Labels[i].Name = "Current name"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "INSERT INTO issue_label_tombstones(workspace_key,label_id,first_label_value,suggested_field) VALUES(?,'retiring','retiring','suggestedLabel:retiring')", ws)
+	before := f.state(t)
+	for i, name := range []string{"Retiring", "Earlier name"} {
+		if !slices.ContainsFunc(before.Issues, func(row []any) bool { return row[0] == ids[i] && strings.Contains(row[3].(string), name) }) {
+			t.Fatalf("missing stored copy of %q", name)
+		}
+	}
+	add := map[string]any{"addedLabelIds": []string{"kept"}}
+	for i, body := range []map[string]any{{"clearLabels": true}, add} {
+		check := func(row domain.Issue) {
+			t.Helper()
+			if row.ID != ids[i] || row.Version != 1 || len(row.Labels) != i || i == 1 && row.Labels[0].Name != "Current name" {
+				t.Fatalf("issue %s version %d labels %v", row.ID, row.Version, row.Labels)
+			}
+		}
+		check(authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issues/"+ids[i], body, ws, 200))
+		var want []string
+		if i == 1 {
+			want = []string{"kept"}
+		}
+		check(checkIntentIssue(t, f.patch(s, f.data.Viewer, nil, ids[i], body, false), 1, want...))
+		batch := func(selection []string) []domain.Issue {
+			w := f.batch(s, f.data.Viewer, nil, selection, body, false)
+			var rows []domain.Issue
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != len(selection) {
+				t.Fatalf("batch status %d: %.240s", w.Code, w.Body.String())
+			}
+			check(rows[0])
+			return rows
+		}
+		batch(ids[i : i+1])
+		if !reflect.DeepEqual(before, f.state(t)) {
+			t.Fatal("unchanged labels wrote issue data, activity or events")
+		}
+		if i == 1 {
+			if changed := batch(ids[1:])[1]; changed.Version != 2 || len(changed.Labels) != 1 || changed.Labels[0].Name != "Current name" {
+				t.Fatalf("mixed batch version %d labels %v", changed.Version, changed.Labels)
+			}
+		}
+	}
+}
