@@ -2405,6 +2405,7 @@ dialect	./cmd/server	TestWorkspaceStreamReconnect
 dialect	./cmd/server	TestWorkspaceSwitchReopensSelectedWorkspace
 dialect	./cmd/server	TestWorkspaceTemplateDifferential
 dialect	./cmd/server	TestWorkspaceTemplateScope
+dialect	./cmd/server	TestWorkspaceUpdateScheduleRemindsProjectLead
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionExpiredSession
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite

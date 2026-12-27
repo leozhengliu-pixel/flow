@@ -722,3 +722,35 @@ func projectHasResource(projects []domain.Project, projectID, resourceID string)
 	index := slices.IndexFunc(projects, func(item domain.Project) bool { return item.ID == projectID })
 	return index >= 0 && slices.ContainsFunc(projects[index].Resources, func(item domain.ProjectResource) bool { return item.ID == resourceID })
 }
+
+func TestWorkspaceUpdateScheduleRemindsProjectLead(t *testing.T) {
+	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	service := &server{store: repo, authDisabled: true, uploadPath: t.TempDir()}
+	handler := newHandler(service)
+	data := repo.Bootstrap()
+	key := data.Workspace.URLKey
+	now := time.Now().UTC().Truncate(time.Hour)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.schedule", "", nil, func(next *domain.Bootstrap) error {
+		delete(next.Settings, "projectUpdates")
+		next.Projects = append(next.Projects, deliveryMaintenanceProject("weekly", next.Viewer, now.Add(-156*time.Hour)))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requestJSON[any](t, handler, http.MethodPut, "/api/project-update-settings", map[string]any{
+		"cadenceDays": 7, "updateDay": (int(now.Add(12*time.Hour).Weekday())+6)%7 + 1, "updateHour": now.Add(12 * time.Hour).Hour(),
+	}, http.StatusOK)
+	if err := service.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), key, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range repo.Bootstrap().Notifications {
+		if n.ProjectID == "weekly" && n.Type == "projectUpdateDueReminder" && n.RecipientID == data.Viewer.ID && n.ArchivedAt == nil {
+			return
+		}
+	}
+	t.Fatal("expected a reminder for the project lead before the weekly update")
+}
