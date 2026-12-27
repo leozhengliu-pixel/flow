@@ -40,8 +40,6 @@ func WorkflowRunFullImageAttemptsForTesting() int64 {
 //     and issues and content come before the definitions);
 //   - a createIssue run whose Number fold overflows;
 //   - a resource issue whose stored row is larger than one point read admits
-//     (errIssueMutationRowTooLarge): the full image streams it as framed
-//     records, as the writer did before the point attempt.
 //
 // The caller holds the write lock.
 func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRunWrite) error {
