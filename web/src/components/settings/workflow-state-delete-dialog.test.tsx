@@ -26,6 +26,22 @@ async function openDelete(){const title=await screen.findByText('Staged');const 
 async function chooseReplacement(){fireEvent.click(screen.getByRole('combobox',{name:'Replacement status'}));fireEvent.click(await screen.findByRole('option',{name:'In progress'}))}
 
 describe('workflow status deletion',()=>{
+  it('offers retry after a stalled usage read and enables sorting after retry', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(listIssueRecordGroups).mockImplementationOnce((_, signal) => new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }))
+      setup()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not load issue statuses')
+      expect(vi.mocked(listIssueRecordGroups).mock.calls[0][1]?.aborted).toBe(true)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })) })
+      expect(screen.getByText(/75675/)).toBeVisible()
+      expect(screen.getByText('Staged').closest('.issue-state-row')).toHaveAttribute('draggable', 'true')
+    } finally { vi.useRealTimers() }
+  })
+
   it('waits for usage before allowing moves and shows the count on deletion', async () => {
     let finish!: () => void
     vi.mocked(listIssueRecordGroups).mockImplementationOnce(() => new Promise(resolve => {
