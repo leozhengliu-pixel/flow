@@ -36,7 +36,7 @@
         "processDueDeliveries -> reconcileApplicationWebhookBatch -> applicationWebhookClients",
         "dispatchWebhookEvent -> reconcileApplicationWebhooks -> applicationWebhookClients"
       ],
-      "reason": "Off mode retains the literal per-workspace WorkspaceMetadataFields(oauthApplications) index. Bounded, applicationWebhookClients takes BeginApplicationWebhookClientsRead: WorkspaceKeys order, each installed oauthApplications collection in order through the reviewed WebhookDeliveryRead owner, projecting only ID/ClientID/Name/WebhookEnabled/WebhookURL/WebhookResourceTypes (the fields the reconcile reads), so a client ID in several workspaces (or twice in one) maps to the last exactly as before; the owned index is held until the reconcile batch ends and a refused admission skips the reconcile instead of hydrating. TestApplicationWebhookClients compares legacy, warm and SQL-reloaded indexes (missing, duplicate, multi-workspace and secret/description-bearing apps) with zero retained work; TestApplicationWebhookReconcileDifferential runs it under every reconcile."
+      "reason": "Off mode retains the literal per-workspace WorkspaceMetadataFields(oauthApplications) index. Bounded, applicationWebhookClients takes BeginApplicationWebhookClientsRead: WorkspaceKeys order, each installed oauthApplications collection in order through the reviewed WebhookDeliveryRead owner, projecting only ID/ClientID/Name/WebhookEnabled/WebhookURL/WebhookResourceTypes (the fields the reconcile reads), so a client ID in several workspaces (or twice in one) maps to the last exactly as before; the owned index is held until the reconcile batch ends and a refused admission skips the reconcile instead of hydrating. TestApplicationWebhookClients compares legacy, warm and SQL-reloaded indexes (missing, duplicate, multi-workspace and secret/description-bearing apps) with zero retained work; TestApplicationWebhookReconcileOutcomes runs it under every reconcile."
     },
     "readApplicationWebhookSettings": {
       "owner": "P21",
@@ -50,8 +50,6 @@
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
@@ -62,7 +60,7 @@
         "server/application_uninstall.go -> reconcileApplicationWebhooks",
         "server/settings_features.go -> reconcileApplicationWebhooks"
       ],
-      "reason": "Uses WorkspaceMetadataFields off mode and BeginApplicationWebhookReconcileRead in bounded mode for managed hooks and live grant headers; ApplicationGrantTeams names the teams of the people behind the grants. Reuses the client registry for installation eligibility and resolves team access only in the installation's home workspace. Skips installation reads when no hooks are configured or installed. Partial registry coverage retains the full resolver under applicationOutputContext. MutateWorkspaceScoped writes the complete webhooks field in bounded mode. TestApplicationWebhookReconcileDifferential compares legacy, warm and SQL-reloaded hooks, lifecycle deliveries and publications, including concurrent installation and reconciliation. TestDeliverySchedulerIdleWorkspaceWork verifies idle installation query counts."
+      "reason": "Uses WorkspaceMetadataFields off mode and BeginApplicationWebhookReconcileRead in bounded mode for managed hooks and live grant headers; ApplicationGrantTeams names the teams of the people behind the grants. Reuses the client registry for installation eligibility and resolves team access only in the installation's home workspace. Skips installation reads when no hooks are configured or installed. Partial registry coverage retains the full resolver under applicationOutputContext. Only clients with a change reach saveApplicationWebhooks. TestApplicationWebhookStartup checks batch size, committed rows and workspace locks across two replicas. TestApplicationWebhookReconcileOutcomes compares warm and SQL-reloaded hooks, lifecycle deliveries and publications, including concurrent installation and reconciliation. TestDeliverySchedulerIdleWorkspaceWork verifies idle installation query counts."
     },
     "rotateApplicationWebhookSecret": {
       "owner": "P21",

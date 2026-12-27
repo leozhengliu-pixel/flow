@@ -254,8 +254,6 @@ func applicationWebhookLifecycleEvent(eventType string) (changes, members bool) 
 // changes of one workspace start.
 var applicationMemberPause = 5 * time.Second
 
-var applicationReconcileQueue sync.Mutex
-
 type applicationReconcileKey struct {
 	workspace string
 	members   bool
@@ -356,8 +354,8 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 				return
 			}
 		}
-		applicationReconcileQueue.Lock()
-		defer applicationReconcileQueue.Unlock()
+		applicationWebhookReconcile.Lock()
+		defer applicationWebhookReconcile.Unlock()
 		if ctx.Err() != nil {
 			finish(time.Time{})
 			return
@@ -513,8 +511,6 @@ func managedWebhookID(workspace, clientID string) string {
 // line with the installed applications, sending revoked and permission
 // change events for the differences.
 func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, registry *applicationWebhookRegistry) error {
-	applicationWebhookReconcile.Lock()
-	defer applicationWebhookReconcile.Unlock()
 	bounded := s.store.BoundedMetadataEnabled()
 	var data domain.Bootstrap
 	var ok bool
@@ -622,27 +618,43 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		item.app = app
 		desired[clientID] = item
 	}
-	changed := len(desired) != len(existing)
+	var changed []string
+	for clientID := range existing {
+		_, known := apps[clientID]
+		if _, keep := desired[clientID]; !keep && (known || !registry.partial) {
+			changed = append(changed, clientID)
+		}
+	}
 	for clientID, item := range desired {
 		hook, ok := existing[clientID]
 		if !ok || hook.URL != item.app.WebhookURL || hook.Name != item.app.Name || !slices.Equal(hook.ResourceTypes, item.app.WebhookResourceTypes) || !slices.Equal(hook.TeamIDs, item.teamIDs) {
-			changed = true
+			changed = append(changed, clientID)
 		}
 	}
-	if !changed {
-		return nil
+	slices.Sort(changed)
+	for clients := range slices.Chunk(changed, store.MetadataRecordBatchMaxKeys) {
+		if err := s.saveApplicationWebhooks(ctx, workspace, data.Workspace.ID, apps, existing, desired, authorized, clients); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organizationID string, apps map[string]domain.OAuthApplication, existing map[string]domain.Webhook, desired, authorized map[string]desiredApplicationWebhook, clientIDs []string) error {
 	type permissionChange struct {
 		hook           domain.Webhook
 		added, removed []string
 		appUserID      string
 	}
-	organizationID := data.Workspace.ID
+	var ids []string
+	for _, client := range clientIDs {
+		ids = append(ids, firstNonEmpty(existing[client].ID, managedWebhookID(workspace, client)))
+	}
 	ctx, plan := store.WithPostCommitPlan(ctx, "webhook.updated")
 	var permissions []permissionChange
 	var moved bool
 	change := func(next *domain.Bootstrap) error {
-		moved = next.Workspace.ID != data.Workspace.ID
+		moved = next.Workspace.ID != organizationID
 		if moved {
 			return store.ErrNoMutation
 		}
@@ -651,7 +663,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		mutated := false
 		kept := next.Webhooks[:0:0]
 		for _, hook := range next.Webhooks {
-			if _, known := apps[hook.ApplicationClientID]; hook.ManagedBy != "application" || registry.partial && !known {
+			if hook.ManagedBy != "application" || !slices.Contains(clientIDs, hook.ApplicationClientID) {
 				kept = append(kept, hook)
 				continue
 			}
@@ -689,14 +701,9 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		}
 		// New hooks are appended in client ID order, not map order, so the
 		// stored order is the same on every run.
-		clientIDs := make([]string, 0, len(desired))
-		for clientID := range desired {
-			clientIDs = append(clientIDs, clientID)
-		}
-		sort.Strings(clientIDs)
 		for _, clientID := range clientIDs {
-			item := desired[clientID]
-			if slices.ContainsFunc(kept, func(hook domain.Webhook) bool {
+			item, wanted := desired[clientID]
+			if !wanted || slices.ContainsFunc(kept, func(hook domain.Webhook) bool {
 				return hook.ManagedBy == "application" && hook.ApplicationClientID == clientID
 			}) {
 				continue
@@ -715,18 +722,13 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		next.Webhooks = kept
 		return nil
 	}
-	if bounded {
-		// The callback rewrites the webhooks field (only managed hooks change).
-		err = s.store.MutateWorkspaceScoped(store.WithMetadataFields(ctx, "webhooks"), workspace, "webhook.updated", "application_webhooks", map[string]any{"managed": true}, store.MetadataRecordScope{Fields: []string{"webhooks"}}, change)
-	} else {
-		err = s.store.MutateWorkspace(store.WithMetadataFields(ctx, "webhooks"), workspace, "webhook.updated", "application_webhooks", map[string]any{"managed": true}, change)
-	}
+	err := s.store.MutateApplicationWebhooks(ctx, workspace, ids, change)
 	if err != nil {
 		return fmt.Errorf("save hooks: %w", err)
 	}
 	if moved {
 		// Resolve the original workspace after releasing the write lock.
-		key, err := s.store.WorkspaceKeyForID(ctx, data.Workspace.ID)
+		key, err := s.store.WorkspaceKeyForID(ctx, organizationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

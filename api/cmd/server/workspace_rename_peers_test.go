@@ -322,11 +322,8 @@ func TestApplicationWebhookReusedWorkspaceKey(t *testing.T) {
 	moved.URLKey = idgen.New("moved-")
 	client := seedRenameWebhook(t, repo, original)
 	saved := watchRenameWebhook(t, repo, moved.URLKey, nil)
-	// The first lock is the managed hook write, after the grant and team reads.
-	repo.SetWorkspaceCoordinator(&deliveryOutcomesCoordinator{before: func(lock int) {
-		if lock != 1 {
-			return
-		}
+	// Move the workspace after the grant and team reads, before the managed hook write.
+	ctx := &webhookIndexContext{Context: t.Context(), operation: "MutateApplicationWebhooks", rename: func() {
 		if _, err := repo.UpdateWorkspace(workspaceFixtureContext(t.Context()), old, moved); err != nil {
 			t.Fatal(err)
 		}
@@ -334,9 +331,9 @@ func TestApplicationWebhookReusedWorkspaceKey(t *testing.T) {
 		if _, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), owner), "Replacement", old, "us"); err != nil {
 			t.Fatal(err)
 		}
-	}})
-	s.reconcileApplicationWebhooks(t.Context(), old)
-	if len(resources.workspaces) != 1 {
+	}}
+	s.reconcileApplicationWebhooks(ctx, old)
+	if ctx.rename != nil || len(resources.workspaces) != 1 {
 		t.Fatal("did not reach the managed hook write")
 	}
 	checkReplacementWebhooks(t, repo, old, moved.URLKey, client)
