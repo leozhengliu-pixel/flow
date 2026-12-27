@@ -2067,12 +2067,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const controller=new AbortController();active=controller;
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
       const sequence = ++historyRefreshSequence.current;
+      const failed = () => {
+        if (verifyWorkspace && !signal.aborted && sequence === historyRefreshSequence.current)
+          setIssueHistoryState({key:`${verifyWorkspace}:${issueId}`,loading:false,error:true});
+      };
       if (verifyWorkspace) {
-        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal);
-        if (signal.aborted || !visible.ids.includes(issueId)) return;
+        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal).catch(failed);
+        if (signal.aborted || !visible || !visible.ids.includes(issueId)) return;
       }
-      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true);
-      if (signal.aborted || sequence !== historyRefreshSequence.current) return;
+      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true).catch(failed);
+      if (!context || signal.aborted || sequence !== historyRefreshSequence.current) return;
       active = undefined;
       dispatchData(current => current && current.workspace.urlKey === data?.workspace.urlKey && current.viewer.id===data?.viewer.id && syncScopeMatches(current,syncClient) ? { ...current,
         comments: { ...current.comments, [issueId]: context.comments }, activities: { ...current.activities, [issueId]: context.activities },
