@@ -186,7 +186,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
 		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
-		"issue_query.go":        "115ed2459f17583599ea147724d9f58879fe9c324217a0c4269841004b1e18c3",
+		// Release membership comes from the bound transaction at its original
+		// stamp. The request owns the selected IDs after the source closes.
+		"issue_query.go": "c9b7a0516255490a0ed25a61e4a1f61f2aef511620d58238493fcaac90afa175",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",

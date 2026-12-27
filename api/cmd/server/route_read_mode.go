@@ -76,6 +76,12 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 			rule = localIssueChangesSnapshot
 		}
 	}
+	if (pattern == "GET /api/issue-records" || pattern == "GET /api/issue-records/groups") &&
+		r.URL.RawPath == "" && r.Header.Get("X-Workspace-Key") == workspace {
+		if q := r.URL.Query(); (q.Get("includeStatusHistory") == "true" || q.Get("releaseId") != "") && !connectionRequested(r) {
+			rule = routeReadRule{mode: snapshotOnly, cookie: true, early: true}
+		}
+	}
 	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
 		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
 	}
@@ -98,6 +104,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		return waitForInstall("personal snapshots require a browser session")
 	}
 	if pattern == "GET /api/issue-records/{id}/suggestions" && (!s.pointRoute(r) || r.URL.Path == "/api/issue-records/batch/suggestions") {
+		return waitResources
+	}
+	if pattern == "GET /api/issue-records/{id}/similar" && r.URL.Path == "/api/issue-records/batch/similar" {
 		return waitResources
 	}
 	if pattern == "GET /api/sync/manifest" {
@@ -291,7 +300,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issue-records/{id}/context":            browserPeerSnapshot(`^(commentsCursor=[A-Za-z0-9_-]+&activitiesCursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/issue-records/{id}/permissions":        waitResources,
 	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),
-	"GET /api/issue-records/{id}/similar":            waitResources,
+	"GET /api/issue-records/{id}/similar":            browserPeerSnapshot(`^limit=5$`),
 	"GET /api/issue-records/{id}/suggestions":        browserPeerSnapshot(`^$`),
 	"GET /api/issue-suggestions":                     waitResources,
 	"GET /api/issues":                                waitResources,

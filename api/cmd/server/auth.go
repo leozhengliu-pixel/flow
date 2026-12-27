@@ -1708,6 +1708,13 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/similar") && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		if parts, ok := scaleEscapedRouteParts(r, "/api/issue-records/{id}/similar"); ok {
+			visible, err := s.readPagedIssueVisibility(r, parts[2])
+			noteAuthorizationError(r, err)
+			return err == nil && visible
+		}
+	}
 	if r.URL.Path == "/api/workspace/preferences" && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // The snapshot already checked active membership for these settings.
 	}

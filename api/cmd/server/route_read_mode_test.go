@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 29, waitSettings.reason: 59,
+		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 59,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -59,7 +59,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
+	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
 		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
@@ -87,7 +87,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
-		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
+		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
@@ -334,7 +334,20 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/projects/a%2Fb/updates", installedWait},
 		{"/api/issue-records/i/context", snapshotOnly},
 		{"/api/issue-records/i/context?commentsCursor=-&activitiesCursor=abc", snapshotOnly},
+		{"/api/issue-records?projection=list&releaseId=r", snapshotOnly},
+		{"/api/issue-records/groups?releaseId=r&groupBy=team", snapshotOnly},
+		{"/api/issue-records?releaseId=r&includeStatusHistory=true", snapshotOnly},
+		{"/api/issue-records/i?releaseId=r", installedWait},
+		{"/api/issue-records?releaseId=r&first=1", installedWait},
+		{"/api/issue-records?projection=list&includeStatusHistory=true", snapshotOnly},
+		{"/api/issue-records/groups?includeStatusHistory=true&groupBy=team", snapshotOnly},
+		{"/api/issue-records/i?includeStatusHistory=true", installedWait},
+		{"/api/issue-records?includeStatusHistory=true&first=1", installedWait},
 		{"/api/issue-records/i/related", snapshotOnly},
+		{"/api/issue-records/i/similar?limit=5", snapshotOnly},
+		{"/api/issue-records/i/similar?limit=6", installedWait},
+		{"/api/issue-records/batch/similar?limit=5", installedWait},
+		{"/api/issue-records/x%2Fy/similar?limit=5", installedWait},
 		{"/api/issue-records/i/related?limit=1", installedWait},
 		{"/api/issue-records/i/context?commentsCursor=-", installedWait},
 		{"/api/issue-records/i/context?activitiesCursor=-&commentsCursor=-", installedWait},

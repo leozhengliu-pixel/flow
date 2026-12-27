@@ -1,0 +1,137 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func issuePagePeer(t *testing.T, seed func(*domain.Bootstrap)) (syncChangesPair, *http.Client, domain.User) {
+	t.Helper()
+	p := newBrowserPeer(t)
+	team := p.data.Teams[0]
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("pages-")+"@example.test", "member", team.ID)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.pages", "", nil, func(data *domain.Bootstrap) error {
+		private := data.Teams[slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == p.private })]
+		now := time.Now().UTC()
+		target := domain.Issue{ID: "page-first", Identifier: team.Key + "-901", Number: 901, Title: "Orchard harvest forecast", Team: team, Creator: data.Viewer, State: data.States[0], CreatedAt: now, UpdatedAt: now}
+		match, other, hidden := target, target, target
+		match.ID, match.Identifier, match.Number = "page-second", team.Key+"-902", 902
+		other.ID, other.Identifier, other.Number, other.Title = "page-third", team.Key+"-903", 903, "Orchard harvest calendar"
+		hidden.ID, hidden.Identifier, hidden.Number, hidden.Team = "page-hidden", private.Key+"-904", 904, private
+		data.Issues = append(data.Issues, target, match, other, hidden)
+		if seed != nil {
+			seed(data)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return p, client, user
+}
+
+func compareIssuePeerPage(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path, want string, hidden ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	base := browserPeerGET(t, p, p.host.Config.Handler, client, path)
+	held := checkBrowserPeerPage(t, p, handler, client, path, want, hidden...)
+	if base.Code != http.StatusOK || base.Body.String() != held.Body.String() {
+		t.Fatalf("%s differs from installed response (status %d)", path, base.Code)
+	}
+	return held
+}
+
+func TestIssueSimilarDuringPeerLag(t *testing.T) {
+	p, client, user := issuePagePeer(t, nil)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/issue-records/page-first/similar?limit=5"
+	w := compareIssuePeerPage(t, p, handler, client, path, "page-second", "page-hidden", "page-first")
+	got := decodeRecorder[struct{ Results []similarIssueResult }](t, w, http.StatusOK)
+	if len(got.Results) < 2 || got.Results[0].Issue.ID != "page-second" || got.Results[1].Issue.ID != "page-third" {
+		t.Fatal("unexpected similar issue order")
+	}
+	const hidden = "/api/issue-records/page-hidden/similar?limit=5"
+	base := browserPeerGET(t, p, p.host.Config.Handler, client, hidden)
+	denied := browserPeerGET(t, p, handler, client, hidden)
+	if base.Code != http.StatusForbidden || denied.Code != base.Code || denied.Body.String() != base.Body.String() {
+		t.Fatalf("hidden target: installed %d, held %d", base.Code, denied.Code)
+	}
+	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records/{id}/similar", path, p.peer.getIssueRecordSimilar, "page-second")
+}
+
+func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
+	p, client, user := issuePagePeer(t, func(data *domain.Bootstrap) {
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		data.Activities["page-first"] = []domain.ActivityEvent{{
+			ID: "page-change", Type: "issue.updated", Actor: data.Viewer, CreatedAt: time.Now().UTC(),
+			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-previous", "stateId": data.States[0].ID},
+		}}
+	})
+	groupClient, groupUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Group reader", idgen.New("groups-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/issue-records?projection=list&includeStatusHistory=true&q=Orchard&sort=title&limit=2&includeTotal=true"
+	w := compareIssuePeerPage(t, p, handler, client, path, "page-previous", "page-hidden", "page-second")
+	got := decodeRecorder[struct {
+		store.IssueRecordPage
+		StatusIntervals map[string][]store.IssueStatusInterval
+	}](t, w, http.StatusOK)
+	intervals := got.StatusIntervals["page-first"]
+	if got.Total != 3 || got.NextCursor == "" || len(got.StatusIntervals) != 2 || len(intervals) != 2 || intervals[0].StateID != "page-previous" ||
+		intervals[0].ExitedAt == nil || !intervals[0].ExitedAt.Equal(intervals[1].EnteredAt) {
+		t.Fatal("expected a paged status transition")
+	}
+	compareIssuePeerPage(t, p, handler, client, path+"&cursor="+url.QueryEscape(got.NextCursor), "page-second", "page-first", "page-hidden", "page-third")
+	const groups = "/api/issue-records/groups?includeStatusHistory=true&q=Orchard&groupBy=team"
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":3`, p.private)
+	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
+	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-previous")
+}
+
+func TestIssueReleasePagesDuringPeerLag(t *testing.T) {
+	p, client, user := issuePagePeer(t, func(data *domain.Bootstrap) {
+		data.Releases = append(data.Releases,
+			domain.Release{ID: "page-release", SlugID: "orchard", Name: "Orchard", IssueIDs: []string{"page-second", "page-hidden", "page-first"}},
+			domain.Release{ID: "other-release", SlugID: "calendar", Name: "Calendar", IssueIDs: []string{"page-third", "page-first"}})
+	})
+	groupClient, groupUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Group reader", idgen.New("groups-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/issue-records?projection=list&releaseId=page-release&limit=1&sort=title&includeTotal=true"
+	w := compareIssuePeerPage(t, p, handler, client, path, "page-first", "page-hidden", "page-second", "page-third")
+	page := decodeRecorder[store.IssueRecordPage](t, w, http.StatusOK)
+	if page.Total != 2 || len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatal("expected two visible release issues across two pages")
+	}
+	next := path + "&cursor=" + url.QueryEscape(page.NextCursor)
+	compareIssuePeerPage(t, p, handler, client, next, "page-second", "page-first", "page-third", "page-hidden")
+	compareIssuePeerPage(t, p, handler, client, "/api/issue-records?projection=list&releaseId=orchard&includeStatusHistory=true", "statusIntervals", "page-third", "page-hidden")
+	compareIssuePeerPage(t, p, handler, client, "/api/issue-records?projection=list&releaseId=unknown&includeTotal=true", `"total":0`, "page-first")
+	const groups = "/api/issue-records/groups?groupBy=team&releaseId=orchard,other-release&aggregate=estimatePoints"
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":3`, p.private)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.release", "", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Releases {
+			if data.Releases[i].ID == "page-release" {
+				data.Releases[i].IssueIDs = []string{"page-third"}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []http.Handler{p.host.Config.Handler, handler} {
+		if changed := browserPeerGET(t, p, h, client, next); changed.Code != http.StatusBadRequest {
+			t.Fatalf("cursor after release membership changed: %d", changed.Code)
+		}
+	}
+	compareIssuePeerPage(t, p, handler, client, path, "page-third", "page-first", "page-second")
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":2`, p.private)
+	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
+	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-third")
+}
