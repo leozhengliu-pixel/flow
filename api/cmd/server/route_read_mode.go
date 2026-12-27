@@ -58,6 +58,10 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	if !registered {
 		return waitForInstall("cold or unknown route without a snapshot contract")
 	}
+	if pattern == "GET /api/account/settings" && inferredAccountWorkspace(r) {
+		// The account selection already supplies the workspace identity.
+		rule = routeReadRule{mode: snapshotOnly}
+	}
 	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
 		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
 	}
@@ -85,6 +89,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		if r.Header.Get("X-Workspace-Key") != workspace || !slices.Contains(forms, r.URL.RawQuery) || !s.store.HasWorkspace(workspace) {
 			return waitEvents
 		}
+	}
+	if pattern == "GET /api/account/settings" && !s.store.SmallRecordWritesEnabled() {
+		return waitAccount
 	}
 	if rule.waitIf != nil {
 		if reason := rule.waitIf(s, r); reason != "" {
@@ -145,13 +152,6 @@ func issueReadWaitReason(_ *server, r *http.Request) string {
 func directoryWaitReason(s *server, _ *http.Request) string {
 	if s.authDisabled {
 		return "development directories read the installed workspace without an authenticated viewer"
-	}
-	return ""
-}
-
-func accountSettingsWaitReason(s *server, r *http.Request) string {
-	if !s.store.SmallRecordWritesEnabled() || !inferredAccountWorkspace(r) {
-		return waitAccount.reason
 	}
 	return ""
 }
@@ -333,7 +333,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,
 	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
 	"GET /api/pulse/unread":                                            {mode: snapshotOnly, cookie: true, early: true},
-	"GET /api/resource-windows/members":                                waitSettings,
+	"GET /api/resource-windows/members":                                browserPeerSnapshot(`^collection=(users|members|teamMembers|invitations|departedMembers)&limit=50(&cursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/resource-windows/trash":                                  waitSettings,
 	"GET /api/reviews":                                                 waitSettings,
 	"GET /api/reviews/import":                                          waitSettings,
@@ -359,7 +359,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/workspace/audit-log/types":                               waitSettings,
 	"GET /api/workspace/audit-log/verify":                              waitSettings,
 	"GET /api/workspace/loop-settings":                                 waitSettings,
-	"GET /api/workspace/preferences":                                   waitSettings,
+	"GET /api/workspace/preferences":                                   browserPeerSnapshot(`^$`),
 	"GET /api/workspaces/{workspaceKey}/access-status":                 earlyDirectory,
 	"GET /api/workspaces/{workspaceKey}/invite-link":                   waitSettings,
 	"GET /uploads/{name}":                                              waitSettings,
@@ -373,7 +373,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/account/identities/link/{provider}/start":      waitAccount,
 	"GET /api/account/passkeys":                              waitAccount,
 	"GET /api/account/sessions":                              waitAccount,
-	"GET /api/account/settings":                              {mode: snapshotOnly, waitIf: accountSettingsWaitReason},
+	"GET /api/account/settings":                              browserPeerSnapshot(`^$`),
 	"GET /api/account/signing-key":                           waitAccount,
 
 	"GET /.well-known/oauth-app-manifest.schema.json":               waitPublic,

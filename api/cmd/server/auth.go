@@ -1247,7 +1247,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
-	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
+	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" ||
+		r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
@@ -1674,6 +1675,9 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
+	if r.URL.Path == "/api/workspace/preferences" && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		return true // The snapshot already checked active membership for these settings.
+	}
 	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.
 	}

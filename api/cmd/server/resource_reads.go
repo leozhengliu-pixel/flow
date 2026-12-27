@@ -167,6 +167,15 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	if !ok {
 		return
 	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		id, epoch := read.Authority()
+		if id != access.WorkspaceID || id != data.Workspace.ID || epoch != access.AuthzEpoch {
+			if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				writeSyncError(w, store.ErrAuthForbidden)
+			}
+			return
+		}
+	}
 	q := store.PageRequest{Kind: kind, Cursor: r.URL.Query().Get("cursor"), Filter: r.URL.Query().Get("q"), Limit: 100, MaxBytes: store.MetadataRecordPageMaxBytes}
 	var err error
 	q.Limit, err = syncPageNumber(r.URL.Query().Get("limit"), 100, 1, 100)

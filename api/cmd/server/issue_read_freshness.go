@@ -80,7 +80,8 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 			return false
 		}
 	}
-	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r) || r.URL.Path == "/api/sync/manifest") {
+	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r) ||
+		r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/resource-windows/members") {
 		outer.read.workspaceID, _ = read.Authority()
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
@@ -160,6 +161,10 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 				// Discard the rejected page before the retry reserves a new budget.
 				if beforeRetry != nil {
 					beforeRetry()
+				}
+				// Let the directory release its output leases before the next attempt.
+				if r.URL.Path == "/api/resource-windows/members" && deferAuthorizationRetry(r, err) {
+					return false
 				}
 				if s.retryIssueRead(w, live, read) {
 					return false

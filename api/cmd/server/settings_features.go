@@ -36,6 +36,7 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 	key := workspaceKey(r)
 	id := requestActor(s, r).ID
 	var settings domain.UserSettings
+	var releaseSettings func()
 	var ok bool
 	var err error
 	coordinated := s.coordinator != nil && s.store.SmallRecordWritesEnabled()
@@ -50,6 +51,7 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 			err = nil
 		} else if ok && err == nil {
 			defer read.Close()
+			releaseSettings = read.Close
 			settings = read.Settings
 		}
 	} else {
@@ -63,7 +65,9 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	s.writeIssueRead(w, r, settings)
+	if s.validateIssueRead(w, r, releaseSettings) {
+		writeJSON(w, http.StatusOK, settings)
+	}
 }
 
 // Older settings can omit the theme or store an empty string for System.
@@ -395,6 +399,15 @@ func (s *server) changeAccountPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getWorkspacePreferences(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Value(issueReadSnapshotKey{}) != nil {
+		data, _, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		s.writeIssueRead(w, r, data.WorkspaceSettings)
+		return
+	}
 	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
