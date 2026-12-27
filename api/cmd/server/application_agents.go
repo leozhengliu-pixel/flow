@@ -388,7 +388,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	if task.ResourceType == codingEnvironmentAnchorResource {
 		// "Configure/Fix with agent" sessions: environments are admin settings.
-		if !slices.Contains([]string{"admin", "owner"}, data.ViewerRole) && !data.Viewer.App {
+		if !codingEnvironmentAdmin(data) {
 			return data, store.ErrAuthForbidden
 		}
 		data.Issues = nil
@@ -404,6 +404,10 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 		return data, nil
 	}
 	return data, errNotFound
+}
+
+func codingEnvironmentAdmin(data domain.Bootstrap) bool {
+	return slices.Contains([]string{"admin", "owner"}, data.ViewerRole) || data.Viewer.App
 }
 
 func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request) {

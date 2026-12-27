@@ -29,7 +29,7 @@
     "codingEnvironmentAccess": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Bounded input is resident workspace identity and workspaceSettings; feature and live WorkspaceRole checks and admin/guest semantics remain intact. The exact legacy accessor remains off mode. TestScaleCoreReadsDifferential compares responses across principal/credential classes, cross-workspace users, default/missing workspaces and oversized unrelated records.",
+      "reason": "Browser polls check the feature and active role in the authorization snapshot, share the coding session administrator rule and recheck access before delivery. Other bounded requests use resident workspace settings and live WorkspaceRole. The exact legacy accessor remains off mode. TestScaleCoreReadsDifferential compares responses across principal/credential classes, cross-workspace users, default/missing workspaces and oversized unrelated records.",
       "accessors": [
         "WorkspaceMetadata"
       ]

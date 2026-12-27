@@ -156,11 +156,24 @@ type codingEnvironmentRequest struct {
 // codingEnvironmentAccess checks the workspace, the coding-sessions feature
 // flag and the caller's role. Guests are refused.
 func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request) (codingEnvironmentRequest, bool) {
-	read := s.store.WorkspaceMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.WorkspaceSettingsMetadata
+	var data domain.Bootstrap
+	var ok bool
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned {
+		var err error
+		data, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return codingEnvironmentRequest{}, false
+		}
+		ok = true
+	} else {
+		read := s.store.WorkspaceMetadata
+		if s.store.BoundedMetadataEnabled() {
+			read = s.store.WorkspaceSettingsMetadata
+		}
+		data, ok = read(workspaceKey(r))
 	}
-	data, ok := read(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "Workspace not found")
 		return codingEnvironmentRequest{}, false
@@ -174,7 +187,10 @@ func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request)
 		request.admin = true
 		return request, true
 	}
-	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, request.user.ID)
+	role, status, err := data.ViewerRole, "active", error(nil)
+	if !pinned {
+		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, request.user.ID)
+	}
 	if writeAuthCheckFailure(w, err) {
 		markCreateReceiptRefused(w)
 		return codingEnvironmentRequest{}, false
@@ -183,7 +199,11 @@ func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusForbidden, "Guests cannot use coding environments")
 		return codingEnvironmentRequest{}, false
 	}
-	request.admin = workspaceAdminRole(role)
+	if pinned {
+		request.admin = codingEnvironmentAdmin(data)
+	} else {
+		request.admin = workspaceAdminRole(role)
+	}
 	return request, true
 }
 
@@ -787,7 +807,7 @@ func (s *server) listCodingSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeCodingEnvironmentError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, snapshots)
+	s.writeIssueRead(w, r, snapshots)
 }
 
 func (s *server) refreshCodingSnapshot(w http.ResponseWriter, r *http.Request) {

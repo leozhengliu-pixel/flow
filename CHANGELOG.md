@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Browsers can check coding environment snapshots during workspace refresh.
 - The account panel can check export progress while the server refreshes the workspace.
 - Browsers can check for missed resource window changes and resume their local issue copy while the server refreshes the workspace.
 - Browsers can load issue pages and groups with release filters or status history during workspace refresh.

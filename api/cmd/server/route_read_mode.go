@@ -333,7 +333,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/application-policies/{id}/authorization":                 waitSettings,
 	"GET /api/coding/environments":                                     waitSettings,
 	"GET /api/coding/environments/{id}":                                waitSettings,
-	"GET /api/coding/environments/{id}/snapshots":                      waitSettings,
+	"GET /api/coding/environments/{id}/snapshots":                      browserPeerSnapshot(`^$`),
 	"GET /api/coding/models":                                           waitSettings,
 	"GET /api/coding/repositories":                                     waitSettings,
 	"GET /api/coding/sessions":                                         earlyDirectory,

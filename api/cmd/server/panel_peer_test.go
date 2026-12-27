@@ -3,6 +3,9 @@ package main
 import (
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestAccountExportsDuringPeerLag(t *testing.T) {
@@ -17,4 +20,31 @@ func TestAccountExportsDuringPeerLag(t *testing.T) {
 	checkBrowserPeerPage(t, p, handler, clients[0], path, item.ID)
 	comparePeerDetails(t, p, handler, clients, path)
 	revokeBrowserPeerRead(t, p, clients[0], user, path, path, p.peer.listPersonalDataExports, item.ID)
+}
+
+func panelSnapshot(t *testing.T, p syncChangesPair, owner string) domain.CodingEnvironmentSnapshot {
+	t.Helper()
+	key := p.data.Workspace.URLKey
+	env, err := p.repository.CreateCodingEnvironment(t.Context(), domain.CodingEnvironment{
+		WorkspaceKey: key, Name: "Build", Repository: "example/build", OwnerIDs: []string{owner},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := domain.CodingEnvironmentSnapshot{ID: idgen.New("build_"), EnvironmentID: env.ID, Status: domain.CodingSnapshotBuilding}
+	if err := p.repository.CreateCodingSnapshot(t.Context(), key, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func TestCodingSnapshotsDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	snapshot := panelSnapshot(t, p, p.data.Viewer.ID)
+	path := "/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots"
+	handler := holdBrowserPeer(t, p)
+	checkBrowserPeerPage(t, p, handler, clients[0], path, snapshot.ID)
+	comparePeerDetails(t, p, handler, clients, path)
+	revokeBrowserPeerRead(t, p, clients[0], user, "/api/coding/environments/{id}/snapshots", path, p.peer.listCodingSnapshots, snapshot.ID)
 }

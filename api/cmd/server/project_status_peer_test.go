@@ -163,6 +163,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
+	snapshot := panelSnapshot(t, p, p.data.Viewer.ID)
 	newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -173,6 +174,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
+	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
+	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
 	mux.HandleFunc("GET /api/coding/status", p.peer.getCodingStatus)
 	base := p.peer.authenticate(mux)
 	routed := p.peer.withColdMetadataRouteMux(mux, base)
@@ -191,6 +194,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
 		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
+		"/api/account/data-exports",
+		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
 		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
 	} {
 		count(base, path)
