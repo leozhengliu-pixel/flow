@@ -370,7 +370,6 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,
 	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
 	"GET /api/pulse/unread":                                            {mode: snapshotOnly, cookie: true, early: true},
-	"GET /api/resource-preferences":                                    browserPeerSnapshot(`^$`),
 	"GET /api/resource-windows/members":                                browserPeerSnapshot(`^collection=(users|members|teamMembers|invitations|departedMembers)&limit=50(&cursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/resource-windows/trash":                                  waitSettings,
 	"GET /api/reviews":                                                 waitSettings,

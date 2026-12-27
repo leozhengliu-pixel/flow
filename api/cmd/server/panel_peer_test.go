@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -119,19 +120,55 @@ func TestResourcePreferencesDuringPeerLag(t *testing.T) {
 	favorite := authRequest[domain.Favorite](t, reader, "PUT", p.host.URL+"/api/favorites/project/"+project.ID, nil, key, 200)
 	sub := authRequest[domain.Subscription](t, reader, "PUT", p.host.URL+"/api/subscriptions/issue/"+issue.ID, map[string]any{"events": []string{"updated"}}, key, 200)
 	const path = "/api/resource-preferences"
-	handler := holdBrowserPeer(t, p)
-	page := checkBrowserPeerPage(t, p, handler, reader, path, favorite.ID)
-	for _, id := range []string{folder.ID, sub.ID, doc.ID} {
+	// The subscription map includes non-favorites, even when the document
+	// headers alone would fill the manifest projection budget.
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.preferences", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 4096 {
+			id := fmt.Sprintf("plans-%04d", i)
+			d := domain.Document{ID: id, SlugID: id, Title: id, Creator: user, TeamIDs: []string{p.data.Teams[0].ID}}
+			if i == 0 {
+				d.SubscriberIDs = []string{user.ID}
+			}
+			data.Documents = append(data.Documents, d)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the refresh registered as the new copy becomes available.
+	release := holdRouteRefresh(t, p.peer, key)
+	page := browserPeerGET(t, p, handler, reader, path)
+	release()
+	if page.Code != http.StatusOK {
+		t.Fatalf("preferences with many documents: status %d", page.Code)
+	}
+	for _, id := range []string{favorite.ID, folder.ID, sub.ID, doc.ID, `"plans-0000":true`, `"plans-4095":false`} {
 		if !strings.Contains(page.Body.String(), id) {
 			t.Fatalf("missing preference %q", id)
 		}
 	}
 	comparePeerDetails(t, p, handler, clients, path)
-	changed := retryPreferenceRead(t, p, reader, path, p.peer.resourcePreferences, func() error {
-		return p.repository.SetTeamMembership(t.Context(), p.data.Workspace.ID, p.private, user.ID, "member", false)
-	})
-	if strings.Contains(changed.Body.String(), favorite.ID) {
-		t.Fatal("removed team still in favorites")
+	readAfterChange := func(err error, status int, hidden string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.peer.coordinator.CacheIncr(t.Context(), p.peer.workspaceVersionKey(key)); err != nil {
+			t.Fatal(err)
+		}
+		w := browserPeerGET(t, p, handler, reader, path)
+		if w.Code != status || strings.Contains(w.Body.String(), hidden) {
+			t.Fatalf("preferences after membership change: status %d, want %d without %q", w.Code, status, hidden)
+		}
 	}
-	revokeBrowserPeerRead(t, p, reader, user, path, path, p.peer.resourcePreferences, folder.ID)
+	readAfterChange(p.repository.SetTeamMembership(t.Context(), p.data.Workspace.ID, p.private, user.ID, "member", false), http.StatusOK, favorite.ID)
+	comparePeerDetails(t, p, handler, clients[:1], path)
+	readAfterChange(p.repository.RemoveMember(t.Context(), p.data.Workspace.ID, user.ID), http.StatusForbidden, folder.ID)
 }

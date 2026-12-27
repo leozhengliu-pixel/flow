@@ -23,7 +23,6 @@ func TestRouteReadModeGuard(t *testing.T) {
 		waitAccount.reason: 9, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
-		"GET /api/resource-preferences":                    "cold: server/server.preferenceMetadata",
 		"POST /api/issue-records/visibility":               "hot",
 		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
 	}
@@ -61,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
-		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "resource-preferences", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
+		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}
@@ -284,7 +283,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/coding/snapshots/build/logs?follow=true", installedWait},
 		{"/api/coding/environments/env", snapshotOnly},
 		{"/api/coding/environments/env?archived=true", installedWait},
-		{"/api/resource-preferences", snapshotOnly},
+		{"/api/resource-preferences", installedWait},
 		{"/api/resource-preferences?extra=1", installedWait},
 		{"/api/workspace/preferences", snapshotOnly},
 		{"/api/workspace/preferences?x=1", installedWait},

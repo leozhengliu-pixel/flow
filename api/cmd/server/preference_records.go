@@ -131,20 +131,7 @@ func (s *server) preferenceMetadata(r *http.Request) (domain.Bootstrap, error) {
 }
 
 func (s *server) resourcePreferences(w http.ResponseWriter, r *http.Request) {
-	data, err := domain.Bootstrap{}, error(nil)
-	var read *store.SnapshotRead
-	if r.Context().Value(issueReadSnapshotKey{}) != nil {
-		read, err = s.store.BeginPinnedResourcePreferences(r.Context(), workspaceKey(r), authUser(r).ID)
-		if err == nil {
-			defer read.Close()
-			data = read.Snapshot.Data
-		} else if err == store.ErrRecordJournalCoverage || err == store.ErrPeerSnapshotRequired {
-			writeProjectionBusy(w, busyDeadlineRetryAfter)
-			return
-		}
-	} else {
-		data, err = s.preferenceMetadata(r)
-	}
+	data, err := s.preferenceMetadata(r)
 	if err != nil {
 		issueRecordsError(w, err)
 		return
@@ -156,9 +143,6 @@ func (s *server) resourcePreferences(w http.ResponseWriter, r *http.Request) {
 	documentSubscriptions := map[string]bool{}
 	for _, document := range data.Documents {
 		documentSubscriptions[document.ID] = slices.Contains(document.SubscriberIDs, data.Viewer.ID)
-	}
-	if read != nil && !s.validateIssueRead(w, r, read.Close) {
-		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"favorites": data.Favorites, "favoriteFolders": data.FavoriteFolders, "subscriptions": data.Subscriptions, "documentSubscriptions": documentSubscriptions})
 }

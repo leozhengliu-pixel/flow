@@ -85,16 +85,6 @@ func (r *SnapshotRead) reserve(ctx context.Context, cost uint64) error {
 	return nil
 }
 
-// BeginPinnedResourcePreferences borrows the browser transaction until delivery validation.
-func (s *SQLiteStore) BeginPinnedResourcePreferences(ctx context.Context, workspace, principal string) (*SnapshotRead, error) {
-	binding, epoch, err := s.directorySnapshot(ctx, workspace, principal)
-	if err != nil {
-		return nil, err
-	}
-	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	return s.snapshotAt(ctx, workspace, principal, false, binding.reader, binding.stamp, epoch, true)
-}
-
 // BeginSnapshotRead pairs summary inputs with versions from one SQL snapshot.
 // A stale installed generation takes snapshot recovery when policy is tracked.
 func (s *SQLiteStore) BeginSnapshotRead(ctx context.Context, workspace, principal string, unfiltered bool) (*SnapshotRead, error) {
