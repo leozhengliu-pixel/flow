@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { createContext, useEffect, useMemo } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
@@ -90,12 +90,15 @@ export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectU
   return { ...next, projectUpdates }
 }
 
+export const ProjectUpdateDates = createContext<Map<string, string | null> | undefined>(undefined)
+
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
   const workspaceKey = data?.workspace.urlKey
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
+  const dates = useMemo(() => new Map<string, string | null>(), [data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged])
 
   useEffect(() => {
     if (!paged || !workspaceKey || !viewerId) return
@@ -145,6 +148,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
       if (!target) return
+      if (target.kind === 'project') dates.delete(target.id)
       const key = `${target.kind}:${target.id}`
       if (inflight.has(key)) superseded.add(key)
       if (!loaded.has(key)) return
@@ -158,5 +162,6 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [latest, paged, setData, viewerId, workspaceKey])
+  }, [dates, latest, paged, setData, viewerId, workspaceKey])
+  return dates
 }

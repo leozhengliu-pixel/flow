@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
-import { entityUpdatesEventTarget } from '@/lib/entity-updates'
+import { entityUpdatesEventTarget, ProjectUpdateDates } from '@/lib/entity-updates'
 import { projectHasUpdates } from '@/lib/project-has-updates'
 import { readQueryWindow, type ProjectServerWindowPage } from '@/lib/query-window-api'
 import type { BootstrapData, RealtimeEvent } from '@/types/flow'
@@ -10,10 +10,12 @@ const empty = new Map<string, boolean>()
 export const ProjectUpdateIndicators = createContext<ReadonlyMap<string, boolean> | undefined>(undefined)
 
 export function useProjectHasUpdates(rows?: ReadonlyMap<string, boolean>, complete = false): typeof projectHasUpdates {
+  const dates = useContext(ProjectUpdateDates)
   const shared = useContext(ProjectUpdateIndicators)
   const indicators = rows ?? shared
   return (project, updates) => {
     if (complete || updates?.[project.id]) return Boolean(updates?.[project.id]?.length)
+    if (dates?.has(project.id)) return Boolean(dates.get(project.id))
     return indicators?.get(project.id) ?? projectHasUpdates(project, updates)
   }
 }
@@ -21,6 +23,7 @@ export function useProjectHasUpdates(rows?: ReadonlyMap<string, boolean>, comple
 // Keep existence separate from history. Only an opened preview needs bodies,
 // and a later edit or a loaded empty history takes precedence over this read.
 export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
+  const dates = useContext(ProjectUpdateDates)
   const histories = useLatestRef(data.projectUpdates)
   const workspace = data.workspace.urlKey
   const epoch = data.sync?.authzEpoch
@@ -41,6 +44,7 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
         const page = await singleReadAttempt(signal, () => readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query, cursor, signal))
         if (signal.aborted || (epoch && page.authzEpoch !== epoch)) return
         const entries = page.items.filter(({ id }) => values.includes(id) && !pending.has(id))
+        for (const { id } of entries) dates?.set(id, page.latestUpdates?.[id] ?? null)
         if (entries.length) setState(previous => {
           const next = new Map(previous?.key === key ? previous.values : undefined)
           for (const { id } of entries) next.set(id, Boolean(page.latestUpdates?.[id]))
@@ -80,6 +84,6 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
       controller.abort()
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [epoch, histories, key, workspace])
+  }, [dates, epoch, histories, key, workspace])
   return key ? state?.key === key ? state.values : empty : undefined
 }

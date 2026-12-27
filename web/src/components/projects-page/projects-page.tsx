@@ -2,7 +2,8 @@ import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ProjectUpdateDates } from '@/lib/entity-updates'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError, singleReadAttempt } from '@/lib/api-client'
@@ -642,13 +643,14 @@ export function ProjectsPage({
       })
     })
   }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
+  const dates = useContext(ProjectUpdateDates)
   const items = useMemo(() => scopedProjects.map(project => ({
-    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id]?.[0], milestoneProgress, dateFormats),
+    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id), milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),
-  })), [blockedByIds, customerSource, dateFormats, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
+  })), [blockedByIds, customerSource, dateFormats, dates, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
@@ -1139,7 +1141,7 @@ function newWorkspaceProject(before: Project[], after: Project[], rows: Project[
 
 type ProjectPageIndexes = { teams: Map<string, Team>; initiatives: Map<string, string>; labels: Map<string, IssueLabel>; labelGroups: LabelGroup[] }
 
-function toPageItem(project: Project, href: string | undefined, indexes: ProjectPageIndexes, latestUpdate: ProjectUpdate | undefined, milestoneProgress: ReturnType<typeof indexMilestoneIssueProgress>, dates: { day: Intl.DateTimeFormat; month: Intl.DateTimeFormat }): ProjectPageItem {
+function toPageItem(project: Project, href: string | undefined, indexes: ProjectPageIndexes, latestUpdate: string | null | undefined, milestoneProgress: ReturnType<typeof indexMilestoneIssueProgress>, dates: { day: Intl.DateTimeFormat; month: Intl.DateTimeFormat }): ProjectPageItem {
   const projectLabels = (project.labelIds ?? []).map(id => indexes.labels.get(id)).filter((label): label is IssueLabel => Boolean(label))
   const labelsByGroup = Object.fromEntries(indexes.labelGroups.map(group => [group.id, projectLabels.filter(label => label.groupId === group.id).map(label => ({ id: label.id, name: label.name, color: label.color }))]))
   const progressFor = (id: string) => milestoneProgress(project.id, id)
@@ -1180,7 +1182,7 @@ function toPageItem(project: Project, href: string | undefined, indexes: Project
     rawTargetDate: project.targetDate,
     targetDate: formatProjectRowDate(project.targetDate, dates.month),
     createdAt: project.createdAt,
-    updatedAt: latestUpdate?.createdAt ?? project.updatedAt,
+    updatedAt: latestUpdate ?? project.updatedAt,
   }
 }
 

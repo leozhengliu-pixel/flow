@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BootstrapData } from '@/types/flow'
+import { ProjectsPage } from '@/components/projects-page/projects-page'
+import { InitiativesPage } from '@/components/initiatives/initiatives-page'
 import App from './App'
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
@@ -23,6 +25,8 @@ vi.mock('@/lib/route-pages', () => {
     InitiativeDetailPage: Object.assign((props: Parameters<typeof InitiativeDetailPage>[0]) => <InitiativeDetailPage {...props}/>, { preload: page.preload }),
     PulsePage: Object.assign(({ data, onReactProject }: { data: BootstrapData; onReactProject: (id: string, update: string, emoji: string) => Promise<unknown> }) =>
       <button onClick={() => void onReactProject('p0', 'u', 'heart')}>{data.projectUpdates?.p0 ? 'Loaded' : 'React'}</button>, { preload: page.preload }),
+    InitiativesPage: Object.assign((props: Parameters<typeof InitiativesPage>[0]) => <InitiativesPage {...props}/>, { preload: page.preload }),
+    ProjectsPage: Object.assign((props: Parameters<typeof ProjectsPage>[0]) => <ProjectsPage {...props}/>, { preload: page.preload }),
     DetailPane: page, CreateIssueDialog: page, ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page,
   }
 })
@@ -107,7 +111,7 @@ async function visitInitiative(history?: Promise<Response>) {
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
   const projects = initiative.projectIds.map((id, i) => ({ ...project, id, name: 'Project ' + i, slugId: id,
     initiatives: [initiative.id], updatedAt: i ? '2026-11-01T00:00:00Z' : new Date().toISOString() }))
-  const data = makeBootstrap({ projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
+  const data = makeBootstrap({ favorites: [], projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
   const report = { id: 'u', projectId: 'p0', body: 'September report', user: viewer, health: 'onTrack', createdAt: '2026-09-01T00:00:00Z', reactions: {}, comments: [] }
   localStorage.setItem('flow:initiative:' + initiative.id + ':details', 'true')
   vi.stubGlobal('fetch', async (url: string) => {
@@ -118,6 +122,7 @@ async function visitInitiative(history?: Promise<Response>) {
       schema: 1, revision: '1', authzEpoch: 'epoch', items: projects, offset: 0, total: 3, hasMore: false,
       versions: { p0: '1', p1: '1', p2: '1' }, latestUpdates: { p0: report.createdAt },
     })
+    if (url.startsWith('/api/projects?')) return Response.json({ items: projects, total: 3, hasMore: false })
     if (url === '/api/projects/p0/updates') return history ?? Response.json([report])
     if (url.includes('/updates/u/')) return Response.json(report)
     return Response.json([])
@@ -134,4 +139,24 @@ it('keeps the posted count when reacting in Pulse before any live echo', async (
   await userEvent.click(screen.getByText('React'))
   await userEvent.click(screen.getByText('initiative/roadmap/projects'))
   expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+})
+
+it('preserves the missing count in the initiative list without an aggregate', async () => {
+  await visitInitiative()
+  await userEvent.click(screen.getByText('initiatives'))
+  expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
+})
+
+it('orders the September report behind November and keeps its age on preview', async () => {
+  localStorage.setItem('flow:projects:view:workspace:workspace:all', JSON.stringify({ ordering: 'Updated', orderingDirection: 'desc', properties: ['Health', 'Lead'] }))
+  await visitInitiative()
+  await userEvent.click(screen.getByText('projects/all'))
+  const rows = () => Array.from(document.querySelectorAll('.lp-project-row'), row =>
+    [row.querySelector('strong')?.textContent, row.querySelector('.lp-project-row__health')?.textContent])
+  await screen.findByText('Project 0')
+  const before = rows()
+  await userEvent.click(screen.getByText('Project 0').closest('.lp-project-row')!.querySelector('.lp-project-row__health')!)
+  expect(await screen.findByText('September report')).toBeVisible()
+  expect(rows()).toEqual(before)
+  expect(before.at(-1)?.[0]).toBe('Project 0')
 })
