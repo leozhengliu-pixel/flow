@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
