@@ -113,20 +113,37 @@ func (s *SQLiteStore) originalInboxPage(ctx context.Context, q NotificationQuery
 	return result, s.currentNotificationActors(ctx, q.Workspace, result.Notifications)
 }
 
-const inboxSizeProbe = "LIMIT 1 OFFSET 1000"
+const (
+	inboxSizeProbe = "LIMIT 1 OFFSET 1000"
+	inboxUnread    = "SELECT 0,n.id,n.created_at,"
+	inboxPageUnion = " UNION ALL " + inboxUnread
+)
 
 type inboxStatements struct {
 	probes, windows, originals int
+	combined, separate         int
 }
 
 func expectedInboxStatements(f scaleFixture, q NotificationQuery, entries, windows, fallback int) inboxStatements {
-	if f.dialect == "sqlite" || q.ID != "" || q.PendingDesktop {
-		return inboxStatements{originals: 1}
+	want := inboxStatements{originals: 1}
+	if f.dialect != "sqlite" && q.ID == "" && !q.PendingDesktop {
+		want.probes = 1
+		if entries > 1000 {
+			want.windows, want.originals = windows, fallback
+		}
 	}
-	if entries <= 1000 {
-		return inboxStatements{probes: 1, originals: 1}
+	return want.withUnread(q)
+}
+
+func (s inboxStatements) withUnread(q NotificationQuery) inboxStatements {
+	if !q.SkipUnreadCount {
+		if s.originals > 0 {
+			s.combined = 1
+		} else {
+			s.separate = 1
+		}
 	}
-	return inboxStatements{probes: 1, windows: windows, originals: fallback}
+	return s
 }
 
 func (s inboxStatements) transactions() int64 {
@@ -137,16 +154,26 @@ func (s inboxStatements) transactions() int64 {
 }
 
 func (s *inboxStatements) observe(t *testing.T, query string) {
+	unread := strings.Count(query, inboxUnread)
 	switch {
 	case strings.Contains(query, inboxSizeProbe):
-		if *s != (inboxStatements{}) || strings.Contains(query, "COUNT(") || !strings.Contains(query, "owner_id=?") {
+		if *s != (inboxStatements{}) || unread != 0 || strings.Contains(query, "COUNT(") || !strings.Contains(query, "owner_id=?") {
 			t.Fatalf("unexpected inbox size query: %s", query)
 		}
 		s.probes++
 	case strings.Contains(query, "ORDER BY k.created_at"):
+		if unread != 0 || s.separate != 0 || s.originals != 0 {
+			t.Fatal("expected a page window before counting unread")
+		}
 		s.windows++
 	case strings.Contains(query, " AS listed,p.id"):
+		if unread != 0 && (unread != 1 || s.originals != 0 || !strings.Contains(query, inboxPageUnion)) {
+			t.Fatal("unexpected unread branch in original statement")
+		}
+		s.combined += unread
 		s.originals++
+	case unread == 1 && s.windows > 0 && s.originals == 0:
+		s.separate++
 	default:
 		t.Fatalf("unexpected inbox statement: %s", query)
 	}
@@ -173,12 +200,10 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries
 	ctx := WithSQLTransactionCountForTesting(t.Context(), &starts)
 	expected := expectedInboxStatements(f, q, entries, windows, fallback)
 	var statements inboxStatements
-	counts := 0
 	ctx = WithSQLStatementObserver(ctx, func(query string) {
 		if strings.Contains(query, "workspace_content_records") {
 			statements.observe(t, query)
 		}
-		counts += strings.Count(query, inboxPageUnion)
 	})
 	var reader *sqlTx
 	judge := q.Judge
@@ -209,8 +234,8 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s cursor=%q: got %+v err=%v want %+v", q.UserID, q.Cursor, got, err, want)
 	}
-	if len(budgets) != 0 || starts.Load() != expected.transactions() || statements != expected || counts > 1 || (counts == 0) != q.SkipUnreadCount {
-		t.Fatalf("transactions=%d statements=%+v counts=%d", starts.Load(), statements, counts)
+	if len(budgets) != 0 || starts.Load() != expected.transactions() || statements != expected {
+		t.Fatalf("transactions=%d statements=%+v want=%+v", starts.Load(), statements, expected)
 	}
 	return got
 }
@@ -243,7 +268,9 @@ func TestInboxPageStatements(t *testing.T) {
 		{"desktop-poll", "", "", true, true, 0, 1},
 		{"single-entry", "", items[0].ID, false, true, 0, 1},
 		{"visible", NotificationCursor(items[801]), "", false, true, 1, 0},
+		{"visible-counted", NotificationCursor(items[801]), "", false, false, 1, 0},
 		{"archived", NotificationCursor(items[986]), "", false, false, 1, 1},
+		{"archived-skip-count", NotificationCursor(items[986]), "", false, true, 1, 1},
 		{"below-quarter", NotificationCursor(items[1000]), "", false, false, 1, 1},
 		{"quarter", "", "", false, false, 2, 1},
 	} {
@@ -253,7 +280,10 @@ func TestInboxPageStatements(t *testing.T) {
 			if q.ID != "" {
 				q.Limit = 1
 			}
-			compareInboxPage(t, f, q, len(items), tc.windows, tc.originals)
+			got := compareInboxPage(t, f, q, len(items), tc.windows, tc.originals)
+			if tc.name == "archived" && (got.UnreadCount != 816 || len(got.Notifications) != q.Limit || got.Notifications[0].ID != items[800].ID || !got.HasMore) {
+				t.Fatalf("sparse page: unread=%d listed=%d more=%t", got.UnreadCount, len(got.Notifications), got.HasMore)
+			}
 		})
 	}
 }
