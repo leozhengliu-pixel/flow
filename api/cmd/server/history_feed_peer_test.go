@@ -451,6 +451,9 @@ func TestBrowserResourceAuthorizationRetry(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			p := newBrowserPeer(t)
 			installBrowserPrincipals(t, p)
+			// The installed retry waits only when the peer is behind SQL.
+			p.advanceMetadata(t)
+			p.assertBehind(t)
 			mux := http.NewServeMux()
 			for _, pattern := range []string{"GET /api/documents/{id}/history", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates"} {
 				mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
