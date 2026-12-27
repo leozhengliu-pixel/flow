@@ -5,7 +5,7 @@
     "ResourceWindowMetadata": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "On-only dispatch uses the certified owned ResourceWindowRead and registers its Close with the containing output owner; missing ownership fails and releases rather than exposing an uncharged graph. The legacy SQL directory propagates oversized header errors. Bounded trash pages use TrashWindowPage directly. resource window read proves native/canonical M equivalence, cancellation/release, typed admission, 10x excluded bodies and persistent/race behavior; resource window routes compares 382 actual resource windows route pairs. Complete summaries remain admission-capped at 128 MiB, not 2 MiB page-sized; SQL matches legacy at both body scales.",
+      "reason": "On-only dispatch uses the certified owned ResourceWindowRead and registers its Close with the containing output owner; missing ownership fails and releases rather than exposing an uncharged graph. The legacy SQL directory propagates oversized header errors. Bounded trash pages select headers and grants from the policy generation. Oversized pages use the compatibility response and temporary contention asks the client to retry. resource window read proves native/canonical M equivalence, cancellation/release, typed admission, 10x excluded bodies and persistent/race behavior; resource window routes compares 382 actual resource windows route pairs. Complete summaries remain admission-capped at 128 MiB, not 2 MiB page-sized; SQL matches legacy at both body scales.",
       "accessors": [
         "Bootstrap"
       ],

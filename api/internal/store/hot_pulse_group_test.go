@@ -197,7 +197,7 @@ func TestScaleHotPulseUnreadEmptySkipsSources(t *testing.T) {
 			t.Fatal(key, found, err)
 		}
 		defer read.Close()
-		if err := read.LoadUnreadFeed(t.Context(), time.Time{}, "viewer"); err != nil {
+		if _, err := read.LoadFeedPage(t.Context(), "", nil, time.Time{}, "viewer"); err != nil {
 			t.Fatal(err)
 		}
 		snapshot := read.Snapshot
@@ -249,7 +249,7 @@ func TestScaleHotPulseUnreadSkipsOldAndOwnUpdates(t *testing.T) {
 	t.Cleanup(read.Close)
 	limit := view.metadataResidency.work.limit
 	view.metadataResidency.work.limit = 512 << 10
-	if err := read.LoadUnreadFeed(ctx, now.Add(-time.Hour), viewer.ID); err != nil {
+	if _, err := read.LoadFeedPage(ctx, "", nil, now.Add(-time.Hour), viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 	if len(read.Snapshot.Projects) != 0 || len(read.Snapshot.Recent) != 0 {
@@ -262,12 +262,18 @@ func TestScaleHotPulseUnreadSkipsOldAndOwnUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if err := read.LoadUnreadFeed(ctx, now.Add(-90*time.Minute), viewer.ID); err != nil {
+	if _, err := read.LoadFeedPage(ctx, "", nil, now.Add(-90*time.Minute), viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 	entries := read.Snapshot.Recent
-	if len(entries) != 1 || entries[0].ItemID() != "initiative:mention" || !slices.Equal(entries[0].Mentions, []string{viewer.ID}) {
-		t.Fatalf("unread entries = %+v", entries)
+	if len(entries) != 1 || entries[0].ItemID() != "initiative:mention" || entries[0].Mentions != nil {
+		t.Fatalf("unread candidates before mention lookup = %+v", entries)
+	}
+	if err := read.LoadMentions(ctx, entries[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(entries[0].Mentions, []string{viewer.ID}) {
+		t.Fatalf("unread mentions = %v", entries[0].Mentions)
 	}
 	if read.Snapshot.Popular != nil || !slices.Equal(read.Snapshot.Projects[0].TeamIDs, []string{"team"}) ||
 		!slices.Equal(read.Snapshot.Initiatives[0].ProjectIDs, []string{"project"}) {
@@ -670,5 +676,76 @@ func TestScaleHotPulseUpdateListingHoldsMeasuredWork(t *testing.T) {
 			t.Fatal("listing leaked work after Close")
 		}
 		t.Logf("lend=%t updates=%d held=%d peak=%d", lend, count, held, peak)
+	}
+}
+
+func TestPulseLightEscapedMention(t *testing.T) {
+	repo := genericJSONRepo(t)
+	builder := genericJsonBuilder(t)
+	builder.storage.genericStore = repo
+	raw := `"Hello \u0040vi\u0065wer"`
+	body, err := builder.writeGenericJSONPart(reflect.TypeFor[string](), legacySessionJSONPart{strings.NewReader(raw), 0, int64(len(raw))}, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch [4096]byte
+	handles := map[string]string{"viewer": "person"}
+	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], handles); err != nil || !possible {
+		t.Fatal("escaped handle", possible, err)
+	}
+	text, err := body.WireValue(t.Context(), int(body.cost))
+	if err != nil || !slices.Equal(PulseMentions(text.String(), nil, handles), []string{"person"}) {
+		t.Fatal("mention", text, err)
+	}
+	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], nil); err != nil || possible {
+		t.Fatal("no viewer handles", possible, err)
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"@viewer", true}, {"@someoneElse", false}, {"@VIEWER. more", true}, {"@viewer.more", false}, {"@viewerÉ", false}, {"@Viewer@other", false},
+	} {
+		n, err := builder.writeValue(reflect.ValueOf(tc.body), 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if possible, err := pulseMentionBytes(t.Context(), n, "@", scratch[:], handles); err != nil || possible != tc.want {
+			t.Fatal(tc.body, possible, err)
+		}
+		if tc.body == "@viewer" {
+			for edge := 1; edge < len(tc.body); edge++ {
+				if possible, err := pulseMentionBytes(t.Context(), n, "@", scratch[:edge], handles); err != nil || !possible {
+					t.Fatal("split handle", edge, possible, err)
+				}
+			}
+		}
+	}
+	// The viewer ID spans two reads.
+	raw = `{"padding":"` + strings.Repeat("z", len(scratch)-16-len(`{"padding":"","type":"userMention","id":"`)-3) + `","type":"userMention","id":"viewer"}`
+	data, err := builder.writeGenericJSONPart(reflect.TypeFor[map[string]any](), legacySessionJSONPart{strings.NewReader(raw), 0, int64(len(raw))}, 16384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if possible, err := pulseMentionBytes(t.Context(), data, "viewer", scratch[:], nil); err != nil || !possible {
+		t.Fatal("split ID", possible, err)
+	}
+}
+
+func TestPulseLightMentionReadBytes(t *testing.T) {
+	const size = 3 << 20
+	builder := genericJsonBuilder(t)
+	body, err := builder.writeValue(reflect.ValueOf(strings.Repeat("x", size)), 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch [4096]byte
+	defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
+	counts := CountMetadataReadsForTesting()
+	before := counts()
+	possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], map[string]string{"renamed": "viewer"})
+	read := counts().SpoolBytes - before.SpoolBytes
+	if err != nil || possible || read != size {
+		t.Fatalf("possible=%v error=%v read=%d want=%d", possible, err, read, size)
 	}
 }

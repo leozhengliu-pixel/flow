@@ -849,14 +849,65 @@ func (r *DocumentRead) LoadRevisionSummaryPage(ctx context.Context, ref string, 
 	return r.loadRevisionPage(ctx, DocumentReadRequest{Ref: ref, Suffix: true}, start, limit, true)
 }
 
+// Browser history must use the same occurrence as the authorized header,
+// including when two documents share a reference.
+func (r *DocumentRead) browserHistoryChoice(ctx context.Context, request DocumentReadRequest) (documentNativeChoice, error) {
+	if r == nil || r.origin != DocumentReadCaller || r.owner == nil || r.owner.source == nil || r.detailOrdinal == 0 || len(r.Data.Documents) != 1 {
+		return documentNativeChoice{}, errMetadataLogicalClosed
+	}
+	state := r.owner.store.pinnedSnapshotState(ctx, r.workspace, r.stamp.workspaceID)
+	if state == nil || state.browserSource != r.owner.source || r.owner.source.Stamp() != r.stamp {
+		return documentNativeChoice{}, ErrPeerSnapshotRequired
+	}
+	choice, err := r.documentChoice(ctx, request)
+	if err == nil && (choice.ordinal+1 != r.detailOrdinal || choice.id != r.Data.Documents[0].ID) {
+		err = ErrPeerSnapshotRequired
+	}
+	return choice, err
+}
+
+// SelectBrowserRevision loads just the first matching version. The handler
+// hydrates its body and checks live access before sending it.
+func (r *DocumentRead) SelectBrowserRevision(ctx context.Context, ref, id string) ([]domain.DocumentRevision, error) {
+	choice, err := r.browserHistoryChoice(ctx, DocumentReadRequest{Ref: ref, Suffix: true})
+	if err != nil {
+		return nil, err
+	}
+	revisions, err := legacyMetadataRecordField(ctx, choice.node, "Revisions")
+	if err != nil || revisions.typ == nil {
+		return nil, err
+	}
+	var selected []domain.DocumentRevision
+	err = r.owner.nativeArray(ctx, revisions, func(_ int, node metadataLogicalNode) error {
+		match, err := documentPointStringEqual(ctx, node, "ID", id)
+		if err != nil || !match {
+			return err
+		}
+		value, err := r.owner.node(ctx, node, true)
+		if err != nil {
+			return err
+		}
+		selected = []domain.DocumentRevision{value.Interface().(domain.DocumentRevision)}
+		return ErrMetadataIterationDone
+	})
+	if errors.Is(err, ErrMetadataIterationDone) {
+		err = nil
+	}
+	return selected, err
+}
+
 func (r *DocumentRead) loadRevisionPage(ctx context.Context, request DocumentReadRequest, start, limit int, summary bool) ([]domain.DocumentRevision, int, bool, error) {
-	if !r.InstalledSource() || r.owner == nil || r.owner.source == nil {
+	if r == nil || r.owner == nil || r.owner.source == nil {
 		return nil, 0, false, errMetadataLogicalClosed
 	}
 	if start < 0 || limit < 1 || limit > 200 {
 		return nil, 0, false, ErrMetadataRecordQuery
 	}
-	choice, err := r.documentChoice(ctx, request)
+	selectChoice := r.documentChoice
+	if !r.InstalledSource() {
+		selectChoice = r.browserHistoryChoice
+	}
+	choice, err := selectChoice(ctx, request)
 	if err != nil {
 		return nil, 0, false, err
 	}

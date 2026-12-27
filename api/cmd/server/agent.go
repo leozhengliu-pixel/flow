@@ -413,20 +413,23 @@ func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
 	} else if r.URL.Query().Has("cursor") {
 		after = &domain.AgentSession{}
 	}
-	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, after, func(sessions []domain.AgentSession, more bool) {
+	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, after, func(sessions []domain.AgentSession, more bool, release func()) {
+		var response any = sessions
 		if after != nil {
 			next := ""
 			if more && len(sessions) != 0 {
 				last := sessions[len(sessions)-1]
 				next = pageKey{At: last.UpdatedAt, ID: last.ID}.cursor("updatedAt")
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"items": sessions, "nextCursor": next})
-			return
+			response = map[string]any{"items": sessions, "nextCursor": next}
+		} else {
+			for i := range sessions {
+				sessions[i] = agentSessionSummary(sessions[i])
+			}
 		}
-		for i := range sessions {
-			sessions[i] = agentSessionSummary(sessions[i])
+		if s.validateIssueRead(w, r, release) {
+			writeJSON(w, http.StatusOK, response)
 		}
-		writeJSON(w, http.StatusOK, sessions)
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

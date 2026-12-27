@@ -222,5 +222,5 @@ func (s *server) getIssueRecordSimilar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": rankSimilarIssues(target, candidates, limit, 0.2)})
+	s.writeIssueRead(w, r, map[string]any{"results": rankSimilarIssues(target, candidates, limit, 0.2)})
 }

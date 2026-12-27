@@ -53,7 +53,7 @@ func localStoreIssueRevision(access store.EventAccess) string {
 }
 
 func (s *server) validateLocalStoreIssueRead(r *http.Request, access store.EventAccess) error {
-	err := s.syncChangesProjectionError(r, access, s.store.ValidateEventAccess(r.Context(), access))
+	err := s.syncChangesProjectionError(r, access, s.validateSyncProjection(r.Context(), access))
 	// A same-epoch write can invalidate the projection without revoking access.
 	if err != nil && s.syncChangesRaced(r, access, err) {
 		return store.ErrMetadataCursor

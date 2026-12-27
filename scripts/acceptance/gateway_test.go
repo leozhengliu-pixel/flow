@@ -97,7 +97,8 @@ func TestAcceptanceGateway(t *testing.T) {
 		}
 		return address, nil
 	}
-	followRestarts := os.Getenv("ACCEPTANCE_JOURNEY") == "startup"
+	journey := os.Getenv("ACCEPTANCE_JOURNEY")
+	followRestarts := journey == "startup" || journey == "refresh"
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = upstreamTimeout

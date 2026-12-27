@@ -114,7 +114,13 @@ func (s *SQLiteStore) EditInstalledMetadataFixtureForTesting(ctx context.Context
 			return metadataAggregateStoredNode{value: node}, false, nil
 		}
 		index, _, _ := metadataLogicalField(name)
-		return legacyMetadataWriteNative{base: node, value: target.Field(index)}, true, nil
+		value := target.Field(index)
+		// Preserve User.Via in record slices. Other fields are complete
+		// replacements and can include map keys absent from the base.
+		if value.Kind() == reflect.Slice && value.Type().Elem().Kind() == reflect.Struct {
+			return legacyMetadataWriteNative{base: node, value: value}, true, nil
+		}
+		return metadataAggregateNativeNode{value: value}, true, nil
 	})
 	if err != nil {
 		return err

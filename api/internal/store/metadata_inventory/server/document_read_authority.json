@@ -14,7 +14,7 @@
     "documentHistoryAuthorization": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "Plain history authorizes from the document's identity, links and grants. The handler uses the retained installed source to decode and hydrate only the requested revision page, checks the live stamp and epoch before writing, and retries authorization once when they change. The request owns the read until encoding ends.",
+      "reason": "Plain history authorizes from the document's identity, links and grants. A checkpoint fold retires the earlier header so the auxiliary history read selects the page and validates access again. The handler uses the retained installed or pinned browser source to decode and hydrate only the requested revision page. It rechecks credentials and live policy at delivery and retries on a policy change. The request owns the read until encoding ends.",
       "accessors": ["BeginDocumentRead"],
       "temperature": "hot",
       "temperatureReason": "Plain document history authorization.",

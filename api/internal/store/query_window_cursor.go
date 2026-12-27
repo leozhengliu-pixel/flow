@@ -18,6 +18,21 @@ func (s *SQLiteStore) ScaleWindowCursor(access AccessContext) ScaleWindowCursor 
 	return ScaleWindowCursor{access, func(ctx context.Context) error { return s.ValidateAccess(ctx, access) }}
 }
 
+// Initiative windows open and seal in the policy transaction. The final
+// validation runs after the handler releases that transaction.
+func (r *IssueReadSnapshot) InitiativeWindowCursor(access AccessContext) ScaleWindowCursor {
+	return ScaleWindowCursor{access, func(ctx context.Context) error {
+		if r.tx == nil || access.checkBinding(r.store) != nil {
+			return r.store.ValidateAccess(r.live, access)
+		}
+		stamp, epoch, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, access.policy.workspace)
+		if !ok || epoch != access.AuthzEpoch || stamp != access.policy.stamp {
+			return ErrPeerSnapshotRequired
+		}
+		return nil
+	}}
+}
+
 func (r *PointAuthorization) ScaleWindowCursor() (ScaleWindowCursor, bool) {
 	if r.policy.epoch == "" {
 		return ScaleWindowCursor{}, false

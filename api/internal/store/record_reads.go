@@ -66,6 +66,22 @@ func (s *SQLiteStore) ReadRecordStatus(ctx context.Context, access AccessContext
 	return status, err
 }
 
+func (s *SQLiteStore) ReadManifestStatuses(ctx context.Context, access AccessContext) (projects, initiatives MetadataCatalogStatus, err error) {
+	if err = access.checkBinding(s); err != nil {
+		return
+	}
+	// QueryRowContext also uses the caller's held workspace reader.
+	var projectPhase, initiativePhase int
+	err = s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(MAX(CASE WHEN field='projects' THEN revision END),''), COALESCE(MAX(CASE WHEN field='projects' THEN phase END),0),
+		COALESCE(MAX(CASE WHEN field='initiatives' THEN revision END),''), COALESCE(MAX(CASE WHEN field='initiatives' THEN phase END),0)
+		FROM metadata_catalog_collections WHERE workspace_key=? AND field IN ('projects','initiatives')`, access.policy.workspace).
+		Scan(&projects.Revision, &projectPhase, &initiatives.Revision, &initiativePhase)
+	projects.Shadow, initiatives.Shadow = true, true
+	projects.Complete, initiatives.Complete = projectPhase == 2, initiativePhase == 2
+	return
+}
+
 func (s *SQLiteStore) recordReadStatus(ctx context.Context, access AccessContext, kind string) (MetadataCatalogStatus, error) {
 	status, err := s.ReadRecordStatus(ctx, access, kind)
 	if err == nil && !status.Ready {

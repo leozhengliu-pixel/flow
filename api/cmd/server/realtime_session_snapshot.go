@@ -41,7 +41,17 @@ func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
 		query := "workspace=" + url.QueryEscape(workspace) + "&issues=paged"
 		values := r.URL.Query()
 		if id := values.Get("workspaceId"); id != "" {
+			summary := values.Get("sync") == "2"
+			if summary {
+				query += "&sync=2"
+			}
 			query += "&workspaceId=" + url.QueryEscape(id)
+			if surface := values.Get("surface"); summary && (surface == "projects-page" || surface == "initiatives-page") {
+				query += "&surface=" + surface
+				if epoch := values.Get("authzEpoch"); epoch != "" {
+					query += "&authzEpoch=" + url.QueryEscape(epoch)
+				}
+			}
 			if since := values.Get("since"); since != "" {
 				seq, err := strconv.ParseUint(since, 10, 63)
 				if err != nil {
@@ -284,8 +294,7 @@ func (s *server) sessionPresenceRoster(r *http.Request, session *realtimeSession
 	return projected, visible, nil
 }
 
-// writeSharedEventFrame already tried the common projection. Session
-// streams never negotiate summaries, so use the dedicated projections once.
+// Keep the negotiated wire format for events outside the journal.
 func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
 	if event.Type == "presence.updated" {
 		// Any concurrent edit moves the revision this roster was checked
@@ -297,6 +306,7 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			}
 		}
 	}
+	sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool)
 	check := func() (store.EventSourceVersion, string, error) {
 		// Personal events use the viewer's identity. Inbox rows also check
 		// ownership in SQL and validate source access under point authorization.
@@ -316,9 +326,26 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		}
 		version, epoch, err := s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 		if errors.Is(err, store.ErrEventAccessStale) {
-			s.startWorkspacePeerRefresh(workspaceKey(r))
+			if stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); sidechannel && stream != nil && stream.subscriber != nil {
+				stream.subscriber.installing.Store(true)
+				defer stream.subscriber.installing.Store(false)
+			}
+			load := s.startWorkspacePeerRefresh(workspaceKey(r))
+			if sidechannel {
+				// Keep this signal in the bounded batch through one shared install.
+				sidechannel = false
+				ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
+				defer cancel()
+				if load.wait(ctx) == nil && s.freshStreamCredentialError(r.Context()) == nil {
+					return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+				}
+			}
 		}
 		return version, epoch, err
+	}
+	project := s.legacyPagedRealtimeEvent
+	if _, summary := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); summary {
+		project = s.pagedRealtimeEvent
 	}
 	// A concurrent write can move the revision during projection. Recheck
 	// access and rebuild the event before returning anything to the stream.
@@ -327,7 +354,7 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		if err != nil {
 			return event, false, err
 		}
-		projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
+		projected, visible, err := project(r, event)
 		if err != nil {
 			return event, false, err
 		}

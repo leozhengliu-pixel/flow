@@ -19,7 +19,10 @@ func (s *server) listDocumentPermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	permissions := slices.Clone(document.Permissions)
-	writeJSON(w, http.StatusOK, permissions)
+	authority := takeDocumentReadAuthority(r, "permissions")
+	if s.validateIssueRead(w, r, authority.Close) {
+		writeJSON(w, http.StatusOK, permissions)
+	}
 }
 
 func validDocumentPermission(data domain.Bootstrap, permission domain.DocumentPermission) bool {
@@ -259,7 +262,11 @@ func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
 		}
-		if authority != nil {
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			if !s.validateIssueRead(w, r, authority.Close) {
+				return
+			}
+		} else if authority != nil {
 			// Keep the header's authority through comment retrieval.
 			if err := authority.ValidateAuthority(r.Context()); errors.Is(err, store.ErrResourceAccessChanged) {
 				if !s.retryDocumentReadAuthorization(w, r, attempt) {

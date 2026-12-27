@@ -581,16 +581,19 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 		return "", "", false
 	}
 	workspace := workspaceKey(r)
-	metadata, ok, readErr := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
-	if readErr != nil {
-		writeCodingReadFailure(w, readErr)
-		return "", "", false
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !pinned {
+		metadata, ok, readErr := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
+		if readErr != nil {
+			writeCodingReadFailure(w, readErr)
+			return "", "", false
+		}
+		if !ok {
+			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Workspace not found")
+			return "", "", false
+		}
+		workspace = metadata.Workspace.URLKey
 	}
-	if !ok {
-		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Workspace not found")
-		return "", "", false
-	}
-	workspace = metadata.Workspace.URLKey
 	sessionID := r.PathValue("id")
 	sessions := codingArtifacts.sessions(s)
 	if sessions == nil {
@@ -602,7 +605,9 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 		err = codingArtifacts.authorize(s, r, session)
 	}
 	if err != nil {
-		if codingArtifactNotFound(err) {
+		if pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+		} else if codingArtifactNotFound(err) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
 		} else {
 			writeCodingReadFailure(w, err)
@@ -626,8 +631,12 @@ func (s *server) listCodingSessionArtifacts(w http.ResponseWriter, r *http.Reque
 		writeCodingReadFailure(w, err)
 		return
 	}
+	// File signing may initialize its key outside the read-only transaction.
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !s.endRealtimeSessionRead(w, r, domain.Bootstrap{}, store.IssueRecordAccess{}) {
+		return
+	}
 	signed, _ := s.signCodingArtifacts(r.Context(), workspace, sessionID, artifacts, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, requestFileSigner(r))
-	writeJSON(w, http.StatusOK, signed)
+	s.writeIssueRead(w, r, signed)
 }
 
 // getCodingSessionArtifactContent serves an artifact to a reader of the

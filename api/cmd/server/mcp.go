@@ -166,6 +166,34 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 			}
 			return
 		}
+		if request.Method == "tools/call" {
+			ctx, start := r.Context(), time.Now()
+			var stage atomic.Value
+			stage.Store(telemetry.MCPRun.String())
+			r = r.WithContext(context.WithValue(ctx, mcpStageKey{}, &stage))
+			done, stopped := make(chan struct{}), make(chan struct{})
+			timer := time.AfterFunc(30*time.Second, func() {
+				defer close(stopped)
+				logger := requestLoggerFrom(ctx).With("tool", ctx.Value(mcpLogToolKey{}))
+				logger.WarnContext(ctx, "mcp tool still running", "stage", stage.Load(), "elapsed_ms", time.Since(start).Milliseconds())
+				var message, cause string
+				select {
+				case <-ctx.Done():
+					message, cause = "mcp caller gone", requestErrorCode(ctx.Err())
+				case <-done:
+					message, cause = "mcp tool finished", call.category
+				}
+				if !reported.Swap(true) {
+					logger.WarnContext(ctx, message, "stage", stage.Load(), "elapsed_ms", time.Since(start).Milliseconds(), "cause", cause)
+				}
+			})
+			defer func() {
+				if !timer.Stop() {
+					close(done)
+					<-stopped
+				}
+			}()
+		}
 		if actor.Run != nil && (request.Method == "tools/list" || request.Method == "tools/call") {
 			if info, loop := workerLoopInfo(actor.Run.run); loop {
 				// A loop run on the agent worker: the loop's tools, through its gates (agent_worker_loop.go).
@@ -566,6 +594,12 @@ type mcpCallWriter struct {
 	category string
 }
 
+func enterMCPStage(ctx context.Context, stage string) {
+	if current, ok := ctx.Value(mcpStageKey{}).(*atomic.Value); ok {
+		current.Store(stage)
+	}
+}
+
 func (w *mcpCallWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func noteMCPError(w http.ResponseWriter, category string) {
@@ -790,9 +824,11 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 	}
 	keyed := key != "" && tool.Access == "write"
 	if keyed {
+		enterMCPStage(r.Context(), "mcp.claim")
 		if !s.claimMCPRunCall(w, r, id, grant.run, "mcp:"+key) {
 			return
 		}
+		enterMCPStage(r.Context(), telemetry.MCPRun.String())
 		// The ledger groups this call's entries under the same key.
 		r = r.WithContext(withAgentRunCallKey(r.Context(), key))
 	}
@@ -839,6 +875,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		return
 	}
 	if keyed {
+		enterMCPStage(r.Context(), "mcp.receipt")
 		// A disconnected caller can replay this result. If storage fails,
 		// the durable claim still prevents running an ambiguous write twice.
 		if raw, marshalErr := json.Marshal(body); marshalErr == nil {

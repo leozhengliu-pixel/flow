@@ -17,8 +17,24 @@ import (
 type syncV2StreamKey struct{}
 type syncV2SidechannelKey struct{}
 type syncV2Stream struct {
+	subscriber  *realtimeSubscriber
 	workspaceID string
 	cursor      int64
+	resetSent   bool
+}
+
+// Journal replay finishes before the live signals, so all resets in a
+// batch refer to the same final cursor.
+func writeSummaryFrame(r *http.Request, reset bool, write func() bool) bool {
+	if reset {
+		if stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); stream != nil {
+			if !stream.resetSent {
+				stream.resetSent = write()
+			}
+			return stream.resetSent
+		}
+	}
+	return write()
 }
 
 func syncResourceEvent(kind string) bool {
@@ -85,17 +101,42 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		return cursor, false, false
 	}
 	defer release()
-	access, err := s.resolveSyncAccess(r)
-	if err != nil {
-		writeRealtimeRetry(w, err)
-		return cursor, false, false
-	}
-	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok && state.workspaceID != access.WorkspaceID {
-		return cursor, false, false
+	pageRequest := r
+	var access store.EventAccess
+	var read *store.IssueReadSnapshot
+	if session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession); session != nil {
+		// The installed project or initiative may still predate this page.
+		// Read the journal and its summaries together, as for sync/changes.
+		key := workspaceKey(r)
+		if err = s.store.PrepareSyncChangesRead(r.Context(), key); err == nil {
+			read, err = s.store.BeginIssueReadSnapshot(r.Context(), key, &store.WriteCollections{})
+		}
+		if err == nil {
+			defer read.Close()
+			var ctx context.Context
+			ctx, access, err = s.store.ResolveSyncChangesAccess(read.Context(), key, authUser(r).ID, nil)
+			pageRequest = r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, &issueReadAttempt{IssueReadSnapshot: read}))
+		}
+	} else {
+		access, err = s.resolveSyncAccess(r)
 	}
 	encoding := s.syncPageEncoding(r.Context())
 	defer encoding.close()
-	page, err := s.collectSyncChanges(r, access, journal, strconv.FormatInt(cursor, 10), maxChangesLimit, &encoding)
+	var page syncV2ChangesResponse
+	if err == nil {
+		if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok && state.workspaceID != access.WorkspaceID {
+			return cursor, false, false
+		}
+		page, err = s.collectSyncChanges(pageRequest, access, journal, strconv.FormatInt(cursor, 10), maxChangesLimit, &encoding)
+	}
+	if read != nil {
+		// Release the connection before any write, including a retry.
+		_, endErr := read.End()
+		err = errors.Join(err, endErr)
+		if err == nil && (len(page.Transactions) == 0 || page.ResyncRequired || last && page.HasMore) {
+			err = access.Validate(r.Context())
+		}
+	}
 	if err != nil {
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
@@ -104,10 +145,10 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 	// restored to an earlier head. Only ordinary pages must advance.
 	if page.ResyncRequired || last && page.HasMore {
 		head, err := strconv.ParseInt(page.Head, 10, 64)
-		if err != nil || head < 0 {
+		if err != nil || head < 0 || r.Context().Err() != nil || s.freshStreamCredentialError(r.Context()) != nil {
 			return cursor, false, false
 		}
-		return head, false, s.writeReplayResync(w, head, true)
+		return head, false, writeSummaryFrame(r, true, func() bool { return s.writeReplayResync(w, head, true) })
 	}
 	next, err := strconv.ParseInt(page.Next, 10, 64)
 	if err != nil || next < cursor || page.HasMore && next == cursor {
@@ -143,17 +184,27 @@ func (s *server) replaySyncJournal(w http.ResponseWriter, r *http.Request, journ
 	return cursor, false // The last page always finishes or resets.
 }
 
-func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) bool {
+func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) (delivered bool) {
 	journal, ok := s.syncV2Journal()
 	if !ok {
 		return false
 	}
-	hasChanges := false
+	state.resetSent = false
+	hasChanges, signals := false, false
 	sidechannelRequest := r.WithContext(context.WithValue(r.Context(), syncV2SidechannelKey{}, true))
 	for _, event := range batch {
 		if syncResourceEvent(event.Type) {
 			hasChanges = true
 		}
+		signals = signals || event.Seq == 0 || !syncResourceEvent(event.Type)
+	}
+	if signals && r.Context().Value(realtimeSessionKey{}) != nil {
+		// A reconnect cannot replay signals lost during replay or projection.
+		defer func() {
+			if !delivered && !state.resetSent && r.Context().Err() == nil && s.freshStreamCredentialError(r.Context()) == nil {
+				s.writeReplayResync(w, state.cursor, true)
+			}
+		}()
 	}
 	if hasChanges {
 		next, ok := s.replaySyncJournal(w, r, journal, state.cursor)

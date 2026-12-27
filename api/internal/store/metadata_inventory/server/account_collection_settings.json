@@ -2,6 +2,15 @@
   "source": "server/account_collection_settings.go",
   "unmigrated": 0,
   "consumers": {
+    "accountPanel": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The signed-in viewer selects saved settings or passkeys in the policy snapshot. Both handlers own the projection through encoding and release it before a policy retry.",
+      "accessors": ["BeginPinnedAccountRead"],
+      "temperature": "hot",
+      "temperatureReason": "Account settings panel.",
+      "callers": ["server/passkeys.go:listPasskeys", "server/signing_keys.go:getCommitSigningKey"]
+    },
     "requestAccountSettings": {
       "owner": "P21",
       "status": "reviewed",
@@ -18,7 +27,7 @@
       "accessors": ["AccountSettings", "AccountCollections", "BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Account settings, passkey and MFA reads are HOT.",
-      "callers": ["server/passkeys.go:listPasskeys", "server/mfa.go:accountPasskeys", "server/signing_keys.go:getCommitSigningKey", "server/comment_actions.go:startCommentActions", "server/comment_actions.go:listCommentActions", "server/coding_adapters.go:CodingUser", "server/coding_llm_proxy.go:userHasLegacySigningKey"]
+      "callers": ["server/account_collection_settings.go:accountPanel", "server/mfa.go:accountPasskeys", "server/comment_actions.go:startCommentActions", "server/comment_actions.go:listCommentActions", "server/coding_adapters.go:CodingUser", "server/coding_llm_proxy.go:userHasLegacySigningKey"]
     }
   }
 }

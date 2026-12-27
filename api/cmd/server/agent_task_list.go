@@ -69,12 +69,16 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 		if hit, ok := checked[key]; ok {
 			return hit
 		}
-		viewer, ok := s.agentTaskListResource(r, key.kind, key.ref)
+		viewer, ok, _ := s.agentTaskListResource(r, key.kind, key.ref)
 		result := decision{viewer, ok}
 		checked[key] = result
 		return result
 	}
 	if ref != "" && !check(domain.AgentTask{ResourceType: kind, ResourceID: ref, IssueID: ref}).ok {
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+			return
+		}
 		writeError(w, http.StatusNotFound, "Issue not found")
 		return
 	}
@@ -151,30 +155,31 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	s.writeIssueRead(w, r, visible)
 }
 
-func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewer taskListViewer, allowed bool) {
+func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewer taskListViewer, allowed bool, readErr error) {
 	switch kind {
 	case "issue":
 		data, query, err := s.agentConversationPolicy(r)
 		if err != nil || ref == "" {
-			return agentTaskListViewer(data), false
+			return agentTaskListViewer(data), false, err
 		}
 		query.Filter = store.IssueFilter{Field: "id", Values: []string{ref}}
 		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, []string{ref})
-		return agentTaskListViewer(data), err == nil && visible[ref]
+		return agentTaskListViewer(data), err == nil && visible[ref], err
 	case codingAnchorAgentChat, codingEnvironmentAnchorResource:
 		// The filter names no creator. Check the actual chat owner per task.
 		data, _, err := s.agentConversationPolicy(r)
-		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
+		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App), err
 	case "project", "document":
-		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if pinned && (!read.browser || kind != "project" || r.Pattern == "GET /api/agent-tasks" && r.URL.Query().Get("resourceType") != "project") {
 			read.anchorRetry = store.ErrResourceAccessChanged
-			return viewer, false
+			return viewer, false, nil
 		}
 		userID := authUser(r).ID
 		if s.authDisabled {
 			userID = ""
 		} else if userID == "" {
-			return viewer, false
+			return viewer, false, nil
 		}
 		var credential *domain.APIKey
 		if !s.authDisabled {
@@ -191,9 +196,12 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 				allowed = s.projectedDocumentVisible(data, *document)
 			}
 		})
-		return viewer, err == nil && allowed
+		if pinned && err != nil {
+			read.anchorRetry = err
+		}
+		return viewer, err == nil && allowed, err
 	default:
-		return viewer, false
+		return viewer, false, nil
 	}
 }
 

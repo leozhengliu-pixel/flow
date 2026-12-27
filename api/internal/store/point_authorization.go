@@ -42,6 +42,14 @@ type pointRecovery struct {
 	recent      *RecordKey
 }
 
+type triageRecoveryWorkspaceKey struct{}
+
+// TriagePointContext lets a poll check access at the recovery epoch before
+// comparing it with the detached browser policy for its one retry.
+func (r *IssueReadSnapshot) TriagePointContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, triageRecoveryWorkspaceKey{}, r.workspaceID)
+}
+
 func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, recovery *pointRecovery) (_ *PointAuthorization, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
@@ -113,10 +121,10 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 		if err != nil {
 			return nil, err
 		}
-		if snapshot.workspaceID != stamp.workspaceID || snapshotEpoch != epoch {
+		if snapshot.workspaceID != stamp.workspaceID || snapshotEpoch != epoch && ctx.Value(triageRecoveryWorkspaceKey{}) != stamp.workspaceID {
 			return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 		}
-		stamp = snapshot
+		stamp, epoch = snapshot, snapshotEpoch
 		if recovery.recent != nil {
 			recentTx = tx
 			policy = domain.Bootstrap{Workspace: domain.Workspace{ID: stamp.workspaceID, URLKey: workspace}}
@@ -180,11 +188,21 @@ func (r *PointAuthorization) Validate(ctx context.Context) error {
 	return r.policy.validatePointRead(ctx)
 }
 
+// TriageCurrent checks authority and the revision of both suggestions and feature flags.
+func (r *PointAuthorization) TriageCurrent(ctx context.Context) (bool, error) {
+	return r.policy.pointReadCurrent(ctx)
+}
+
 func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
+	_, err := p.pointReadCurrent(ctx)
+	return err
+}
+
+func (p *resourceAccessPolicy) pointReadCurrent(ctx context.Context) (bool, error) {
 	s := p.store
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
 		if s.db.Stats().MaxOpenConnections == 1 {
-			return ErrRecordJournalUnavailable
+			return false, ErrRecordJournalUnavailable
 		}
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
@@ -192,7 +210,7 @@ func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (stamp.workspaceID != p.stamp.workspaceID || epoch != p.epoch || epoch == "" && stamp != p.stamp) {
 		err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
-	return err
+	return stamp == p.stamp, err
 }
 
 func (r *PointAuthorization) teamPolicy(ids ...string) (domain.Bootstrap, bootstrapTeamScope) {

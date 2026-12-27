@@ -305,7 +305,9 @@ func (s *server) listAccountSessions(w http.ResponseWriter, r *http.Request) {
 	for index := range items {
 		decorateAccountSession(&items[index], r)
 	}
-	respondMutation(w, err, http.StatusOK, items)
+	if err != nil || s.validateIssueRead(w, r, nil) {
+		respondMutation(w, err, http.StatusOK, items)
+	}
 }
 
 // decorateAccountSession supplies the device label shown in account security.
@@ -1904,16 +1906,27 @@ func (s *server) exchangeOAuthToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listIntegrations(w http.ResponseWriter, r *http.Request) {
 	connections := []domain.IntegrationConnection{}
-	data, ok := s.settingsFields(w, r, "integrationConnections")
-	if !ok {
-		return
+	var items []domain.IntegrationConnection
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+		var err error
+		items, err = read.IntegrationList(r.Context(), workspaceKey(r))
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	} else {
+		data, ok := s.settingsFields(w, r, "integrationConnections")
+		if !ok {
+			return
+		}
+		items = data.IntegrationConnections
 	}
-	for _, connection := range data.IntegrationConnections {
+	for _, connection := range items {
 		if supportedIntegration(connection.Provider) {
 			connections = append(connections, redactIntegrationConnection(connection))
 		}
 	}
-	writeJSON(w, http.StatusOK, connections)
+	s.writeIssueRead(w, r, connections)
 }
 
 func (s *server) connectIntegration(w http.ResponseWriter, r *http.Request) {

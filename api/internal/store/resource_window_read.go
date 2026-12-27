@@ -100,13 +100,7 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		stamp, epoch, err = r.canonical(trackMetadataWorkDemand(ctx), workspace, kind, userID)
 	}
 	if err != nil {
-		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
-			// The window does not fit, however idle the server is: a page
-			// budget refusal sends the client to the compatibility reads, a
-			// work budget one would ask it to try again.
-			err = errors.Join(ErrMetadataPageBudget, err)
-		}
-		return nil, err
+		return nil, resourceWindowBudgetError(err)
 	}
 	output := r.owner.metadataOutputContext(ctx)
 	r.Data, r.Revision, err = s.resourceWindowProjectAt(output, workspace, userID, key, r.Data, stamp, epoch)
@@ -121,6 +115,15 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	}
 	handedOff = true
 	return r, nil
+}
+
+// A window that cannot fit even on an idle server needs compatibility reads.
+// Temporary contention still asks the client to retry.
+func resourceWindowBudgetError(err error) error {
+	if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
+		return errors.Join(ErrMetadataPageBudget, err)
+	}
+	return err
 }
 
 func resourceWindowCollections(kind string) ([]string, error) {
@@ -181,6 +184,10 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 	if err := r.reserve(ctx, nextNode.cost*8+128<<10); err != nil {
 		return err
 	}
+	return r.readWindowFields(ctx, userID, fields, collections, &nextNode)
+}
+
+func (r *ResourceWindowRead) readWindowFields(ctx context.Context, userID string, fields, collections []string, nextNode *metadataLogicalNode) error {
 	target := reflect.ValueOf(&r.Data).Elem()
 	for _, name := range fields {
 		index, field, _ := metadataLogicalField(name)
@@ -257,7 +264,7 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 				item = reflect.ValueOf(entry)
 			}
 			if err != nil {
-				if name == "trash" && userID != "" && errors.Is(err, ErrResourceAccessChanged) {
+				if name == "trash" && userID != "" && errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrMetadataWorkBudget) {
 					return nil
 				}
 				return err
@@ -269,6 +276,9 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		}
 	}
 	r.Data.Trash = slices.DeleteFunc(r.Data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == "" })
+	if nextNode == nil {
+		return ctx.Err()
+	}
 	next, err := nextNode.Value(ctx, int(nextNode.cost))
 	if err != nil {
 		return err
@@ -1021,7 +1031,7 @@ func (s *SQLiteStore) TrashWindowPage(ctx context.Context, access AccessContext,
 	}
 	ctx = trackMetadataWorkDemand(context.WithValue(ctx, metadataWorkLeaseKey{}, nil))
 	stamp := p.stamp
-	source, err := s.retainInstalledSourceAt(ctx, p.workspace, stamp)
+	source, err := s.retainTrashSource(ctx, p)
 	if err != nil {
 		return RecordPage{}, err
 	}
@@ -1104,10 +1114,7 @@ func (s *SQLiteStore) TrashWindowPage(ctx context.Context, access AccessContext,
 	}
 	if err != nil {
 		r.Close()
-		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
-			return RecordPage{}, errors.Join(ErrMetadataPageBudget, err)
-		}
-		return RecordPage{}, err
+		return RecordPage{}, resourceWindowBudgetError(err)
 	}
 	if !registerMetadataOutputClose(ctx, r.Close) {
 		r.Close()
@@ -1120,11 +1127,18 @@ func (s *SQLiteStore) TrashWindowPage(ctx context.Context, access AccessContext,
 // Only the page's encoded records survive a visit.
 func (r *ResourceWindowRead) visitTrashHeaders(ctx context.Context, source *metadataLogicalSource, tx *sqlTx, workspace string, start int, development bool, visit func(int, domain.TrashEntry) error) error {
 	typ := reflect.TypeFor[domain.TrashEntry]()
+	// Bound the work of scanning hidden rows as well as the encoded page.
+	// Apply the window's row allowance only to positions visited on this page.
+	rowWork := uint64(typ.Size())*3 + 256
+	maxRows := int(resourceWindowMaxWork / rowWork)
 	if source == nil {
 		if err := r.reserve(ctx, 2<<20); err != nil {
 			return err
 		}
 		return r.canonicalCollections(ctx, tx, workspace, []string{"trash"}, start, func(index int, key RecordKey, size int64) error {
+			if index-start >= maxRows {
+				return ErrMetadataWorkBudget
+			}
 			scratch := ResourceWindowRead{owner: &ResourceRead{store: r.owner.store}, work: r.work, trashViewer: r.trashViewer}
 			defer scratch.Close()
 			snapshot := &metadataCollectionSnapshot{store: r.owner.store, tx: tx, workspace: workspace}
@@ -1159,6 +1173,9 @@ func (r *ResourceWindowRead) visitTrashHeaders(ctx context.Context, source *meta
 		if index < start {
 			return nil
 		}
+		if index-start >= maxRows {
+			return ErrMetadataWorkBudget
+		}
 		scratch := ResourceWindowRead{owner: &ResourceRead{store: r.owner.store}, work: r.work, trashViewer: r.trashViewer}
 		defer scratch.Close()
 		item, err := scratch.windowHeader(ctx, child, selected)
@@ -1168,7 +1185,7 @@ func (r *ResourceWindowRead) visitTrashHeaders(ctx context.Context, source *meta
 		entry := item.Interface().(domain.TrashEntry)
 		entry.Payload, err = scratch.trashPayload(ctx, child)
 		if err != nil {
-			if errors.Is(err, ErrResourceAccessChanged) && !development {
+			if errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrMetadataWorkBudget) && !development {
 				return nil
 			}
 			return err

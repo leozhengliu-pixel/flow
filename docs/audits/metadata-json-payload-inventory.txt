@@ -895,21 +895,21 @@ main.go:5813 main.server.createProjectReminder -> store.SQLiteStore.MutateWorksp
 main.go:5834 main.server.createIssueLoopRun -> store.SQLiteStore.MutateWorkspace "issue.loop_run_created" "POST /api/issues/{id}/loop-runs" | domain.IssueLoopRunInput | plain
 main.go:5860 main.server.deleteAttachment -> store.SQLiteStore.MutateWorkspace "attachment.deleted" "DELETE /api/issues/{id}/attachments/{attachmentId}" | map[string]string | plain
 manifest.go:101 main.server.manifestScaleManifest -> main.server.writeSyncJSON | map[string]any | dynamic
-mcp_tools.go:1438 generic paginate | domain.Comment | sized time.Time; dynamic
-mcp_tools.go:1441 generic paginate | domain.Comment | sized time.Time; dynamic
-mcp_tools.go:1459 generic paginate | domain.Comment | sized time.Time; dynamic
-mcp_tools.go:1672 generic paginate | main.mcpStatusUpdate | sized time.Time; dynamic
-mcp_tools.go:1707 generic paginate | map[string]any | dynamic
-mcp_tools.go:249 generic paginate | domain.Team | sized time.Time
-mcp_tools.go:279 generic paginate | domain.User | sized time.Time
-mcp_tools.go:344 generic paginate | domain.IssueLabel | sized time.Time
-mcp_tools.go:379 generic paginate | domain.Project | sized time.Time; dynamic
-mcp_tools.go:401 generic paginate | domain.Initiative | sized time.Time; dynamic
-mcp_tools.go:422 generic paginate | domain.Document | sized time.Time; dynamic
-mcp_tools.go:469 generic paginate | domain.ReleasePipeline | sized time.Time
-mcp_tools.go:477 generic paginate | domain.Release | sized time.Time
-mcp_tools.go:486 generic paginate | map[string]any | dynamic
-mcp_tools.go:493 generic paginate | domain.CodeReview | sized time.Time; dynamic
+mcp_tools.go:1497 generic paginate | domain.Comment | sized time.Time; dynamic
+mcp_tools.go:1500 generic paginate | domain.Comment | sized time.Time; dynamic
+mcp_tools.go:1518 generic paginate | domain.Comment | sized time.Time; dynamic
+mcp_tools.go:1731 generic paginate | main.mcpStatusUpdate | sized time.Time; dynamic
+mcp_tools.go:1766 generic paginate | map[string]any | dynamic
+mcp_tools.go:276 generic paginate | domain.Team | sized time.Time
+mcp_tools.go:306 generic paginate | domain.User | sized time.Time
+mcp_tools.go:371 generic paginate | domain.IssueLabel | sized time.Time
+mcp_tools.go:406 generic paginate | domain.Project | sized time.Time; dynamic
+mcp_tools.go:428 generic paginate | domain.Initiative | sized time.Time; dynamic
+mcp_tools.go:449 generic paginate | domain.Document | sized time.Time; dynamic
+mcp_tools.go:496 generic paginate | domain.ReleasePipeline | sized time.Time
+mcp_tools.go:504 generic paginate | domain.Release | sized time.Time
+mcp_tools.go:513 generic paginate | map[string]any | dynamic
+mcp_tools.go:520 generic paginate | domain.CodeReview | sized time.Time; dynamic
 mcp_tools_attachments.go:320 main.server.attachStoredObject -> store.SQLiteStore.MutateWorkspace "attachment.created" | untyped nil | plain
 mcp_tools_issue_detail.go:417 generic paginate | main.mcpProjectEvent | sized time.Time; dynamic
 mcp_tools_issue_detail.go:656 generic paginate | map[string]any | dynamic

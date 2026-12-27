@@ -7,11 +7,11 @@ Use `GET /api/live` for startup and liveness probes. It returns `200` with
 uses it unless `FLOW_HEALTHCHECK_URL` overrides the URL.
 
 Use `GET /api/health` for readiness and load balancers. During startup it
-returns `503` with `Retry-After`. If configured Redis is unreachable on the
+returns `503` with `Retry-After: 3`. If configured Redis is unreachable on the
 initial connection after database setup, Flow exits when
 `FLOW_REDIS_CONNECT_TIMEOUT` expires (default 15 seconds).
 Once the store and routes are ready, the check returns `200` if Redis is
-unconfigured or answers a ping. A later failed ping gives `503` with `Retry-After`.
+unconfigured or answers a ping within one second. A failed ping gives `503` with `Retry-After: 3`.
 Check [subscription delivery](configuration.md#redis-coordination-and-cluster-mode)
 separately. The first failed ping logs
 `health check degraded: redis coordinator unreachable`. Recovery logs
@@ -120,8 +120,9 @@ images, configuration and encryption keys for recovery.
   transcript parts live under `FLOW_S3_CONTENT_PREFIX` (default `content`), so
   the database backup is incomplete without that prefix.
 
-Never rely on the `domain_events` table as the only backup; workspace state is
-stored in `workspace_states`. Events older than
+Back up the entire database. Flow stores issues, metadata records and
+pending document checkpoints in separate tables outside `workspace_states`
+and `domain_events`. Events older than
 `FLOW_DOMAIN_EVENT_RETENTION_DAYS` are pruned.
 
 Backups keep deleted data until they expire: a workspace purged after its
@@ -441,7 +442,7 @@ Reproduce the paired comparison on a throwaway MySQL 8.4 database:
 
 ```bash
 cd api
-~/.flow-local/heavy.sh env GOMAXPROCS=2 \
+GOMAXPROCS=2 \
   FLOW_TEST_DATABASE_DRIVER=mysql FLOW_TEST_DATABASE_URL="$SCRATCH_MYSQL_URL" \
   FLOW_NESTED_COUNT_ISSUES=75000 FLOW_NESTED_COUNT_COMPARE=1 \
   go test -p 1 ./internal/store -run '^TestNestedIssueCountTimings$' \

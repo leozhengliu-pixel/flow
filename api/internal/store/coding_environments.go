@@ -291,10 +291,15 @@ func (s *SQLiteStore) codingEnvironmentInsertError(ctx context.Context, id strin
 	return err
 }
 
+// CodingEnvironmentRecord reads the environment without loading related rows.
+func (s *SQLiteStore) CodingEnvironmentRecord(ctx context.Context, workspaceKey, id string) (domain.CodingEnvironment, error) {
+	return scanCodingEnvironment(s.db.QueryRowContext(ctx, `SELECT `+codingEnvironmentColumns+` FROM coding_environments WHERE workspace_key=? AND id=?`, workspaceKey, id))
+}
+
 // CodingEnvironment returns one environment with its secret names (never
 // values) and its newest snapshot.
 func (s *SQLiteStore) CodingEnvironment(ctx context.Context, workspaceKey, id string) (domain.CodingEnvironment, error) {
-	environment, err := scanCodingEnvironment(s.db.QueryRowContext(ctx, `SELECT `+codingEnvironmentColumns+` FROM coding_environments WHERE workspace_key=? AND id=?`, workspaceKey, id))
+	environment, err := s.CodingEnvironmentRecord(ctx, workspaceKey, id)
 	if err != nil {
 		return environment, err
 	}

@@ -1711,7 +1711,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Cursor-paged issue query over an indexed keyset, at most 100 per page. With first/last/after/before/orderBy (or connection=1) the response is a connection and pages in both directions: pageInfo.endCursor continues forward with `first` + `after`, pageInfo.startCursor backward with `last` + `before` (`last` alone returns the final page). Without them the original page {items, hasMore, nextCursor, total} paged with `limit` + `cursor` (forward only) is returned. Cursors are bound to the filter and ordering they were issued for. Default order in connection form is createdAt, newest first.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the connection form; `getIssueRecordsLegacy` returns the original response.
    */
   getIssueRecords(request?: GetIssueRecordsRequest, options?: RequestOptions): Promise<IssueConnection> {
@@ -1721,7 +1721,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Cursor-paged issue query over an indexed keyset, at most 100 per page. With first/last/after/before/orderBy (or connection=1) the response is a connection and pages in both directions: pageInfo.endCursor continues forward with `first` + `after`, pageInfo.startCursor backward with `last` + `before` (`last` alone returns the final page). Without them the original page {items, hasMore, nextCursor, total} paged with `limit` + `cursor` (forward only) is returned. Cursors are bound to the filter and ordering they were issued for. Default order in connection form is createdAt, newest first.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the original response (no pagination arguments); `getIssueRecords` returns the connection form.
    */
   getIssueRecordsLegacy(request?: GetIssueRecordsLegacyRequest, options?: RequestOptions): Promise<IssueRecordPage> {

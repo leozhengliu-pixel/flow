@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -967,6 +968,52 @@ func issueGroupAttribute(group string) string {
 		return "estimate"
 	}
 	return ""
+}
+
+// WithIssueReleases adds just the matching release memberships to the issue
+// policy snapshot. Counts, estimates and cursor scope share that selection.
+func (r *IssueReadSnapshot) WithIssueReleases(ctx context.Context, query IssueRecordQuery) (context.Context, error) {
+	if r.tx == nil || query.Access == nil || query.Access.WorkspaceID != r.workspaceID {
+		return nil, ErrPeerSnapshotRequired
+	}
+	binding, _, err := r.store.directorySnapshot(ctx, query.Workspace, query.Access.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if binding.reader != r.tx {
+		return nil, ErrPeerSnapshotRequired
+	}
+	source := &ResourceRead{store: r.store}
+	defer source.Close()
+	if err := source.reserve(ctx, uint64(len(query.ReleaseIDs))*128+4096); err != nil {
+		return nil, err
+	}
+	if err := source.recoverSnapshotSource(ctx, r.tx, query.Workspace, binding.stamp, []string{"workspace", "releases"}); err != nil {
+		return nil, err
+	}
+	wanted := make(map[string]bool, len(query.ReleaseIDs))
+	for _, id := range query.ReleaseIDs {
+		wanted[id] = true
+	}
+	held := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	held.metadata.Releases = nil
+	err = source.visitNative(ctx, "releases", func(_ int, node metadataLogicalNode) error {
+		return source.withHeader(ctx, node, []string{"ID", "SlugID"}, func(header reflect.Value) error {
+			release := header.Interface().(domain.Release)
+			if !wanted[release.ID] && !wanted[release.SlugID] {
+				return nil
+			}
+			value, err := r.work.projectNode(ctx, node, "ID", "SlugID", "IssueIDs")
+			if err == nil {
+				held.metadata.Releases = append(held.metadata.Releases, value.Interface().(domain.Release))
+			}
+			return err
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, workspaceReadKey{}, held), nil
 }
 
 // Release-scoped queries resolve the current associated issue IDs and constrain

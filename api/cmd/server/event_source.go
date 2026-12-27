@@ -1140,10 +1140,13 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 		frame.Close()
 		return true, false
 	}
-	if sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool); sidechannel {
+	sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool)
+	if sidechannel {
 		frame.noCursor = true
 	}
-	ok := frame.WriteSSE(w, s.realtime.node) && flushRealtime(w)
+	ok := writeSummaryFrame(r, sidechannel && frame.Visible() && frame.kind == "workspace.resync_required", func() bool {
+		return frame.WriteSSE(w, s.realtime.node) && flushRealtime(w)
+	})
 	frame.Close()
 	if traceSSEExits && !ok {
 		noteSSEExit(w, "flush", event.Type, nil, false)

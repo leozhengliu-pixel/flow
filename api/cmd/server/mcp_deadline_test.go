@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // The store closes outside the bubble. After the last release, even an
@@ -173,6 +177,123 @@ func TestPublicMCPWorkflowDeadline(t *testing.T) {
 		}
 		if got := mcpToolErrorText(t, reply); got != "The tool timed out. Please retry." {
 			t.Fatal(got)
+		}
+	})
+}
+
+func TestMCPLongCall(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+	}
+	withSessionServer(t, config, func(t *testing.T, s *server, handler http.Handler) {
+		f := mcpContractFixture{repository: s.store, data: s.store.Bootstrap()}
+		key := f.addMCPKey(t, "long-call", f.data.Viewer.ID, []string{"read", "write"}, nil)
+		s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools, s.agent.WorkerSecret = true, true, true, testWorkerSecret
+		_, token := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: f.data.Workspace.URLKey, SessionID: "long-call", Kind: store.AgentRunKindChat}, agentRunPrincipal{Mode: agentRunModeUser, UserID: f.data.Viewer.ID})
+		for _, tc := range []struct{ auth, cause string }{{token, "none"}, {key, "canceled"}} {
+			logs := captureServerLogs(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			before := len(s.store.Bootstrap().Documents)
+			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type != "document.created" {
+					return
+				}
+				time.Sleep(29 * time.Second)
+				if strings.Contains(logs.String(), "tool=save_document") {
+					t.Error("early tool warning")
+				}
+				time.Sleep(2 * time.Second)
+				got := logs.String()
+				if strings.Count(got, "tool=save_document") != 1 || !strings.Contains(got, "level=WARN") ||
+					!strings.Contains(got, "stage=mcp.run") || !strings.Contains(got, "elapsed_ms=30000") {
+					t.Error("expected one warning during the write at 30 seconds")
+				}
+				if tc.cause == "canceled" {
+					cancel()
+					synctest.Wait()
+					if !strings.Contains(logs.String(), "cause=canceled") {
+						t.Error("caller departure was not reported while the write was still active")
+					}
+				}
+			})
+			call := func(ctx context.Context) map[string]any {
+				args := map[string]any{"title": "private_title_" + tc.cause, "idempotencyKey": "private_key"}
+				return mcpSuccessfulReceipt(t, callMCPReceipt(t, ctx, handler, tc.auth, "private_key", "save_document", args))
+			}
+			first := call(ctx)
+			got := logs.String()
+			if strings.Count(got, "tool=save_document") != 2 || !strings.Contains(got, "cause="+tc.cause) ||
+				strings.Contains(got, "private_") || strings.Contains(got, f.data.Viewer.ID) {
+				t.Errorf("expected one safe follow-up with cause %s", tc.cause)
+			}
+			if retry := call(t.Context()); first["id"] == nil || !reflect.DeepEqual(first, retry) || len(s.store.Bootstrap().Documents) != before+1 {
+				t.Fatal("expected the same receipt and a single committed document")
+			}
+			time.Sleep(31 * time.Second)
+			if strings.Count(logs.String(), "tool=save_document") != 2 {
+				t.Error("duplicate warning or fast replay logged")
+			}
+		}
+		// A different submission with the same key ends during the receipt check.
+		logs := captureServerLogs(t)
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "SELECT result,created_at FROM agent_run_keys") {
+				time.Sleep(61 * time.Second)
+			}
+		})
+		args := map[string]any{"title": "private_other", "idempotencyKey": "private_key"}
+		mcpToolErrorText(t, callMCPReceipt(t, ctx, handler, key, "", "save_document", args))
+		if got := logs.String(); strings.Count(got, "tool=save_document") != 2 || !strings.Contains(got, "stage=mcp.claim") ||
+			!strings.Contains(got, "cause=tool") || strings.Contains(got, "private_") {
+			t.Error("expected one warning for the slow receipt check and one for its result")
+		}
+
+		// The slot waiter and the caller observer both see the cancellation.
+		logs = captureServerLogs(t)
+		s.toolCallLimiter = newToolCallLimiter(1)
+		s.toolCalls().slots <- struct{}{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		defer time.AfterFunc(31*time.Second, cancel).Stop()
+		mcpToolErrorText(t, callMCPReceipt(t, ctx, s.mcpHTTP(false), key, "", "get_workspace", nil))
+		if got := logs.String(); strings.Count(got, "tool=get_workspace") != 2 || !strings.Contains(got, "stage=mcp.slot_wait") ||
+			strings.Count(got, "cause=canceled") != 1 {
+			t.Error("expected a single cancellation report for the slot wait")
+		}
+	})
+}
+
+func TestMCPLongBatchAfterItemFailure(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	withSessionServer(t, config, func(t *testing.T, s *server, handler http.Handler) {
+		f := mcpContractFixture{repository: s.store, data: s.store.Bootstrap()}
+		key := f.addMCPKey(t, "long-batch", f.data.Viewer.ID, []string{"read", "write"}, nil)
+		for _, outcome := range []string{"mcp tool finished", "mcp caller gone"} {
+			doc := mcpSuccessfulReceipt(t, callMCPReceipt(t, t.Context(), handler, key, "", "save_document", map[string]any{"title": outcome}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logs := captureServerLogs(t)
+			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "document.deleted" {
+					if !strings.Contains(logs.String(), "tool=delete_document") {
+						t.Error("expected the first item failure before the second delete")
+					}
+					time.Sleep(31 * time.Second)
+					if outcome == "mcp caller gone" {
+						cancel()
+						synctest.Wait()
+					}
+				}
+			})
+			callMCPReceipt(t, ctx, handler, key, "", "delete_document", map[string]any{"ids": []string{"missing-document", doc["id"].(string)}})
+			got := logs.String()
+			if strings.Count(got, "mcp tool still running") != 1 || strings.Count(got, outcome) != 1 {
+				t.Errorf("expected one long batch warning and one %q", outcome)
+			}
 		}
 	})
 }

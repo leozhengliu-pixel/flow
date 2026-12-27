@@ -119,17 +119,28 @@ only issues the key can read. Labels embedded in issues omit `issueCount`.
 Use `GET /api/issue-labels` for counts. When creating or editing an initiative,
 `projectIds` keeps the first occurrence of each ID in the supplied order.
 
-Issues are queried with `GET /api/issue-records`, an indexed keyset query of at
-most 100 issues per page. With `first`/`after`, `last`/`before`, `orderBy`
+`GET /api/issue-records` returns a connection (default 50, maximum 100)
+with `first`/`after`, `last`/`before`, `orderBy`
 (`createdAt` default, `updatedAt`, `priority`, `title`, `sortOrder`),
-`orderDirection` or `connection=1` it answers with a connection that pages in
-both directions (`totalCount` with `includeTotal=true`); `last` without
-`before` returns the final page. Without them it returns the original page,
-`{items, hasMore, nextCursor, total}`, paged forward with `limit` and `cursor`
-(`sort`, `direction`). `archived` is `false` (default), `true` (only archived)
-or `all`; `includeArchived=true` means `all`. `filter` takes the view filter
-tree used by saved views (`IssueFilter` in the OpenAPI document). A cursor is
-bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
+or `connection=1`.
+Use `orderDirection=asc` or `desc` to change direction. This parameter alone
+does not select a connection. Use `last` without `before` for the final page.
+Add `includeTotal=true` for `totalCount`.
+
+Otherwise the response is `{items, hasMore, nextCursor, total}`. Page forward
+with `limit` (default 100, capped at 500) and `cursor`. The default order is
+`sort=sortOrder&direction=asc`. Without `includeTotal=true`, `total` is -1.
+With `nested=true`, the page size applies to top-level items. Up to 1,000 matching
+sub-issues appear separately in `descendants`. Check `descendantsTruncated` for
+additional matches.
+
+Both forms accept `archived=false` (default), `true` (only archived) or `all`.
+On connections, `includeArchived=true` selects `all` if you omit `archived`.
+`filter` takes the filter tree used by saved views (`IssueFilter` in the
+OpenAPI document). A cursor is
+bound to the filter and ordering it was issued for. If the issues of a
+selected release change, the next page can return HTTP 400. Start again from
+the first page. `GET /api/issue-records/{id}`
 accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
 `is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
 nonempty checks also use the ID, even when a display name remains.
@@ -439,17 +450,21 @@ limit ÷ hour.
 | --- | --- | --- | --- |
 | API key | 2,500 | 3,000,000 | user |
 | OAuth token | 5,000 | 2,000,000 | user (or app user) per application |
-| Unauthenticated (`/oauth/*`, `/mcp` without a valid token, upload and signed-file links, failed credentials) | 600 | 100,000 | client IP |
+| Unauthenticated (OAuth, MCP, upload links, signed-file links) | 600 | 100,000 | client IP, separate budget for each of the four groups |
+| Failed API credentials (401) | 600 | — | client IP |
 | Browser session | unlimited | unlimited | user |
 
-Complexity is the REST equivalent of GraphQL query cost: 1 point per request
-plus 1 per node a list may return (its `first`/`last`/`limit`, or 50).
-Workspace snapshots (`/api/bootstrap`, export downloads) cost 5,000 points; a
-single request may cost at most 10,000. Some endpoints also have their own
-budget: `fileUpload` (POST /api/files, 1,000/h), `attachmentFromUrl` (250/h),
+Most requests cost 1 point. Reads add the requested page size, up to 250.
+Without a size, issue queries and lists that always return connections add 50.
+Search, semantic search and issue batch writes cost 100 points each.
+`/api/bootstrap`, `/api/issue-records/bootstrap` and export downloads cost
+5,000 points each. The default per-request maximum is 10,000. Exceeding it
+returns 400 without `Retry-After`. Separate hourly limits also apply to
+`fileUpload` (POST /api/files, 1,000/h), `attachmentFromUrl` (250/h) and
 `exportCreate` (30/h).
 
-Every limited response carries:
+Headers reflect the budgets checked. If the request budget runs out, Flow
+returns 429 before checking complexity or endpoint limits.
 
 | Header | Value |
 | --- | --- |
@@ -473,7 +488,7 @@ the asset URL.
 
 ```bash
 # 1. Prepare (write scope). size must be exact; at most the upload limit
-#    (server.storage.uploadMaxBytes in the config file, 100 MB by default).
+#    (server.storage.uploadMaxBytes in the config file, 100 MiB by default).
 curl -s "$FLOW_BASE_URL/api/files" -H "Authorization: Bearer $FLOW_TOKEN" \
   -H 'Content-Type: application/json' \
   --data '{"filename":"screenshot.png","contentType":"image/png","size":48213}'
@@ -487,6 +502,12 @@ curl -X PUT --data-binary @screenshot.png -H 'Content-Type: image/png' "$UPLOAD_
 # 3. Reference assetUrl in Markdown (issue descriptions, comments, documents)
 #    or attach it to an issue (see Attachments).
 ```
+
+Preparation counts unexpired pending and in-progress uploads. Each user can
+have 32 per workspace. Their combined size across all users in a workspace
+can reach 256 MiB or four times the upload limit, whichever is larger
+(400 MiB by default). If a request would exceed either limit, `POST /api/files`
+returns 429 without `Retry-After`. Finish an upload or wait for one to expire.
 
 Pending uploads are stored in the database, so the prepare call, the PUT and
 later downloads may reach different API instances. Workspace upload policies
@@ -525,7 +546,8 @@ For clients that cannot send headers (an `<img>` tag, a chat unfurl), request
 short-lived signed URLs, valid for 1 second to 7 days:
 
 - `GET /api/files/sign?url=<file URL>&url=…&expiresIn=3600` returns
-  `{"files":[{"url","signedUrl","expiresAt"}]}` for files you can read.
+  `{"files":[{"url":"…","signedUrl":"…","expiresAt":"…"}]}` for files you can read.
+  Pass 1 to 100 `url` parameters. The default lifetime is 3,600 seconds.
 - Or send `X-Flow-File-Urls-Expire-In: <seconds>` (alias
   `Public-File-Urls-Expire-In`) on any API request: every `/uploads/…` URL in
   the JSON response, including Markdown, is replaced by a signed URL. Only

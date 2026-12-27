@@ -75,7 +75,7 @@ func (s *server) boundedPointResourceDecision(r *http.Request, workspace, userID
 				}
 				if err == nil {
 					if allowed {
-						handOffPointResourceAuthority(r, &pointResourceAuthority{workspace: workspace, userID: userID, kind: kind, ref: ref, access: access})
+						handOffPointResourceAuthority(r, &pointResourceAuthority{workspace: workspace, userID: userID, kind: kind, ref: ref, id: read.ID, access: access})
 					}
 					return allowed
 				}

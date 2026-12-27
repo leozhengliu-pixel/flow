@@ -49,7 +49,7 @@
         "updateIssueRecord",
         "buildIssueRecordAuthorizationData"
       ],
-      "reason": "The bounded representation uses the proven IssueQueryAccess policy and SQL visibility query only. The borrowed-store query helper retains the literal full development fallback for legacy stores, including COLD draft facades. issue creation compares creation/fields/permission/query-scope behavior and unchanged projection SQL (19/admin,14/other); issue record authorization covers 960 general authorization route/principal/reload comparisons; draft and settings reads proves COLD draft capture timing and literal old behavior through mutation/response. Bootstrap filters, grouping, old identifiers, selected keys and issue/reference reads retain their existing proven native paths. No partial Bootstrap is passed as full mutation input."
+      "reason": "IssueQueryAccess and SQL visibility cover bounded queries. During refresh, browser pages and groups also select release memberships from that snapshot when filtering by release. The borrowed-store query helper retains the literal full development fallback for legacy stores, including COLD draft facades. issue creation compares creation/fields/permission/query-scope behavior and unchanged projection SQL (19/admin,14/other); issue record authorization covers 960 general authorization route/principal/reload comparisons; draft and settings reads proves COLD draft capture timing and literal old behavior through mutation/response. Bootstrap filters, grouping, old identifiers, selected keys and issue/reference reads retain their existing proven native paths. No partial Bootstrap is passed as full mutation input."
     },
     "prepareIssueUpdate": {
       "owner": "P21",

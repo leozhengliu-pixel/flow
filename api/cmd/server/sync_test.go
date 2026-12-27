@@ -9,12 +9,79 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestSyncManifestStatusSnapshot(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	workspace := f.data.Workspace.URLKey
+	for _, kind := range []string{"projects", "initiatives"} {
+		if _, err := repo.BackfillMetadataCatalog(t.Context(), workspace, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := rtSQL(t, config)
+	defer db.Close()
+	setPair := func(revision string) {
+		t.Helper()
+		query := `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field IN ('projects','initiatives')`
+		if _, err := db.ExecContext(t.Context(), pinnedRequestRebind(config.Driver, query), revision, workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPair("before")
+	// The installed handler starts one access transaction. The two
+	// catalog statements used to run outside it without a second start.
+	const oldStarts, oldCatalogReads = 1, 2
+	var starts atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(scaleRequest(workspace, f.data.Viewer).Context(), &starts)
+	reads, changed := 0, false
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if reads == 1 && !changed {
+			setPair("after")
+			changed = true
+		}
+		if strings.Contains(query, "FROM metadata_catalog_collections") {
+			reads++
+		}
+	})
+	w := httptest.NewRecorder()
+	f.service.syncManifest(w, scaleSmallReadRequest(f, "/api/sync/manifest").WithContext(ctx))
+	got := decodeRecorder[syncManifestResponse](t, w, http.StatusOK)
+	if !changed || starts.Load() != oldStarts || reads != oldCatalogReads-1 || got.Collections["projects"].Revision != "before" || got.Collections["initiatives"].Revision != "before" {
+		t.Fatalf("starts=%d catalog reads=%d, collections=%v", starts.Load(), reads, got.Collections)
+	}
+
+	w = httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/sync/manifest"))
+	got = decodeRecorder[syncManifestResponse](t, w, http.StatusOK)
+	if got.Collections["projects"].Revision != "after" || got.Collections["initiatives"].Revision != "after" {
+		t.Fatal("expected the new catalog pair on the next request")
+	}
+
+	// A held reader must still see the versions at its own snapshot.
+	access, err := repo.ResolveAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := repo.BeginIssueReadSnapshot(t.Context(), workspace, &store.WriteCollections{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	setPair("later")
+	project, initiative, err := repo.ReadManifestStatuses(read.Context(), access)
+	if err != nil || project.Revision != "after" || initiative.Revision != "after" {
+		t.Fatalf("held revisions %q and %q: %v", project.Revision, initiative.Revision, err)
+	}
+}
 
 func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 	scaleOptions(t)

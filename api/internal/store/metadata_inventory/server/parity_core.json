@@ -330,7 +330,7 @@
     "resourceHistory": {
       "owner": "P16",
       "status": "reviewed",
-      "reason": "Project and initiative history reuse the request's workspace role and source-resource authority or resolve it before loading the admin-only audit query. The handler checks policy and credential again after loading entries. Trusted calls without HTTP authentication can still use the identity-only workspaceDataScoped projection. TestScaleProjectPointReadsDifferential and TestHistoryAuthorizationDifferential cover response parity and retained authority. TestPointReadDeliveryRechecksCredential revokes the session during the audit query.",
+      "reason": "Project and initiative history reuse the request's workspace role and source-resource authority or resolve it before loading the admin-only audit query. The audit query uses the resolved initiative ID from the matching access decision. The browser initiative page selects entries under the same pinned authorization as the initiative. The handler checks policy and credential again after loading entries. Trusted calls without HTTP authentication can still use the identity-only workspaceDataScoped projection. TestScaleProjectPointReadsDifferential and TestHistoryAuthorizationDifferential cover response parity and retained authority. TestPointReadDeliveryRechecksCredential revokes the session during the audit query.",
       "accessors": [
         "workspaceData"
       ],

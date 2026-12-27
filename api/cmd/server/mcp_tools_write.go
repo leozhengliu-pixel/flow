@@ -1208,7 +1208,7 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 	}
 	if doc != "" {
 		request := store.DocumentReadRequest{Ref: doc, PointPolicy: true, AuthorizationOnly: true, SkipProjects: true}
-		read, err := s.beginDocumentPolicyRead(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, request, true)
+		read, err := s.beginDocumentPolicyRead(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, request, documentPolicyCommentTool)
 		if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved) {
 			return nil, store.ErrResourceAccessChanged
 		}

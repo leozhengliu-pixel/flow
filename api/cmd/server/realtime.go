@@ -931,7 +931,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	boundedWriter.releaseShare()
 	if negotiated && since != "" && !durable {
 		// The opening flush may have blocked before this cursor refusal.
-		if id, err := s.store.WorkspaceIDForKey(r.Context(), workspace); err != nil || id != metadata.Workspace.ID {
+		if id, err := s.store.WorkspaceIDForKey(r.Context(), workspace); err != nil || id != metadata.Workspace.ID ||
+			r.Context().Err() != nil || s.freshStreamCredentialError(r.Context()) != nil {
 			return
 		}
 		writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node)

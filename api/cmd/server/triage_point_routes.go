@@ -141,6 +141,9 @@ func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace, share
 	if r.Method != http.MethodPost {
 		collections = append(collections, "labels")
 	}
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser && read.detached != nil {
+		r = r.WithContext(read.TriagePointContext(r.Context()))
+	}
 	point, err := s.beginPointAuthorization(r, collections...)
 	if err != nil {
 		return nil, err
@@ -203,6 +206,16 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	var running, failed bool
 	for attempt := 0; ; attempt++ {
 		issue, point := current.issue, current.point
+		if read, ok := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+			id, epoch := read.Authority()
+			if id != point.Workspace.ID || epoch != point.AccessEpoch() {
+				point.Close()
+				if id != point.Workspace.ID || !s.retryIssueRead(w, read.detached, read) {
+					issueRecordsErrorFor(w, r, store.ErrResourceAccessChanged)
+				}
+				return
+			}
+		}
 		workspace := point.Workspace.URLKey
 		var failedAt time.Time
 		var hasFailure bool
@@ -229,10 +242,9 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 			}
 			cancel()
 		}
-		if !stale {
-			break
+		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed, attempt > 0) {
+			return
 		}
-		// A background triage run finished after current was snapshotted.
 		// Close the stale point read first so work reservations never overlap.
 		point.Close()
 		if ownedPoint == point {
@@ -256,7 +268,10 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 		ownedPoint = fresh.point
 		current = fresh
 	}
+}
 
+func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request, current *triagePointRead, running, failed, last bool) (reread bool) {
+	ctx := r.Context()
 	issue, point := current.issue, current.point
 	items, err := point.ActiveTriageSuggestions(ctx, issue.ID)
 	if err != nil {
@@ -314,11 +329,36 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	if failed && !running {
 		response["failed"] = true
 	}
-	if err := s.validatePointAuthorization(r, point); err != nil {
+	if err := s.validateReadCredential(r); err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	settings := current.metadata.WorkspaceSettings
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if _, run := agentRunFrom(ctx); !run && credential.sessionToken != "" && credential.apiKey == nil && documentRecordCredential(r) == nil {
+		days := int(workspaceSessionDuration(settings) / (24 * time.Hour))
+		if err := s.store.CheckSessionDuration(ctx, credential.sessionToken, days); err != nil {
+			if !writeAuthCheckFailure(w, err) {
+				issueRecordsErrorFor(w, r, store.ErrAuthForbidden)
+			}
+			return
+		}
+		if !s.authorizeAuthenticationPolicy(w, r, current.metadata, point.Role) {
+			return
+		}
+	}
+	if !triageIntelligenceEnabled(settings) {
+		writeError(w, http.StatusForbidden, "This workspace feature is disabled")
+	} else if same, err := point.TriageCurrent(ctx); err != nil {
+		issueRecordsErrorFor(w, r, err)
+	} else if !same && !last {
+		// Another edit moved the revision. One reread catches a finished run.
+		// Constant edits must neither refuse nor repeat a poll with valid authority.
+		return true
+	} else {
+		writeJSON(w, http.StatusOK, response)
+	}
+	return false
 }
 
 func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, read *triagePointRead) {

@@ -157,25 +157,73 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	scaleOptions(t)
 	p := newBrowserPeer(t)
 	p.peer.initCoding(appconfig.CodingConfig{})
+	p.peer.coding.config.Enabled = true
 	key := p.data.Workspace.URLKey
 	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
 	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
+	seedPulseView(t, p, p.data.Viewer)
+	seedInitiativePanel(t, p, p.data.Viewer)
+	seedAdminPanels(t, p)
+	seedDocumentPanels(t, p, p.data.Viewer.ID)
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
+	session := peerTaskSession(t, p.repository, peerCodingTask(key, codingAnchorAgentChat, p.data.Viewer.ID))
+	snapshot := panelSnapshot(t, p.scalePlatformFixture, p.data.Viewer.ID)
 	newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/issue-records", p.peer.listIssueRecords)
 	mux.HandleFunc("GET /api/issue-records/{id}/context", p.peer.getIssueRecordContext)
 	mux.HandleFunc("GET /api/issue-records/{id}/related", p.peer.getIssueRecordRelated)
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
+	mux.HandleFunc("GET /api/documents/{id}/comments", p.peer.listDocumentComments)
+	mux.HandleFunc("GET /api/documents/{id}/history", p.peer.documentContentHistory)
+	mux.HandleFunc("GET /api/documents/{id}/history/{revisionId}", p.peer.scaleRevision)
+	mux.HandleFunc("GET /api/initiatives/{id}/history", p.peer.initiativeHistory)
+	mux.HandleFunc("GET /api/pulse/subscriptions/{type}/{id}", p.peer.getPulseSubscription)
+	mux.HandleFunc("GET /api/pulse/subscriptions/initiative/{id}/project-updates", p.peer.getInitiativeProjectUpdatesSubscription)
+	mux.HandleFunc("GET /api/documents/{id}/permissions", p.peer.listDocumentPermissions)
+	mux.HandleFunc("GET /api/initiatives/{id}", p.peer.getInitiativeRecord)
+	mux.HandleFunc("GET /api/pulse/feed", p.peer.getPulseFeed)
+	mux.HandleFunc("GET /api/initiatives/{id}/updates", p.peer.listInitiativeUpdates)
+	mux.HandleFunc("GET /api/teams/{id}/settings", p.peer.getTeamSettings)
+	mux.HandleFunc("GET /api/teams/{id}/recurring-issues", p.peer.listTeamRecurringIssues)
+	mux.HandleFunc("GET /api/webhooks", p.peer.listWebhooks)
+	mux.HandleFunc("GET /api/webhooks/{id}/deliveries", p.peer.listWebhookDeliveries)
+	mux.HandleFunc("GET /api/workspace/audit-log", p.peer.listAuditLog)
+	mux.HandleFunc("GET /api/integrations", p.peer.listIntegrations)
+	mux.HandleFunc("GET /api/push-subscriptions", p.peer.listPushSubscriptions)
+	mux.HandleFunc("GET /api/resource-windows/trash", p.peer.scaleTrash)
+	mux.HandleFunc("GET /api/application-installations", p.peer.listApplicationInstallations)
+	mux.HandleFunc("GET /api/coding/sessions/{id}/artifacts", p.peer.listCodingSessionArtifacts)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
+	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
+	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
+	mux.HandleFunc("GET /api/coding/environments", p.peer.listCodingEnvironments)
+	mux.HandleFunc("GET /api/agent/sessions", p.peer.listAgentSessions)
+	mux.HandleFunc("GET /api/reviews", p.peer.listReviews)
+	mux.HandleFunc("GET /api/loop-templates", p.peer.listLoopTemplates)
+	mux.HandleFunc("GET /api/coding/usage", p.peer.getCodingUsage)
+	mux.HandleFunc("GET /api/workspace/ai-credits", p.peer.getAIUsageCredits)
+	mux.HandleFunc("GET /api/account/connections", p.peer.listPersonalConnections)
+	mux.HandleFunc("GET /api/account/identities", p.peer.listAccountIdentities)
+	mux.HandleFunc("GET /api/account/sessions", p.peer.listAccountSessions)
+	mux.HandleFunc("GET /api/account/passkeys", p.peer.listPasskeys)
+	mux.HandleFunc("GET /api/account/signing-key", p.peer.getCommitSigningKey)
+	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
+	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
+	mux.HandleFunc("GET /api/coding/snapshots/{id}/logs", p.peer.getCodingSnapshotLogs)
+	mux.HandleFunc("GET /api/coding/environments/{id}", p.peer.getCodingEnvironment)
+	mux.HandleFunc("GET /api/resource-preferences", p.peer.resourcePreferences)
 	mux.HandleFunc("GET /api/coding/status", p.peer.getCodingStatus)
 	base := p.peer.authenticate(mux)
 	routed := p.peer.withColdMetadataRouteMux(mux, base)
+	const page = "/api/issue-records?projection=list&q=Orchard&limit=2"
+	const history = page + "&includeStatusHistory=true"
 	count := func(handler http.Handler, path string) int64 {
 		var statements atomic.Int64
 		observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -184,19 +232,87 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		})
 		if w := browserPeerGET(t, p, observe, p.admin, path); w.Code != 200 {
 			t.Fatalf("%s: status %d", path, w.Code)
+		} else if path == history && (!strings.Contains(w.Body.String(), issue.ID) || !strings.Contains(w.Body.String(), "statusIntervals")) {
+			t.Fatal("expected status history for the issue on the page")
 		}
 		return statements.Load()
 	}
+	count(base, page)
 	for _, path := range []string{
+		"/api/documents/panel-doc/comments",
+		"/api/documents/panel-doc/permissions",
+		historyList + "?projection=summary&limit=200", historyList + "?limit=200", historyList + "/panel-revision",
+		initiativeActivity, pulseChoice, pulseProjects, pulseDraftPage(), pulseSaved,
+		"/api/pulse/feed?view=following&limit=30", "/api/pulse/feed?view=popular&limit=30",
+		"/api/initiatives/panel-initiative",
+		"/api/pulse/feed?view=all&limit=30",
+		"/api/pulse/feed?view=created&limit=30",
+		"/api/initiatives/panel-initiative/updates",
+		"/api/initiatives/panel-initiative/updates?window=1&limit=20",
+		"/api/teams/" + p.data.Teams[0].ID + "/settings",
+		"/api/teams/" + p.data.Teams[0].ID + "/recurring-issues",
+		"/api/webhooks",
+		"/api/webhooks/panel-hook/deliveries",
+		"/api/webhooks/panel-hook/deliveries?status=failed",
+		"/api/workspace/audit-log",
+		"/api/integrations",
+		"/api/push-subscriptions",
+		"/api/resource-windows/trash?collection=trash&limit=50",
+		"/api/application-installations",
+		"/api/coding/sessions/" + session.ID + "/artifacts",
+		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
 		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
+		"/api/coding/settings",
+		"/api/coding/models",
+		"/api/coding/environments",
+		"/api/coding/environments?archived=true",
+		"/api/agent/sessions",
+		"/api/reviews",
+		"/api/reviews?cursor=50",
+		"/api/reviews?cursor=50.1",
+		"/api/loop-templates",
+		"/api/coding/usage",
+		"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z",
+		"/api/workspace/ai-credits",
+		"/api/account/connections",
+		"/api/account/identities",
+		"/api/account/sessions",
+		"/api/account/passkeys",
+		"/api/account/signing-key",
+		"/api/account/data-exports",
+		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
+		"/api/coding/snapshots/" + snapshot.ID + "/logs",
+		"/api/coding/environments/" + snapshot.EnvironmentID,
+		"/api/resource-preferences",
 		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
 	} {
-		count(base, path)
+		installed := base
+		if strings.HasPrefix(path, "/api/webhooks") || strings.HasPrefix(path, "/api/teams/") && strings.HasSuffix(path, "/settings") {
+			// Keep the settings membership supplied by the mux on both paths.
+			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				q.Set("extra", "1")
+				r.URL.RawQuery = q.Encode()
+				routed.ServeHTTP(w, r)
+			})
+		}
+		if path == "/api/resource-preferences" || path == "/api/integrations" || path == "/api/push-subscriptions" {
+			// The baseline has no routing mux to supply the legacy read scope.
+			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, scope := store.WithColdScope(r.Context(), "GET "+path)
+				defer scope.Close()
+				base.ServeHTTP(w, r.WithContext(ctx))
+			})
+		}
+		count(installed, path)
 		count(routed, path)
-		want, got := count(base, path), count(routed, path)
+		want, got := count(installed, path), count(routed, path)
 		t.Logf("%s: installed %d, browser %d statements", path, want, got)
+		if path == history && want != count(base, page)+1 {
+			t.Error("history should add only the transition query")
+		}
 		if want == 0 || got != want {
 			t.Errorf("%s idle SQL count changed", path)
 		}

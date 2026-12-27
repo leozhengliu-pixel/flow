@@ -84,7 +84,7 @@ updates and real-time invalidation to keep active sessions synchronized.
 
 ### Prerequisites
 
-- Go `1.26.3` or the version declared in [`api/go.mod`](api/go.mod)
+- Go `1.26.12` as declared in [`api/go.mod`](api/go.mod)
 - Node.js `24.19+` LTS (the production baseline declared in [`.nvmrc`](.nvmrc))
 - npm `10.9.2`
 
@@ -165,12 +165,12 @@ by default); see [docs/configuration.md](docs/configuration.md).
 | `FLOW_DATABASE_DRIVER` | `sqlite` | `sqlite`, `postgres`, or `mysql`. |
 | `FLOW_DATABASE_PATH` | `data/flow.db` | SQLite database path. |
 | `FLOW_DATABASE_URL` | unset | PostgreSQL/MySQL connection URL. |
-| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized state size for one workspace. |
+| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Size limit for the serialized workspace root. Separate records do not count toward its size. |
 | `FLOW_REDIS_MODE` | `disabled` | `disabled`, `standalone`, or `cluster`; PostgreSQL/MySQL is required when enabled. |
 | `FLOW_REDIS_URL` | unset | Redis connection URL; alternatively use `FLOW_REDIS_ADDRS`. |
 | `FLOW_STORAGE_DRIVER` | `local` | `local` or `s3`. |
 | `FLOW_STORAGE_LOCAL_PATH` | `data/uploads` | Local attachment storage directory. |
-| `FLOW_APP_URL` | unset | Public web origin used in account emails. |
+| `FLOW_APP_URL` | `http://localhost:5173` (image default `http://127.0.0.1:5173`) | Public web origin used in account emails. |
 | `FLOW_SMTP_HOST` | unset | SMTP server hostname. |
 | `FLOW_SMTP_PORT` | `587` | SMTP server port. |
 | `FLOW_SMTP_USERNAME` | unset | SMTP authentication username. |

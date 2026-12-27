@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +24,15 @@ func newBrowserPeer(t *testing.T) syncChangesPair {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	return syncChangesPairWithConfig(t, config)
+}
+
+// Member joins change the user directory and need an installation of their
+// own. Start the next change from that generation for forward reads.
+func installBrowserPrincipals(t *testing.T, p syncChangesPair) {
+	t.Helper()
+	if err := p.peer.store.ReloadWorkspace(t.Context(), p.data.Workspace.URLKey); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Keep the installation pending for at least three seconds, including a
@@ -44,6 +56,16 @@ func holdBrowserPeer(t *testing.T, p syncChangesPair) http.Handler {
 
 func holdBrowserInstall(t *testing.T, peer *server, key string) {
 	t.Helper()
+	finish := startBrowserInstall(t, peer, key)
+	hold := time.After(3 * time.Second)
+	t.Cleanup(func() {
+		<-hold
+		finish()
+	})
+}
+
+func startBrowserInstall(t *testing.T, peer *server, key string) func() {
+	t.Helper()
 	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(key)); err != nil {
 		t.Fatal(err)
 	}
@@ -58,15 +80,35 @@ func holdBrowserInstall(t *testing.T, peer *server, key string) {
 	case <-load.done:
 		t.Fatal("peer installation did not start")
 	}
-	hold := time.After(3 * time.Second)
+	resume := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(func() {
-		<-hold
-		close(release)
+		resume()
 		<-load.done
 		if load.err != nil {
 			t.Error(load.err)
 		}
 	})
+	return resume
+}
+
+// Release the installer only when the request joins its wait.
+func browserInstallGET(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	resume := startBrowserInstall(t, p.peer, p.data.Workspace.URLKey)
+	waited := false
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, func() bool {
+			waited = true
+			resume()
+			return false
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	w := browserPeerGET(t, p, observe, client, path)
+	if !waited {
+		t.Fatalf("%s returned %d before joining the installation", path, w.Code)
+	}
+	return w
 }
 
 func browserPeerGET(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path string) *httptest.ResponseRecorder {
@@ -82,6 +124,22 @@ func browserPeerGET(t *testing.T, p syncChangesPair, handler http.Handler, clien
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	return w
+}
+
+func sameBrowserPeerBody(t *testing.T, a, b *httptest.ResponseRecorder) bool {
+	t.Helper()
+	if a.Code < http.StatusBadRequest {
+		return bytes.Equal(a.Body.Bytes(), b.Body.Bytes())
+	}
+	// The outer handler adds the code, type and request ID. A bare mux has only the message.
+	x, y := decodeRecorder[map[string]json.RawMessage](t, a, a.Code), decodeRecorder[map[string]json.RawMessage](t, b, a.Code)
+	for _, field := range []string{"code", "type", "requestId"} {
+		if field == "requestId" || x[field] == nil || y[field] == nil {
+			delete(x, field)
+			delete(y, field)
+		}
+	}
+	return maps.EqualFunc(x, y, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
 func checkBrowserPeerPage(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path, want string, hidden ...string) *httptest.ResponseRecorder {
@@ -326,4 +384,56 @@ func TestFilteredSemanticSearchWaitsDuringPeerLag(t *testing.T) {
 		t.Fatalf("filtered search during install: %d", w.Code)
 	}
 	p.assertBehind(t)
+}
+
+// Change the policy after admission, while the handler still owns its snapshot.
+func checkBrowserPanelDelivery(t *testing.T, pattern string, setup func(*testing.T, syncChangesPair) (string, http.HandlerFunc)) {
+	t.Helper()
+	for _, change := range []string{"retry", "logout", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			key := p.data.Workspace.URLKey
+			f := initiativeLinkFixture{scalePlatformFixture: p.scalePlatformFixture, key: key}
+			_, other := f.join(t, "Other", "member", p.data.Teams[0].ID)
+			installBrowserPrincipals(t, p)
+			path, handle := setup(t, p)
+			newHandler(p.peer)
+			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			holdRouteRefresh(t, p.peer, key)
+			calls := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Context().Value(issueReadSnapshotKey{}) == nil {
+					t.Fatal("missing browser snapshot")
+				}
+				if calls == 1 {
+					if change == "logout" {
+						if err := p.repository.Logout(t.Context(), sessionTokenOf(t, p.admin, p.host.URL)); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, other.ID, "admin"); err != nil {
+							t.Fatal(err)
+						}
+						if change == "replacement" {
+							replacePeerWorkspace(t, f)
+						}
+					}
+				}
+				handle(w, r)
+			})
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			w := browserPeerGET(t, p, handler, p.admin, path)
+			if change == "retry" {
+				if calls != 2 || w.Code != http.StatusOK {
+					t.Fatalf("retry calls=%d status=%d", calls, w.Code)
+				}
+			} else if calls != 1 || w.Code != http.StatusForbidden {
+				t.Fatalf("delivery calls=%d status=%d", calls, w.Code)
+			}
+		})
+	}
 }

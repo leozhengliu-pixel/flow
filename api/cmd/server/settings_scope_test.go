@@ -246,7 +246,7 @@ func TestSettingsWebhookReadReleasedBeforeDelivery(t *testing.T) {
 		t.Fatal("webhook fixture failed")
 	}
 	before := repo.MetadataWorkUsedForTesting()
-	probe, err := repo.BeginWebhookSettingsRead(t.Context(), ws.URLKey, ws.ID, id, false)
+	probe, err := repo.BeginWebhookSettingsRead(t.Context(), ws.URLKey, ws.ID, f.data.Viewer.ID, id, false)
 	if err != nil {
 		t.Fatal("webhook read failed")
 	}

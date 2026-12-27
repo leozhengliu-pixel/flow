@@ -124,7 +124,11 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		if request.PointPolicy {
 			request.SkipProjects = len(request.ProjectIDs) == 0
 		}
-		read, err := s.beginDocumentPolicyRead(r.Context(), workspace, userID, documentRecordCredential(r), request, false)
+		mode := documentPolicyDefault
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && request.ReadOnly && len(parts) == 4 && (parts[3] == "comments" || parts[3] == "permissions") {
+			mode = documentPolicyPanel
+		}
+		read, err := s.beginDocumentPolicyRead(r.Context(), workspace, userID, documentRecordCredential(r), request, mode)
 		if err != nil {
 			return domain.Bootstrap{}, err, true
 		}
@@ -143,9 +147,24 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 	return domain.Bootstrap{}, nil, false
 }
 
-func (s *server) beginDocumentPolicyRead(ctx context.Context, workspace, userID string, credential *domain.APIKey, request store.DocumentReadRequest, commentTool bool) (*store.DocumentRead, error) {
+type documentPolicyMode int
+
+const (
+	documentPolicyDefault documentPolicyMode = iota
+	documentPolicyPanel
+	documentPolicyCommentTool
+)
+
+func (s *server) beginDocumentPolicyRead(ctx context.Context, workspace, userID string, credential *domain.APIKey, request store.DocumentReadRequest, mode documentPolicyMode) (*store.DocumentRead, error) {
+	begin := s.store.BeginDocumentRead
+	if mode == documentPolicyPanel {
+		// Select the visible header and grants in the policy transaction.
+		begin = s.store.BeginDocumentDetailRead
+		request.AuthorizationOnly, request.Trash = true, false
+	}
+	commentTool := mode == documentPolicyCommentTool
 	for attempt := 1; ; attempt++ {
-		read, err := s.store.BeginDocumentRead(ctx, workspace, userID, credential, request)
+		read, err := begin(ctx, workspace, userID, credential, request)
 		stale := errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden)
 		if commentTool {
 			stale = errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved)

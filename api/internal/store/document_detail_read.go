@@ -263,7 +263,11 @@ func (r *DocumentRead) selectDocumentSnapshot(ctx context.Context, tx *sqlTx, wo
 	if (&resourceAccessPolicy{key: key}).selected() {
 		fields = append(fields, "projects")
 	}
-	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, r.stamp, fields); err != nil {
+	if state := r.owner.store.pinnedSnapshotState(ctx, workspace, r.stamp.workspaceID); state != nil && state.browserSource != nil {
+		if state.tx != tx || !r.owner.adoptDirectorySnapshotSource(ctx, workspace, r.stamp) {
+			return ErrPeerSnapshotRequired
+		}
+	} else if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, r.stamp, fields); err != nil {
 		return err
 	}
 	if r.origin == DocumentReadCaller {
@@ -329,6 +333,7 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 		return err
 	}
 	if choice.id != "" {
+		r.detailOrdinal = choice.ordinal + 1
 		r.Data.Documents = make([]domain.Document, 1)
 		r.Data.Documents[0], err = r.loadDocumentRecord(ctx, choice.ordinal, choice.node, request)
 		if err != nil {

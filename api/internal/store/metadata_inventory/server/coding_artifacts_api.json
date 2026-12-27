@@ -5,7 +5,7 @@
     "codingArtifactSession": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Trusted identity-only WorkspaceMetadataScoped read preserves the exact old WorkspaceMetadata off accessor; native coding-session lookup and anchor authorization remain unchanged. TestCodingArtifactWorkspaceDifferential compares principal/key matrix, owned/foreign/missing session, missing workspace, disabled/unready runtime ordering, authorization callback calls and queued/replay revocation with zero full decodes. Downstream anchor helpers remain independently inventoried.",
+      "reason": "Browser lists use the authorized workspace key, session and anchor in the pinned transaction, release the connection before signing and recheck access before delivery. Otherwise the trusted identity-only WorkspaceMetadataScoped read preserves the exact old WorkspaceMetadata off accessor; native coding-session lookup and anchor authorization remain unchanged. TestCodingArtifactWorkspaceDifferential compares principal/key matrix, owned/foreign/missing session, missing workspace, disabled/unready runtime ordering, authorization callback calls and queued/replay revocation with zero full decodes. Downstream anchor helpers remain independently inventoried.",
       "accessors": [
         "WorkspaceMetadata"
       ]

@@ -38,6 +38,7 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		return s.callFlowBatchDelete(ctx, actor, name, args)
 	}
 	started := time.Now()
+	enterMCPStage(ctx, telemetry.MCPSlotWait.String())
 	ctx, release, err := s.toolCalls().acquire(ctx)
 	telemetry.Record(ctx, telemetry.MCPSlotWait, started, time.Since(started))
 	if err != nil {
@@ -45,6 +46,7 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		return nil, publicToolError(ctx, name, err)
 	}
 	defer release()
+	enterMCPStage(ctx, telemetry.MCPRun.String())
 	defer telemetry.Begin(ctx, telemetry.MCPRun).End()
 	result, err := s.runFlowTool(ctx, actor, name, args)
 	retryBearer := actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged)
@@ -68,9 +70,11 @@ func retryIssueProject(name string, args map[string]any, err error) bool {
 
 type mcpLogToolKey struct{}
 type mcpReportedKey struct{}
+type mcpStageKey struct{}
 
 func logToolName(ctx context.Context, name string) string {
-	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok {
+	// An individual failure does not finish the batch.
+	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok && ctx.Value(mcpBatchItemKey{}) == nil {
 		reported.Store(true)
 	}
 	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)
@@ -85,6 +89,9 @@ func logToolName(ctx context.Context, name string) string {
 }
 
 func logToolFailure(ctx context.Context, name string, started time.Time, err error) {
+	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok && ctx.Err() != nil && reported.Swap(true) {
+		return
+	}
 	logger := requestLoggerFrom(ctx)
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
 		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds(), "tool", logToolName(ctx, name), "cause", requestErrorCode(err))

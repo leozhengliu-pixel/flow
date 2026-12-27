@@ -116,14 +116,28 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 
 // ReadAgentHistory selects summaries and one lookahead row. A nil cursor
 // keeps the full history in stored order with inline messages.
-func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, after *domain.AgentSession, use func([]domain.AgentSession, bool)) error {
+func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, after *domain.AgentSession, use func([]domain.AgentSession, bool, func())) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	pinned = pinned && issueRecordSQLSnapshot(ctx)
+	if !pinned {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
+	finish := func(items []domain.AgentSession, more bool) error {
+		if !pinned {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+		}
+		use(items, more, work.Close)
+		return nil
+	}
 	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
 		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
 	args := []any{workspace, ownerID}
@@ -146,11 +160,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		return err
 	}
 	if found == 0 {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		use([]domain.AgentSession{}, false)
-		return nil
+		return finish([]domain.AgentSession{}, false)
 	}
 	if count == 0 || count > metadataWorkBytes()/4096 {
 		return ErrMetadataWorkBudget
@@ -187,11 +197,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	use(sessions, found > count)
-	return nil
+	return finish(sessions, found > count)
 }
 
 func admitAgentSessionBodies(ctx context.Context, owner *ResourceRead, session domain.AgentSession) error {

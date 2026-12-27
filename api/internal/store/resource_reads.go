@@ -20,6 +20,26 @@ func (s *SQLiteStore) ResourceWindowRevision(ctx context.Context, workspace stri
 	return strconv.FormatInt(stamp.revision, 10), err
 }
 
+// retainTrashSource uses the same generation as browser authorization.
+// An unpinned page can fall back to reading headers from SQL.
+func (s *SQLiteStore) retainTrashSource(ctx context.Context, p *resourceAccessPolicy) (*metadataLogicalSource, error) {
+	if !issueRecordSQLSnapshot(ctx) {
+		return s.retainInstalledSourceAt(ctx, p.workspace, p.stamp)
+	}
+	state := s.pinnedSnapshotState(ctx, p.workspace, p.stamp.workspaceID)
+	if state == nil || state.browserSource == nil || p.key != nil {
+		return nil, ErrPeerSnapshotRequired
+	}
+	stamp, epoch, ok := s.pinnedSnapshotStamp(ctx, state.tx, p.workspace)
+	if !ok || stamp != p.stamp || epoch != p.epoch || state.browserSource.Stamp() != stamp {
+		return nil, ErrPeerSnapshotRequired
+	}
+	if err := state.browserSource.Retain(); err != nil {
+		return nil, err
+	}
+	return state.browserSource, nil
+}
+
 // ResourceWindowMetadata uses the resource windows immutable record snapshot and projection.
 // Only directory headers are copied; unrelated bodies and restore payloads stay
 // in the canonical records. Membership projection retains the legacy policy.
