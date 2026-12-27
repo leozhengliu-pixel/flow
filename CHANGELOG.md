@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Switching between Comment and Update on an initiative keeps the draft you opened from Drafts, even when another draft is newer.
 - Discarding a comment or update keeps a different local draft and any local copy changed while deletion finishes.
 - After a version-checked bulk edit, queued edits to other fields still check the versions you saw.
 - Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.

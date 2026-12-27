@@ -377,7 +377,9 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     return latest
   }
   const openDraft = (requested?: Mode) => {
-    const linked = requested ? undefined : linkedDraft(drafts, initiative.id, workspaceId, 'comment', 'initiative_update')
+    const linked = requested
+      ? linkedDraft(drafts, initiative.id, workspaceId, requested === 'comment' ? 'comment' : 'initiative_update')
+      : linkedDraft(drafts, initiative.id, workspaceId, 'comment', 'initiative_update')
     const draft = linked ?? (requested !== 'comment' ? draftFor('initiative_update') : undefined) ?? (requested !== 'update' ? draftFor('comment') : undefined)
     const mode: Mode = requested ?? (draft?.type === 'comment' ? 'comment' : 'update')
     const type = mode === 'comment' ? 'comment' : 'initiative_update'

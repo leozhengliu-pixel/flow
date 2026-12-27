@@ -80,6 +80,25 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it.for(['comment', 'initiative_update'])('returns to the linked %s when another draft is newer', async (type, { onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=first')
+    const [current, other] = type === 'comment' ? ['Comment', 'Update'] : ['Update', 'Comment']
+    const sibling = { ...next, type }
+    const page = render(activity([sibling, { ...first, type }]))
+    fireEvent.click(screen.getByRole('tab', { name: other }))
+    expect(screen.getByLabelText('Initiative ' + other.toLowerCase())).toHaveTextContent(/^$/)
+    page.rerender(activity([sibling, { ...first, type, updatedAt: '2026-09-02', body: 'Revised' }]))
+    fireEvent.click(screen.getByRole('tab', { name: current }))
+    const field = screen.getByLabelText('Initiative ' + current.toLowerCase())
+    expect(field).toHaveTextContent('Revised')
+    await userEvent.click(field)
+    await userEvent.keyboard('!')
+    page.unmount()
+    expect(api.updateDraft).toHaveBeenCalledExactlyOnceWith(first.id, expect.objectContaining({ body: expect.stringContaining('!') }), expect.any(String))
+  })
+
   it.each(['comment', 'initiative_update'] as const)('opens the server card after leaving a local %s mirror', type => {
     const original = location.href
     announceSessionChange(viewer.id)
