@@ -93,6 +93,8 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 		{"policy", "GET", "/api/viewer"},
 		{"visibility", "POST", "/api/issue-records/visibility"},
 		{"anchor", "GET", "/api/agent-tasks"},
+		{"task", "GET", "/api/agent-tasks/{id}"},
+		{"chat", "GET", "/api/agent/sessions/{id}"},
 		{"detached", "GET", "/api/notifications"},
 		{"badge", "GET", "/api/notifications/state"},
 		{"manifest", "GET", "/api/sync/manifest"},
@@ -139,6 +141,10 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 				}
 			})
 			path := strings.ReplaceAll(tc.path, "{workspaceKey}", f.key)
+			path = strings.ReplaceAll(path, "{id}", "detail")
+			if tc.name == "task" {
+				path += "?after="
+			}
 			if tc.name == "picker" {
 				path += "?collection=members&limit=50"
 			}
