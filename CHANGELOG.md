@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
+- Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project can take fewer database reads in large workspaces.
 - Chat saves your workspace choice before updating the card, skips linked integrations it can't read and acknowledges unusable card and reaction callbacks.

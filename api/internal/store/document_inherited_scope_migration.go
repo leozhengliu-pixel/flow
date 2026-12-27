@@ -105,7 +105,7 @@ func (s *SQLiteStore) migrateWorkspaceDocumentScope(ctx context.Context, key str
 			addIssue(links.IssueID)
 		}
 	}
-	issueTeams, err := s.issueTeamsByID(ctx, key, stored.Issues, issueIDs)
+	issueTeams, err := s.IssueTeamsByID(ctx, key, stored.Issues, issueIDs, documentScopeMigrationBatch)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -146,10 +146,7 @@ func (s *SQLiteStore) migrateWorkspaceDocumentScope(ctx context.Context, key str
 	return live, trashed, nil
 }
 
-// issueTeamsByID reads the teams of the given issues from issue_records,
-// documentScopeMigrationBatch ids per query, falling back to issues still
-// held in the metadata snapshot.
-func (s *SQLiteStore) issueTeamsByID(ctx context.Context, key string, loaded []domain.Issue, ids []string) (map[string]string, error) {
+func (s *SQLiteStore) IssueTeamsByID(ctx context.Context, key string, loaded []domain.Issue, ids []string, batch int) (map[string]string, error) {
 	teams := make(map[string]string, len(ids))
 	if len(loaded) > 0 {
 		wanted := make(map[string]bool, len(ids))
@@ -162,8 +159,7 @@ func (s *SQLiteStore) issueTeamsByID(ctx context.Context, key string, loaded []d
 			}
 		}
 	}
-	for start := 0; start < len(ids); start += documentScopeMigrationBatch {
-		chunk := ids[start:min(start+documentScopeMigrationBatch, len(ids))]
+	for chunk := range slices.Chunk(ids, batch) {
 		args := make([]any, 0, len(chunk)+1)
 		args = append(args, key)
 		for _, id := range chunk {

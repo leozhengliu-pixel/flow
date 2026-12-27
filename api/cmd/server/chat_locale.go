@@ -47,6 +47,8 @@ func chatDMLanguage(zh bool) string {
 // chatIMTexts: key -> English, Chinese. The Chinese texts follow the web
 // interface's translations (web/src/i18n) where it has the same phrase.
 var chatIMTexts = map[string][2]string{
+	"bulk.status":                    {"%d issues moved to %s", "%d 个事项已移至%s"},
+	"bulk.mixed":                     {"Status changed for %d issues", "%d 个事项的状态已变更"},
 	"issue.created":                  {"Issue created", "事项已创建"},
 	"issue.status_changed":           {"Status changed", "状态已变更"},
 	"issue.assignee_changed":         {"Assignee changed", "负责人已变更"},

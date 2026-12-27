@@ -308,6 +308,15 @@ If you lose read access, you can get `403` instead of conflict details.
 Other requests may have succeeded. Each committed batch has its own
 [loop trigger limit](verification/loops-api-contract.md#bulk-issue-edits).
 
+After a successful bulk edit, each team channel receives the status notifications enabled for its team.
+Up to 10 messages per channel go out individually. Above 10, the channel receives one summary with
+the number of distinct issues, their new status when shared, and links to the first three issues.
+The summary follows the request’s `Accept-Language` header and defaults to English.
+Only changed, selected issues count. Messages use the status and title from the edit. Before posting,
+the sender omits issues that are missing, in the trash, or now on a different team. A retry keeps
+the original choice of individual messages or a summary. Delivery shares the in-memory 2 MiB
+snapshot limit with issue loops.
+
 ## People who left the workspace
 
 People removed from or suspended in the workspace keep their place on the
