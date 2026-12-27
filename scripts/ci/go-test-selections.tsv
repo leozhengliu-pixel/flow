@@ -912,7 +912,9 @@ dialect	./cmd/server	TestInviteJoinCost
 dialect	./cmd/server	TestInviteJoinDifferential
 dialect	./cmd/server	TestInviteJoinLargeDirectory
 dialect	./cmd/server	TestInviteJoinPolicyWork
+dialect	./cmd/server	TestInviteJoinRefusesClosedAccount
 dialect	./cmd/server	TestInviteJoinSkipsIssueAndCommentRows
+dialect	./cmd/server	TestInviteJoinStoresMembership
 dialect	./cmd/server	TestInviteJoinWelcomeLargeAnnouncement
 dialect	./cmd/server	TestInviteJoinWorkspaceIssueCount
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
