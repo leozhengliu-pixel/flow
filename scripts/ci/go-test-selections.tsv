@@ -3281,6 +3281,7 @@ dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
+dialect	./internal/store	TestIssueReferenceMetadataPages
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer
