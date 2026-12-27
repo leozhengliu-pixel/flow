@@ -667,8 +667,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         cursor = page.hasMore ? page.nextCursor : undefined
       } while (cursor)
       if (!request.abort.signal.aborted) {
+        const unique = new Map<string, Issue>()
+        for (const { page, removed } of pages) for (const issue of page.items) {
+          if (!removed.has(issue.id) && (unique.get(issue.id)?.version ?? -1) < (issue.version ?? 0)) unique.set(issue.id, issue)
+        }
         pages.forEach(({ page, cursor, removed }, index) => {
-          const saved = cache.put(group.value, index, page, cursor, removed, dataRef.current.issues)
+          const items = page.items.flatMap(({ id }) => {
+            const issue = unique.get(id)
+            return issue && !removed.has(id) && unique.delete(id) ? [issue] : []
+          })
+          const saved = cache.put(group.value, index, { ...page, items }, cursor, removed, dataRef.current.issues)
           for (const issue of saved.items) {
             ids.add(issue.id)
             groupSelection.current.records.set(issue.id, issue)

@@ -473,7 +473,7 @@ describe('server-backed issue groups', () => {
     const data = makeBootstrap({ issues: [], favorites: [], issueCollectionPaged: true })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 101 }] })
     vi.mocked(listIssueRecords).mockImplementation(async query => ({
-      items: Array.from({ length: query?.cursor ? 2 : 100 }, (_, i) => makeIssue({ id: String(query?.cursor ? 99 + i : i), state: backlog })),
+      items: Array.from({ length: query?.cursor ? 2 : 100 }, (_, i) => makeIssue({ id: String(query?.cursor ? 99 + i : i), title: `Row ${query?.cursor ? 99 + i : i}`, state: backlog })),
       hasMore: !query?.cursor, nextCursor: query?.cursor ? undefined : 'last', total: -1,
     }))
     const callbacks = { onSelectIssue: vi.fn(), onSelectIssues: vi.fn() }
@@ -484,6 +484,8 @@ describe('server-backed issue groups', () => {
     await waitFor(() => expect(updates()).toBeGreaterThan(0))
     expect(updates()).toBe(1)
     expect([...callbacks.onSelectIssues.mock.calls[0][0]]).toEqual(Array.from({ length: 101 }, (_, i) => String(i)))
+    fireEvent.click(screen.getByText('Next page viewport'))
+    expect(screen.getByText('Row 100')).toBeVisible()
   })
   it('selects all cursor pages in a group, not just the loaded viewport', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 101 }] })
