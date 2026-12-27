@@ -9,22 +9,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
-- If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404.
+- If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - A database outage can now produce HTTP 503 when listing identity providers or checking workspace access during a refresh. Clients previously saw an empty list or a missing workspace.
 - Project progress charts refresh once when the same event is announced on arrival and again when applied.
 - Opening a project records one visit in Recents, including when returning from the project list.
-- On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings.
-- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard unchanged.
-- Scrolling through a project keeps earlier selections for bulk edits. If an edit moves an issue, it stays selected when it still matches the list and remains on a loaded page.
-- Adding subscribers or labels in bulk keeps the existing ones. A label in a single-choice group still replaces the previous choice.
+- On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
+- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard and selection unchanged.
+- Scrolling through a project keeps earlier selections for bulk edits. An issue that leaves the project or its active filters drops out of the selection. Moving between groups can clear the selection for that issue.
+- Adding a subscriber in bulk keeps existing subscribers, including on paged team lists. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
-- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
+- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Closing the panel on the cycle detail page stops new graph requests. Changing priority or order alone leaves the graph in place.
 - Creating, editing or deleting a meeting usually avoids loading the full issue list and its discussions.
 - When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues and comments.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
-- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Changing an issue’s estimate updates its group’s point total.
+- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Project totals refresh after bulk changes to issues outside the loaded pages. Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
 - Workflow runs and retries normally skip unrelated issues. New workflow issues follow the workspace sequence after deletions. If a proposed issue ID or identifier is already in use, the run reads the full workspace before retrying.
 - Dashboards count each issue and its estimate once per label.
@@ -41,7 +41,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - During a workspace refresh, you can open an individual agent conversation, view activity on an issue task and see suggested actions for issue comments.
 - Workspace preferences and the unfiltered people picker can load during a refresh.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP read tools, including issue lists and issue details, have a one-minute limit. On timeout, Flow asks you to retry.
+- Selected public MCP read tools, including issue lists and issue details, have one minute for tool admission and execution combined, starting after the workspace freshness check. On timeout, Flow asks you to retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
 - During a refresh, browsers can open or resume some live connections for paged issue lists. They can also fetch sync manifests for the projects and initiatives pages.

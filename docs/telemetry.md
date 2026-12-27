@@ -282,7 +282,9 @@ authentication fails or Flow never recognizes a tool call. Unknown tool
 names also appear as `other`. The longest call supplies both `flow.kind`
 and `flow.mcp.error`. The first recorded call wins a tie.
 
-Selected public read tools have a one-minute limit. On expiry, clients see
+Selected public read tools have one minute for tool admission and execution
+combined. The timer starts after the workspace freshness check, so the full
+request can take longer. On expiry, clients see
 “The tool timed out. Please retry.” and `flow.mcp.error` is `timeout`.
 An earlier refusal because all tool slots are busy uses `busy`.
 Traces and slow logs include the error category. The duration metric
@@ -300,8 +302,9 @@ a COLD slot (`cold.slot_wait`) or an image build (`bootstrap.image.wait`).
 These waits already count toward execution time.
 
 For some authenticated failures without a separate tool error log, Flow
-logs `mcp request failed` with `tool` and `cause`. Invalid requests and
-HTTP 401, 403 and 429 responses skip this warning.
+logs `mcp request failed` with `tool` and `cause`. Requests classified as
+`invalid` and HTTP 401, 403 and 429 responses skip this warning. A workspace
+freshness failure can trigger the warning before request ID validation.
 
 ### Write admission
 
