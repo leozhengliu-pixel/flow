@@ -58,3 +58,31 @@ it('retains only failed rows still selected after pruning', () => {
   act(() => finishBulk(['a', 'c']))
   expect([...result.current.selectedIds]).toEqual(['c'])
 })
+
+it('clears only the rows in the bulk request when another selected page is evicted', () => {
+  const [a, b] = ['a', 'b'].map(id => issueToExplorerRow(makeIssue({ id }), 'flow'))
+  const groups = (row: typeof a) => [{ id: 'all', label: 'All', issues: [row] }]
+  const { result, rerender } = renderHook(rows => useMyIssuesSelection(rows, false), { initialProps: groups(a) })
+  act(() => result.current.selectIssue('a', true, false))
+  rerender(groups(b))
+  act(() => result.current.selectIssue('b', true, false))
+  expect(result.current.selectedIssues).toEqual([b])
+  const { finishBulk } = result.current
+  rerender(groups(a))
+  act(() => finishBulk())
+  expect([...result.current.selectedIds]).toEqual(['a'])
+  expect(result.current.selectedIssues).toEqual([a])
+})
+
+it('leaves a new selection of the same row alone when a prior request finishes', () => {
+  const groups = [{ id: 'all', label: 'All', issues: [issueToExplorerRow(makeIssue({ id: 'a' }), 'flow')] }]
+  const { result } = renderHook(() => useMyIssuesSelection(groups, false))
+  act(() => result.current.selectIssues(['a']))
+  const { finishBulk } = result.current
+  act(() => {
+    result.current.clearSelection()
+    result.current.selectIssues(['a'])
+    finishBulk()
+  })
+  expect([...result.current.selectedIds]).toEqual(['a'])
+})

@@ -89,7 +89,8 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
       const failed = new Set(failedIds)
       updateSelection(current => {
         if (current.owner !== owner) return current
-        const ids = new Set([...failed].filter(id => current.ids.has(id)))
+        const ids = new Set(current.ids)
+        for (const { id } of selectedIssues) if (!failed.has(id)) ids.delete(id)
         return { ids, owner }
       })
     },

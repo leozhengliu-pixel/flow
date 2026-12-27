@@ -82,12 +82,12 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const createdAt = '2026-08-01T00:00:00Z'
   const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
     startsAt: '2026-08-01T00:00:00Z', endsAt: '2026-08-14T00:00:00Z', capacity: 5, resources: [], favorite: false, createdAt, updatedAt: createdAt }
-  const nested = mode === 'nested'
+  const nested = mode === 'nested' || mode === 'nested-hidden'
   const filtered = mode === 'filtered'
   const milestone = { id: 'm1', projectId: project.id, name: 'First', description: '', createdAt, updatedAt: createdAt }
   if (mode === 'team') await IssueExplorerPage.preload()
   const estimating = mode === 'cycle' || mode === 'points'
-  if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true }))
+  if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true, hiddenGroupIds: mode === 'nested-hidden' ? [started.id] : [] }))
   if (mode === 'cycle') await CycleDetailPage.preload()
   const issues = Array.from({ length: mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
     ...(mode === 'cycle' && { cycleId: cycle.id }),
@@ -414,6 +414,20 @@ it('aborts a pending list edit on leaving the issues tab', async () => {
   expect(patches).toEqual([])
 })
 
+it.each([false, true])('checks a nested selection under its visible parent at delete confirmation (archived=%s)', async archived => {
+  const { issues, reads, deletes } = await openProject(false, undefined, undefined, 'nested-hidden')
+  const gate = deferred()
+  vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  await selectRow(2)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Delete selection'))
+  if (archived) issues[1] = { ...issues[1], version: 4, archivedAt: new Date().toISOString() }
+  gate.release()
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  expect(deletes).toEqual(archived ? [] : ['/api/issue-records/row-2'])
+})
+
 it('drops an evicted child when a newer record changes its parent', async () => {
   const { cache, issues, stream, patches } = await openProject(false, undefined, undefined, 'nested')
   await selectRow(2)
@@ -632,14 +646,24 @@ it.each([
   expect(patches.map(patch => patch.id)).toEqual(['row-2'])
 })
 
-it('reloads project totals for an unheld batch', async () => {
-  const { stream, summaries } = await openProject()
+it('reloads project totals for an unheld batch and keeps evicted group selections', async () => {
+  const { stream, summaries, cache } = await openProject()
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  expect(cache.contains('row-2')).toBe(false)
+  expect(screen.getByText('3 selected')).toBeVisible()
   expect(summaries).toHaveBeenCalledOnce()
   const issueIds = Array.from({ length: 51 }, (_, i) => 'other-' + i)
   const event = { id: '47', type: 'issue.batch_updated', aggregateId: 'batch', actorId: teammate.id, createdAt: new Date().toISOString(), payload: { issueIds } }
   act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
   await act(async () => { await vi.advanceTimersByTimeAsync(500) })
   expect(summaries).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('3 selected')).toBeInTheDocument()
 })
 
 it('keeps subscribers on a paged team issue', async () => {

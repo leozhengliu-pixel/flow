@@ -307,7 +307,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (previous) {
         if (typeof target === 'string' || target.isSummary || target.needsDetailRefresh) {
           // Only mounted pages will revalidate an incomplete update.
-          if (query.projectId && ![...mounted].some(row => row.id === id)) return pruneIssue(id)
+          if (![...mounted].some(row => row.id === id)) return pruneIssue(id)
           return typeof target === 'string' ? undefined : requestRefresh()
         }
         // A selected row can outlive its page. Only carry uncertain matches across unrelated edits.
@@ -325,9 +325,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
-    invalidateSelection.current()
+    // The invalidation event already identifies the affected selections.
     requestRefresh()
-  }, [data.issueCollectionRevision, invalidateSelection, requestRefresh])
+  }, [data.issueCollectionRevision, requestRefresh])
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
