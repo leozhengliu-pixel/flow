@@ -185,8 +185,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
 		// Retry consults projected team IDs within the installed read.
+		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
-		"workflow_run_write.go": "949e34667e56b4daab21159475ddc7aab9a1bae18adad520a51e37d6b3e3345c",
+		"workflow_run_write.go": "3b6062fa6f91519202443937b8784870c13c4582a58b568a4595c7fbc71d924d",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		"issue_query.go":        "3c36ae2134c9620517526c5a6c37ef3a06b61959a98ba1b334f29d7f7af1dde1",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.

@@ -42,7 +42,7 @@ func WorkflowRunFullImageAttemptsForTesting() int64 {
 //     (errIssueMutationRowTooLarge): the full image streams it as framed
 //     records, as the writer did before the point attempt;
 //
-// and, after the callback, a created issue whose ID is already stored.
+// and, after the callback, a created issue whose ID or identifier is taken.
 //
 // The caller holds the write lock.
 func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRunWrite) error {
@@ -213,11 +213,12 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if created > 0 {
 		ids := make([]string, 0, created)
 		for _, issue := range createdIssues {
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?) OR EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND identifier=?)`, workspace, issue.ID, workspace, issue.Identifier).Scan(&exists); err != nil {
+			exists, err := workflowRunIssueKeyTaken(ctx, tx, workspace, issue)
+			if err != nil {
 				return err
 			}
 			if exists || slices.Contains(ids, issue.ID) {
+				w.occupiedNumber = max(w.occupiedNumber, issue.Number)
 				return errWorkflowRunFullImage
 			}
 			ids = append(ids, issue.ID)
@@ -279,6 +280,12 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	}
 	traceMark(ctx, "records")
 	return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
+}
+
+func workflowRunIssueKeyTaken(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?) OR EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND identifier=?)`, workspace, issue.ID, workspace, issue.Identifier).Scan(&exists)
+	return exists, err
 }
 
 func writeWorkflowRunNotifications(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification) error {
