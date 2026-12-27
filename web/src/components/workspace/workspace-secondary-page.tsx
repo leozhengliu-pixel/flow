@@ -529,7 +529,7 @@ function LabelPage({ data, labelName, resourceType = "issue", onReload }: { data
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [triageOnly, setTriageOnly] = useState(false);
-  const label = data.labels.find(item => item.name === labelName && (item.resourceType ?? "issue") === resourceType) || data.labels.find(item => (item.resourceType ?? "issue") === resourceType);
+  const label = data.labels.find(item => item.name === labelName && (item.resourceType ?? "issue") === resourceType);
   const labelId = label?.id;
   const projects = useMemo(() => {
     if (!labelId) return [];
