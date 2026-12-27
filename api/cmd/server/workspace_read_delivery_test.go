@@ -95,6 +95,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 		{"anchor", "GET", "/api/agent-tasks"},
 		{"task", "GET", "/api/agent-tasks/{id}"},
 		{"chat", "GET", "/api/agent/sessions/{id}"},
+		{"actions", "GET", "/api/issue-records/{id}/comment-actions"},
 		{"detached", "GET", "/api/notifications"},
 		{"badge", "GET", "/api/notifications/state"},
 		{"manifest", "GET", "/api/sync/manifest"},
@@ -107,6 +108,18 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			s := f.peers.servers[0]
 			move := f.policyMoves(t)
+			path := strings.ReplaceAll(tc.path, "{workspaceKey}", f.key)
+			id := "detail"
+			if tc.name == "actions" {
+				id = f.issueOf(t, f.public)
+			}
+			path = strings.ReplaceAll(path, "{id}", id)
+			if tc.name == "task" {
+				path += "?after="
+			}
+			if tc.name == "picker" {
+				path += "?collection=members&limit=50"
+			}
 			release := holdRouteRefresh(t, s, f.key)
 			attempts, replaced := 0, false
 			mux := http.NewServeMux()
@@ -140,14 +153,6 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 					t.Error("expected delivery to retry")
 				}
 			})
-			path := strings.ReplaceAll(tc.path, "{workspaceKey}", f.key)
-			path = strings.ReplaceAll(path, "{id}", "detail")
-			if tc.name == "task" {
-				path += "?after="
-			}
-			if tc.name == "picker" {
-				path += "?collection=members&limit=50"
-			}
 			var body io.Reader
 			if tc.method == http.MethodPost {
 				body = strings.NewReader(`{"ids":["first"]}`)

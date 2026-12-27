@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 59,
+		waitEvents.reason:    7, waitResources.reason: 30, waitSettings.reason: 59,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -60,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
-		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}"} {
+		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}
@@ -87,7 +87,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
-		"GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
+		"GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
@@ -286,6 +286,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/agent/sessions/chat", snapshotOnly},
 		{"/api/agent/sessions/%63hat", installedWait},
 		{"/api/agent/sessions/chat?after=", installedWait},
+		{"/api/issue-records/i/comment-actions", snapshotOnly},
+		{"/api/issue-records/i/comment-actions?", installedWait},
+		{"/api/issue-records/i/comment-actions?limit=50", installedWait},
+		{"/api/issue-records/x%2Fy/comment-actions", installedWait},
 		{"/api/coding/status", snapshotOnly},
 		{"/api/coding/status?", installedWait},
 		{"/api/coding/%73tatus", installedWait},

@@ -91,6 +91,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/resource-windows/members", "/api/resource-windows/members?collection=users&limit=50", s.scaleMembers},
 		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + task.ID + "?after=", s.getApplicationAgentTask},
 		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
+		{"GET /api/issue-records/{id}/comment-actions", "/api/issue-records/" + issue + "/comment-actions", s.issueRecordAlias(s.listCommentActions)},
 		// Compare admission only for streams, batched projections and writes.
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", nil},
 		{"GET /api/issue-records/bootstrap", "", nil},
