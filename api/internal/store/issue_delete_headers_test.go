@@ -1,0 +1,407 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteStore, *metadataLogicalSource, *metadataLogicalSource) {
+	t.Helper()
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	count := 6
+	if variant == "limit" {
+		count = legacyMetadataPointRowsMax + 4
+	}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "deletion fixture"), ws, "test.links", "", nil, func(d *domain.Bootstrap) error {
+		for _, name := range (&issueDeleteImage{}).extraFields() {
+			index, _, _ := metadataLogicalField(name)
+			reflect.ValueOf(d).Elem().Field(index).SetZero()
+		}
+		for i := range count {
+			key, link := fmt.Sprintf("link-%03d", i), "other"
+			if i == 2 {
+				link = "child"
+			}
+			if variant == "inline" && i == 1 {
+				key = strings.Repeat("k", 192)
+			}
+			d.SLAEvents = append(d.SLAEvents, domain.SLAEvent{ID: key, IssueID: link, Type: "start"})
+			if variant != "family" {
+				continue
+			}
+			d.Asks = append(d.Asks, domain.Ask{ID: key, IssueID: link})
+			d.CustomerRequests = append(d.CustomerRequests, domain.CustomerRequest{ID: key, IssueID: link})
+			d.Documents = append(d.Documents, domain.Document{ID: key, IssueID: link, Title: key, Version: 1})
+			d.Drafts = append(d.Drafts, domain.Draft{ID: key, ResourceID: link})
+			d.Favorites = append(d.Favorites, domain.Favorite{ID: key, ResourceID: link})
+			d.IssueSLAs = append(d.IssueSLAs, domain.IssueSLA{ID: key, IssueID: link})
+			d.IssueSuggestions = append(d.IssueSuggestions, domain.IssueSuggestion{ID: key, IssueID: link})
+			d.ProjectTemplates = append(d.ProjectTemplates, domain.ProjectTemplate{ID: key, IssueIDs: []string{"keep", link}})
+			d.Releases = append(d.Releases, domain.Release{ID: key, IssueIDs: []string{link, "keep"}})
+			d.Subscriptions = append(d.Subscriptions, domain.Subscription{ID: key, ResourceID: link})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(repo.releaseMetadataLogicalSources)
+	old, err := repo.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(old.Release)
+	p := &issueDeleteImage{deleting: map[string]bool{"parent": true, "child": true}}
+	owner := &ResourceRead{store: repo}
+	defer owner.Close()
+	before, err := p.inputs(ctx, owner, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := domain.Bootstrap{}
+	for _, id := range []string{"parent", "child"} {
+		after.Trash = append(after.Trash, domain.TrashEntry{ID: "trash-" + id, ResourceType: "issue", ResourceID: id, DeletedAt: time.Unix(100, 0).UTC()})
+	}
+	if variant == "family" {
+		if len(p.ordinals) != 11 {
+			t.Fatalf("selected %d link collections", len(p.ordinals))
+		}
+		after.CustomerRequests = []domain.CustomerRequest{{}}
+		after.Documents = []domain.Document{{}}
+		after.ProjectTemplates = []domain.ProjectTemplate{{IssueIDs: []string{"keep"}}}
+		after.Releases = []domain.Release{{IssueIDs: []string{"keep"}}}
+	} else {
+		p.ordinals = nil
+	}
+	target, err := p.image(ctx, owner, old, before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(target.Release)
+	if variant == "family" {
+		return f, repo, old, target
+	}
+	next, err := target.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name != "slaEvents" {
+			return metadataAggregateStoredNode{node}, false, nil
+		}
+		row := issueDeleteCollection{base: node, remove: map[int]bool{}}
+		switch variant {
+		case "first":
+			row.remove[0] = true
+		case "last":
+			row.remove[count-1] = true
+		case "neighbours":
+			row.remove[2], row.remove[3] = true, true
+		case "one", "all", "limit":
+			for i := range count {
+				switch variant {
+				case "one":
+					row.remove[i] = i != 2
+				case "all":
+					row.remove[i] = true
+				case "limit":
+					row.remove[i] = i > 2
+				}
+			}
+		case "insert":
+			row.prefix = []metadataAggregateNode{legacyMetadataWriteNativeRecord{reflect.ValueOf(domain.SLAEvent{ID: "added"})}}
+		case "reorder", "duplicate":
+			row.remove[2] = true
+			row.remove[4] = variant == "reorder"
+			row.remove[3] = variant == "duplicate"
+			err := scopedImageVisit(ctx, target, name, func(i int, child metadataLogicalNode) error {
+				if i == 4 {
+					row.prefix = []metadataAggregateNode{metadataAggregateStoredNode{child}}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, false, err
+			}
+		case "edit":
+			row.remove[2] = true
+			row.fields = map[int]map[string]reflect.Value{3: {"Type": reflect.ValueOf("ended")}}
+		case "middle", "inline":
+			row.remove[2] = true
+		default:
+			t.Fatal(variant)
+		}
+		return row, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.Release)
+	return f, repo, old, next
+}
+
+func deleteHeaderContext(ctx context.Context) context.Context {
+	p := &issueDeleteImage{}
+	ctx = context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, p.extraFields())
+	if points, ok := any(p).(scopedImagePointFields); ok {
+		ctx = withLegacyMetadataPointFields(ctx, newLegacyMetadataPointRequest(points.pointFields()))
+	}
+	return ctx
+}
+
+func TestIssueDeleteHeaderRows(t *testing.T) {
+	f, repo, old, next := deleteHeaderFixture(t, "family")
+	ctx := deleteHeaderContext(t.Context())
+	tx, err := repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	work := &ResourceRead{store: repo}
+	defer work.Close()
+	plan := legacyMetadataWritePlan{store: repo, workspace: f.data.Workspace.URLKey, tx: tx, work: work, requested: next}
+	for _, link := range issueDeleteRows {
+		field, _ := metadataFieldByName(link.field)
+		selected := &legacyMetadataWriteField{field: field, before: old.fields[field.index], next: next.fields[field.index]}
+		planned := false
+		if slices.Contains(legacyMetadataPointFields(ctx), link.field) {
+			planned, err = plan.pointHeaders(ctx, selected)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !planned {
+			if err := plan.headers(ctx, selected); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := 1
+		if !link.link {
+			want = 3
+			if len(selected.order) != 2 || selected.rows[selected.order[0]].ordinal != 0 || selected.rows[selected.order[1]].ordinal != 4 {
+				t.Errorf("%s: missing first or last survivor", link.field)
+			}
+		}
+		if !planned || len(selected.rows) != want {
+			t.Errorf("%s: planned %d rows, want %d point rows", link.field, len(selected.rows), want)
+		}
+	}
+}
+
+type deleteHeaderResult struct {
+	rows      map[metadataRecordKey]metadataRecord
+	versions  []string
+	journal   CommittedChange
+	installed map[string]any
+	inline    map[string]string
+}
+
+func deleteHeaderWrite(t *testing.T, variant string, off bool, plans int64) deleteHeaderResult {
+	t.Helper()
+	f, repo, old, target := deleteHeaderFixture(t, variant)
+	ws := f.data.Workspace.URLKey
+	head := scaleHead(t, f)
+	prior := legacyMetadataPointPlansOff.Swap(off)
+	defer legacyMetadataPointPlansOff.Store(prior)
+	ctx := deleteHeaderContext(t.Context())
+	repo.writeMu.Lock()
+	defer repo.writeMu.Unlock()
+	tx, err := repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	start := legacyMetadataPointPlans.Load()
+	merged, err := repo.persistLegacyMetadataImage(ctx, tx, ws, old, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer merged.Release()
+	if off {
+		plans = 0
+	}
+	if got := legacyMetadataPointPlans.Load() - start; got != plans {
+		t.Fatalf("planned %d point fields, want %d", got, plans)
+	}
+	candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := repo.prepareLegacyResidentPublication(ctx, tx, ws, candidate, old.Stamp(), true, true)
+	if err != nil {
+		candidate.Release()
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	if err := tx.commit(pub.Install); err != nil {
+		t.Fatal(err)
+	}
+
+	out := deleteHeaderResult{installed: map[string]any{}, inline: map[string]string{}}
+	page := loopStampJournal(t, f.SQLiteStore, f.data.Workspace.ID, head)
+	if len(page.Transactions) != 1 {
+		t.Fatalf("got %d journal transactions", len(page.Transactions))
+	}
+	out.journal = page.Transactions[0]
+	out.journal.TxID = ""
+	// Isolated databases have different journal generations and transaction IDs.
+	_, out.journal.AuthzEpoch, _ = strings.Cut(out.journal.AuthzEpoch, ":")
+	names := []string{"slaEvents", "trash"}
+	if variant == "family" {
+		names = (&issueDeleteImage{}).extraFields()
+	}
+	for _, name := range names {
+		value, err := projectLinkInstalledField(t, repo, ws, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.installed[name] = value
+	}
+	verify, err := repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verify.Rollback()
+	image := legacyDeltaBudgetImage(t, verify, ws)
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(image.Root), &root); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		out.inline[name] = string(root[name])
+	}
+	out.rows = image.Rows
+	for key := range out.rows {
+		if !slices.Contains(names, key.field) {
+			delete(out.rows, key)
+		}
+	}
+	rows, err := verify.QueryContext(ctx, "SELECT field,record_key,version,deleted FROM record_versions WHERE workspace_key=? ORDER BY field,record_key", ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var field, key string
+		var version, deleted int64
+		if err := rows.Scan(&field, &key, &version, &deleted); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(names, field) || field == "@core" {
+			out.versions = append(out.versions, fmt.Sprintf("%s/%s %d %d", field, key, version, deleted))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestIssueDeleteHeaderDifferential(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		plans int64
+	}{
+		{"family", 11}, {"first", 1}, {"middle", 1}, {"last", 1}, {"neighbours", 1}, {"one", 1},
+		{"all", 0}, {"edit", 0}, {"reorder", 0}, {"insert", 0}, {"duplicate", 0}, {"inline", 0}, {"limit", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			complete := deleteHeaderWrite(t, test.name, true, 0)
+			point := deleteHeaderWrite(t, test.name, false, test.plans)
+			if !reflect.DeepEqual(complete.rows, point.rows) || !reflect.DeepEqual(complete.inline, point.inline) {
+				t.Error("stored data or collection order differs")
+			}
+			if !reflect.DeepEqual(complete.versions, point.versions) {
+				t.Errorf("record versions differ: %v vs %v", complete.versions, point.versions)
+			}
+			if !reflect.DeepEqual(complete.journal, point.journal) {
+				t.Errorf("journal differs: %v vs %v", complete.journal, point.journal)
+			}
+			if !reflect.DeepEqual(complete.installed, point.installed) {
+				t.Error("installed image differs")
+			}
+		})
+	}
+}
+
+// Commit the peer after the family writer retains its source but before it
+// reads the base revision. The next attempt must keep the edited survivor.
+func TestIssueDeleteHeaderPeer(t *testing.T) {
+	for _, off := range []bool{true, false} {
+		t.Run(fmt.Sprintf("off=%t", off), func(t *testing.T) {
+			prior := legacyMetadataPointPlansOff.Swap(off)
+			defer legacyMetadataPointPlansOff.Store(prior)
+			f := newLinkedIssueDeleteFixture(t)
+			ws := f.data.Workspace.URLKey
+			if err := f.store.MutateWorkspace(WithColdWork(t.Context(), "surviving links"), ws, "test.links", "", nil, func(d *domain.Bootstrap) error {
+				for _, id := range []string{"first", "peer", "last"} {
+					d.SLAEvents = append(d.SLAEvents, domain.SLAEvent{ID: id, IssueID: "other", Type: "start"})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := f.coordinated
+			edited := false
+			ctx := WithSQLStatementObserver(f.ctx, func(q string) {
+				if edited || f.coordinated-before != 2 || !strings.HasPrefix(q, "SELECT "+metadataStampColumns) {
+					return
+				}
+				edited = true
+				peer, err := f.store.db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer peer.Rollback()
+				raw, err := json.Marshal(domain.SLAEvent{ID: "peer", IssueID: "other", Type: "ended"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = peer.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='slaEvents' AND record_key='peer'", raw, ws); err != nil {
+					t.Fatal(err)
+				}
+				if err = peer.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			start := legacyMetadataPointPlans.Load()
+			if err := f.remove(ctx, func(d *domain.Bootstrap) error {
+				if !edited || len(d.SLAEvents) != 1 || d.SLAEvents[0].IssueID != f.selection.ID {
+					return fmt.Errorf("unexpected deletion selection")
+				}
+				d.SLAEvents = nil
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.check(t, 1, 1)
+			if (legacyMetadataPointPlans.Load() > start) == off {
+				t.Fatal("unexpected planning path")
+			}
+			installed, err := projectLinkInstalledField(t, f.store, ws, "slaEvents")
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := inlineWriterField(t, f.store, ws, "slaEvents")
+			var stored any
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(installed, stored) {
+				t.Fatal("installed links differ from SQL")
+			}
+			var events []domain.SLAEvent
+			if err := json.Unmarshal(raw, &events); err != nil || len(events) != 3 || events[1].ID != "peer" || events[1].Type != "ended" {
+				t.Fatalf("surviving links: %v %v", events, err)
+			}
+		})
+	}
+}

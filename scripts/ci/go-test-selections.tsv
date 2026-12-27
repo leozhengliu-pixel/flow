@@ -2682,6 +2682,9 @@ dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCanceledBeforeWrite
 dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
+dialect	./internal/store	TestIssueDeleteHeaderDifferential
+dialect	./internal/store	TestIssueDeleteHeaderPeer
+dialect	./internal/store	TestIssueDeleteHeaderRows
 dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashLostReply
