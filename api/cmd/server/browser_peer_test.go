@@ -14,7 +14,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 func newBrowserPeer(t *testing.T) syncChangesPair {
