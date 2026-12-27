@@ -3258,7 +3258,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     const latestIssue = () => stillInWorkspace() ? dataRef.current?.issues.find(item => item.id === issue.id) : undefined;
     const stored = latestIssue() ?? data?.issues.find(item => item.id === issue.id) ?? issue;
-    const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: stored.version });
+    const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: input.expectedVersion ?? stored.version });
     if (queued) {
       const reportFailure = (error: unknown) => {
         if (!stillInWorkspace()) return;
@@ -3325,7 +3325,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     if (optimistic !== current) replaceIssue(optimistic);
     try {
-      const updated = await updateIssue(issue.id, { ...input, expectedVersion: current.version }, data?.workspace.urlKey);
+      const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
       burst.settled = updated;
       if (finish()) replaceIssue(updated);

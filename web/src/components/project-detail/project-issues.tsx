@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import { REMOVE_ALL_LABELS } from "@/lib/labels";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Plus, Trash2, X } from "lucide-react";
@@ -34,7 +36,7 @@ import {
   issueHierarchyFields,
   issueToExplorerRow,
 } from "@/components/issue-explorer/issue-explorer-model";
-import { buildIssueGroups, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
+import { buildIssueGroups, groupDescriptors, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
 import { useScopedIssueRecords } from "@/hooks/use-scoped-issue-records";
 import { boundedIssueSequence } from "@/lib/navigation-context";
 import { MyIssuesBulkActionBar } from "@/components/my-issues/my-issues-bulk-action-bar";
@@ -419,7 +421,8 @@ export function ProjectIssues({
   const hideBoardGroup = (id: string) => onDisplayChange?.({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, id])] });
   const showBoardGroup = (id: string) => onDisplayChange?.({ ...display, hiddenGroupIds: display.hiddenGroupIds.filter(value => value !== id) });
   const rowRecords = usesPagedList ? loadedIssues : visible;
-  const rowIssues = useMemo(() => new Map(rowRecords.map(issue => [issue.id, issue])), [rowRecords]);
+  const cached = useMemo(() => new Map(issues.map(issue => [issue.id, issue])), [issues]);
+  const rowIssues = useMemo(() => new Map(rowRecords.map(row => [row.id, (cached.get(row.id)?.version ?? -1) >= row.version ? cached.get(row.id)! : row])), [cached, rowRecords]);
   const labelGroupNames = useMemo(
     () =>
       new Map(
@@ -503,8 +506,11 @@ export function ProjectIssues({
   const [selectionRows] = useState(createExplorerRowCache);
   const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? []) : [], [rowIssues, selected, usesPagedList]);
   const selectedRows = useMemo(() => usesPagedList && issueData
-    ? selectionRows(retained, { ...issueData, issues: retained })
-    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [groups, issueData, retained, selected, selectionRows, usesPagedList]);
+    ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => row.project?.id === project.id && (!display.hiddenGroupIds.length ||
+        groupDescriptors(row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id))))
+    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, project.id, retained, selected, selectionRows, usesPagedList]);
+  if (usesPagedList && selected.size !== selectedRows.length) setSelected(new Set(selectedRows.map(row => row.id)));
+  const latestSelection = useLatestRef(selected);
   const select = (issueId: string, isSelected: boolean) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -642,9 +648,11 @@ export function ProjectIssues({
           onAction={async (action, _issues, value) => {
             const ids = selectedRows.map(row => row.id);
             let records = rowIssues;
-            if (issueData.issueCollectionPaged && ["subscribers", "removeSubscribers", "labels"].includes(action)) {
+            if (issueData.issueCollectionPaged && (action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS))) {
               try {
-                records = new Map(await Promise.all(ids.map(async id => [id, await fetchIssueRecord(id, undefined, issueData.workspace.urlKey)] as const)));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
+                records = new Map([...rowIssues, ...await Promise.all(missing.map(async ({ id }) => [id, await fetchIssueRecord(id, undefined, issueData.workspace.urlKey)] as const))]);
+                if (latestSelection.current !== selected) return;
               } catch { toast.error("Could not load issue"); return; }
             }
             void executeExplorerBulkAction({
@@ -652,10 +660,10 @@ export function ProjectIssues({
               value,
               data: issueData,
               issuesById: records,
-              onUpdateIssue: (id, input) => onUpdateIssue(id, input, records.get(id)),
+              onUpdateIssue: (id, input) => onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id)),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => onUpdateIssue(id, input, records.get(id)))),
               onDeleteIssues,
-            }).then(() => setSelected(new Set()), () => {});
+            }).then(() => setSelected(current => current === selected ? new Set() : current), () => {});
           }}
           onClear={() => setSelected(new Set())}
         />

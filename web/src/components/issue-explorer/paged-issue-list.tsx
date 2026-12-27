@@ -136,7 +136,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [lastContentEpoch, setLastContentEpoch] = useState(0)
   const queryRef = useRef(query)
   const totalRef = useRef(onTotalChange)
-  const recordsRef = useRef(onLoadedIssuesChange)
+  const loadedIssues = cache.records()
+  const recordsRef = useRef<(records: Issue[], refreshed?: boolean) => void>(onLoadedIssuesChange)
   const groupSelection = useRef({ signature, records: new Map<string, Issue>() })
   const stateOrderRef = useRef(data.states)
   const dataRef = useRef(data)
@@ -147,7 +148,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     queryRef.current = query
     totalRef.current = onTotalChange
     if (groupSelection.current.signature !== signature) groupSelection.current = { signature, records: new Map() }
-    recordsRef.current = records => {
+    recordsRef.current = (records, refreshed) => {
+      if (refreshed && rowProps.selectedIds?.size) for (const { id } of loadedIssues) if (rowProps.selectedIds.has(id) && !records.some(row => row.id === id)) rowProps.onSelectIssue?.(id, false, false)
       const retained = groupSelection.current.records
       for (const id of retained.keys()) if (!rowProps.selectedIds?.has(id)) retained.delete(id)
       records.forEach(issue => { if (retained.has(issue.id)) retained.set(issue.id, issue) })
@@ -247,7 +249,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         cache.retainGroups(new Set(groups.map(group => group.value)))
         staleKeys.current = new Set(cache.pageKeys())
         request.ready = true
-        recordsRef.current?.(cache.records())
+        recordsRef.current?.(cache.records(), true)
         updateGroups(groups)
         setRevision(value => value + 1)
         totalRef.current?.(count)
@@ -419,7 +421,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const resized = previousLength !== page.items.length
       if (resized) cache.truncateAfter(group, pageIndex)
       const end = cache.start(group, pageIndex) + page.items.length
-      recordsRef.current?.(cache.records())
+      recordsRef.current?.(cache.records(), true)
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: resized ? end : item.loaded, hasMore: resized || end >= item.loaded ? page.hasMore : item.hasMore } : item))
       setRevision(value => value + 1)
     }).catch(error => {
@@ -436,7 +438,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
   }, [cache, signature, updateGroups, setRevision, readFailed, workspaceKey, settle])
-  const loadedIssues = cache.records()
   const descriptor = ({ value, count }: Group): MyIssuesGroupData => {
     const field = query.groupBy ?? 'status'
     const base = { id: pagedGroupId(field, value), issues: [], totalCount: count }
