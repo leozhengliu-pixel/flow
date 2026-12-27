@@ -1,3 +1,4 @@
+import { ClientStorage } from '@/lib/client-storage'
 import { isChineseDictionaryLoaded, loadChineseDictionary } from './translate'
 
 export type AppLocale = 'en-US' | 'zh-CN'
@@ -15,7 +16,7 @@ function supportedLocale(value: unknown): AppLocale | null {
 }
 
 function storedLocale(): AppLocale | null {
-  return supportedLocale(localStorage.getItem(LOCALE_STORAGE_KEY))
+  return supportedLocale(ClientStorage.getString(LOCALE_STORAGE_KEY))
 }
 
 /**

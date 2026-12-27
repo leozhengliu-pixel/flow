@@ -14,8 +14,17 @@ function Probe({ language }: { language?: string }) {
 
 describe('useAccountLanguage', () => {
   afterEach(() => {
-    localStorage.clear()
     vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('mounts and applies the account language when browser storage is blocked', () => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN')
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError') })
+    const view = render(<I18nProvider><Probe/></I18nProvider>)
+    expect(screen.getByTestId('locale').textContent).toBe('zh-CN')
+    view.rerender(<I18nProvider><Probe language="en-US"/></I18nProvider>)
+    expect(screen.getByTestId('locale').textContent).toBe('en-US')
   })
 
   it('applies the account language over the browser language when nothing is stored on this device', () => {
