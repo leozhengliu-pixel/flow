@@ -236,7 +236,13 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const formTemplate = selectedTemplate?.templateType === 'customForm' && (selectedTemplate.formFields?.length ?? 0) > 0 ? selectedTemplate : undefined
   const answers = useMemo(() => selectedTemplate
     ? currentFormAnswers(formTemplate?.formFields ?? [], formValues) : formValues, [formTemplate, formValues, selectedTemplate])
-  const savedAnswers = templateId && hasFormAnswers(answers) ? answers : undefined
+  const savedAnswers = useMemo(() => {
+    if (!templateId) return
+    // A field can change type while the draft is closed. Validate for display and submission only.
+    const stored = selectedTemplate ? Object.fromEntries(Object.entries(formValues).filter(([id]) =>
+      selectedTemplate.formFields?.some(field => field.id === id))) : formValues
+    return hasFormAnswers(stored) ? stored : undefined
+  }, [formValues, selectedTemplate, templateId])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length || savedAnswers)
 
   useEffect(() => {
@@ -712,7 +718,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
           <div className={styles.document}>
             <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => editDescription(editor => { if (titleEditorRef.current?.isFocused) focusEditorStart(editor) })} onSubmit={() => void submit()} immediatelyRender className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
             {formTemplate
-              ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={answers} onChange={setFormValues} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
+              ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={answers} onChange={(id, value) => setFormValues(current => ({ ...current, [id]: value }))} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
               : descriptionReady
                 ? <IssueDescriptionEditor users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className={styles.descriptionField} editorRef={setDescriptionEditor} loadingFallback={descriptionPreview}/>
                 : descriptionPreview}

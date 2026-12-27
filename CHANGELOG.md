@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
 - Drafts lists separate local and server issues for the same team. Discarding one keeps the others.
 - Switching teams before the first autosave keeps the destination team’s earlier draft separate.
 - Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.

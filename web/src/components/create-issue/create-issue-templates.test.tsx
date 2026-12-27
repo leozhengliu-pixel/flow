@@ -91,6 +91,33 @@ describe('new issue: create from a template', () => {
     expect(onCreate.mock.calls[0][0].description).toBe('**Repro steps**\nOpen the page\n\nTell us what you saw.\n\n**Devices**\n- Phone')
   })
 
+  it.each([true, false])('preserves a text answer after a date field change until edited (edit %s)', async edit => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-1`
+    const answer = 'After lunch'
+    const form = template({ ...teamForm, formFields: [...teamForm.formFields!,
+      { id: 'when', type: 'date', label: 'When', required: false },
+    ] })
+    localStorage.setItem(key, JSON.stringify({ title: 'Crash', teamId: 'team-1', templateId: form.id,
+      formValues: { 'f-steps': 'Open', when: answer } }))
+    const { onCreate } = mount([form], { draftId: 'local:team-1' })
+    const date = await screen.findByLabelText('When')
+    expect(date).toHaveValue('')
+    const saved = () => JSON.parse(localStorage.getItem(key)!).formValues
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(key)!).updatedAt).toBeDefined())
+    expect(saved().when).toBe(answer)
+    await user.type(screen.getByLabelText(/Repro steps/), ' page')
+    await waitFor(() => expect(saved()['f-steps']).toBe('Open page'))
+    expect(saved().when).toBe(answer)
+    if (edit) {
+      await user.type(date, '2027-01-03')
+      await waitFor(() => expect(saved().when).toBe('2027-01-03'))
+    }
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce())
+    expect(onCreate.mock.calls[0][0].description).toBe('**Repro steps**\nOpen page\n\nTell us what you saw.' + (edit ? '\n\n**When**\n2027-01-03' : ''))
+  })
+
   it('resaves only current answers', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const draft = {
