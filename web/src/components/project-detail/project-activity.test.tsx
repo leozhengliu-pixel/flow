@@ -351,6 +351,23 @@ describe('ProjectActivity', () => {
       expect(field()).toHaveTextContent('Local edit')
     })
 
+    it('refreshes the linked draft when returning to its tab and preserves unsaved edits', ({ onTestFinished }) => {
+      const original = location.href
+      onTestFinished(() => history.replaceState(null, '', original))
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      const page = open([{ ...draft, id: 'other', body: 'Another draft' }, draft])
+      expect(field()).toHaveTextContent('Saved')
+      tab(other)
+      page.refresh({ ...draft, body: 'Saved elsewhere', updatedAt: '2026-09-02' })
+      tab(current)
+      expect(field()).toHaveTextContent('Saved elsewhere')
+      write('Local edit')
+      tab(other)
+      page.refresh({ ...draft, body: 'Another revision', updatedAt: '2026-09-03' })
+      tab(current)
+      expect(field()).toHaveTextContent('Local edit')
+    })
+
     it('keeps typing in an empty editor separate from a draft that arrives later', () => {
       const page = open([])
       page.refresh()

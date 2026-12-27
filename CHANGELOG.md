@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.
 - Discarding a local draft also removes its unchanged copy if another tab moves it into the workspace during confirmation.
 - Text typed while a project post is sending stays in its tab when you switch between Comment and Update, even if the post fails.
 - Quick milestone moves save in order and keep milestones added, renamed or removed during the save. If a move fails, the project shows the last saved order.
