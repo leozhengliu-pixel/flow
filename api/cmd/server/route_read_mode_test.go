@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 30, waitSettings.reason: 59,
+		waitEvents.reason:    7, waitResources.reason: 29, waitSettings.reason: 59,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -59,7 +59,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
+	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
 		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
@@ -87,7 +87,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
-		"GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
+		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
@@ -221,6 +221,13 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	session := context.WithValue(ctx, authUserContextKey{}, domain.User{ID: "viewer", Active: true})
 	session = context.WithValue(session, authenticatedCredentialKey{}, authenticatedCredential{userID: "viewer", sessionToken: "cookie"})
+	poll := httptest.NewRequestWithContext(session, http.MethodGet, "/api/issue-records/issue/suggestions", nil)
+	poll.Header.Set("X-Workspace-Key", "workspace")
+	poll.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+	check(poll.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
+	check(poll.WithContext(context.WithValue(session, legacyPointRouteKey{}, true)), "workspace", installedWait)
+	check(poll.WithContext(withAgentRun(session, store.AgentRun{WorkspaceKey: "workspace"})), "workspace", installedWait)
+	check(poll.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
 	settings := httptest.NewRequestWithContext(session, http.MethodGet, "/api/account/settings", nil)
 	settings.Header.Set("X-Workspace-Key", "workspace")
 	check(settings, "workspace", installedWait)
@@ -286,6 +293,9 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/agent/sessions/chat", snapshotOnly},
 		{"/api/agent/sessions/%63hat", installedWait},
 		{"/api/agent/sessions/chat?after=", installedWait},
+		{"/api/issue-records/i/suggestions", snapshotOnly},
+		{"/api/issue-records/i/suggestions?workspace=workspace", installedWait},
+		{"/api/issue-records/batch/suggestions", installedWait},
 		{"/api/issue-records/i/comment-actions", snapshotOnly},
 		{"/api/issue-records/i/comment-actions?", installedWait},
 		{"/api/issue-records/i/comment-actions?limit=50", installedWait},
