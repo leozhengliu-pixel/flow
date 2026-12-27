@@ -692,3 +692,75 @@ func TestResourceWindowManifestDeliveryRetry(t *testing.T) {
 		t.Errorf("manifest retained %d work bytes", used)
 	}
 }
+
+func TestWorkspaceReadPageManifestRetryWork(t *testing.T) {
+	scaleOptions(t)
+	for _, surface := range []string{"projects-page", "initiatives-page"} {
+		t.Run(surface, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			w := checkWorkspaceReadRetryWork(t, f, "/api/sync/manifest?surface="+surface, s.syncManifest)
+			got := decodeRecorder[map[string]any](t, w, http.StatusOK)
+			if got["authzEpoch"] != f.epoch(t) || !strings.Contains(w.Body.String(), scaleCapability) {
+				t.Error("expected the final epoch and the full page manifest")
+			}
+		})
+	}
+}
+
+// Measure one successful read under each role, then leave exactly that much
+// room when another member changes role during delivery.
+func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path string, handle http.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	s := f.peers.servers[0]
+	move := f.policyMoves(t)
+	holdRouteRefresh(t, s, f.key)
+	serve := func(change bool) *httptest.ResponseRecorder {
+		t.Helper()
+		calls, moved := 0, false
+		mux := http.NewServeMux()
+		req := scaleSmallReadRequest(f.scalePlatformFixture, path)
+		mux.HandleFunc("GET "+req.URL.Path, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			if !ok || read.detached == nil {
+				t.Fatal("expected a detached manifest snapshot")
+			}
+			if change && calls == 1 {
+				read.detached = store.WithSQLStatementObserver(read.detached, func(string) {
+					if !moved {
+						moved = true
+						move()
+					}
+				})
+			}
+			handle(w, r)
+		})
+		w := serveWorkspaceReadRetry(s, mux, req.WithContext(t.Context()))
+		wantCalls := 1
+		if change {
+			wantCalls = 2
+		}
+		if w.Code != http.StatusOK || moved != change || calls != wantCalls {
+			t.Fatalf("status=%d calls=%d moved=%t change=%t", w.Code, calls, moved, change)
+		}
+		return w
+	}
+	peak := 0
+	for range 2 {
+		move()
+		s.store.MetadataWorkPeakForTesting()
+		serve(false)
+		peak = max(peak, s.store.MetadataWorkPeakForTesting())
+	}
+	release, err := s.store.HoldMetadataReadWorkForTesting(s.store.MetadataWorkReadRoomForTesting() - peak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	w := serve(true)
+	if room := s.store.MetadataWorkReadRoomForTesting(); room != peak {
+		t.Errorf("read room after retry=%d, want %d", room, peak)
+	}
+	return w
+}

@@ -28,6 +28,7 @@ type installedReadKey struct{}
 
 type authorizationRetry struct {
 	read              issueReadRetry
+	pageDeadline      time.Time
 	requested         bool
 	workspace         string
 	createWorkspaceID string
@@ -57,7 +58,9 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
 		detail := r.Method == http.MethodGet && s.coordinator != nil && projectDetailRequest(r)
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
-		window := get &&
+		pageManifest := r.Method == http.MethodGet && r.URL.Path == "/api/sync/manifest" &&
+			(r.URL.RawQuery == "surface=projects-page" || r.URL.RawQuery == "surface=initiatives-page")
+		window := pageManifest || get &&
 			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
 		issueBootstrap := get && r.URL.Path == "/api/issue-records/bootstrap"
 		bootstrapRoute := issueBootstrap || get && r.URL.Path == "/api/bootstrap"
@@ -72,7 +75,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		attempts := 3
 		if patch {
 			attempts = 6
-		} else if detail {
+		} else if detail || pageManifest {
 			attempts = 2
 		}
 		// Share the limiter decision for this subject across create attempts.
@@ -104,6 +107,11 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			}
 			if attempt+1 == attempts {
 				break
+			}
+			if !retry.pageDeadline.IsZero() {
+				ctx, cancel := context.WithDeadline(r.Context(), retry.pageDeadline)
+				defer cancel()
+				r = r.WithContext(ctx)
 			}
 			switch {
 			case retry.read.workspaceID != "":
@@ -161,6 +169,10 @@ func deferAuthorizationRetry(r *http.Request, err error) bool {
 		hold.mu.Unlock()
 	}
 	retry.requested, retry.workspace = true, workspaceKey(r)
+	if r.URL.Path == "/api/sync/manifest" && r.URL.RawQuery == "surface=projects-page" {
+		// The second attempt shares the original page timeout.
+		retry.pageDeadline, _ = r.Context().Deadline()
+	}
 	return true
 }
 

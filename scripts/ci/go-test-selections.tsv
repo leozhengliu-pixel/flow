@@ -1996,6 +1996,7 @@ dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
 dialect	./cmd/server	TestWorkspaceReadAdmission
 dialect	./cmd/server	TestWorkspaceReadAgentRun
 dialect	./cmd/server	TestWorkspaceReadCodingFallback
+dialect	./cmd/server	TestWorkspaceReadPageManifestRetryWork
 dialect	./cmd/server	TestWorkspaceReadRetryIdentity
 dialect	./cmd/server	TestWorkspaceReadsDuringPeerLag
 dialect	./cmd/server	TestWorkspaceReloadRunsAsPeerInstall
