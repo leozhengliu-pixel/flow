@@ -271,6 +271,14 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			scope.Write = append(slices.Clone(scope.Write), RecordKey{Kind: "users", ID: actor.ID})
 		}
 	}
+	var keyInputs []RecordKey
+	if event == "api_key.created" && len(scope.Read)+len(scope.Write)+1 > MetadataRecordBatchMaxKeys && slices.Contains(metadataAppendKinds(ctx), "apiKeys") {
+		// Reserve the appended key's slot. Validate teams against the same
+		// complete directory as an edit, retaining the requested row locks.
+		keyInputs = append(slices.Clone(scope.Read), scope.Write...)
+		scope.Read = slices.DeleteFunc(slices.Clone(scope.Read), func(key RecordKey) bool { return key.Kind == "teams" })
+		scope.Fields = append(slices.Clone(scope.Fields), "teams")
+	}
 	if err := validateMetadataRecordScope(scope); err != nil {
 		return err
 	}
@@ -729,15 +737,20 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
-			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
+			streamedScoped = streamedScoped || len(keyInputs) != 0 || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			usernameWrite := event == "user_settings.updated" || event == "workspace_member.username_updated"
-			if !streamedScoped && usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0 {
-				// Username checks use the complete directory, including derived
-				// settings. Keep the ordered locks without fitting the whole
-				// directory into one record page on input or output.
+			usernameDirectory := usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0
+			// Joins need the complete directory even when the members array
+			// is empty and split. The invite setting sorts after all its fields.
+			if !streamedScoped && (usernameDirectory || joining && slices.Contains(scope.Fields, "users")) {
 				if tx.dialect != "sqlite" {
 					if err := lockMetadataFields(ctx, tx, workspace, slices.Clone(scope.Fields)); err != nil {
 						return err
+					}
+					if joining {
+						if _, err := lockRecordRows(ctx, tx, workspace, scope.Read, true); err != nil {
+							return err
+						}
 					}
 				}
 				streamedScoped = true
@@ -918,6 +931,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err != nil {
 				return err
 			}
+			if tx.dialect != "sqlite" && len(keyInputs) != 0 {
+				// apiKeys sorts before teams, users and workspaceSettings.
+				if _, err := lockRecordRows(ctx, tx, workspace, keyInputs, true); err != nil {
+					return err
+				}
+			}
 			if err := validateScopedMetadataChanges(validationBefore, next, writeScope); err != nil {
 				return err
 			}
@@ -934,7 +953,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			output := &ResourceRead{store: s}
 			defer output.Close()
-			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), !streamedScoped)
+			// One display object is read back as a single value, so it keeps
+			// the page limit. The other complete fields are read in pages.
+			paged := !streamedScoped && (!completeSettingsWrite(scope) || slices.Contains(scope.Fields, "projectDisplayDefault"))
+			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), paged)
 			if err != nil {
 				return err
 			}

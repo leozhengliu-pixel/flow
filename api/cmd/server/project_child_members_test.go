@@ -287,4 +287,24 @@ func TestAPIKeyTeamDirectoryWrite(t *testing.T) {
 	if !slices.Equal(key.TeamIDs, []string{"team_test"}) || key.TeamRestriction != "selected" {
 		t.Fatalf("team selection = %v, mode = %s", key.TeamIDs, key.TeamRestriction)
 	}
+	for _, n := range []int{47, 48} {
+		t.Run(fmt.Sprintf("create/%d", n), func(t *testing.T) {
+			ids := make([]string, n)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("T%d", 59-i)
+			}
+			result := requestJSON[struct{ Key domain.APIKey }](t, handler, "POST", "/api/api-keys", map[string]any{
+				"name": fmt.Sprintf("Selected %d", n), "teamIds": ids,
+			}, 201)
+			if result.Key.ID == "" || result.Key.TeamRestriction != "selected" || !slices.Equal(result.Key.TeamIDs, ids) {
+				t.Fatal("incorrect team restriction")
+			}
+			rows := db.query(t, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' ORDER BY collection_order LIMIT 1", db.key)
+			defer rows.Close()
+			var first string
+			if !rows.Next() || rows.Scan(&first) != nil || first != result.Key.ID {
+				t.Fatal("expected the new key first")
+			}
+		})
+	}
 }

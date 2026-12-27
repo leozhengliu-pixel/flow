@@ -31,6 +31,9 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 			data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
 			teamIDs = append(teamIDs, id)
 		}
+		for _, id := range []string{"large-one", "large-two"} {
+			data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: strings.Repeat("x", store.MetadataRecordPageMaxBytes/2)})
+		}
 		now := time.Now().UTC()
 		data.Teams = append(data.Teams,
 			domain.Team{ID: archivedID, Key: archivedID, Name: "Archived team", ArchivedAt: &now},
@@ -83,6 +86,17 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 		t.Fatal("created key has the wrong team restriction or scopes")
 	}
 
+	wide := apiKeyCreateInput{Name: "Directory key", Scopes: input.Scopes, TeamIDs: teamIDs[:store.MetadataRecordBatchMaxKeys-2]}
+	var created string
+	for range 2 {
+		w := post(t, wide, "selected teams")
+		var result struct{ Key domain.APIKey }
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Key.ID == "" ||
+			!slices.Equal(result.Key.TeamIDs, wide.TeamIDs) || created != "" && created != result.Key.ID {
+			t.Fatalf("selected teams create or replay: status=%d", w.Code)
+		}
+		created = result.Key.ID
+	}
 	keys := pointRecordFingerprint(t, repo, workspace, "apiKeys")
 	events := loadErrorsEventCount(t, repo, "api_key.created")
 	for _, test := range []struct {
@@ -96,7 +110,8 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 		{"archived", []string{archivedID}, http.StatusBadRequest, ""},
 		{"private", []string{privateID}, http.StatusBadRequest, ""},
 		{"private ancestor", []string{childID}, http.StatusBadRequest, ""},
-		{"oversized selection", teamIDs[:store.MetadataRecordBatchMaxKeys-2], http.StatusServiceUnavailable, "2"},
+		{"wide private ancestor", append(slices.Clone(wide.TeamIDs), childID), http.StatusBadRequest, ""},
+		{"oversized selection", []string{"large-one", "large-two"}, http.StatusServiceUnavailable, "2"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := apiKeyCreateInput{Name: "Refused key", Scopes: input.Scopes, TeamIDs: test.teams}

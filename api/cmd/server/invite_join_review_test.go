@@ -75,6 +75,46 @@ func (f inviteJoinFixture) join(t *testing.T, wantFull bool) domain.WorkspaceMem
 }
 
 func TestInviteJoinLargeDirectory(t *testing.T) {
+	for _, n := range []int{44, 45} {
+		t.Run(fmt.Sprintf("empty members/%d", n), func(t *testing.T) {
+			f := newInviteJoinFixture(t, func(d *domain.Bootstrap, _ domain.User) {
+				d.Notifications = []domain.Notification{}
+				d.Webhooks = []domain.Webhook{{ID: "invite-hook", Enabled: true, URL: "https://example.invalid", CreatorID: d.Viewer.ID}}
+				d.Members = []domain.WorkspaceMember{}
+				d.TeamMembers = []domain.TeamMember{{TeamID: d.Teams[0].ID, UserID: d.Viewer.ID, Role: "member", JoinedAt: d.Workspace.CreatedAt}}
+				for len(d.Users) < n {
+					id := fmt.Sprintf("directory-%d", len(d.Users))
+					d.Users = append(d.Users, domain.User{ID: id, Name: id, Email: id + "@example.test"})
+				}
+			})
+			// The link has five properties and the join reads one settings key.
+			rows := f.db.query(t, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND
+				(field IN ('users','members','workspaceInviteLink') OR (field='workspaceSettings' AND record_key='inviteLinksEnabled'))`, f.db.key)
+			var count int
+			if !rows.Next() || rows.Scan(&count) != nil || count != n+6 {
+				rows.Close()
+				t.Fatalf("join records = %d, want %d", count, n+6)
+			}
+			rows.Close()
+			if loopRunStartRows(t, f.db, f.db.key).shapes["members"] != "array" {
+				t.Fatal("expected split members")
+			}
+			join := func(full bool) string {
+				return inviteJoinOutcome(t, f.scalePlatformFixture, []domain.User{f.user}, f.link, "empty members", 200, 1, 0, full)
+			}
+			got := join(false)
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.db.key, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
+				d.Users = slices.DeleteFunc(d.Users, func(u domain.User) bool { return u.ID == f.user.ID })
+				d.Members = []domain.WorkspaceMember{}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := join(true); got != want {
+				t.Fatal("join result differs", policyFirstDifference(want, got))
+			}
+		})
+	}
 	directory := func(n int) func(*domain.Bootstrap, domain.User) {
 		return func(d *domain.Bootstrap, _ domain.User) {
 			for i := range n {
