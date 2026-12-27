@@ -50,7 +50,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const [unreadCount, setUnreadCount] = useState(0)
   const [pending, setPending] = useState<PulseItem[]>([])
   const [waiting, setWaiting] = useState(false)
-  const [held, setHeld] = useState(() => new Set<string>())
+  const [held, setHeld] = useState(() => new Map<string, boolean>())
   const active = useLatestRef(held)
   const [drafts, setDrafts] = useState({ held, cards: items }), gap = useRef<boolean | 'loading'>(false)
   if (held !== drafts.held) setDrafts({ held, cards: [...new Map([...drafts.cards, ...items].filter(item => held.has(item.id)).map(item => [item.id, item])).values()] })
@@ -95,7 +95,8 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       loaded.current = request
       if (full) { gap.current = false; setPending([]); FeedStableLastSeen.publish(Date.now()) }
       setWaiting(false)
-      setDrafts(old => ({ ...old, cards: old.cards.map(card => page.items.find(item => item.id === card.id) ?? card) }))
+      // Another view keeps cards with unsent text, a refresh also keeps open threads.
+      setDrafts(old => ({ ...old, cards: old.cards.flatMap(card => page.items.find(item => item.id === card.id) ?? (full || old.held.get(card.id) ? card : [])) }))
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))
       setNextCursor(page.nextCursor)
       setUnreadCount(page.unreadCount ?? 0)
