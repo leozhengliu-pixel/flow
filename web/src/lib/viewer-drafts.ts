@@ -1,3 +1,4 @@
+import { transientReadFailure } from '@/lib/read-retry'
 import { listDrafts } from '@/lib/api'
 import type { BootstrapData, Draft } from '@/types/flow'
 
@@ -14,11 +15,12 @@ export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.se
  */
 export function loadViewerDrafts(workspaceKey: string, signal?: AbortSignal) {
   let retry: unknown
-  const drafts = listDrafts(workspaceKey, signal, error => { retry = error }).catch(() => undefined)
+  const drafts = listDrafts(workspaceKey, signal, error => { retry = error }).catch(error => { retry = error; return undefined })
   return async (data: BootstrapData): Promise<BootstrapData> => {
     const loaded = await drafts
     if (Array.isArray(loaded)) data.drafts = loaded.filter(draft => draft.userId === data.viewer.id)
-    if (retry) pendingViewerDrafts.set(data.drafts, { deleted: new Set(), retry })
+    else if (pendingViewerDrafts.get(data.drafts)?.retry) data.drafts = data.drafts.slice()
+    if (transientReadFailure(retry)) pendingViewerDrafts.set(data.drafts ??= [], { deleted: new Set(), retry })
     return data
   }
 }

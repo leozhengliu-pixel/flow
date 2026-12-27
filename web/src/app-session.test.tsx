@@ -658,6 +658,31 @@ it.each(['prepared', 'ordinary'] as const)('retries incomplete drafts after the 
   expect(list).toHaveBeenCalledTimes(2)
 })
 
+it.each([400, 429])('handles a first-page %i during a scheduled draft retry', async status => {
+  vi.useFakeTimers()
+  const { list } = await openStoredIssues('prepared', 'paged')
+  await advance(0)
+  list.mockRejectedValueOnce(Object.assign(new ApiError('Unavailable', status), { retryAfterMs: 5000 }))
+  await advance(3000)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
+  await advance(4999)
+  expect(list).toHaveBeenCalledTimes(2)
+  await advance(1)
+  if (status === 429) {
+    // The third attempt uses the existing 30-second pause.
+    await advance(24_999)
+    expect(list).toHaveBeenCalledTimes(2)
+    await advance(1)
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('main')).toHaveTextContent('Later page')
+  } else {
+    await act(async () => { await receive({ type: 'draft.created', payload: { entity: { ...saved, id: 'new' } } }) })
+    await advance(60_000)
+    expect(list).toHaveBeenCalledTimes(2)
+  }
+})
+
 it('keeps a full draft replacement when an earlier startup list arrives', async () => {
   const { list, finish } = await openStoredIssues('prepared')
   list.mockResolvedValueOnce([{ ...saved, id: 'new', body: 'Replacement' }])
