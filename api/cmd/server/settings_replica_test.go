@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,19 +76,32 @@ func TestSettingsReadOnReplica(t *testing.T) {
 	f.checkBehind(t)
 }
 
+type settingsSnapshotContext struct {
+	context.Context
+	starts atomic.Int64
+	moved  atomic.Bool
+	move   func()
+}
+
+func (c *settingsSnapshotContext) Value(key any) any {
+	value := c.Context.Value(key)
+	// The store looks up the transaction counter after BEGIN. Membership
+	// is selected, but the first snapshot statement's timer hasn't started.
+	if value == &c.starts && calledFrom(".BeginIssueReadSnapshot") && !c.moved.Swap(true) {
+		c.move()
+	}
+	return value
+}
+
 func TestAccountSettingsWorkspaceKeyReuse(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPatch} {
 		t.Run(method, func(t *testing.T) {
 			f := pinnedRequestWorkspace(t, "redis", false)
 			peer := openScaleServerTestStore(t, f.config)
 			key, viewer := f.data.Workspace.URLKey, f.data.Viewer
-			moved := false
-			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-				// Change the catalog between membership selection and the first snapshot read.
-				if moved || !strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") {
-					return
-				}
-				moved = true
+			ctx := &settingsSnapshotContext{}
+			ctx.Context = store.WithSQLTransactionCountForTesting(t.Context(), &ctx.starts)
+			ctx.move = func() {
 				if err := f.renameWorkspace(t, peer); err != nil {
 					t.Fatal(err)
 				}
@@ -101,12 +115,21 @@ func TestAccountSettingsWorkspaceKeyReuse(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.resources.workspaces = append(f.resources.workspaces, key)
-			})
+			}
 			body := ""
 			if method == http.MethodPatch {
 				body = `{"language":"en"}`
 			}
-			req := httptest.NewRequestWithContext(ctx, method, f.host.URL+"/api/account/settings", strings.NewReader(body))
+			var stamped atomic.Bool
+			observed := store.WithSQLStatementObserver(ctx, func(q string) {
+				if !strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") || stamped.Swap(true) {
+					return
+				}
+				if !ctx.moved.Load() {
+					t.Error("first snapshot read preceded workspace key reuse")
+				}
+			})
+			req := httptest.NewRequestWithContext(observed, method, f.host.URL+"/api/account/settings", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", f.host.URL)
 			f.sign(req)
@@ -115,8 +138,8 @@ func TestAccountSettingsWorkspaceKeyReuse(t *testing.T) {
 			if err := f.repository.ReloadAllWorkspaces(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if !moved || w.Code != http.StatusNotFound {
-				t.Errorf("workspace moved %t, status %d", moved, w.Code)
+			if !stamped.Load() || w.Code != http.StatusNotFound {
+				t.Errorf("snapshot read %t, status %d", stamped.Load(), w.Code)
 			}
 			read, found, err := peer.BeginSavedSettingsRead(t.Context(), key, viewer.ID)
 			if err != nil || !found {
