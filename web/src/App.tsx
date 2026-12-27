@@ -8421,7 +8421,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 );
               }}
               onOpenIssue={openIssue}
-              onUpdateIssue={updateIssueFromPage}
+              onUpdateIssue={(id, input, record) => record ? updateIssueById(record, input) : updateIssueFromPage(id, input)}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
                 setCreateProjectId(projectId);
