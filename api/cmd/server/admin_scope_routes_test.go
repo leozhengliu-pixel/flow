@@ -46,6 +46,7 @@ var adminRoleHandlers = map[string]string{
 	"deletePost":                     "or the author",
 	"finishConnectorOAuth":           "signed callback",
 	"finishIntegrationOAuth":         "signed callback",
+	"getCodingSnapshotLogs":          "or an environment owner",
 	"getCodingStatus":                "admins see more",
 	"getCodingUsage":                 "admins see more",
 	"listAPIKeys":                    "browser session only",

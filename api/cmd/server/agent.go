@@ -406,7 +406,7 @@ func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
 		for i := range sessions {
 			sessions[i] = agentSessionSummary(sessions[i])
 		}
-		writeJSON(w, http.StatusOK, sessions)
+		s.writeIssueRead(w, r, sessions)
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

@@ -19,8 +19,8 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 56,
-		waitAccount.reason: 9, waitPublic.reason: 36,
+		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 48,
+		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
 		"POST /api/issue-records/visibility":               "hot",
@@ -59,7 +59,10 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
+	for _, path := range []string{
+		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
+		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
+		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
 		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
@@ -91,6 +94,19 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
+		"GET /api/coding/settings",
+		"GET /api/coding/models",
+		"GET /api/coding/environments",
+		"GET /api/agent/sessions",
+		"GET /api/reviews",
+		"GET /api/loop-templates",
+		"GET /api/coding/usage",
+		"GET /api/workspace/ai-credits",
+		"GET /api/account/connections",
+		"GET /api/account/identities",
+		"GET /api/account/sessions",
+		"GET /api/account/passkeys",
+		"GET /api/account/signing-key",
 		"GET /api/account/data-exports",
 		"GET /api/coding/environments/{id}/snapshots",
 		"GET /api/coding/snapshots/{id}/logs",
@@ -275,6 +291,36 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},
 		{"/api/account/%73ettings", installedWait},
+		{"/api/coding/settings", snapshotOnly},
+		{"/api/coding/models", snapshotOnly},
+		{"/api/coding/environments", snapshotOnly},
+		{"/api/coding/environments?archived=true", snapshotOnly},
+		{"/api/coding/settings?extra=1", installedWait},
+		{"/api/coding/models?extra=1", installedWait},
+		{"/api/coding/environments?extra=1", installedWait},
+		{"/api/agent/sessions", snapshotOnly},
+		{"/api/reviews", snapshotOnly},
+		{"/api/reviews?cursor=50", snapshotOnly},
+		{"/api/reviews?cursor=50.1", snapshotOnly},
+		{"/api/loop-templates", snapshotOnly},
+		{"/api/agent/sessions?extra=1", installedWait},
+		{"/api/reviews?extra=1", installedWait},
+		{"/api/loop-templates?extra=1", installedWait},
+		{"/api/coding/usage", snapshotOnly},
+		{"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z", snapshotOnly},
+		{"/api/workspace/ai-credits", snapshotOnly},
+		{"/api/coding/usage?extra=1", installedWait},
+		{"/api/workspace/ai-credits?extra=1", installedWait},
+		{"/api/account/connections", snapshotOnly},
+		{"/api/account/identities", snapshotOnly},
+		{"/api/account/sessions", snapshotOnly},
+		{"/api/account/passkeys", snapshotOnly},
+		{"/api/account/signing-key", snapshotOnly},
+		{"/api/account/connections?extra=1", installedWait},
+		{"/api/account/identities?extra=1", installedWait},
+		{"/api/account/sessions?extra=1", installedWait},
+		{"/api/account/passkeys?extra=1", installedWait},
+		{"/api/account/signing-key?extra=1", installedWait},
 		{"/api/account/data-exports", snapshotOnly},
 		{"/api/account/data-exports?limit=1", installedWait},
 		{"/api/coding/environments/env/snapshots", snapshotOnly},
@@ -422,6 +468,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
 		release = holdRouteRefresh(t, svc, "workspace")
 		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+		check(req.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "viewer", Active: true, App: true})), "workspace", installedWait)
 	}
 	stream := inbox.Clone(session)
 	stream.URL.Path = "/api/realtime/events"

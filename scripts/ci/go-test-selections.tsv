@@ -90,6 +90,7 @@ dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountNotificationWorkspace
+dialect	./cmd/server	TestAccountPanelsDuringPeerLag
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountReceiptInTwoWorkspaces
 dialect	./cmd/server	TestAccountReceiptWithAndWithoutHeader
@@ -141,6 +142,7 @@ dialect	./cmd/server	TestAgentChangeUndoPointWrites
 dialect	./cmd/server	TestAgentChangeWorkspaceBusy
 dialect	./cmd/server	TestAgentConversationDuringPeerLag
 dialect	./cmd/server	TestAgentDocumentAttachment
+dialect	./cmd/server	TestAgentHistoryDuringPeerLag
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream
@@ -377,6 +379,7 @@ dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
+dialect	./cmd/server	TestCodingPanelsDuringPeerLag
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingSnapshotLogsDuringPeerLag
 dialect	./cmd/server	TestCodingSnapshotsDuringPeerLag
@@ -919,6 +922,7 @@ dialect	./cmd/server	TestLoopSettingsSourceHold
 dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
+dialect	./cmd/server	TestLoopTemplatesDuringPeerLag
 dialect	./cmd/server	TestLoopTextDifferential
 dialect	./cmd/server	TestLoopTextFailures
 dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
@@ -1280,6 +1284,7 @@ dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
+dialect	./cmd/server	TestReviewPagesDuringPeerLag
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
@@ -1914,6 +1919,7 @@ dialect	./cmd/server	TestUnstoredAccountSettingsDuringPeerLag
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
 dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUploadWithOldStoredSettings
+dialect	./cmd/server	TestUsagePanelsDuringPeerLag
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes

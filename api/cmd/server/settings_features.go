@@ -302,7 +302,9 @@ func (s *server) listAccountSessions(w http.ResponseWriter, r *http.Request) {
 	for index := range items {
 		decorateAccountSession(&items[index], r)
 	}
-	respondMutation(w, err, http.StatusOK, items)
+	if err != nil || s.validateIssueRead(w, r, nil) {
+		respondMutation(w, err, http.StatusOK, items)
+	}
 }
 
 // decorateAccountSession supplies the device label shown in account security.

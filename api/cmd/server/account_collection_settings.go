@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -40,4 +41,21 @@ func (s *server) accountCollections(ctx context.Context, workspace, userID strin
 	}
 	defer read.Close()
 	return read.Passkeys, read.Settings, true
+}
+
+func (s *server) accountPanel(w http.ResponseWriter, r *http.Request, userID string, passkeys bool) ([]domain.Passkey, domain.UserSettings, bool) {
+	if r.Context().Value(issueReadSnapshotKey{}) != nil {
+		read, ok, err := s.store.BeginPinnedAccountRead(r.Context(), workspaceKey(r), userID, passkeys)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return nil, domain.UserSettings{}, false
+		}
+		defer read.Close()
+		return read.Passkeys, read.Settings, ok
+	}
+	items, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), userID, passkeys)
+	if !ok {
+		writeError(w, http.StatusNotFound, "workspace not found")
+	}
+	return items, settings, ok
 }

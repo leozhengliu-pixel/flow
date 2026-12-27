@@ -67,16 +67,15 @@ func (s *server) signingKeyNeedsReupload(ctx context.Context, userID string) boo
 }
 
 func (s *server) getCommitSigningKey(w http.ResponseWriter, r *http.Request) {
-	_, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), requestActor(s, r).ID, false)
+	_, settings, ok := s.accountPanel(w, r, requestActor(s, r).ID, false)
 	if !ok {
-		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
 	if settings.CommitSigningKey == nil {
-		writeJSON(w, http.StatusOK, nil)
+		s.writeIssueRead(w, r, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)})
+	s.writeIssueRead(w, r, commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)})
 }
 
 func (s *server) addCommitSigningKey(w http.ResponseWriter, r *http.Request) {
