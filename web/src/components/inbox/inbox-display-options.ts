@@ -8,21 +8,27 @@ const defaults: InboxDisplayOptions = {
 }
 
 const displayKey = 'flow.inbox.display-options'
-const readDisplay = () => ClientStorage.get<Partial<InboxDisplayOptions>>(displayKey)
+function readDisplay(): Partial<InboxDisplayOptions> {
+  const value = ClientStorage.get<Partial<InboxDisplayOptions>>(displayKey)
+  const valid = value && ['newest', 'oldest', 'priority'].includes(value.ordering ?? '') && typeof value.showSnoozed === 'boolean' && typeof value.showRead === 'boolean' && typeof value.showUnreadFirst === 'boolean'
+  return { ...defaults, ...(valid ? value : {}),
+    priorityInbox: typeof value?.priorityInbox === 'boolean' ? value.priorityInbox : undefined,
+    unreadGrouping: value?.unreadGrouping === 'focus' ? 'focus' : 'none',
+  }
+}
+
 export function useInboxDisplayOptions(legacy?: unknown) {
   const [value, save] = useStoredState(displayKey, undefined, 'local', readDisplay)
-  const options = useMemo<InboxDisplayOptions>(() => {
-    const valid = value && ['newest', 'oldest', 'priority'].includes(value.ordering ?? '') && typeof value.showSnoozed === 'boolean' && typeof value.showRead === 'boolean' && typeof value.showUnreadFirst === 'boolean'
-    const priorityInbox = typeof value?.priorityInbox === 'boolean' ? value.priorityInbox : legacy === true
-    return { ...defaults, ...(valid ? value : {}), priorityInbox, unreadGrouping: value?.unreadGrouping === 'focus' ? 'focus' : 'none' }
-  }, [legacy, value])
+  const options = useMemo<InboxDisplayOptions>(() => ({ ...defaults, ...value, priorityInbox: value?.priorityInbox ?? legacy === true }), [legacy, value])
   useEffect(() => {
-    if (typeof legacy === 'boolean' && value?.priorityInbox === undefined) save({ ...options, ...readDisplay() })
-  }, [legacy, options, save, value])
+    if (typeof legacy === 'boolean' && value?.priorityInbox === undefined) {
+      const latest = readDisplay()
+      save({ ...latest, priorityInbox: latest.priorityInbox ?? legacy })
+    }
+  }, [legacy, save, value])
   const update = (next: InboxDisplayOptions) => {
     const changes = Object.fromEntries(Object.entries(next).filter(([key, v]) => options[key as keyof InboxDisplayOptions] !== v))
-    const { priorityInbox: _priority, ...other } = defaults
-    save({ ...other, ...readDisplay(), ...changes })
+    save({ ...readDisplay(), ...changes })
   }
   return [options, update] as const
 }

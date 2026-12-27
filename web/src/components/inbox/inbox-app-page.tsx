@@ -348,12 +348,12 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     onOpenSettings={onOpenSettings}
     onRetryLoad={() => void (paged ? reloadPaged() : onReload())}
     loading={listPending}
-    loadError={paged && pagedInbox.error && !pagedInbox.notifications.length}
-    hasMore={paged && pagedInbox.hasMore}
+    loadError={paged && pagedInbox.refreshFailed && !pagedInbox.notifications.length}
+    hasMore={paged && (pagedInbox.hasMore || pagedInbox.refreshFailed)}
     fill={{ scope: JSON.stringify([contextScope, activeTab, displayOptions.priorityInbox, displayOptions.showRead, displayOptions.showSnoozed, filters, changes, visibleNotifications.map(row => row.id)]),
       pages: pagedInbox.pages, failed: pagedInbox.error }}
     loadingMore={paged && pagedInbox.loadingMore}
-    onLoadMore={paged ? pagedInbox.loadMore : undefined}
+    onLoadMore={!paged ? undefined : pagedInbox.refreshFailed ? reloadPaged : pagedInbox.loadMore}
     onShowAllNotifications={() => {
       setFilters([])
       setDisplayOptions({ ...displayOptions, priorityInbox: false, showRead: true, showSnoozed: true, showUnreadFirst: false, unreadGrouping: 'none' })
