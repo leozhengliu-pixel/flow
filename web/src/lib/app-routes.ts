@@ -3,6 +3,7 @@ import type {
   Cycle,
   Initiative,
   Issue,
+  IssueLabel,
   Loop,
   Project,
   SavedView,
@@ -250,6 +251,7 @@ export type AppRoute =
       kind: "label";
       workspaceSlug: string;
       resourceName: string;
+      resourceId?: string;
       resourceType: "issue" | "project" | "initiative";
     }
   | { kind: "drafts"; workspaceSlug: string }
@@ -688,11 +690,12 @@ export function parseAppRoute(pathname: string, search = "", hash = ""): AppRout
     return { kind: "document", workspaceSlug, documentSlugId: third };
   if (section === "release-note" && third && segments.length === 3)
     return { kind: "release-note", workspaceSlug, releaseNoteId: third };
-  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && segments.length === 3)
+  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && (segments.length === 3 || (third === "id" && fourth && segments.length === 4)))
     return {
       kind: "label",
       workspaceSlug,
       resourceName: third,
+      ...(fourth ? { resourceId: fourth } : {}),
       resourceType: section === "issue-label" ? "issue" : section === "project-label" ? "project" : "initiative",
     };
   if (section === "drafts" && segments.length === 2)
@@ -1855,8 +1858,11 @@ export function labelPath(
   workspaceSlug: string,
   resourceType: "issue" | "project" | "initiative",
   resourceName: string,
+  label?: Pick<IssueLabel, "id" | "scope">,
 ) {
-  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${encode(resourceName)}`;
+  const ref = label && ((label.scope && label.scope !== "workspace") || resourceName === "." || resourceName === "..")
+    ? "id/" + encode(label.id) : encode(resourceName);
+  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${ref}`;
 }
 export function documentPath(
   workspaceSlug: string,
@@ -2399,3 +2405,11 @@ function slug(value: string) {
 }
 export type IntegrationProvider = 'github'|'gitlab'|'jira';
 const INTEGRATION_PROVIDERS:IntegrationProvider[]=['github','gitlab','jira'];
+
+export function linkedLabel(labels: IssueLabel[], type: string, name: string, id?: string) {
+  const items = labels.filter(item => (item.resourceType ?? "issue") === type);
+  if (id) return items.find(item => item.id === id);
+  const matching = items.filter(item => item.name.toLowerCase() === name.toLowerCase());
+  return matching.find(item => item.name === name && (!item.scope || item.scope === "workspace"))
+    ?? matching.find(item => item.name === name) ?? matching[0];
+}

@@ -1,3 +1,4 @@
+import { linkedLabel } from '@/lib/app-routes'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { publishTeamResourcesChange } from '@/lib/team-resource-sync'
@@ -126,7 +127,7 @@ export function WorkspaceSecondaryPage(props: Props) {
       {(kind === "team-updates" || kind === "team-update") && team && <TeamUpdates data={data} team={team} single={kind === "team-update"} onNavigate={props.onNavigate} />}
       {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage key={`${data.workspace.urlKey}:${team.id}`} workspaceKey={data.workspace.urlKey} team={team} linksOnly={kind === "team-links"} />}
       {kind === "release-note" && <ReleaseNotePage data={data} note={props.releaseNote} />}
-      {kind === "label" && <LabelPage data={data} labelName={props.resourceName} resourceType={props.resourceType} onReload={props.onReload} />}
+      {kind === "label" && <LabelPage data={data} labelName={props.resourceName} resourceId={props.resourceId} resourceType={props.resourceType} onReload={props.onReload} />}
     </main>
   );
 }
@@ -525,11 +526,11 @@ function ResourcesPage({ workspaceKey, team, linksOnly }: { workspaceKey: string
 
 function ReleaseNotePage({ data, note }: { data: BootstrapData; note?: ReleaseNote }) { const { t, formatDate } = useI18n(); const item = note || data.releaseNotes[0]; if (!item) return <section className="secondary-content"><EmptyState title={t("Release note not found")} body={t("This release note is no longer available.")} /></section>; return <article className="secondary-content release-note-content"><div className="release-note-meta">{item.publishedAt ? t("Published") : t("Draft")} · {formatDate(item.updatedAt, { dateStyle: "medium" })}</div><h2>{item.title}</h2><div className="release-note-body">{item.body}</div><div className="release-note-author"><UserAvatar name={item.creator.displayName || item.creator.name} avatarUrl={item.creator.avatarUrl} userId={item.creator.id} /><span>{item.creator.displayName || item.creator.name}</span></div></article>; }
 
-function LabelPage({ data, labelName, resourceType = "issue", onReload }: { data: BootstrapData; labelName?: string; resourceType?: "issue" | "project" | "initiative"; onReload?: () => Promise<void> }) {
+function LabelPage({ data, labelName, resourceId, resourceType = "issue", onReload }: { data: BootstrapData; labelName?: string; resourceId?: string; resourceType?: "issue" | "project" | "initiative"; onReload?: () => Promise<void> }) {
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [triageOnly, setTriageOnly] = useState(false);
-  const label = data.labels.find(item => item.name === labelName && (item.resourceType ?? "issue") === resourceType);
+  const label = linkedLabel(data.labels, resourceType, labelName ?? "", resourceId);
   const labelId = label?.id;
   const projects = useMemo(() => {
     if (!labelId) return [];
