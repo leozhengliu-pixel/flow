@@ -2403,11 +2403,22 @@ export function deleteDraft(id: string, workspace?: string, updatedAt?: string):
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
-export function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
-  return request("/api/drafts", {
-    headers: workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined,
-    signal,
-  });
+export async function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
+  const drafts: Draft[] = [];
+  const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const path: string = cursor ? `/api/drafts?cursor=${encodeURIComponent(cursor)}` : "/api/drafts";
+    const page = await request<Draft[]>(path, {
+      headers, signal,
+      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    });
+    if (cursor && seen.has(cursor)) throw new Error("Repeated draft cursor");
+    if (cursor) seen.add(cursor);
+    drafts.push(...page);
+  } while (cursor);
+  return drafts;
 }
 function favoriteURL(type: string, id: string, tab?: string) {
   return `/api/favorites/${type}/${id}${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`;

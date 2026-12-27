@@ -287,3 +287,88 @@ func TestListDraftsWorkIsIndependentOfOtherMembersDrafts(t *testing.T) {
 		})
 	}
 }
+
+func TestListDraftsCursorPages(t *testing.T) {
+	for name, repo := range scaleServerTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
+			member, other := resourceAccessScaleJoin(t, f, "Another writer", fmt.Sprintf("drafts-%d@example.test", time.Now().UnixNano()), "member")
+			get := func(client *http.Client, cursor string) *httptest.ResponseRecorder {
+				path := "/api/drafts"
+				if cursor != "" {
+					path += "?cursor=" + url.QueryEscape(cursor)
+				}
+				return resourceAccessScaleRead(t, f, client, "", http.MethodGet, path, workspace)
+			}
+			for _, size := range []struct {
+				name         string
+				first, bytes int
+			}{{"rows", 1000, 0}, {"bytes", 16, store.MetadataRecordPageMaxBytes}} {
+				t.Run(size.name, func(t *testing.T) {
+					var want []string
+					rows := []domain.Draft{{ID: "foreign", UserID: other.ID, Type: "issue"}}
+					for i := 0; i <= size.first; i++ {
+						id := fmt.Sprintf("draft_%s_%04d", size.name, i)
+						row := domain.Draft{ID: id, UserID: viewer, Type: "issue"}
+						if size.bytes > 0 && i < size.first {
+							raw, err := json.Marshal(row)
+							if err != nil {
+								t.Fatal(err)
+							}
+							row.Body = string(bytes.Repeat([]byte("x"), size.bytes-len(raw)))
+						}
+						rows = append(rows, row)
+						want = append(want, id)
+					}
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.drafts", "", nil, func(data *domain.Bootstrap) error {
+						data.Drafts = rows
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					var got []string
+					cursor := ""
+					for page, count := range []int{size.first, 1} {
+						w := get(f.admin, cursor)
+						var drafts []domain.Draft
+						if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &drafts) != nil || len(drafts) != count {
+							t.Fatalf("page %d status=%d drafts=%d want=%d", page, w.Code, len(drafts), count)
+						}
+						for _, draft := range drafts {
+							if draft.UserID != viewer {
+								t.Fatal("unexpected draft owner")
+							}
+							got = append(got, draft.ID)
+						}
+						cursor = w.Header().Get("X-Next-Cursor")
+						if (cursor != "") != (page == 0) {
+							t.Fatalf("page %d continuation=%t", page, cursor != "")
+						}
+						if page == 0 && get(member, cursor).Code != http.StatusBadRequest {
+							t.Fatal("cursor accepted for another viewer")
+						}
+					}
+					if !slices.Equal(got, want) {
+						t.Fatal("draft order or final record changed")
+					}
+					if w := get(member, ""); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"id":"foreign"`)) || w.Header().Get("X-Next-Cursor") != "" {
+						t.Fatal("unexpected second viewer page")
+					}
+				})
+			}
+			if w := get(f.admin, "invalid!"); w.Code != http.StatusBadRequest {
+				t.Errorf("invalid cursor returned %d", w.Code)
+			}
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.drafts", "", nil, func(data *domain.Bootstrap) error {
+				data.Drafts = []domain.Draft{{ID: "too-large", UserID: viewer, Type: "issue", Body: string(bytes.Repeat([]byte("x"), store.MetadataRecordPageMaxBytes))}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if w := get(f.admin, ""); w.Code != http.StatusBadRequest || w.Header().Get("X-Next-Cursor") != "" {
+				t.Errorf("oversize row returned %d with cursor %q", w.Code, w.Header().Get("X-Next-Cursor"))
+			}
+		})
+	}
+}

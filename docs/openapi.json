@@ -10277,26 +10277,101 @@
         "x-flow-source": "main.go"
       },
       "get": {
+        "description": "Returns an array in collection order, up to 1,000 drafts or 4 MiB of stored records per page. Pass X-Next-Cursor as cursor until the header is absent.",
         "operationId": "get_drafts",
-        "tags": [
-          "drafts"
+        "parameters": [
+          {
+            "description": "X-Next-Cursor from the preceding page for this viewer and workspace.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "summary": "GET /api/drafts",
-        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Draft"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "X-Complexity": {
+                "$ref": "#/components/headers/X-Complexity"
+              },
+              "X-RateLimit-Complexity-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Limit"
+              },
+              "X-RateLimit-Complexity-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Remaining"
+              },
+              "X-RateLimit-Complexity-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Complexity-Reset"
+              },
+              "X-RateLimit-Requests-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Limit"
+              },
+              "X-RateLimit-Requests-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Remaining"
+              },
+              "X-RateLimit-Requests-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-Requests-Reset"
+              },
+              "X-Next-Cursor": {
+                "description": "Continuation for the next page. Absent on the last page.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
-        "x-flow-internal": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerApiKey": []
+          },
+          {
+            "oauth2": [
+              "read"
+            ]
+          }
+        ],
+        "summary": "List your drafts",
+        "tags": [
+          "drafts"
+        ],
+        "x-flow-typed": true,
         "x-flow-source": "main.go"
       },
       "post": {
@@ -45049,6 +45124,58 @@
           "type",
           "webhookId",
           "webhookTimestamp"
+        ],
+        "type": "object"
+      },
+      "Draft": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "clientKey": {
+            "description": "ClientKey is the key a composer generated for this draft; a create that repeats it (same user, type and resource) returns this draft instead of adding another. Empty for drafts created without one.",
+            "type": "string"
+          },
+          "contentData": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "resourceId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "createdAt",
+          "id",
+          "title",
+          "type",
+          "updatedAt",
+          "userId"
         ],
         "type": "object"
       },

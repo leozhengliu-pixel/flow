@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The sidebar loads every page of your drafts, including lists over 1,000 drafts or 4 MiB.
 - The Initiatives page uses the workspace bootstrap when its summaries exceed the manifest budget.
 - Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
 - Agent chats and loops report unreadable saved content. Scheduled loops recheck the schedule before retrying a delayed start.

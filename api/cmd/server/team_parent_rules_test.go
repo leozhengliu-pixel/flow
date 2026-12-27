@@ -1443,7 +1443,8 @@ func TestTeamMemberAuditWithoutNames(t *testing.T) {
 	f.host = httptest.NewServer(newTestHandler(t, service))
 	t.Cleanup(f.host.Close)
 	changes := []domain.TeamMemberChange{{TeamID: f.public, UserID: id, Action: "removed"}}
-	service.recordTeamMemberAudit(store.ContextWithActor(t.Context(), f.data.Viewer), f.key, teamMemberAuditActor{actor: f.data.Viewer}, "", changes, nil)
+	ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+	service.recordTeamMemberAudit(ctx, f.key, teamMemberAuditActor{actor: f.data.Viewer}, "", changes, nil)
 	entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.host.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+id, nil, f.key, http.StatusOK)
 	if len(entries) != 1 || entries[0].Metadata["userName"] != nil {
 		t.Fatalf("expected one ID-only audit, got %d entries", len(entries))

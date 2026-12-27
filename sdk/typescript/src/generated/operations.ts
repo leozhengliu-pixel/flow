@@ -36,6 +36,7 @@ import type {
   DocumentCreateInput,
   DocumentTemplateOption,
   DocumentUpdateInput,
+  Draft,
   FileUpload,
   FileUploadInput,
   Initiative,
@@ -374,6 +375,17 @@ export interface GetDocumentsIdAccessRequest {
 export interface PatchDocumentsIdAccessRequest {
   path: { id: string }
   body: DocumentAccessUpdateInput
+}
+
+/** Query parameters of `GET /api/drafts`. */
+export interface GetDraftsQuery {
+  /** X-Next-Cursor from the preceding page for this viewer and workspace. */
+  cursor?: string
+}
+
+/** Arguments of `getDrafts`. */
+export interface GetDraftsRequest {
+  query?: GetDraftsQuery
 }
 
 /** Arguments of `postFiles`. */
@@ -1277,6 +1289,7 @@ export const operations = {
   patchDocumentsId: { method: "PATCH", path: "/api/documents/{id}", operationId: "patch_documents_id", successStatuses: [200] },
   getDocumentsIdAccess: { method: "GET", path: "/api/documents/{id}/access", operationId: "get_documents_id_access", successStatuses: [200] },
   patchDocumentsIdAccess: { method: "PATCH", path: "/api/documents/{id}/access", operationId: "patch_documents_id_access", successStatuses: [200] },
+  getDrafts: { method: "GET", path: "/api/drafts", operationId: "get_drafts", successStatuses: [200] },
   postFiles: { method: "POST", path: "/api/files", operationId: "post_files", successStatuses: [200] },
   getFilesSign: { method: "GET", path: "/api/files/sign", operationId: "get_files_sign", successStatuses: [200] },
   getFilesSignedName: { method: "GET", path: "/api/files/signed/{name}", operationId: "get_files_signed_name", successStatuses: [200] },
@@ -1578,6 +1591,15 @@ export class FlowApi {
    */
   patchDocumentsIdAccess(request: PatchDocumentsIdAccessRequest, options?: RequestOptions): Promise<DocumentAccess> {
     return this.transport.request({ method: "PATCH", path: "/api/documents/{id}/access", pathParams: request.path, body: request.body, ...options })
+  }
+
+  /**
+   * `GET /api/drafts`
+   * List your drafts
+   * Returns an array in collection order, up to 1,000 drafts or 4 MiB of stored records per page. Pass X-Next-Cursor as cursor until the header is absent.
+   */
+  getDrafts(request?: GetDraftsRequest, options?: RequestOptions): Promise<Draft[]> {
+    return this.transport.request({ method: "GET", path: "/api/drafts", query: request?.query, ...options })
   }
 
   /**
