@@ -450,7 +450,8 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 	defer release()
 	if !key.scoped && (key.normalize || key.projectGeneration != "") {
 		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, key, r)
-		if err != nil {
+		// Changes too large to derive are read in full, unless the caller has its own fallback.
+		if err != nil && (r.deltaOnly || !errors.Is(err, ErrMetadataPageBudget)) {
 			return err
 		}
 		if derived {

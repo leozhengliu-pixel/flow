@@ -388,7 +388,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "54624ee76de1b0fc4884f2f6931b9ea5065c18cfa8f907914b982e5be80c1fc7",
+		"public_directory_read.go": "2fb665477bf57cdc94e19924a5f14b90e4c2f1e2993ed9cdf9c9f5d631c49806",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

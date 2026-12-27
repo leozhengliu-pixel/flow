@@ -1239,6 +1239,10 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 	if err != nil {
 		return nil, false, err
 	}
+	if owner != nil {
+		// The decoded rows live on in the source: keep them counted while it is read.
+		owner.release, rows.release = append(owner.release, rows.release...), nil
+	}
 	source.snapshotDerived = true
 	snapshotRecoveryDerived.Add(1)
 	return source, true, nil
@@ -2494,8 +2498,11 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 					LabelIDs []string `json:"labelIds"`
 				}
 				value, err := decodeColdPublishRow(ctx, u.owner, raw, reflect.TypeFor[initiativeLabels]())
-				if err != nil {
+				if err != nil && u.owner != nil && u.owner.rowBudget != nil {
 					return false, err
+				}
+				if err != nil {
+					return false, nil
 				}
 				row := value.Interface().(initiativeLabels)
 				if row.ID != key {
