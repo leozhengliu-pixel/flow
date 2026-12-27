@@ -282,17 +282,69 @@ describe('Pulse page', () => {
     expect(await thread('8').findByRole('textbox')).toHaveTextContent('Saved locally')
   })
 
+  it.each(['all', 'following', 'popular'] as const)('resumes %s from a detached probe through card 100', async view => {
+    const stream = updates(130)
+    const fetch = vi.mocked(fetchPulseFeed)
+      .mockResolvedValueOnce(page(stream.slice(45, 75), { nextCursor: 'old' }))
+      .mockResolvedValueOnce(page(stream.slice(0, 30), { nextCursor: '30' }))
+      .mockImplementation(async ({ cursor }) => page(stream.slice(Number(cursor), Number(cursor) + 30), { nextCursor: String(Number(cursor) + 30) }))
+    const { result } = await renderFeed(view)
+    act(() => result.current.setHeld(new Set([stream[70].id])))
+    await probeFeed()
+    expect(result.current.newItemsCount).toBe(30)
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toEqual([...stream.slice(0, 30), stream[70]])
+    expect(result.current.newItemsCount).toBe(0)
+    for (const offset of [30, 60, 90]) {
+      await act(() => result.current.loadMore())
+      expect(fetch.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: String(offset), limit: 30 })
+      const expected = stream.slice(0, Math.min(offset + 30, 100))
+      if (offset === 30) expected.push(stream[70])
+      expect(result.current.items).toEqual(expected)
+    }
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('keeps the same draft mounted until its cursor page returns', async () => {
+    const scroll = observePaging()
+    const stream = updates(105)
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(61, 91), { nextCursor: 'old' }))
+      .mockResolvedValueOnce(page(stream.slice(0, 30), { nextCursor: '30' }))
+      .mockResolvedValueOnce(page(stream.slice(30, 60), { nextCursor: '60' }))
+      .mockResolvedValueOnce(page(stream.slice(60, 90)))
+    renderPage({ view: 'all' })
+    const card = (await screen.findByText('Body of 63')).closest<HTMLElement>('[data-pulse-item]')!
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { box.editor.commands.insertContent('Draft across pages') })
+    await probeFeed()
+    expect(screen.getByText('New updates available').closest('button')).toHaveTextContent('30')
+    await act(async () => { fireEvent.click(screen.getByText('New updates available')) })
+    const ids = () => [...document.querySelectorAll<HTMLElement>('[data-pulse-item]')].map(node => node.dataset.pulseItem)
+    expect(ids()).toEqual([...stream.slice(0, 30), stream[62]].map(item => item.id))
+    await scroll()
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Draft across pages')
+    for (let i = 0; i < 6; i++) await scroll()
+    expect(ids()).toEqual(stream.slice(0, 90).map(item => item.id))
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Draft across pages')
+  })
+
   it.each(['all', 'following'] as const)('orders %s boundaries by nanoseconds then ID', async view => {
     const at = '2026-12-01T12:00:00.1234Z'
     const first = [pulseItem('a', '2026-12-01T12:00:00.123400001Z'), pulseItem('d', at),
       pulseItem('b', at), pulseItem('z', '2026-12-01T12:00:00.123399999Z')]
     vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(first, { nextCursor: 'old' }))
-      .mockResolvedValue(page([pulseItem('c', '2026-12-01T07:00:00.123400000-05:00')], { nextCursor: 'next' }))
+      .mockResolvedValueOnce(page([pulseItem('c', '2026-12-01T07:00:00.123400000-05:00')], { nextCursor: 'next' }))
+      .mockResolvedValueOnce(page(first.slice(2)))
     const { result } = await renderFeed(view)
     await probeFeed()
     expect(result.current.items.map(item => item.id)).toEqual(['b', 'z'])
     expect(result.current.newItemsCount).toBe(1)
     await act(() => result.current.showNewItems())
+    expect(result.current.items.map(item => item.id)).toEqual(['c'])
+    await act(() => result.current.loadMore())
     expect(result.current.items.map(item => item.id)).toEqual(['c', 'b', 'z'])
   })
 
