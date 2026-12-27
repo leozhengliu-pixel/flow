@@ -198,7 +198,7 @@ describe('label settings model', () => {
 })
 
 it('opens the selected project label group with all its labels', async () => {
-  const group = { id: 'g', resourceType: 'project' as const, name: 'Phase', color: '#123456' }
+  const group = { id: 'g', createdAt: '', resourceType: 'project' as const, name: 'Phase', color: '#123456' }
   const labels = ['Alpha', 'Beta'].map(name => ({ ...group, id: name, name, groupId: group.id, issueCount: 1 }))
   const projects = labels.map(({ id }) => ({ ...project, id, name: id + ' project', labelIds: [id] }))
   const overrides = { labelGroups: [group], labels, projects }
