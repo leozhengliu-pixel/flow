@@ -283,7 +283,8 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	var data domain.Bootstrap
 	var role string
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned {
 		// Session reads need only the anchor decision and the viewer for
 		// the guest check. Keep rendering and edits on the full context.
 		sessionRead := r.Pattern == "GET /api/coding/sessions" || r.Pattern == "GET /api/coding/sessions/{id}"
@@ -292,14 +293,18 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			read.anchorRetry = store.ErrResourceAccessChanged
 			return data, store.ErrPeerSnapshotRequired
 		}
-		if task.ResourceType == "project" {
-			viewer, allowed := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
-			if !allowed {
-				return data, store.ErrAuthForbidden
-			}
-			data.Viewer, data.ViewerRole = viewer.user, viewer.role
-			return data, nil
+	}
+	// The stream's issue policy has no project headers. Check the same
+	// project and viewer as a session read, without retaining its output.
+	if task.ResourceType == "project" && (pinned || !editing && r.URL.Path == "/api/realtime/events" && s.store.BoundedMetadataEnabled()) {
+		viewer, allowed := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
+		if !allowed {
+			return data, store.ErrAuthForbidden
 		}
+		data.Viewer, data.ViewerRole = viewer.user, viewer.role
+		return data, nil
+	}
+	if pinned {
 		var err error
 		data, _, err = s.requestIssueQueryAccess(r)
 		if err != nil {

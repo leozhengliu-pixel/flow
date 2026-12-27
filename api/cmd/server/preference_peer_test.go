@@ -62,7 +62,7 @@ func checkPeerPreferences(t *testing.T, path string) {
 		if role == "admin" && client != p.admin && client != reader {
 			status = http.StatusForbidden
 		}
-		if base.Code != status || page.Code != base.Code || !bytes.Equal(page.Body.Bytes(), base.Body.Bytes()) {
+		if base.Code != status || page.Code != base.Code || !sameBrowserPeerBody(t, page, base) {
 			t.Fatalf("%s differs from installed response (%d, %d)", path, page.Code, base.Code)
 		}
 	}

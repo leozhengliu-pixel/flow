@@ -120,6 +120,34 @@ func TestRealtimeSummaryDuringPeerLag(t *testing.T) {
 	p.assertBehind(t)
 }
 
+func TestRealtimeSummaryProjectSessionVisibility(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws, team := p.data.Workspace, p.data.Teams[0].ID
+	_, reader := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+	public := peerTaskSession(t, p.repository, peerProjectTask(t, p, team, reader.ID))
+	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, reader.ID))
+	if err := p.peer.store.ReloadPeerWorkspace(t.Context(), ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	// Project the entire batch synchronously after installation. A filtered
+	// signal is a successful batch write, so also check the delivered IDs.
+	r := scaleRequest(ws.URLKey, reader)
+	r.URL.RawQuery += "&issues=paged&sync=2&workspaceId=" + ws.ID
+	ctx := store.WithStreamWorkspace(r.Context(), ws.URLKey, ws.ID)
+	r = r.WithContext(context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{workspaceID: ws.ID}))
+	r = p.peer.attachSyncStream(r, ws.ID, 0)
+	state := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream)
+	w := httptest.NewRecorder()
+	batch := []domain.RealtimeEvent{
+		{ID: "public-session", Type: "coding_session.updated", AggregateID: public.ID, Payload: []byte("{}")},
+		{ID: "private-session", Type: "coding_session.updated", AggregateID: private.ID, Payload: []byte("{}")},
+	}
+	if !p.peer.writeSyncV2Batch(w, r, state, batch) || strings.Count(w.Body.String(), "public-session") != 1 ||
+		strings.Contains(w.Body.String(), "private-session") || strings.Contains(w.Body.String(), "resync_required") {
+		t.Fatal("expected only the session on the visible project")
+	}
+}
+
 func TestRealtimeSummaryActivityDuringPeerLag(t *testing.T) {
 	for _, install := range []bool{false, true} {
 		p := newSyncChangesPair(t)

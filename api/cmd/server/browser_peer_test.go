@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -122,6 +124,19 @@ func browserPeerGET(t *testing.T, p syncChangesPair, handler http.Handler, clien
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	return w
+}
+
+func sameBrowserPeerBody(t *testing.T, a, b *httptest.ResponseRecorder) bool {
+	t.Helper()
+	if a.Code < http.StatusBadRequest {
+		return bytes.Equal(a.Body.Bytes(), b.Body.Bytes())
+	}
+	fields := func(w *httptest.ResponseRecorder) map[string]json.RawMessage {
+		body := decodeRecorder[map[string]json.RawMessage](t, w, a.Code)
+		delete(body, "requestId")
+		return body
+	}
+	return maps.EqualFunc(fields(a), fields(b), func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
 func checkBrowserPeerPage(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path, want string, hidden ...string) *httptest.ResponseRecorder {

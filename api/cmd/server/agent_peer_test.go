@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
 	"strings"
@@ -30,7 +29,7 @@ func comparePeerDetails(t *testing.T, p syncChangesPair, handler http.Handler, c
 		for i, client := range clients {
 			base := browserPeerGET(t, p, p.host.Config.Handler, client, path)
 			got := browserPeerGET(t, p, handler, client, path)
-			if base.Code >= 500 || got.Code != base.Code || !bytes.Equal(got.Body.Bytes(), base.Body.Bytes()) {
+			if base.Code >= 500 || got.Code != base.Code || !sameBrowserPeerBody(t, got, base) {
 				t.Fatalf("%s viewer %d differs from installed response (%d, %d)", path, i, got.Code, base.Code)
 			}
 		}

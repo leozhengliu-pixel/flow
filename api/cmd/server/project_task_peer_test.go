@@ -146,9 +146,10 @@ func TestProjectCodingDetailDuringPeerLag(t *testing.T) {
 			}
 			p.peer.getCodingSession(w, r)
 		})
-		w := browserPeerGET(t, p, p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)), client, prefix+session.ID)
+		handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+		w := browserPeerGET(t, p, apiErrorEnvelope(handler), client, prefix+session.ID)
 		base := browserPeerGET(t, p, p.host.Config.Handler, client, prefix+session.ID)
-		if calls != 2 || w.Code != http.StatusNotFound || base.Code != w.Code || base.Body.String() != w.Body.String() || strings.Contains(w.Body.String(), session.AgentSessionID) {
+		if calls != 2 || w.Code != http.StatusNotFound || base.Code != w.Code || !sameBrowserPeerBody(t, base, w) || strings.Contains(w.Body.String(), session.AgentSessionID) {
 			t.Fatalf("session withdrawal: %d attempts, status %d, installed %d", calls, w.Code, base.Code)
 		}
 		p.assertBehind(t)
