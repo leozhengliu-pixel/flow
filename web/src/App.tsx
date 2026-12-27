@@ -1729,8 +1729,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
-      const targetEditable = isEditableTarget(e.target);
-      if (route.kind === "agent" && e.key.length === 1 && document.querySelector("[data-agent-composer]:is(:hover, :focus-within)")) return;
+      const inComposer = route.kind === "agent" && e.target instanceof Element && e.target.closest("[data-agent-composer]");
+      const targetEditable = inComposer ? !(e.metaKey || e.ctrlKey || e.altKey) : isEditableTarget(e.target);
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandOpen((open) => !open);
