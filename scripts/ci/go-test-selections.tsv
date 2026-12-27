@@ -3740,6 +3740,8 @@ dialect	./internal/store	TestProjectEventPeerBounds
 dialect	./internal/store	TestProjectEventProofPools
 dialect	./internal/store	TestProjectEventReadsByKey
 dialect	./internal/store	TestProjectEventSmallRow
+dialect	./internal/store	TestProjectIssueRootParity
+dialect	./internal/store	TestProjectIssueRootStatements
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
 dialect	./internal/store	TestProjectProgressActivityExactResource
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention
