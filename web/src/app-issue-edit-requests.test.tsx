@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { Fragment, type ReactNode } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -132,6 +132,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
   const workspaceKey = data.workspace.urlKey
+  const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
   const team = issue.team.key
   const route = cycleBoard ? cyclePath(workspaceKey, team, cycle) : mine ? myIssuesPath(workspaceKey)
     : list ? teamIssuesPath(workspaceKey, team, 'active') : issuePath(workspaceKey, issue)
@@ -148,6 +149,8 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     upserts: [{ key: { kind: 'issues', id: issue.id }, version: String(seq),
       projection: 'summary', detailStale: true, data: { ...issue, description: undefined, isSummary: true } }],
   })
+  const transactions = new Map<number, ReturnType<typeof transaction>>()
+  const after: string[] = []
   const disk = stubLocalStore(data, authority, local)
   let stream!: realtime.SharedRealtimeOptions
   vi.spyOn(realtime, 'connectSharedRealtime').mockImplementation(options => {
@@ -171,6 +174,13 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   let counts: Record<string, number> = {}
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
+    if (new Headers(init?.headers).get('X-Workspace-Key') === other.urlKey) {
+      if (path === records + '/bootstrap') return Response.json({ ...data, workspace: other, issues: [], cycles: [] })
+      if (path === groups) return Response.json({ groups: [] })
+      if (path === records) return Response.json({ items: [], hasMore: false })
+      if (url === badge) return Response.json({ unreadCount: 0 })
+      return Response.json([])
+    }
     let key = path === records || path === manifest ? path : url
     if (path === groups) key = groups + '?groupBy=' + params.get('groupBy')
     if (path === changes && params.get('surface') === 'local-store') {
@@ -178,14 +188,16 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     }
     if (!init?.method || init.method === 'GET') counts[key] = (counts[key] ?? 0) + 1
     if (path === '/api/auth/session') return Response.json({ user: viewer })
-    if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }, { workspace: other }] })
     if (path === records + '/bootstrap') return Response.json(data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
     if (path === manifest) return Response.json({ schema: 2, ...authority, ...stamp(), head: String(seq),
       core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1'] : v2 ? capabilities : [] })
     if (path === changes) {
       const head = String(seq)
+      const cursor = params.get('after')!
+      after.push(cursor)
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
-        transactions: params.get('after') === head ? [] : [transaction()] })
+        transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
     }
     if (path === records + '/' + issue.identifier || path === record) return Response.json(issue)
     if (path === history) return Response.json({ comments, activities })
@@ -209,7 +221,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[route]}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[route]}><Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link><I18nProvider><App /></I18nProvider></MemoryRouter>)
   })
   await advance(3000)
   if (page === 'closed') fireEvent.click(screen.getByLabelText('Close cycle details'))
@@ -227,6 +239,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   if (overlay && !v2) act(() => inboxUnread.configure({ workspaceKey, viewerId: viewer.id, capabilities }))
   expect(inboxUnread.overlayEnabled(workspaceKey, viewer.id)).toBe(overlay)
   const send = (type: string, payload: unknown, aggregateId = issue.id, actor = teammate.id) => {
+    transactions.set(seq, transaction())
     const id = type + seq
     const actorId = type === 'sync.delta' || type.startsWith('notification.') ? undefined : actor
     const event = { id, type, payload, actorId, aggregateId, createdAt: new Date().toISOString() }
@@ -280,7 +293,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const journal = list || (detail ? local : !local)
   const shared = (n: number) => ({
     ...(!overlay && { [badge]: inbox === 'created' && n === 10 ? 5 : 1 }),
-    ...(journal && { [journalKey]: n }),
+    ...(journal && { [journalKey]: !local && n === 10 ? 3 : n }),
     ...(detail && { [history]: !v2 && n === 10 ? 3 : n }),
     ...(detail && local && { [manifest]: !v2 && n === 10 ? 3 : n }),
     ...(v2 && { [record]: n, [actions]: n }),
@@ -291,9 +304,10 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     [records]: 2 * n,
   })
   counts = {}
-  function edit(actor = teammate.id) {
+  after.length = 0
+  function edit(actor = teammate.id, state = issue.state) {
     seq++
-    issue = { ...issue, version: issue.version + 1, priority: issue.priority === 1 ? 2 : 1, updatedAt: new Date().toISOString() }
+    issue = { ...issue, state, version: issue.version + 1, priority: issue.priority === 1 ? 2 : 1, updatedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue }, issue.id, actor)
   }
   const revoke = () => act(() => {
@@ -301,7 +315,8 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   })
   return { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
-    edit, revoke, reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history, journalKey }
+    workspace: () => stream.workspaceKey, edit, changeStatus: () => edit(teammate.id, todo), revoke, after,
+    unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
 
 it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
@@ -455,4 +470,63 @@ it.each([false, true])('bounds foreign history reads and cancels on access loss 
   cleanup()
   await advance(1200)
   expect(reads(history)).toBe(2)
+})
+
+it('bounds paged journal reads and advances from the last committed cursor', async () => {
+  const { edit, after, disk, head, unshare } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  for (let i = 0; i < 10; i++) {
+    edit()
+    await advance(50)
+    if (i === 0 || i === 1) expect(after).toEqual(['40'])
+    if (i === 5) expect(after).toEqual(['40', '41'])
+    await advance(150)
+  }
+  expect(after).toEqual(['40', '41', '45'])
+  expect(disk.head()).toBe(head())
+  edit()
+  await advance(200)
+  edit(viewer.id)
+  await advance(50)
+  expect(disk.head()).toBe(head())
+  await advance(1000)
+  expect(after).toHaveLength(4)
+  edit()
+  await advance(200)
+  edit()
+  await advance(200)
+  unshare()
+  await advance(50)
+  expect(disk.head()).toBe(head())
+  expect(after).toHaveLength(6)
+  cleanup()
+  await advance(1200)
+  expect(after).toHaveLength(6)
+})
+
+it('drops a pending paged journal wakeup when leaving the workspace', async () => {
+  const { edit, after } = await openPage({ page: 'board', local: false, inbox: 'none' })
+  edit()
+  await advance(200)
+  edit()
+  await advance(200)
+  cleanup()
+  await advance(1200)
+  expect(after).toEqual(['40'])
+})
+
+it.each(['issue', 'list', 'cycle'] as const)('leaves no queued reads in the old workspace from %s', async page => {
+  const { edit, changeStatus, after, reads, history, groups, workspace } = await openPage({ page, local: false, inbox: 'none' })
+  edit()
+  await advance(80)
+  await advance(120)
+  if (page === 'cycle') changeStatus()
+  else edit()
+  await advance(80)
+  const previous = () => [reads(history), reads(groups), after.length, reads('/api/cycles/cycle-1/graph')]
+  const before = previous()
+  fireEvent.click(screen.getByText('Switch workspace'))
+  await advance(0)
+  await advance(1500)
+  expect(workspace()).toBe('other')
+  expect(previous()).toEqual(before)
 })

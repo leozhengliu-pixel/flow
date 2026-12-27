@@ -43,7 +43,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
-  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string) => void
+  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string, edit?: boolean) => void
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
@@ -253,8 +253,11 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
       const verify = forcedInvalidation.test(event.type)
+      const notice = event.type === 'notification.created' ? event.payload?.entity as { issueId?: string; actor?: { id: string } } : undefined
+      const actor = event.type === 'issue.updated' ? event.actorId : notice?.issueId && notice.actor?.id
       if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor)
       else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
+      else if (actor && actor !== viewerId && !event.payload?.removedIssueIds?.length) journalRef.current?.(viewerId, workspaceKey, false, undefined, true)
       else journalRef.current?.(viewerId, workspaceKey)
       schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)
     }

@@ -670,6 +670,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setSession(null);
   }, [localStoreShadow, resetWorkspaceReads]);
   useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
+  useEffect(() => () => localStoreShadow.cancelEdits(), [localStoreShadow, location.pathname]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
   // Repeated sync resets of one surface back off, then switch it to compatibility reads (see sync-reset-backoff).

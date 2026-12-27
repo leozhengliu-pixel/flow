@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues combine history refreshes during bursts of edits by other people. New comments still refresh immediately.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Cycle boards skip graph requests when the panel is closed or only priority or issue order changes.

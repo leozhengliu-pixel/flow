@@ -1,4 +1,5 @@
 import type { BootstrapData, Issue, SyncChanges } from '@/types/flow'
+import { accessReadWindow } from './inbox-unread'
 import { fetchBootstrap } from './api'
 import { ApiError, isConnectivityError, requestRetryingBusy } from './api-client'
 import { localStoreBootstrap } from './local-store-bootstrap'
@@ -82,6 +83,7 @@ class ShadowRun {
   private reader?: AbortController
   private notices?: ReturnType<typeof openLocalStoreNotices>
   private commit?: Extract<LocalStoreNotice, { type: 'commit' }>
+  readonly edits = accessReadWindow(920)
   private pagedIssues = false
   private budget = LOCAL_STORE_BUDGET
   private nextManifestAt = Date.now() + manifestInterval
@@ -226,6 +228,7 @@ class ShadowRun {
 
   private readonly onOnline = () => this.schedule(true)
   private readonly onPageHide = () => {
+    this.edits.cancel()
     this.page = 'hidden'
     this.reader?.abort()
   }
@@ -258,7 +261,8 @@ class ShadowRun {
     if (checkNow) this.schedule()
   }
 
-  schedule(verifyAuthority = false) {
+  schedule(verifyAuthority = false, edit = false) {
+    if (!edit) this.edits.cancel()
     if ((!this.meta && !this.retainedWorkspaceId) || this.controller.signal.aborted) return
     this.verifyAuthority ||= verifyAuthority
     if (this.running) { this.queued = true; return }
@@ -268,14 +272,16 @@ class ShadowRun {
     }, 50)
   }
 
-  journalActivity(verify = false, cursor?: string) {
+  journalActivity(verify = false, cursor?: string, edit = false) {
     if (this.meta?.resume && !this.owner) {
       const previous = this.awaitingCommit
       if (previous?.verify && !previous.cursor) cursor = undefined
       if (cursor && previous?.cursor && compareLocalStoreSeq(previous.cursor, cursor) > 0) cursor = previous.cursor
       this.awaitingCommit = { cursor, verify: verify || !!previous?.verify }
     }
-    this.schedule()
+    if (this.pagedIssues && edit && !verify) {
+      if (!this.timer) this.edits.changed(() => this.schedule(false, true))
+    } else this.schedule()
   }
 
   ownsStore(owned: boolean) {
@@ -683,6 +689,7 @@ class ShadowRun {
     this.controller.abort()
     this.reader?.abort()
     this.notices?.close()
+    this.edits.cancel()
     clearTimeout(this.timer)
     clearInterval(this.checkTimer)
     this.db?.close()
@@ -765,8 +772,9 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean, cursor?: string) {
-      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify, cursor)
+    cancelEdits() { run?.edits.cancel() },
+    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean, cursor?: string, edit?: boolean) {
+      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify, cursor, edit)
     },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }
