@@ -32,6 +32,47 @@ func projectDetailPeer(t *testing.T, config store.DatabaseConfig, workspace stri
 	return peer
 }
 
+func TestInstalledProjectRetryBudget(t *testing.T) {
+	f := newEpochMoveFixture(t)
+	reader, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Project reader", "project-retry-"+f.workspace+"@example.test", "member", "scope-public")
+	const path = "/api/projects/scope-hidden-project"
+	if w := resourceAccessScaleRead(t, f.scalePlatformFixture, reader, "", http.MethodGet, path, f.workspace); w.Code != http.StatusForbidden {
+		t.Fatalf("initial access returned %d", w.Code)
+	}
+	r := httptest.NewRequest(http.MethodGet, f.host.URL+path, nil)
+	r.Header.Set("X-Workspace-Key", f.workspace)
+	for _, cookie := range reader.Jar.Cookies(r.URL) {
+		r.AddCookie(cookie)
+	}
+	checks, deliveryChecks, deliveries := 0, 0, 0
+	r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+		if !replyAccessStamp(query) {
+			return
+		}
+		if deliveries > 0 {
+			deliveryChecks++
+			return
+		}
+		checks++
+		if checks == 2 {
+			// The live check of the initial denial must repeat preparation.
+			if err := f.repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, "scope-private", user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
+		deliveries++
+		f.changeOtherAccess(t)
+		f.service.getProjectRecord(w, r)
+	})
+	w := serveWorkspaceReadRetry(f.service, mux, r)
+	if deliveries != 1 || checks < 3 || deliveryChecks != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("deliveries=%d checks=%d+%d status=%d", deliveries, checks, deliveryChecks, w.Code)
+	}
+}
+
 func TestProjectDetailDuringPeerLag(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)

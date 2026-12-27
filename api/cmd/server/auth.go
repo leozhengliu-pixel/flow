@@ -1008,6 +1008,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	} else if !editorSave {
 		if projectDetailRequest(r) {
 			*r = *r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+			if installed == nil {
+				installed = &issueReadRetry{}
+				*r = *r.WithContext(context.WithValue(r.Context(), installedReadKey{}, installed))
+			}
 		}
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
