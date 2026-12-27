@@ -7,7 +7,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from "@radix-ui/react-popover";
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree, MessageSquare, MoreHorizontal, Rows2, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
 import { Toggle } from "@/components/ui/toggle";
@@ -16,7 +16,7 @@ import { useDiffFilesQuery } from "@/hooks/use-diff-files-query";
 import { useI18n } from "@/i18n/i18n";
 import { commentOnReview } from "@/lib/api";
 import { getAnchoredCommentEvent, scrollToAnchoredComment, targetCommentHash } from "@/lib/review-comment-navigation";
-import { pairDiffLines } from "@/lib/diff-computer";
+import { pairDiffLines, type DiffLine } from "@/lib/diff-computer";
 import { toast } from "@/lib/toast";
 import type { CodeReview, User } from "@/types/flow";
 
@@ -178,6 +178,14 @@ export function DiffView({
       },
     });
   });
+
+  const startComment = useCallback((target: DiffCommentTarget) => {
+    setCommentLine(target);
+    setCommentBody("");
+  }, []);
+  const editLine = useCallback(({ path, line, content }: { path: string; line: DiffLine; content: string }) => {
+    onEditLine?.({ path, lineNumber: line.newNumber ?? line.oldNumber ?? 0, content });
+  }, [onEditLine]);
 
   const submitInlineComment = async () => {
     if (!commentLine || !commentBody.trim()) return;
@@ -359,20 +367,11 @@ export function DiffView({
                       lines={lines}
                       splitRows={splitRows}
                       hunks={computed?.hunks}
-                      onComment={(target) => {
-                        setCommentLine(target);
-                        setCommentBody("");
-                      }}
+                      onComment={startComment}
                       editable={editable}
                       dirtyLines={dirtyLines}
-                      onEdit={(value) =>
-                        onEditLine?.({
-                          path: value.path,
-                          lineNumber: value.line.newNumber ?? value.line.oldNumber ?? 0,
-                          content: value.content,
-                        })
-                      }
-                      renderAfterLine={(line, side) => {
+                      onEdit={editLine}
+                      renderAfterLine={!threads.size && commentLine?.path !== file.path ? undefined : (line, side) => {
                         const lineThreads = threads.get(reviewThreadKey(file.path, side, line)) ?? [];
                         const composing = commentLine?.path === file.path && commentLine.line === line && commentLine.side === side;
                         if (!lineThreads.length && !composing) return null;
