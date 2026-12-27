@@ -546,6 +546,31 @@ describe('server-backed issue groups', () => {
     } finally { put.mockRestore() }
   })
 
+  it.each(['team', 'cycle'])('prunes a retained %s selection on an offscreen summary change', async scope => {
+    const row = makeIssue({ state: backlog, cycleId: 'cycle-1', version: 1 })
+    const query = scope === 'team' ? { teamId: row.team.id } : { filter: { field: 'cycle', operator: 'is', values: [row.cycleId!] } }
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const select = vi.fn()
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [row], hasMore: false, total: 1 })
+    const put = vi.spyOn(PagedIssueCache.prototype, 'put')
+    try {
+      const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status', ...query }}
+        selectedIds={new Set([row.id])} onGroupCollapsedChange={vi.fn()} onSelectIssue={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view([]))
+      fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+      await waitFor(() => expect(select).toHaveBeenCalledWith(row.id, true, false))
+      const cache = put.mock.contexts[0] as PagedIssueCache
+      cache.clear()
+      rerender(view([]))
+      expect(select).not.toHaveBeenCalledWith(row.id, false, false)
+      const change = scope === 'team' ? { team: { ...row.team, id: 'other' } } : { cycleId: 'other' }
+      rerender(view([{ ...row, ...change, version: 2, isSummary: true }]))
+      expect(select).toHaveBeenCalledWith(row.id, false, false)
+    } finally { put.mockRestore() }
+  })
+
   it('uses the shared hidden-column controls and complete counts on paged boards', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 240 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [], hasMore: false, total: 240 })
