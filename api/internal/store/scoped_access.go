@@ -168,6 +168,8 @@ func (s *SQLiteStore) ProjectScopedMetadata(ctx context.Context, workspace, prin
 	return data, nil
 }
 
+var reviewPageEvents = []string{"review.submitted", "review.commented", "review.thread_resolved", "review.written_back"}
+
 // MutateWorkspaceScoped and its aggregate variant declare metadata inputs.
 // Authorization remains in the existing middleware/callback. Off mode forwards
 // the original context unchanged; no scope, verification, or flag is injected.
@@ -201,7 +203,7 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 	err := s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
-	reviewPage := errors.Is(err, ErrMetadataPageBudget) && slices.Contains([]string{"review.submitted", "review.commented", "review.thread_resolved", "review.written_back"}, event)
+	reviewPage := errors.Is(err, ErrMetadataPageBudget) && slices.Contains(reviewPageEvents, event)
 	merge := event == "customer.merged" && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery))
 	if (reviewPage || merge) && !MayHaveCommitted(err) {
 		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
@@ -635,7 +637,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if prepared != nil {
 				before = prepared.before
 			} else {
-				before, err = logicalSource.Select(ctx, loadScope, inputLimit)
+				inputCtx := ctx
+				if slices.Contains(reviewPageEvents, event) {
+					inputCtx = context.WithValue(ctx, scopedReviewInputKey{}, true)
+				}
+				before, err = logicalSource.Select(inputCtx, loadScope, inputLimit)
 				if err != nil {
 					return err
 				}
