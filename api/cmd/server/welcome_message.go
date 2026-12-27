@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -49,6 +50,9 @@ func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID st
 		{Kind: "workspaceSettings", ID: "welcomeMessage"},
 		{Kind: "settings", ID: "onboardingAnnouncement"},
 	}})
+	if errors.Is(err, store.ErrMetadataPageBudget) {
+		data, ok, err = s.store.WorkspaceMetadataFieldsContext(ctx, workspaceKey, "workspaceSettings", "settings")
+	}
 	if err != nil {
 		log.Printf("Flow welcome message workspace=%s user=%s: %v", workspaceKey, userID, err)
 		return

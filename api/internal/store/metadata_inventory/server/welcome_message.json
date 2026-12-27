@@ -8,11 +8,12 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
+        "WorkspaceMetadataFieldsContext",
         "WorkspaceMetadataScoped",
         "WithMutationScope"
       ],
       "temperature": "cold",
-      "temperatureReason": "Onboarding reads welcome and announcement settings and appends enabled notifications in a separate scoped mutation.",
+      "temperatureReason": "Onboarding reads complete settings when the announcement exceeds the page budget. The scoped welcome write locks changed directory entries before inbox rows.",
       "callers": [
         "acceptInvitation (api/cmd/server/auth.go:2289)",
         "joinOrganization (api/cmd/server/invite_links.go:170)"
