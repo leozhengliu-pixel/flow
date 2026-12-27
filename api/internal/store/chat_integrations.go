@@ -110,15 +110,6 @@ func (s *SQLiteStore) ChatIntegration(ctx context.Context, workspace, provider s
 	return item, err
 }
 
-var ErrChatRecordDecode = errors.New("cannot decode stored chat record")
-
-func decodeChatRecord(raw []byte, item any) error {
-	if err := json.Unmarshal(raw, item); err != nil {
-		return ErrChatRecordDecode
-	}
-	return nil
-}
-
 func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id string) (domain.ChatIntegrationRecord, error) {
 	var raw []byte
 	var item domain.ChatIntegrationRecord
@@ -129,8 +120,8 @@ func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id stri
 		args = append(args, owner)
 	}
 	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw)
-	if err == nil {
-		err = decodeChatRecord(raw, &item)
+	if err == nil && json.Unmarshal(raw, &item) != nil {
+		err = ErrStoredValueInvalid
 	}
 	return item, err
 }
@@ -228,8 +219,8 @@ func (s *SQLiteStore) ChatBindings(ctx context.Context, workspace, connection st
 		if err = rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if err = decodeChatRecord(raw, &item); err != nil {
-			return nil, err
+		if json.Unmarshal(raw, &item) != nil {
+			return nil, ErrStoredValueInvalid
 		}
 		item.NormalizeProjects()
 		items = append(items, item)
@@ -462,8 +453,8 @@ func (s *SQLiteStore) GetChatAction(ctx context.Context, workspace, connection, 
 	var item domain.ChatAction
 	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection, id, time.Now().UnixMilli()})
 	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_actions WHERE workspace_key=? AND connection_id=? AND id=? AND expires_at>?`+filter, args...).Scan(&raw)
-	if err == nil {
-		err = decodeChatRecord(raw, &item)
+	if err == nil && json.Unmarshal(raw, &item) != nil {
+		err = ErrStoredValueInvalid
 	}
 	return item, err
 }

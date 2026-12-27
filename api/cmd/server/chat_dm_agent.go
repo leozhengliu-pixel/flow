@@ -457,7 +457,7 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 			continue
 		}
 		other, err := s.store.ChatIntegrationByID(ctx, item.Provider, item.ConnectionID)
-		if err != nil && !isNoRows(err) && !errors.Is(err, store.ErrChatRecordDecode) {
+		if err != nil && !isNoRows(err) && !errors.Is(err, store.ErrStoredValueInvalid) {
 			return nil, err
 		}
 		if err != nil || !other.Connected || other.TenantKey != record.TenantKey || other.WorkspaceKey != item.WorkspaceKey {
@@ -584,7 +584,7 @@ func (s *server) chatDMClaimChoice(ctx context.Context, stored domain.ChatAction
 		return err
 	}
 	first, err := s.store.GetChatAction(ctx, stored.WorkspaceKey, stored.ConnectionID, stored.ID)
-	if isNoRows(err) || errors.Is(err, store.ErrChatRecordDecode) || err == nil && (first.UserID != stored.UserID || !bytes.Equal(first.Payload, stored.Payload)) {
+	if isNoRows(err) || errors.Is(err, store.ErrStoredValueInvalid) || err == nil && (first.UserID != stored.UserID || !bytes.Equal(first.Payload, stored.Payload)) {
 		return chatDMAlreadyChosen
 	}
 	return err

@@ -105,7 +105,7 @@ func (s *server) chatRequestReactionCommand(ctx context.Context, record domain.C
 		return chatInboundCommand{}, "", "reaction_not_request", nil
 	}
 	bindings, err := s.store.ChatBindings(ctx, record.WorkspaceKey, record.ConnectionID)
-	if errors.Is(err, store.ErrChatRecordDecode) {
+	if errors.Is(err, store.ErrStoredValueInvalid) {
 		return chatInboundCommand{}, "", "binding_decode_error", nil
 	}
 	if err != nil {
