@@ -103,10 +103,42 @@ func TestLoopSettingsMemberDirectory(t *testing.T) {
 	}
 }
 
+// Keep each individual record small enough for a normal read. Vary the
+// combined JSON size on either side of one page, retaining the original case.
+func collectionPageCases(t *testing.T, run func(*testing.T, int)) {
+	t.Helper()
+	run(t, 0)
+	for _, size := range []int{store.MetadataRecordPageMaxBytes - 1, store.MetadataRecordPageMaxBytes + 1} {
+		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) { run(t, size) })
+	}
+}
+
+func collectionPadding(t *testing.T, size int, value any) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) >= size {
+		t.Fatalf("fixture size %d for %d bytes: %v", len(raw), size, err)
+	}
+	return strings.Repeat("x", size-len(raw))
+}
+
+func padConnections(t *testing.T, size int, items []domain.IntegrationConnection) {
+	items[0].Config = map[string]string{"value": strings.Repeat("x", size/2)}
+	items[1].Config = map[string]string{"value": ""}
+	items[1].Config["value"] = collectionPadding(t, size, items)
+}
+
 func TestLoopSettingsSaveConnections(t *testing.T) {
+	collectionPageCases(t, checkLoopSettingsSaveConnections)
+}
+
+func checkLoopSettingsSaveConnections(t *testing.T, size int) {
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		data.Members = []domain.WorkspaceMember{}
 		data.IntegrationConnections = connectionList(60)
+		if size != 0 {
+			padConnections(t, size, data.IntegrationConnections)
+		}
 	})
 	var got loopConfigResponse
 	callCollectionHandler(t, db, s, (*server).updateLoopSettings, `{"externalLoopTriggers":true}`, 200, &got)
@@ -173,6 +205,10 @@ func TestAuditStreamFailureDirectory(t *testing.T) {
 
 func TestAuditStreamCollectionWrites(t *testing.T) {
 	enableConnectorSecrets(t)
+	collectionPageCases(t, checkAuditStreamCollectionWrites)
+}
+
+func checkAuditStreamCollectionWrites(t *testing.T, size int) {
 	for _, op := range []string{"create", "update", "remove"} {
 		t.Run(op, func(t *testing.T) {
 			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
@@ -183,6 +219,11 @@ func TestAuditStreamCollectionWrites(t *testing.T) {
 					for i := range 60 {
 						data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: fmt.Sprintf("failure%02d", i), WebhookID: data.Workspace.ID})
 					}
+				}
+				if size != 0 {
+					data.WebhookFailureEvents[0].ResponseOrError = strings.Repeat("x", size/2)
+					data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: "second", WebhookID: "hook02"})
+					data.WebhookFailureEvents[len(data.WebhookFailureEvents)-1].ResponseOrError = collectionPadding(t, size, []any{data.Webhooks, data.WebhookFailureEvents})
 				}
 			})
 			var hook domain.Webhook
@@ -203,8 +244,15 @@ func TestAuditStreamCollectionWrites(t *testing.T) {
 				want--
 			}
 			data := savedCollectionData(t, s.store, db.key)
-			if len(data.Webhooks) != want || len(data.WebhookFailureEvents) != 1 || data.WebhookFailureEvents[0].ID != "other" {
+			failures := 1
+			if size != 0 {
+				failures++
+			}
+			if len(data.Webhooks) != want || len(data.WebhookFailureEvents) != failures || data.WebhookFailureEvents[0].ID != "other" {
 				t.Fatal("incorrect hook or failure count")
+			}
+			if size != 0 && (data.WebhookFailureEvents[1].ID != "second" || len(data.WebhookFailureEvents[0].ResponseOrError) != size/2) {
+				t.Fatal("unrelated failure changed")
 			}
 			for i, original := range streamCollection(60, op != "create") {
 				if !original.AuditLog && data.Webhooks[i].ID != original.ID {
@@ -325,9 +373,19 @@ func TestReleaseDirectoryIssueList(t *testing.T) {
 }
 
 func TestScopedCollectionWriteInputs(t *testing.T) {
+	collectionPageCases(t, checkScopedCollectionWriteInputs)
+}
+
+func checkScopedCollectionWriteInputs(t *testing.T, size int) {
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		data.IntegrationConnections = connectionList(60)
 		data.Webhooks = streamCollection(60, false)
+		if size != 0 {
+			padConnections(t, size, data.IntegrationConnections)
+			data.Webhooks[0].TeamIDs = []string{strings.Repeat("x", size/2)}
+			data.Webhooks[1].TeamIDs = []string{""}
+			data.Webhooks[1].TeamIDs[0] = collectionPadding(t, size, data.Webhooks)
+		}
 		data.CycleSettings = map[string]domain.CycleSettings{}
 		for i := range 60 {
 			data.CycleSettings[fmt.Sprint(i)] = domain.CycleSettings{DurationWeeks: 2}
@@ -389,6 +447,9 @@ func TestScopedCollectionWriteInputs(t *testing.T) {
 	saved := savedCollectionData(t, s.store, db.key)
 	if len(saved.Webhooks) != 60 || saved.Webhooks[59].Name != "updated" || len(saved.IntegrationConnections) != 59 || len(saved.CycleSettings) != 60 {
 		t.Fatal("missing collection change")
+	}
+	if size != 0 && (len(saved.Webhooks[0].TeamIDs) != 1 || len(saved.Webhooks[0].TeamIDs[0]) != size/2 || len(saved.IntegrationConnections[0].Config["value"]) != size/2) {
+		t.Fatal("unrelated webhook or connection changed")
 	}
 	for i := range 60 {
 		if saved.CycleSettings[fmt.Sprint(i)].Capacity != 4 {
@@ -478,13 +539,24 @@ func TestTriagePolicySettingKeys(t *testing.T) {
 }
 
 func TestCodingPolicySettingKeys(t *testing.T) {
-	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) { manySettingKeys(t, data) })
+	collectionPageCases(t, checkCodingPolicySettingKeys)
+}
+
+func checkCodingPolicySettingKeys(t *testing.T, size int) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		manySettingKeys(t, data)
+		if size != 0 {
+			data.WorkspaceSettings.WelcomeMessage = strings.Repeat("x", size/2)
+			data.WorkspaceSettings.WelcomeMessageTitle = "x"
+			data.WorkspaceSettings.WelcomeMessageTitle += collectionPadding(t, size, data.WorkspaceSettings)
+		}
+	})
 	s.coding = &codingServices{}
 	s.initCodingCore(s.coding)
 	var got codingSettingsView
 	callCollectionHandler(t, db, s, (*server).updateCodingSettings, `{"enabled":true}`, 200, &got)
 	saved := savedCollectionData(t, s.store, db.key).WorkspaceSettings
-	if !got.Enabled || !codingSettingsFor(saved).Enabled || saved.AgentInstructions != "keep" {
+	if !got.Enabled || !codingSettingsFor(saved).Enabled || saved.AgentInstructions != "keep" || size != 0 && len(saved.WelcomeMessage) != size/2 {
 		t.Fatal("incomplete settings")
 	}
 }
@@ -517,23 +589,31 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 }
 
 func TestProjectDisplayDefaultDirectory(t *testing.T) {
-	display := map[string]int{}
+	collectionPageCases(t, checkProjectDisplayDefaultDirectory)
+}
+
+func checkProjectDisplayDefaultDirectory(t *testing.T, size int) {
+	display := map[string]any{}
 	for i := range 60 {
-		display[fmt.Sprintf("column%02d", i)] = i
+		display[fmt.Sprintf("column%02d", i)] = float64(i)
+	}
+	if size != 0 {
+		display["left"], display["right"] = strings.Repeat("x", size/2), ""
+		display["right"] = collectionPadding(t, size, display)
 	}
 	raw, err := json.Marshal(display)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) { data.ProjectDisplayDefault = raw })
-	display["column59"] = 100
+	display["column59"] = float64(100)
 	body, err := json.Marshal(map[string]any{"display": display})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]int
+	var got map[string]any
 	callCollectionHandler(t, db, s, (*server).updateProjectDisplayDefault, string(body), 200, &got)
-	var saved map[string]int
+	var saved map[string]any
 	if err := json.Unmarshal(savedCollectionData(t, s.store, db.key).ProjectDisplayDefault, &saved); err != nil || !maps.Equal(got, display) || !maps.Equal(saved, display) {
 		t.Fatal("incomplete display defaults")
 	}

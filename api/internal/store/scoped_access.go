@@ -953,7 +953,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			output := &ResourceRead{store: s}
 			defer output.Close()
-			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), !streamedScoped)
+			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), !streamedScoped && !completeSettingsWrite(scope))
 			if err != nil {
 				return err
 			}

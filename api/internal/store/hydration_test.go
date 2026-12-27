@@ -429,6 +429,40 @@ func TestScalePointCallbacksRejectUnavailableRequirements(t *testing.T) {
 }
 
 func TestScaleDecodedContainersAreBudgeted(t *testing.T) {
+	// Measure the callback's remaining string space after charging its
+	// actual JSON structure. The work limit precedes the encoded byte cap.
+	for _, delta := range []int{-1, 1} {
+		t.Run(fmt.Sprintf("display output/%+d", delta), func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			workspace := f.data.Workspace.URLKey
+			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := MetadataRecordScope{Fields: []string{"projectDisplayDefault"}}
+			err = view.MutateWorkspaceScoped(t.Context(), workspace, "project_display_default.updated", "workspace", nil, scope, func(data *domain.Bootstrap) error {
+				data.ProjectDisplayDefault = json.RawMessage(`{"column":""}`)
+				raw, err := marshalMetadataJSON(*data)
+				if err != nil {
+					return err
+				}
+				budget := newMetadataHydrationBudget()
+				if err := budget.consume(raw); err != nil {
+					return err
+				}
+				n := min(budget.bytes, budget.work/8) + delta
+				data.ProjectDisplayDefault = json.RawMessage(`{"column":"` + strings.Repeat("x", n) + `"}`)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+			if delta < 0 && err != nil || delta > 0 && !errors.Is(err, ErrMetadataPageBudget) {
+				t.Fatalf("point read at %+d bytes: %v", delta, err)
+			}
+		})
+	}
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	items := make([]map[string]any, 6000)
