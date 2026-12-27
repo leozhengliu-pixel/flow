@@ -259,9 +259,23 @@ func TestMentionTeamLabelLink(t *testing.T) {
 	data := domain.Bootstrap{Labels: []domain.IssueLabel{
 		{ID: "first", Scope: "a", Name: "Stage"},
 		{ID: "second", Scope: "b", Name: "Stage"},
+		{ID: "workspace", Scope: "Workspace", Name: "Stage"},
+		{ID: "project", Scope: "b", Name: "Stage", ResourceType: "project"},
+		{ID: "only", Scope: "Workspace", Name: "Owner"},
+		{ID: "dot", Scope: "Workspace", Name: ".."},
 	}}
 	data.Workspace.URLKey = "work"
 	resolver := newMentionResolver(&data, nil)
+	for index, path := range map[int]string{3: "/work/project-label/Stage", 4: "/work/issue-label/Owner", 5: "/work/issue-label/name/~.."} {
+		address := resolver.labelAttrs(data.Labels[index]).Href
+		got, ok := resolver.urlTarget(address, "", true)
+		if address != path || !ok || got.ID != data.Labels[index].ID {
+			t.Fatalf("label link %s selected %s, want %s", address, got.ID, path)
+		}
+	}
+	if got, ok := resolver.urlTarget("/work/issue-label/Stage", "", true); !ok || got.ID != "workspace" {
+		t.Fatalf("workspace label selected %s", got.ID)
+	}
 	address := resolver.labelAttrs(data.Labels[1]).Href
 	got, ok := resolver.urlTarget(address, "", true)
 	if !ok || got.ID != "second" {

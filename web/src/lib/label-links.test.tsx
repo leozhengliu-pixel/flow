@@ -35,3 +35,28 @@ it('shows the missing label state when a linked label has gone', () => {
   render(<I18nProvider><WorkspaceSecondaryPage {...route} data={data} onNavigate={vi.fn()} onReload={vi.fn()} /></I18nProvider>)
   expect(screen.getByText('Label not found')).toBeInTheDocument()
 })
+
+it.each(['Workspace', 'team-1'])('uses the short name for a unique %s label in its resource', scope => {
+  const only = { ...label, scope }
+  const directory = makeBootstrap({ labels: [only, { ...label, resourceType: 'issue', id: 'issue' }] })
+  const address = agentEntityPath(directory, { kind: 'label', label: only })
+  expect(address).toBe('/workspace/project-label/Stage')
+  expect(parseAgentEntityUrl(address, directory)?.id).toBe(only.id)
+})
+
+it('opens the workspace label from an older name link and each duplicate from its own chip', () => {
+  const workspace = { ...label, scope: 'Workspace', id: 'workspace' }
+  const directory = makeBootstrap({ labels: [label, workspace] })
+  expect(parseAgentEntityUrl('/workspace/project-label/Stage', directory)?.id).toBe(workspace.id)
+  for (const item of directory.labels) {
+    expect(parseAgentEntityUrl(agentEntityPath(directory, { kind: 'label', label: item }), directory)?.id).toBe(item.id)
+  }
+})
+
+it.each(['.', '..'])('keeps %s as a label name through browser navigation', name => {
+  const only = { ...label, name }
+  const directory = makeBootstrap({ labels: [only] })
+  const href = new URL(agentEntityPath(directory, { kind: 'label', label: only }), location.origin)
+  expect(parseAppRoute(href.pathname)).toMatchObject({ kind: 'label', resourceName: name })
+  expect(parseAgentEntityUrl(href.pathname, directory)?.id).toBe(only.id)
+})

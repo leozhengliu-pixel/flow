@@ -1,3 +1,4 @@
+import { isWorkspaceLabel, labelResourceType } from "./labels";
 import type {
   CodeReview,
   Cycle,
@@ -691,12 +692,15 @@ export function parseAppRoute(pathname: string, search = "", hash = ""): AppRout
     return { kind: "document", workspaceSlug, documentSlugId: third };
   if (section === "release-note" && third && segments.length === 3)
     return { kind: "release-note", workspaceSlug, releaseNoteId: third };
-  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && (segments.length === 3 || ((third === "id" || third === "group") && fourth && segments.length === 4)))
+  // Dot segments need a prefix to survive browser path normalization.
+  const dotLabel = third === "name" && (fourth === "~." || fourth === "~..");
+  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third &&
+      (segments.length === 3 || (segments.length === 4 && (dotLabel || ((third === "id" || third === "group") && fourth)))))
     return {
       kind: "label",
       workspaceSlug,
-      resourceName: third,
-      ...(fourth ? third === "group" ? { groupId: fourth } : { resourceId: fourth } : {}),
+      resourceName: dotLabel ? fourth.slice(1) : third,
+      ...(fourth && !dotLabel ? third === "group" ? { groupId: fourth } : { resourceId: fourth } : {}),
       resourceType: section === "issue-label" ? "issue" : section === "project-label" ? "project" : "initiative",
     };
   if (section === "drafts" && segments.length === 2)
@@ -1862,10 +1866,12 @@ export function labelPath(
   workspaceSlug: string,
   resourceType: "issue" | "project" | "initiative",
   resourceName: string,
-  label?: Pick<IssueLabel, "id" | "scope">,
+  label?: Pick<IssueLabel, "id">,
+  labels: IssueLabel[] = [],
 ) {
-  const ref = label && ((label.scope && label.scope !== "workspace") || resourceName === "." || resourceName === "..")
-    ? "id/" + encode(label.id) : encode(resourceName);
+  const ref = label && labels.some(item =>
+    item.id !== label.id && labelResourceType(item) === resourceType && item.name === resourceName)
+    ? "id/" + encode(label.id) : resourceName === "." || resourceName === ".." ? "name/~" + resourceName : encode(resourceName);
   return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${ref}`;
 }
 export function documentPath(
@@ -2411,9 +2417,13 @@ export type IntegrationProvider = 'github'|'gitlab'|'jira';
 const INTEGRATION_PROVIDERS:IntegrationProvider[]=['github','gitlab','jira'];
 
 export function linkedLabel(labels: IssueLabel[], type: string, name: string, id?: string) {
-  const items = labels.filter(item => (item.resourceType ?? "issue") === type);
-  if (id) return items.find(item => item.id === id);
-  const matching = items.filter(item => item.name.toLowerCase() === name.toLowerCase());
-  return matching.find(item => item.name === name && (!item.scope || item.scope === "workspace"))
-    ?? matching.find(item => item.name === name) ?? matching[0];
+  if (id) return labels.find(item => item.id === id && labelResourceType(item) === type);
+  let found: IssueLabel | undefined;
+  const folded = name.toLowerCase();
+  for (const item of labels) {
+    if (labelResourceType(item) !== type || item.name.toLowerCase() !== folded) continue;
+    if (item.name === name && isWorkspaceLabel(item)) return item;
+    if (!found || (found.name !== name && (item.name === name || isWorkspaceLabel(item)))) found = item;
+  }
+  return found;
 }

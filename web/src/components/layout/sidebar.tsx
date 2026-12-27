@@ -1332,7 +1332,7 @@ export function favoriteDescriptor(
     if (label)
       return {
         favorite,
-        href: labelPath(workspaceSlug, label.resourceType ?? "issue", label.name, label),
+        href: labelPath(workspaceSlug, label.resourceType ?? "issue", label.name, label, data.labels),
         icon: (
           <span
             className="sidebar-favorite-label-dot"
