@@ -196,7 +196,7 @@ import { rememberChatPlatform } from '@/lib/chat-platform';
 import { rememberTrashRetention } from '@/lib/trash-retention';
 import { rememberUploadLimit } from '@/lib/upload-limit';
 import { fetchUserSettings, fetchWorkspacePreferences, listLoops } from '@/lib/api';
-import { agentHistoryPages } from '@/lib/agent-history';
+import { readAgentHistory } from '@/lib/agent-history';
 import { getAgentSession, listAgentSkills } from '@/lib/api';
 import type { AgentSession, ReleasePipeline } from "@/types/flow";
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id';
@@ -857,10 +857,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!id) {
       const before = dataRef.current?.agentSessions;
       const chats = new Map<string, AgentSession>();
-      for await (const { items } of agentHistoryPages()) {
-        if (!applies(dataRef.current) || dataRef.current?.agentSessions !== before) return;
+      await readAgentHistory(items => {
+        if (!applies(dataRef.current) || dataRef.current?.agentSessions !== before) return false;
         for (const item of items) chats.set(item.id, mergeAgentSession(chats.get(item.id), item));
-      }
+        return true;
+      });
       setData(current => applies(current) && current?.agentSessions === before
         ? { ...current!, agentSessions: mergeAgentSessions(before, [...chats.values()]) } : current);
       return;

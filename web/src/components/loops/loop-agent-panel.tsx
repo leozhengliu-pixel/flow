@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { agentHistoryPages } from "@/lib/agent-history";
+import { readAgentHistory } from "@/lib/agent-history";
 import { fetchAgentStatus, getAgentSession } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
 import { AgentPanel } from "@/components/agent/agent-panel";
@@ -98,19 +98,19 @@ export function LoopAgentPanel({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void (async () => {
-      for await (const { items, nextCursor } of agentHistoryPages()) {
+    readAgentHistory(items => active && !items.some(item => item.loopIds?.includes(loopId)))
+      .then(async (sessions) => {
+        const match = (Array.isArray(sessions) ? sessions : [])
+          .filter((item) => item.loopIds?.includes(loopId))
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
         if (!active) return;
-        const match = items.find(item => item.loopIds?.includes(loopId));
-        if (!match && nextCursor) continue;
         const full = !match || match.messages?.length ? match : await getAgentSession(match.id);
         if (!active) return;
         setSession(full);
         setMessages(full?.messages ?? []);
         setHydrated(true);
-        return;
-      }
-    })().catch(() => active && setHistoryFailed(true));
+      })
+      .catch(() => active && setHistoryFailed(true));
     return () => {
       active = false;
     };
