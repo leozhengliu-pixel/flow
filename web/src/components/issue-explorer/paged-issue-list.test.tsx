@@ -11,6 +11,7 @@ import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { BootstrapData, Issue } from '@/types/flow'
 import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
+import * as explorer from './issue-explorer-model'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
@@ -42,6 +43,52 @@ afterEach(() => clearPagedIssueListCache())
 
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('rebuilds only the changed mounted model and shares empty nesting guides', async () => {
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const first = makeIssue({ version: 1 }), second = makeIssue({ id: 'other', title: 'Other', version: 1 })
+    const page = [first, second]
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: page, hasMore: false, total: 2 })
+    const view = (snapshot: BootstrapData) => <I18nProvider><PagedIssueList data={snapshot} query={{ groupBy: 'none' }} nestedSubIssues onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view(data))
+      expect(await screen.findByText(second.title)).toBeVisible()
+      expect(projectRow.mock.calls.some(([issue]) => issue.id === second.id)).toBe(true)
+      projectRow.mockClear()
+      const edited = { ...first, title: 'Edited', version: 2 }
+      const next = { ...data, issues: [edited] }
+      rerender(view(next))
+      expect(await screen.findByText('Edited')).toBeVisible()
+      expect(projectRow.mock.calls.map(([issue]) => issue.id)).toEqual([first.id])
+      expect(nestedPageLines(page).get(second.id)).toBe(nestedPageLines([edited, second]).get(second.id))
+      projectRow.mockClear()
+      rerender(view({ ...next, reviews: [{ issueIds: [second.id], status: 'merged' }] as never }))
+      expect(projectRow.mock.results.map(result => result.value)).toContainEqual(expect.objectContaining({ id: second.id, pullRequestLifecycle: 'merged' }))
+    } finally { projectRow.mockRestore() }
+  })
+
+  it('refreshes mounted progress and the child trail when a relative changes', async () => {
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const parent = makeIssue({ id: 'parent', subIssueIds: ['child'], version: 1 })
+    const child = makeIssue({ id: 'child', title: 'Child', parentId: 'parent', version: 1 })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [parent, child], hasMore: false, total: 2 })
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'none' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view([]))
+      expect(await screen.findByText('Child')).toHaveAttribute('data-parent', parent.title)
+      projectRow.mockClear()
+      const closed = { ...child, state: completed, version: 2 }
+      rerender(view([closed]))
+      expect(projectRow.mock.results.map(result => result.value)).toContainEqual(expect.objectContaining({ id: parent.id, subIssueProgress: { completed: 1, total: 1 } }))
+      rerender(view([closed, { ...parent, title: 'Renamed', version: 2 }]))
+      expect(screen.getByText('Child')).toHaveAttribute('data-parent', 'Renamed')
+    } finally { projectRow.mockRestore() }
+  })
+
   it('removes applied and proposed labels from a mounted list as soon as deletion is acknowledged', async () => {
     const issue = makeIssue({ labels: [label], suggestedLabelIds: [label.id] })
     const data = makeBootstrap({ issues: [] }), records = vi.fn()
