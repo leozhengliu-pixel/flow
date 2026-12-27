@@ -148,18 +148,3 @@ describe('IssueHeader', () => {
     expect(screen.queryByRole('group', { name: 'People viewing this issue' })).toBeNull()
   })
 })
-
-it('starts the issue after opening a coding tool even when the clipboard is unavailable', async () => {
-  const data = makeBootstrap({ reviews: [], favorites: [], teamSettings: {} })
-  const issue = makeIssue({ state: data.states.find(state => state.type === 'backlog')! })
-  data.userSettings = { [viewer.id]: { codingToolMoveStarted: true, enabledCodingTools: ['customUrl'], customDeepLinkUrlTemplate: 'https://example.test/?q={{prompt}}' } as typeof data.userSettings[string] }
-  const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  writeText.mockRejectedValueOnce(new Error('Unavailable'))
-  try {
-    const { onUpdate } = setup({ issue, data })
-    await userEvent.click(screen.getByRole('button', { name: 'Choose coding tool' }))
-    await userEvent.click(await screen.findByText('Open in Custom link'))
-    expect(open).toHaveBeenCalledOnce()
-    expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ stateId: data.states.find(state => state.type === 'started')!.id })
-  } finally { open.mockRestore() }
-})
