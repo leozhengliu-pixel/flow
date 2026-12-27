@@ -641,8 +641,10 @@ export function fetchProjectIssueSummary(projectId: string, signal?: AbortSignal
 }
 
 export { updateIssue as updateIssueRecord }
+const withWorkspace = (workspace: string, init: RequestInit) =>
+  ({ ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
 const workspaceRequest = (workspace = currentWorkspaceKey()) => <T>(url: string, init: RequestInit) =>
-  request<T>(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
+  request<T>(url, withWorkspace(workspace, init));
 
 export function fetchIssueRecordContext(id: string, signal?: AbortSignal, cursors?: { commentsCursor?: string; activitiesCursor?: string }): Promise<{ issue: Issue; relatedIssues: Issue[]; comments: Comment[]; activities: BootstrapData['activities'][string]; commentsCursor?: string; activitiesCursor?: string }> {
   const query = cursors ? `?${new URLSearchParams({ commentsCursor: cursors.commentsCursor || '-', activitiesCursor: cursors.activitiesCursor || '-' })}` : ''
@@ -3397,7 +3399,7 @@ export function deleteLoop(id: string, workspace?: string, expectedStatus?: "dra
 }
 
 export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<string, number>, workspace: string) =>
-  requestRetryingBusy<void>("/api/issues/batch/delete", { ...jsonRequest("POST", { issueIds, expectedVersions }), headers: { "Content-Type": "application/json", "X-Workspace-Key": workspace },
+  requestRetryingBusy<void>("/api/issues/batch/delete", { ...withWorkspace(workspace, jsonRequest("POST", { issueIds, expectedVersions })),
     onResponse: response => { if (response.ok && response.status !== 204) throw new Error("Could not delete issues"); } }, 1);
 export function batchUpdateIssues(
   issueIds: string[],
