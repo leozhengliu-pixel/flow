@@ -558,6 +558,10 @@ func writeWorkerChatUnavailable(w http.ResponseWriter, err error) bool {
 
 // workerChatReplyFor is the reply run writes. errAgentLiveSkip: the conversation no longer holds it streaming.
 func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (*workerChatReply, error) {
+	return s.workerChatReplyForResult(ctx, run, info, nil)
+}
+
+func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRun, info workerChatRunInfo, result *store.AgentRunResult) (*workerChatReply, error) {
 	principal, err := decodeAgentRunPrincipal(run)
 	if err != nil {
 		return nil, err
@@ -568,9 +572,13 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	}
 	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
-	if _, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
+	if message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
 		return nil, err
 	} else if !streaming {
+		if result != nil && result.Status == store.AgentRunDone && message.Outcome != nil &&
+			(message.Outcome.Status == agentOutcomeCanceled || message.Outcome.Status == agentOutcomeFailed) {
+			result.Status, result.Error = message.Outcome.Status, ""
+		}
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -1344,6 +1352,10 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		}
 	case "elicitation":
 		stored.DurationMS = c.durationMS()
+		if c.run.CancelRequested {
+			stored.End = "stop"
+			break
+		}
 		if input.Elicitation.Kind == "approval" {
 			stored.Approvals = map[string]workerChatApproval{}
 			for _, held := range input.Elicitation.Calls {
@@ -1524,6 +1536,10 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		}
 		d.changed = true
 	case "elicitation":
+		if input.End == "stop" || d.c.run.CancelRequested || d.c.run.Status == store.AgentRunCanceled {
+			d.fail("", agentReasonUserStop, true, input.DurationMS)
+			break
+		}
 		if input.Elicitation == nil {
 			break
 		}
