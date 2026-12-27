@@ -282,7 +282,7 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 	cursor, err := decodePulseCursor(query.Cursor, query.View)
 	if err == nil && query.RequestRead != nil {
 		since := pulseUnreadSince(pulseLastSeen(rules.snapshot, viewer.ID), query.Now)
-		entries, err = query.RequestRead.LoadFeedPage(query.Request.Context(), compare, cursor, since, viewer.ID)
+		entries, err = query.RequestRead.LoadFeedPage(query.Request.Context(), query.View, cursor, since, viewer.ID)
 		cursor = nil
 	}
 	if err != nil {
@@ -299,23 +299,13 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 	reasons := map[*store.PulseFeedEntry][]pulseReason{}
 	subscribed := map[*store.PulseFeedEntry]bool{}
 	next := ""
-	for i := start; i < len(entries) && next == ""; i++ {
-		entry := entries[i]
+	for _, entry := range entries[start:] {
 		if !rules.sourceShown(viewer, entry) {
 			continue
 		}
 		if query.View == "created" && entry.AuthorID != viewer.ID ||
 			slices.ContainsFunc(query.Filters, func(config pulseFilterConfig) bool { return !rules.pulseFiltersMatch(entry, config, query.Now) }) {
 			continue
-		}
-		if query.View == "following" && query.RequestRead != nil {
-			more, err := query.RequestRead.LoadMentions(query.Request.Context(), entry)
-			if err != nil {
-				return nil, nil, nil, "", err
-			}
-			if !more && i+1 < len(entries) {
-				next = encodePulseCursor(query.View, entry)
-			}
 		}
 		searchMatch := rules.pulseSearchMatch(entry, search)
 		if !searchMatch && query.RequestRead != nil {
@@ -328,6 +318,14 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 			continue
 		}
 		why, follows := rules.forMeReasons(viewer, entry)
+		if query.View == "following" && query.RequestRead != nil && (len(why) == 0 || len(page) < query.Limit) {
+			if err := query.RequestRead.LoadMentions(query.Request.Context(), entry); err != nil {
+				return nil, nil, nil, "", err
+			}
+			if len(entry.Mentions) != 0 {
+				why, _ = rules.forMeReasons(viewer, entry)
+			}
+		}
 		if query.View == "following" && len(why) == 0 {
 			continue
 		}
@@ -429,7 +427,7 @@ func (rules *pulseRules) pulseUnread(r *http.Request, read *store.PulseRead, vie
 			continue
 		}
 		if entry.Mentions == nil && !rules.pulseIsFollowing(viewer, entry.Kind, entry.SourceID) {
-			if _, err := read.LoadMentions(r.Context(), entry); err != nil {
+			if err := read.LoadMentions(r.Context(), entry); err != nil {
 				return 0, nil, err
 			}
 		}
@@ -580,7 +578,7 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	}
 	if err == nil && unreadAt != nil && s.store.BoundedMetadataEnabled() {
 		since := pulseUnreadSince(pulseLastSeen(read.Snapshot, viewer), *unreadAt)
-		_, err = read.LoadFeedPage(r.Context(), nil, nil, since, viewer)
+		_, err = read.LoadFeedPage(r.Context(), "", nil, since, viewer)
 	}
 	if err != nil {
 		read.Close()
@@ -658,6 +656,12 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := pulseFeedResponse{Items: make([]pulseFeedItem, 0, len(page)), NextCursor: next}
+	response.LastSeenAt = pulseLastSeen(snapshot, viewer.ID)
+	response.UnreadCount, _, err = rules.pulseUnread(r, read, viewer, response.LastSeenAt, query.Now)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	if s.store.BoundedMetadataEnabled() {
 		ids := map[string][]string{}
 		for _, entry := range page {
@@ -681,12 +685,6 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 			}
 			response.Items = append(response.Items, item)
 		}
-	}
-	response.LastSeenAt = pulseLastSeen(snapshot, viewer.ID)
-	response.UnreadCount, _, err = rules.pulseUnread(r, read, viewer, response.LastSeenAt, query.Now)
-	if err != nil {
-		issueRecordsError(w, err)
-		return
 	}
 	if s.validateIssueRead(w, r, read.Close) {
 		writeJSON(w, http.StatusOK, response)

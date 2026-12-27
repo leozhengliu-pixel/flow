@@ -3654,6 +3654,7 @@ dialect	./internal/store	TestPublicationPredecodeAdmission
 dialect	./internal/store	TestPublicationStoredFrame
 dialect	./internal/store	TestPulseInlineCancellationAndBudget
 dialect	./internal/store	TestPulseInlineSettings
+dialect	./internal/store	TestPulseLightEscapedMention
 dialect	./internal/store	TestPulseOutputLifetime
 dialect	./internal/store	TestPulsePolicyLockOrder
 dialect	./internal/store	TestPulsePruneConstantAllocation

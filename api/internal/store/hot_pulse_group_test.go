@@ -672,3 +672,31 @@ func TestScaleHotPulseUpdateListingHoldsMeasuredWork(t *testing.T) {
 		t.Logf("lend=%t updates=%d held=%d peak=%d", lend, count, held, peak)
 	}
 }
+
+func TestPulseLightEscapedMention(t *testing.T) {
+	repo := genericJSONRepo(t)
+	builder := genericJsonBuilder(t)
+	builder.storage.genericStore = repo
+	raw := `"Hello \u0040re\u006eamed"`
+	body, err := builder.writeGenericJSONPart(reflect.TypeFor[string](), legacySessionJSONPart{strings.NewReader(raw), 0, int64(len(raw))}, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch [4096]byte
+	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:]); err != nil || !possible {
+		t.Fatal("escaped handle", possible, err)
+	}
+	text, err := body.WireValue(t.Context(), int(body.cost))
+	if err != nil || !slices.Equal(PulseMentions(text.String(), nil, map[string]string{"renamed": "viewer"}), []string{"viewer"}) {
+		t.Fatal("mention", text, err)
+	}
+	// The viewer ID spans two reads.
+	raw = `{"padding":"` + strings.Repeat("z", len(scratch)-16-len(`{"padding":"","type":"userMention","id":"`)-3) + `","type":"userMention","id":"viewer"}`
+	data, err := builder.writeGenericJSONPart(reflect.TypeFor[map[string]any](), legacySessionJSONPart{strings.NewReader(raw), 0, int64(len(raw))}, 16384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if possible, err := pulseMentionBytes(t.Context(), data, "viewer", scratch[:]); err != nil || !possible {
+		t.Fatal("split ID", possible, err)
+	}
+}

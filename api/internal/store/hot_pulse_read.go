@@ -2,6 +2,7 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -465,20 +466,25 @@ func (r *PulseRead) sources(ctx context.Context, unread bool) error {
 	}
 	for _, kind := range []string{"projects", "initiatives"} {
 		err := r.field(kind).Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+			start := len(r.releases)
+			var retained uint64
 			if kind == "projects" {
 				var project domain.Project
 				if err := r.project(ctx, node, reflect.ValueOf(&project).Elem(), projectFields); err != nil {
 					return err
 				}
 				r.Snapshot.Projects = append(r.Snapshot.Projects, project)
+				retained = pulseRetainedUpdateBytes(reflect.ValueOf(project))
 			} else {
 				var initiative domain.Initiative
 				if err := r.project(ctx, node, reflect.ValueOf(&initiative).Elem(), initiativeFields); err != nil {
 					return err
 				}
 				r.Snapshot.Initiatives = append(r.Snapshot.Initiatives, initiative)
+				retained = pulseRetainedUpdateBytes(reflect.ValueOf(initiative))
 			}
-			release, err := r.reserve(ctx, 2048)
+			release, err := r.reserve(ctx, retained)
+			r.releaseSince(start)
 			if err == nil {
 				r.releases = append(r.releases, release)
 			}
@@ -568,17 +574,16 @@ func (r *PulseRead) LoadLatestSnapshot(ctx context.Context, kind, sourceID strin
 }
 
 type pulseSelection struct {
-	work           streamedWork
-	nodes          map[*PulseFeedEntry]*metadataLogicalNode
-	sources        map[string]metadataLogicalNode
-	handles        map[string]string
-	cursor         *PulseFeedEntry
-	sidebar, eager bool
-	compare        func(*PulseFeedEntry, *PulseFeedEntry) int
-	entries        []*PulseFeedEntry
-	remaining      int64
-	since          time.Time
-	viewer         string
+	work                           streamedWork
+	nodes                          map[*PulseFeedEntry]*metadataLogicalNode
+	sources                        map[string]metadataLogicalNode
+	handles                        map[string]string
+	cursor                         *PulseFeedEntry
+	sidebar, eager, separateUnread bool
+	compare                        func(*PulseFeedEntry, *PulseFeedEntry) int
+	entries                        []*PulseFeedEntry
+	since                          time.Time
+	viewer                         string
 }
 
 // LoadUnreadFeed only loads rule inputs if a newer update from someone else
@@ -590,7 +595,7 @@ func (r *PulseRead) LoadUnreadFeed(ctx context.Context, since time.Time, viewer 
 	if r.source == nil {
 		return nil
 	}
-	if err := r.index(ctx, &pulseSelection{since: since, viewer: viewer, sidebar: true, eager: true}); err != nil || len(r.Snapshot.Recent) == 0 {
+	if err := r.index(ctx, &pulseSelection{since: since, viewer: viewer, sidebar: true, eager: true, compare: ComparePulseRecent}); err != nil || len(r.Snapshot.Recent) == 0 {
 		return err
 	}
 	return r.sources(ctx, true)
@@ -621,10 +626,12 @@ func (r *PulseRead) releaseSince(start int) {
 	r.releases = r.releases[:start]
 }
 
-// LoadFeedPage keeps the requested order and the independent unread
-// candidates. The latter can precede the cursor, even on Popular pages.
-func (r *PulseRead) LoadFeedPage(ctx context.Context, compare func(*PulseFeedEntry, *PulseFeedEntry) int, cursor *PulseFeedEntry, since time.Time, viewer string) ([]*PulseFeedEntry, error) {
-	p := &pulseSelection{compare: compare, sidebar: compare == nil, cursor: cursor, since: since, viewer: viewer}
+// LoadFeedPage also keeps unread candidates preceding the cursor.
+func (r *PulseRead) LoadFeedPage(ctx context.Context, view string, cursor *PulseFeedEntry, since time.Time, viewer string) ([]*PulseFeedEntry, error) {
+	p := &pulseSelection{compare: ComparePulseRecent, sidebar: view == "", separateUnread: cursor != nil || view == "popular", cursor: cursor, since: since, viewer: viewer}
+	if view == "popular" {
+		p.compare = ComparePulsePopular
+	}
 	err := r.index(ctx, p)
 	if err == nil && p.sidebar && len(p.entries) > 0 {
 		err = r.sources(ctx, true)
@@ -634,17 +641,11 @@ func (r *PulseRead) LoadFeedPage(ctx context.Context, compare func(*PulseFeedEnt
 
 func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 	if p == nil {
-		p = &pulseSelection{eager: true}
-	}
-	if p.compare == nil {
-		p.compare = ComparePulseRecent
+		p = &pulseSelection{eager: true, compare: ComparePulseRecent}
 	}
 	r.search = p
 	p.nodes = make(map[*PulseFeedEntry]*metadataLogicalNode)
 	p.sources = make(map[string]metadataLogicalNode)
-	limit := min(metadataWorkBytes(), r.store.metadataRecordWorkLimit())
-	p.remaining = int64(limit - metadataWriteReserveBytes(limit))
-	// Batch entry, node and string storage with 128 bytes for map and slice growth.
 	p.work.owner = &ResourceRead{store: r.store}
 	r.releases = append(r.releases, p.work.owner.Close)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
@@ -664,56 +665,56 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 				updates.window = window
 			}
 			return updates.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+				if !sourceLoaded {
+					source, err := r.value(ctx, key)
+					if err != nil {
+						return err
+					}
+					sourceID, sourceLoaded = source.String(), true
+					updates.window = nil
+					p.sources[kind+":"+sourceID] = updates
+				}
 				entry := PulseFeedEntry{Kind: kind}
+				entry.SourceID = sourceID
+				// metadataStructFields preserves declaration order on write and read for both update structs.
 				err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
-					name := key.String()
-					switch name {
+					var dest any
+					var err error
+					switch key.String() {
 					case "Comments":
-						var err error
 						entry.Comments, _, err = metadataLogicalCollectionSize(ctx, child)
 						return err
 					case "Reactions":
-						if err := child.MapEntries(ctx, func(_, users metadataLogicalNode) error {
+						return child.MapEntries(ctx, func(_, users metadataLogicalNode) error {
 							count, _, err := metadataLogicalCollectionSize(ctx, users)
 							entry.Reactions += count
 							return err
-						}); err != nil {
-							return err
-						}
-						return errPulseFieldsRead
+						})
+					case "ID":
+						dest = &entry.UpdateID
+					case "Health":
+						dest = &entry.Health
+					case "CreatedAt":
+						dest = &entry.CreatedAt
 					case "User":
-						var err error
 						if child, err = legacyMetadataRecordField(ctx, child, "ID"); err != nil {
 							return err
 						}
-					case "ID", "Health", "CreatedAt":
+						dest = &entry.AuthorID
 					default:
 						return nil
 					}
 					if err := p.work.charge(ctx, uint64(max(2*child.size-(16<<10), 0))); err != nil {
 						return err
 					}
-					v, err := child.WireValue(ctx, int(child.cost))
-					if err != nil {
-						return err
-					}
-					switch name {
-					case "ID":
-						entry.UpdateID = v.String()
-					case "Health":
-						entry.Health = v.String()
-					case "CreatedAt":
-						entry.CreatedAt = v.Interface().(time.Time)
-						if p.sidebar && !entry.CreatedAt.After(p.since) {
-							return errPulseFieldsRead
-						}
-					case "User":
-						entry.AuthorID = v.String()
-						if p.sidebar {
+					value, err := child.WireValue(ctx, int(child.cost))
+					if err == nil {
+						reflect.ValueOf(dest).Elem().Set(value)
+						if p.sidebar && (key.String() == "User" || key.String() == "CreatedAt" && !entry.CreatedAt.After(p.since)) {
 							return errPulseFieldsRead
 						}
 					}
-					return nil
+					return err
 				})
 				if err != nil && !errors.Is(err, errPulseFieldsRead) {
 					return err
@@ -724,31 +725,20 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 				if !unread && (p.sidebar || !keep) {
 					return nil
 				}
-				if !sourceLoaded {
-					source, err := r.value(ctx, key)
-					if err != nil {
-						return err
-					}
-					sourceID, sourceLoaded = source.String(), true
-					updates.window = nil
-					p.sources[kind+":"+sourceID] = updates
-				}
-				entry.SourceID = sourceID
 				cost := uint64(reflect.TypeFor[PulseFeedEntry]().Size()+reflect.TypeFor[metadataLogicalNode]().Size()) + 128 + uint64(len(entry.UpdateID)+len(entry.Health)+len(entry.AuthorID))
 				if err := p.work.charge(ctx, cost); err != nil {
 					return err
 				}
 				node.window = nil
 				p.nodes[&entry] = &node
-				if unread && !p.eager && !p.sidebar {
+				if unread && p.separateUnread {
 					r.Snapshot.Recent = append(r.Snapshot.Recent, &entry)
 				}
 				if keep {
 					p.entries = append(p.entries, &entry)
 				}
 				if p.eager {
-					_, err := r.LoadMentions(ctx, &entry)
-					return err
+					return r.LoadMentions(ctx, &entry)
 				}
 				return nil
 			})
@@ -757,8 +747,10 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 		}
 	}
 	slices.SortFunc(p.entries, p.compare)
-	if p.eager || p.sidebar {
+	if !p.separateUnread {
 		r.Snapshot.Recent = p.entries
+	} else {
+		slices.SortFunc(r.Snapshot.Recent, ComparePulseRecent)
 	}
 	if p.eager && !p.sidebar {
 		r.Snapshot.Popular = slices.Clone(r.Snapshot.Recent)
@@ -767,34 +759,76 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 	return ctx.Err()
 }
 
+// Text mentions require @ and structured mentions require the viewer ID.
+// A JSON escape can hide either, so any backslash also triggers decoding.
+func pulseMentionBytes(ctx context.Context, n metadataLogicalNode, token string, buf []byte) (bool, error) {
+	off, end := n.offset, n.offset+n.size
+	if !n.generic && n.typ.Kind() == reflect.String {
+		off += 24 // frame header and string length
+	}
+	for ; off < end; off += int64(len(buf) - len(token) + 1) {
+		c := metadataLogicalCursor{n, off, ctx}
+		chunk := buf[:min(int64(len(buf)), end-off)]
+		if err := c.read(chunk); err != nil {
+			return false, err
+		}
+		if len(token) > len(buf) || bytes.Contains(chunk, []byte(token)) || bytes.IndexByte(chunk, '\\') >= 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type PulseMentionDecodeForTesting struct{}
 
-// LoadMentions releases decoded text before returning. Following also
-// bounds cumulative work, so a sparse page can resume at the last check.
-func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) (bool, error) {
+// LoadMentions releases the text and retains only the viewer match on page reads.
+func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) error {
 	p := r.search
 	if p == nil || p.nodes[entry] == nil {
-		return false, ErrMetadataRecordQuery
+		return ErrMetadataRecordQuery
 	}
 	node := p.nodes[entry]
+	if !p.eager {
+		entry.Mentions = []string{}
+		for _, field := range []struct{ name, token string }{{"Body", "@"}, {"BodyData", p.viewer}} {
+			child, err := legacyMetadataRecordField(ctx, *node, field.name)
+			if err != nil {
+				return err
+			}
+			possible, err := pulseMentionBytes(ctx, child, field.token, p.work.owner.buffer[:])
+			if err != nil || !possible && field.name == "BodyData" {
+				return err
+			}
+			if possible {
+				break
+			}
+		}
+	}
 	if p.handles == nil {
 		var err error
 		if p.handles, err = r.mentionHandles(ctx); err != nil {
-			return false, err
+			return err
 		}
 	}
 	defer r.releaseSince(len(r.releases))
 	var update domain.ProjectUpdate
 	err := r.project(ctx, *node, reflect.ValueOf(&update).Elem(), []string{"Body", "BodyData"})
 	if err != nil {
-		return false, err
+		return err
 	}
 	if observe, ok := ctx.Value(PulseMentionDecodeForTesting{}).(func()); ok {
 		observe()
 	}
 	entry.Mentions = PulseMentions(update.Body, update.BodyData, p.handles)
-	p.remaining -= 4096 + int64(len(update.Body)) + decodedValueBytes(reflect.ValueOf(update.BodyData))
-	return p.remaining > 0, p.work.charge(ctx, uint64(decodedValueBytes(reflect.ValueOf(entry.Mentions))))
+	if p.eager {
+		return p.work.charge(ctx, uint64(decodedValueBytes(reflect.ValueOf(entry.Mentions))))
+	}
+	match := slices.Contains(entry.Mentions, p.viewer)
+	entry.Mentions = []string{}
+	if match {
+		entry.Mentions = []string{p.viewer}
+	}
+	return ctx.Err()
 }
 
 // MatchSearch streams the exact lowercase body + newline + display name +
