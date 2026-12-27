@@ -112,6 +112,7 @@ dialect	./cmd/server	TestAddingToTeamNeedsItsParents
 dialect	./cmd/server	TestAdminActionConflicts
 dialect	./cmd/server	TestAdminFinishesDirectoryMemberErasure
 dialect	./cmd/server	TestAdminOnlyRoutesNeedTheAdminScope
+dialect	./cmd/server	TestAdminPanelsDuringPeerLag
 dialect	./cmd/server	TestAdminRoleHandlersAreAdminOnlyRoutes
 dialect	./cmd/server	TestAdminScopeRoutesWithRealKeys
 dialect	./cmd/server	TestAdminSettingsValidation

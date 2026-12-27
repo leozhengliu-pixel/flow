@@ -76,7 +76,9 @@ func (s *server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	writeJSON(w, http.StatusOK, webhookResponses(read.Data.Webhooks))
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, webhookResponses(read.Data.Webhooks))
+	}
 }
 
 func webhookResponses(hooks []domain.Webhook) []publicapi.Webhook {
@@ -97,7 +99,7 @@ func (s *server) readWebhookSettings(w http.ResponseWriter, r *http.Request, id 
 	defer release()
 	key, bearer := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	bearer = bearer && !s.authDisabled
-	read, err := s.store.BeginWebhookSettingsRead(r.Context(), access.workspace, access.workspaceID, id, failures && !bearer)
+	read, err := s.store.BeginWebhookSettingsRead(r.Context(), access.workspace, access.workspaceID, actor.ID, id, failures && !bearer)
 	if err != nil {
 		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read webhooks")
 		return nil
@@ -618,7 +620,9 @@ func (s *server) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid cursor")
 		return
 	}
-	respondMutation(w, err, http.StatusOK, page)
+	if err != nil || s.validateIssueRead(w, r, read.Close) {
+		respondMutation(w, err, http.StatusOK, page)
+	}
 }
 
 func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {

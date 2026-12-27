@@ -161,6 +161,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
 	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
 	seedInitiativePanel(t, p, p.data.Viewer)
+	seedAdminPanels(t, p)
 	seedDocumentPanels(t, p, p.data.Viewer.ID)
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
@@ -183,6 +184,9 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/initiatives/{id}/updates", p.peer.listInitiativeUpdates)
 	mux.HandleFunc("GET /api/teams/{id}/settings", p.peer.getTeamSettings)
 	mux.HandleFunc("GET /api/teams/{id}/recurring-issues", p.peer.listTeamRecurringIssues)
+	mux.HandleFunc("GET /api/webhooks", p.peer.listWebhooks)
+	mux.HandleFunc("GET /api/webhooks/{id}/deliveries", p.peer.listWebhookDeliveries)
+	mux.HandleFunc("GET /api/workspace/audit-log", p.peer.listAuditLog)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -231,6 +235,10 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/initiatives/panel-initiative/updates?window=1&limit=20",
 		"/api/teams/" + p.data.Teams[0].ID + "/settings",
 		"/api/teams/" + p.data.Teams[0].ID + "/recurring-issues",
+		"/api/webhooks",
+		"/api/webhooks/panel-hook/deliveries",
+		"/api/webhooks/panel-hook/deliveries?status=failed",
+		"/api/workspace/audit-log",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
@@ -260,10 +268,12 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
 	} {
 		installed := base
-		if strings.HasPrefix(path, "/api/teams/") && strings.HasSuffix(path, "/settings") {
+		if strings.HasPrefix(path, "/api/webhooks") || strings.HasPrefix(path, "/api/teams/") && strings.HasSuffix(path, "/settings") {
 			// Keep the settings membership supplied by the mux on both paths.
 			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.URL.RawQuery = "extra=1"
+				q := r.URL.Query()
+				q.Set("extra", "1")
+				r.URL.RawQuery = q.Encode()
 				routed.ServeHTTP(w, r)
 			})
 		}

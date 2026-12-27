@@ -35,7 +35,7 @@ func (s *SQLiteStore) BeginAPIKeySettingsRead(ctx context.Context, workspace, wo
 		}
 		return &ResourceRead{Data: cloneBootstrap(domain.Bootstrap{APIKeys: keys})}, nil
 	}
-	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID, userID)
+	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID, userID, "apiKeys")
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (s *SQLiteStore) BeginAPIKeySettingsRead(ctx context.Context, workspace, wo
 
 // BeginWebhookSettingsRead selects the list or a single exact webhook ID.
 // Failure history is only used by the failures route, which has an ID.
-func (s *SQLiteStore) BeginWebhookSettingsRead(ctx context.Context, workspace, workspaceID, id string, includeFailures bool) (_ *ResourceRead, err error) {
+func (s *SQLiteStore) BeginWebhookSettingsRead(ctx context.Context, workspace, workspaceID, viewer, id string, includeFailures bool) (_ *ResourceRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		data, found := s.storedWorkspace(workspace)
 		if !found || data.Workspace.ID != workspaceID {
@@ -94,7 +94,7 @@ func (s *SQLiteStore) BeginWebhookSettingsRead(ctx context.Context, workspace, w
 		}
 		return &ResourceRead{Data: cloneBootstrap(selected)}, nil
 	}
-	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID)
+	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID, viewer, "webhooks")
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func (s *SQLiteStore) BeginApplicationWebhookSettingsRead(ctx context.Context, w
 		}
 		return &ResourceRead{Data: cloneBootstrap(selected)}, nil
 	}
-	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID)
+	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -153,14 +153,14 @@ func (s *SQLiteStore) BeginApplicationWebhookSettingsRead(ctx context.Context, w
 	return &ResourceRead{Data: selection.Data, release: []func(){source.Close}}, nil
 }
 
-func (s *SQLiteStore) beginSettingsReadSource(ctx context.Context, workspace, workspaceID string, keyViewer ...string) (*InstalledMetadataRead, error) {
-	if len(keyViewer) != 0 && issueRecordSQLSnapshot(ctx) {
-		binding, _, err := s.directorySnapshot(ctx, workspace, keyViewer[0])
+func (s *SQLiteStore) beginSettingsReadSource(ctx context.Context, workspace, workspaceID, viewer, field string) (*InstalledMetadataRead, error) {
+	if field != "" && issueRecordSQLSnapshot(ctx) {
+		binding, _, err := s.directorySnapshot(ctx, workspace, viewer)
 		if err != nil || binding.stamp.workspaceID != workspaceID {
 			return nil, ErrPeerSnapshotRequired
 		}
 		owner := &ResourceRead{store: s}
-		if err := owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, []string{"workspace", "apiKeys"}); err != nil {
+		if err := owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, []string{"workspace", field}); err != nil {
 			owner.Close()
 			return nil, err
 		}
@@ -233,9 +233,15 @@ func (s *SQLiteStore) WebhookVisibleTeams(ctx context.Context, workspace, worksp
 		return nil, ctx.Err()
 	}
 	admin := isWorkspaceAdminRole(role)
-	s.mu.RLock()
-	data, found := s.workspaces[workspace]
-	s.mu.RUnlock()
+	var data domain.Bootstrap
+	var found bool
+	if issueRecordSQLSnapshot(ctx) {
+		data, found = s.IssueAccessMetadata(ctx, workspace)
+	} else {
+		s.mu.RLock()
+		data, found = s.workspaces[workspace]
+		s.mu.RUnlock()
+	}
 	if !found || data.Workspace.ID != workspaceID {
 		return nil, ErrAuthForbidden
 	}
