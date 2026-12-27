@@ -1099,7 +1099,12 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 	if err := s.applyMCPIssueFilters(ctx, &q, data, args, anchor); err != nil {
 		return nil, err
 	}
-	page, err := s.store.QueryIssueRecords(ctx, q)
+	readCtx := ctx
+	milestones := store.IssueMilestoneNames{}
+	if slices.Contains(fields, "projectMilestone") {
+		readCtx = milestones.Context(ctx)
+	}
+	page, err := s.store.QueryIssueRecords(readCtx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -1141,6 +1146,11 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 			}
 			if issue.Project != nil {
 				raw["projectId"] = issue.Project.ID
+				if id := issue.ProjectMilestoneID; id != nil {
+					if name := milestones[[2]string{issue.Project.ID, *id}]; name != "" {
+						raw["projectMilestone"] = map[string]any{"id": *id, "name": name}
+					}
+				}
 			}
 			if slices.Contains(fields, "triageIntel") {
 				raw["triageIntel"] = activeIssueSuggestions(&data, issue.ID)

@@ -564,3 +564,17 @@ func TestMCPIssueDetailMilestone(t *testing.T) {
 		t.Errorf("detail milestone = %v, want %v", got, want)
 	}
 }
+
+func TestMCPIssueListMilestone(t *testing.T) {
+	s, actor, issue := issueMilestoneFixture(t)
+	page, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "list_issues", map[string]any{"fields": []any{"projectMilestone"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "launch", "name": "Launch"}
+	if !slices.ContainsFunc(mcpItems(t, page.(map[string]any)), func(row map[string]any) bool {
+		return row["id"] == issue.ID && reflect.DeepEqual(row["projectMilestone"], want)
+	}) {
+		t.Fatalf("list missing milestone %v: %v", want, page)
+	}
+}
