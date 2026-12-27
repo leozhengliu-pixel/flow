@@ -325,3 +325,99 @@ func TestIssueBatchInboxPages(t *testing.T) {
 		t.Fatal("inbox rows or signals differ")
 	}
 }
+
+func TestIssueBatchInboxBudget(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	ctx := withIssueRecordWriteAdmission(t.Context(), f.SQLiteStore)
+	ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, f.SQLiteStore)
+	used := f.MetadataWorkUsedForTesting()
+	// The lock reader holds 64 KiB. Leave 5,600 KiB for the page and row encoding.
+	defer f.SetMetadataWorkLimitForTesting(used + (64+5600)<<10)()
+	at := time.Now().UTC()
+	data := domain.Bootstrap{}
+	for _, id := range []string{"first", "second"} {
+		data.Notifications = append(data.Notifications, domain.Notification{ID: id, IssueID: "issue", RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at})
+	}
+	write := func(grouped bool) [][]string {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		tx.beginIssueInbox()
+		tx.batchIssueJournal = grouped
+		if err := tx.writeIssueInbox(ctx, ws, data); err != nil {
+			t.Fatalf("grouped=%v: %v", grouped, err)
+		}
+		if f.MetadataWorkUsedForTesting() != used || len(tx.signals) != 2 {
+			t.Fatal("unexpected retained work or notification signals")
+		}
+		return noticeResultRows(t, tx, ws, "SELECT id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' ORDER BY id")
+	}
+	if want, got := write(false), write(true); len(want) != 2 || !reflect.DeepEqual(want, got) {
+		t.Fatal("expected both notifications to match single writes")
+	}
+}
+
+func TestIssueBatchInboxLockBorders(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.beginIssueInbox()
+	tx.batchIssueJournal = true
+	at := time.Now().UTC()
+	notice := func(resource, id string) domain.Notification {
+		return domain.Notification{IssueID: resource, ID: id, RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at, OccurrenceCount: 1}
+	}
+	data := domain.Bootstrap{Notifications: []domain.Notification{notice("b", "Z"), notice("b", "a")}}
+	var seed []contentRecordRow
+	for _, n := range data.Notifications {
+		row, err := contentRecordRowFor(ws, "notification", n.IssueID, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed = append(seed, row)
+		tx.recordInboxRow(row.kind, row.resource, row.id, row.raw)
+	}
+	if err := writeContentRecordRows(t.Context(), tx, seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
+		t.Fatal(err)
+	}
+	// Updating Z and removing a must use the same ordered lock query.
+	data.Notifications = data.Notifications[:1]
+	data.Notifications[0].OccurrenceCount++
+	for i := range recordFenceBatch + 1 {
+		id := fmt.Sprintf("id-%03d", i)
+		if i < recordFenceBatch-1 {
+			data.Notifications = append(data.Notifications, notice("a", id))
+		}
+		data.Notifications = append(data.Notifications, notice("c", id))
+	}
+	var pages []string
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT id,data,record_version") {
+			if strings.Contains(q, "record_version,resource_id") || !strings.Contains(q, "ORDER BY id") {
+				t.Fatalf("unexpected lock query %s", q)
+			}
+			pages = append(pages, fmt.Sprintf("%s/%d", args[2], len(args)-3))
+		}
+	})
+	if err := tx.writeIssueInbox(context.WithValue(ctx, legacyContentWriteBudgetKey{}, f.SQLiteStore), ws, data); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pages, []string{"a/199", "b/2", "c/200", "c/1"}) {
+		t.Fatalf("lock pages %v", pages)
+	}
+	rows := noticeResultRows(t, tx, ws, "SELECT id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id='b'")
+	var got domain.Notification
+	if len(rows) != 1 || rows[0][0] != "Z" || json.Unmarshal([]byte(rows[0][1]), &got) != nil || got.OccurrenceCount != 2 {
+		t.Fatal("expected only the updated notification")
+	}
+}

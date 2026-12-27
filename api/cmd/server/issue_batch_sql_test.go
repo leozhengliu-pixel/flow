@@ -99,3 +99,78 @@ func TestIssueBatchAccessChange(t *testing.T) {
 		t.Fatalf("subscriber notified for %v, want only the public issue", notified)
 	}
 }
+
+func TestIssueBatchMergedDelivery(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ws, member := f.data.Workspace.URLKey, f.principals[2].user
+	ids := []string{f.visible.ID, f.triage.ID}
+	f.editBaseline = func(data *domain.Bootstrap) {
+		pinIssueFixtureAges(false, ids...)(data)
+		for i := range data.Issues {
+			if slices.Contains(ids, data.Issues[i].ID) {
+				data.Issues[i].SubscriberIDs = []string{member.ID}
+				data.Issues[i].Priority = 0
+			}
+		}
+		data.Notifications, data.NotificationDeliveries = nil, nil
+	}
+	email := func() domain.NotificationDelivery {
+		t.Helper()
+		const query = `SELECT d.data,n.resource_id FROM workspace_content_records d
+			JOIN workspace_content_records n ON n.workspace_key=d.workspace_key AND n.id=d.parent_id
+			WHERE d.workspace_key=? AND d.kind='delivery' AND n.kind='notification'`
+		for _, row := range f.rows(t, query, ws) {
+			var d domain.NotificationDelivery
+			if err := json.Unmarshal([]byte(row[0].(string)), &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Channel == "email" && d.RecipientID == member.ID && row[1] == f.visible.ID {
+				return d
+			}
+		}
+		t.Fatal("missing email for the visible issue")
+		return domain.NotificationDelivery{}
+	}
+	// Compare the second bulk edit with the single edit's update of the same delivery.
+	type answer struct {
+		id       string
+		version  int64
+		priority int
+		status   string
+	}
+	edit := func(bulk bool) answer {
+		s := f.reset(t, "warm")
+		if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 3}, false); w.Code != http.StatusOK {
+			t.Fatalf("first batch status=%d", w.Code)
+		}
+		before := email()
+		f.exec(t, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", ws, f.visible.ID, before.NotificationID)
+		change := map[string]any{"priority": 2}
+		var issue domain.Issue
+		if bulk {
+			w := f.batch(s, f.data.Viewer, nil, ids, change, false)
+			var issues []domain.Issue
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &issues) != nil || len(issues) != 2 {
+				t.Fatalf("second batch status=%d issues=%d", w.Code, len(issues))
+			}
+			for _, item := range issues {
+				if item.ID == f.visible.ID {
+					issue = item
+				}
+			}
+		} else {
+			w := f.patch(s, f.data.Viewer, nil, f.visible.ID, change, false)
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &issue) != nil {
+				t.Fatalf("single edit status=%d", w.Code)
+			}
+		}
+		after := email()
+		if issue.ID != f.visible.ID || issue.Priority != 2 || after.ID != before.ID || !after.UpdatedAt.After(before.UpdatedAt) {
+			t.Fatal("expected the merged edit to refresh the existing email")
+		}
+		return answer{issue.ID, issue.Version, issue.Priority, after.Status}
+	}
+	if want, got := edit(false), edit(true); got != want {
+		t.Fatalf("bulk edit = %+v, single edit = %+v", got, want)
+	}
+}

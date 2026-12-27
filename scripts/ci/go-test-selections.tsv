@@ -777,6 +777,7 @@ dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchAccessChange
 dialect	./cmd/server	TestIssueBatchAssignmentStatements
 dialect	./cmd/server	TestIssueBatchCancelledSQL
+dialect	./cmd/server	TestIssueBatchMergedDelivery
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag
 dialect	./cmd/server	TestIssueBootstrapFirstByteBound
@@ -2698,6 +2699,8 @@ dialect	./internal/store	TestIssueAutomationNumbering
 dialect	./internal/store	TestIssueBatchContentDifferential
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership
+dialect	./internal/store	TestIssueBatchInboxBudget
+dialect	./internal/store	TestIssueBatchInboxLockBorders
 dialect	./internal/store	TestIssueBatchInboxPages
 dialect	./internal/store	TestIssueBatchNotificationRetry
 dialect	./internal/store	TestIssueBatchTargetNewParent
