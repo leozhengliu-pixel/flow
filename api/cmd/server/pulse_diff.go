@@ -613,6 +613,7 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	id = authorizedInitiativeID(r, access, id)
 	read, ok := s.pulseSourceRead(w, r)
 	if !ok {
 		return

@@ -65,6 +65,14 @@ func requestPointResourceAuthority(r *http.Request, kind, ref string) (store.Acc
 	return authority.access, true
 }
 
+func authorizedInitiativeID(r *http.Request, access store.AccessContext, ref string) string {
+	authority, _ := r.Context().Value(pointResourceAuthorityKey{}).(*pointResourceAuthority)
+	if authority != nil && authority.kind == "initiatives" && authority.ref == ref && authority.access == access && authority.id != "" {
+		return authority.id
+	}
+	return ref
+}
+
 // A viewer's workspace projection (PagedWorkspaceMetadata) is a deep copy of
 // the workspace metadata filtered for one user: tens of MiB in a large
 // workspace. resourceAllowed builds one to authorize a resource route, and the

@@ -197,8 +197,8 @@ func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind st
 		return
 	}
 	if access.WorkspaceID != "" {
-		if authority, ok := r.Context().Value(pointResourceAuthorityKey{}).(*pointResourceAuthority); kind == "initiative" && ok && authority != nil && authority.id != "" && authority.access == access {
-			id = authority.id
+		if kind == "initiative" {
+			id = authorizedInitiativeID(r, access, id)
 		}
 		entries := s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id)
 		if !s.validateIssueRead(w, r, nil) {
