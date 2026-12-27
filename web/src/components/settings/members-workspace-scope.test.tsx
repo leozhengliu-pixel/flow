@@ -42,3 +42,15 @@ it('keeps the invite draft when the first directory epoch arrives for the same v
   expect(screen.getByRole('textbox', { name: 'Email' })).toHaveValue('invitee@example.test')
   expect(screen.queryByRole('toolbar', { name: 'Selected members' })).not.toBeInTheDocument()
 })
+it('indexes workspace memberships once for the visible rows', () => {
+  const scans = vi.spyOn(data.teamMembers, 'some')
+  renderMembers(data)
+  expect(scans).not.toHaveBeenCalled()
+})
+it('drops removed teams and counts duplicate memberships once on screen', () => {
+  const link = { userId: teammate.id, teamId: data.teams[0].id, role: 'member' as const, joinedAt: '' }
+  const replace = renderMembers({ ...data, teamMembers: [link, link] })
+  expect(screen.getByTitle(data.teams[0].name)).toHaveTextContent('1 team')
+  replace(data)
+  expect(screen.queryByTitle(data.teams[0].name)).toBeNull()
+})

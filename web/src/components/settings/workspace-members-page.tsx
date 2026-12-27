@@ -1,3 +1,4 @@
+import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
@@ -176,7 +177,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   };
   const search = memberSearchQuery(query);
   const filtered = Boolean(search) || activeFilter !== "All";
-  const isMemberOfTeam = (userId: string, teamId: string) => data.teamMembers.some((item) => item.userId === userId && item.teamId === teamId);
+  const memberTeams = useMemo(() => indexMemberships(data.teamMembers), [data.teamMembers]);
+  const isMemberOfTeam = (userId: string, teamId: string) => memberTeams.get(userId)?.teams.has(teamId) ?? false;
   const isOnline = (member: WorkspaceMember) =>
     member.status === "active" &&
     !isApplicationMember(member) &&
@@ -249,7 +251,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
             member.user.email,
             memberStatusLabel(member),
             member.role,
-            String(data.teamMembers.filter((team) => team.userId === member.user.id).length),
+            String(memberTeams.get(member.user.id)?.count ?? 0),
             member.joinedAt,
             member.lastSeenAt ?? "",
           ]
