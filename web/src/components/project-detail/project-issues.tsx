@@ -689,7 +689,7 @@ export function ProjectIssues({
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
-              onDeleteIssues,
+              onDeleteIssues: targets => latestSelection.current === selected && !session.aborted ? onDeleteIssues(targets) : Promise.resolve(),
             }).then(() => { if (!session.aborted) setSelected(current => current === selected ? new Set() : current) }, () => {})
               .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}

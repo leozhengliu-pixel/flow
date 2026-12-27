@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import App from './App'
 import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
 import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
@@ -34,6 +35,7 @@ vi.mock('react-virtuoso', async original => {
 vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
   MyIssuesBulkActionBar: ({ selectedIssues, onAction, onClear }: MyIssuesBulkActionBarProps) => selectedIssues.length ? <>
     <output>{selectedIssues.length} selected</output>
+    <button onClick={() => onAction('delete', selectedIssues)}>Delete selection</button>
     <button onClick={onClear}>Clear selection</button>
     <button onClick={() => onAction('labels', selectedIssues, REMOVE_ALL_LABELS)}>Remove all labels</button>
     <button onClick={() => onAction('subscribers', selectedIssues, 'third')}>Add third</button>
@@ -94,7 +96,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     teamSettings: estimating ? { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings } : {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
     notifications: [], integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
-  const reads: string[] = []
+  const reads: string[] = [], deletes: string[] = []
   const signals: AbortSignal[] = []
   const totals: number[] = []
   let points = 3
@@ -103,6 +105,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const records = '/api/issue-records'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams } = new URL(url, location.origin)
+    if (init.method === 'DELETE') deletes.push(path)
     if (path === '/api/auth/session') return Response.json({ user: viewer })
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (path === records + '/bootstrap') return Response.json(data)
@@ -140,7 +143,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const route = mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues')
   await act(async () => { render(<MemoryRouter initialEntries={[route]}><Link to={projectPath(data.workspace.urlKey, project, 'overview')}>Leave issues</Link><I18nProvider><App /></I18nProvider></MemoryRouter>) })
   await flush()
-  return { cache, patches, reads, signals, pages, issues, stream, totals }
+  return { cache, patches, reads, deletes, signals, pages, issues, stream, totals }
 }
 
 async function selectRow(number: number) {
@@ -428,4 +431,41 @@ it('ends stalled detail reads after thirty seconds and allows another action', a
   gate.release()
   await flush()
   expect(patches.map(patch => patch.change)).toEqual([{ priority: 1, expectedVersion: 2 }])
+})
+
+it.each(['update', 'deletion', 'refresh'])('omits an evicted row after a remote %s in a filtered project', async kind => {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'high', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' },
+  ]))
+  const { issues, stream, patches, cache } = await openProject()
+  for (const number of [1, 2, 3]) await selectRow(number)
+  expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
+  expect(screen.getByText('3 selected')).toBeVisible()
+  if (kind === 'refresh') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace' } })) })
+  } else {
+    const entity = { ...issues[1], version: 4, priority: 4, priorityLabel: 'Low' }
+    const event = { id: '43', type: kind === 'update' ? 'issue.updated' : 'issue.deleted', aggregateId: entity.id,
+      actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(kind === 'refresh' ? 500 : 100) })
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id).sort()).toEqual(['row-1', 'row-3'])
+})
+
+it('checks the selection again after confirming deletion', async () => {
+  const { deletes } = await openProject()
+  const gate = deferred()
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  expect(confirm).toHaveBeenCalledOnce()
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueId: 'row-1' } })) })
+  gate.release()
+  await flush()
+  expect(deletes).toEqual([])
+  expect(screen.getByText('1 selected')).toBeVisible()
 })
