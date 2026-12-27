@@ -9,7 +9,8 @@ import { issueTemplateCreateUrl } from './issue-templates'
 import { navigationReturnPath, projectsListOriginPath, sidebarOriginPath, workspacePath } from './navigation-context'
 import { buildPrefilledIssueURL } from './prefilled-issue-url'
 import { getAnchoredCommentRedirectPath } from './review-comment-navigation'
-import { searchResultLink } from './search-result-link'
+import { appRoutePath } from './route-preload'
+import { savedViewLink, searchResultLink } from './search-result-link'
 import { sidebarRoutePath } from './sidebar-route'
 import { teamHomeTabPath } from './team-home-tab'
 
@@ -151,6 +152,8 @@ const routes = {
 
 const links: Record<string, Address> = {
   ...routes,
+  appRoutePath: [appRoutePath(new URL(review, location.origin)), 'review', { reviewSlug: id }],
+  savedViewLink: [savedViewLink(data, { id, name: 'Example', description: '', scope: 'workspace', view: 'all', filters: [], display: {}, createdAt: '', updatedAt: '' }), 'workspace-saved-view', { viewId }],
   agentSkillsSettingsBackHref: [agentSkillsSettingsBackHref(w), 'settings', { page: 'agents' }],
   agentSkillsSettingsBackLink: [agentSkillsSettingsBackLink(w).href, 'settings', { page: 'agents' }],
   documentAccessLink: [documentAccessLink({ path: r.documentPath(w, slug) }), 'document', { documentSlugId: id }],
