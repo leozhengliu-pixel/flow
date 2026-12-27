@@ -87,7 +87,7 @@ func TestWorkflowIssueKeyBatches(t *testing.T) {
 	}
 	observeChecks := func(ctx context.Context, checks *int) context.Context {
 		return store.WithSQLStatementObserver(ctx, func(q string) {
-			if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM issue_records") && strings.Contains(q, "identifier=") {
+			if strings.HasPrefix(q, "WITH numbered AS") || strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM issue_records") && strings.Contains(q, "identifier=") {
 				*checks++
 			}
 		})
@@ -117,8 +117,7 @@ func TestWorkflowIssueKeyBatches(t *testing.T) {
 		})
 	}
 	t.Run("first occupied issue", func(t *testing.T) {
-		// The callback prepends 13, 12, 11. The identifier of 12 is the
-		// first match, before the ID of 11. The next attempt starts at 13.
+		// Both 11 and 12 are reserved. A single selection supplies 13 through 15.
 		env.reset(t, workflowCloseCase{
 			actions: workflowCloseActions(create("First"), create("Second"), create("Third")),
 			seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
@@ -130,8 +129,8 @@ func TestWorkflowIssueKeyBatches(t *testing.T) {
 		var checks int
 		ctx := observeChecks(t.Context(), &checks)
 		run, err := (&server{store: env.repo}).executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
-		if err != nil || run.Status != "succeeded" || run.Output["issueId"] != "issue_15" || checks != 2 {
-			t.Fatalf("expected two checks ending at issue_15, got %d, %v, %v", checks, run.Output, err)
+		if err != nil || run.Status != "succeeded" || run.Output["issueId"] != "issue_15" || checks != 1 {
+			t.Fatalf("expected one check ending at issue_15, got %d, %v, %v", checks, run.Output, err)
 		}
 	})
 }
@@ -152,7 +151,7 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 			highest := existing
 			highest.Number += 7
 			highest.ID, highest.Identifier = env.prefix+"highest", fmt.Sprintf("%s-%d", team.Key, highest.Number)
-			wantNumber := highest.Number + 1
+			wantNumber := candidate + 1
 			if key == "free" {
 				existing.Number--
 				existing.Identifier = fmt.Sprintf("%s-%d", team.Key, existing.Number)
@@ -236,5 +235,109 @@ func TestWorkflowRetryReadFailures(t *testing.T) {
 	}
 	if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].ID != prior.ID || runs[0].Status != prior.Status {
 		t.Fatalf("unexpected retry history %+v", runs)
+	}
+}
+
+func TestWorkflowFirstFreeIssueNumber(t *testing.T) {
+	for _, mode := range []string{"trigger", "consecutive", "blob", "gap", "number", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			if mode == "blob" && env.database.config.Driver != "sqlite" {
+				t.Skip("SQLite storage classes")
+			}
+			team := env.issue.Team
+			env.reset(t, workflowCloseCase{
+				defTrigger: "issueCreated",
+				actions:    workflowCloseActions(workflowCloseAction("createIssue", "teamId", team.ID, "title", "Automatic")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					data.Issues = []domain.Issue{}
+					if mode == "full" {
+						data.Notifications = append(data.Notifications, domain.Notification{ID: env.workflowID, RecipientID: env.viewer.ID, Type: "comment",
+							IssueID: env.issue.ID, Actor: env.viewer, Category: "comments", LatestActorIDs: []string{}, CreatedAt: env.fixtureClock})
+					}
+				},
+			}, nil)
+			imports := []domain.Issue{}
+			add := func(id string, number, suffix int) {
+				imports = append(imports, domain.Issue{ID: id, Number: number, Identifier: fmt.Sprintf("%s-%d", team.Key, suffix),
+					Title: "Imported", Team: team, State: env.issue.State, Creator: env.viewer, Version: 1, CreatedAt: env.fixtureClock, UpdatedAt: env.fixtureClock})
+			}
+			want := 12
+			switch mode {
+			case "trigger":
+				add("issue_12", 1, 1)
+				want = 13
+			case "consecutive", "full":
+				for n := 1; n <= 6; n++ {
+					add(fmt.Sprintf("import-%d", n), n, n+10)
+				}
+				want = 17
+			case "blob":
+				add("issue_11", 1, 1)
+			case "gap":
+				add("issue_11", 1, 13)
+			case "number":
+				add("external", 11, 1)
+				add("higher", 19, 19)
+			}
+			if err := env.repo.ImportIssues(t.Context(), env.workspace, imports); err != nil {
+				t.Fatal(err)
+			}
+			metadataReloadSourceExec(t, env.database, "UPDATE issue_number_sequences SET last_number=10 WHERE workspace_key=?", env.workspace)
+			if mode == "blob" {
+				metadataReloadSourceExec(t, env.database, "UPDATE issue_records SET id=CAST(id AS BLOB) WHERE workspace_key=? AND id='issue_11'", env.workspace)
+				repairFixtureJournal(t, env.repo)
+			}
+			before := map[string]string{}
+			for _, issue := range imports {
+				before[issue.ID] = env.issueData(t, issue.ID)
+			}
+			full := store.WorkflowRunFullImageAttemptsForTesting()
+			checks := 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.HasPrefix(q, "WITH numbered AS") {
+					checks++
+				}
+			})
+			if mode == "trigger" {
+				ctx, closeOutput := beginMetadataOutputReads(store.WithIssueRecordMutations(store.ContextWithActor(ctx, env.viewer)))
+				defer closeOutput()
+				input := domain.IssueCreateInput{Title: "Root", TeamID: team.ID}
+				var root domain.Issue
+				err := env.repo.MutateWorkspaceWithAggregate(ctx, env.workspace, "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+					return createIssueInWorkspace(data, input, "", &root)
+				})
+				if err != nil || root.Number != 11 {
+					t.Fatalf("root number=%d, err=%v", root.Number, err)
+				}
+			} else {
+				run, err := (&server{store: env.repo}).executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
+				if err != nil || run.Status != "succeeded" || run.Output["issueId"] != fmt.Sprintf("issue_%d", want) {
+					t.Fatalf("want issue_%d, got %+v, %v", want, run, err)
+				}
+			}
+			for id, raw := range before {
+				if env.issueData(t, id) != raw {
+					t.Errorf("%s changed", id)
+				}
+			}
+			if mode != "full" && checks != 1 {
+				t.Errorf("wanted one allocation query, got %d", checks)
+			}
+			if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].Status != "succeeded" {
+				t.Errorf("unexpected workflow history: %+v", runs)
+			}
+			attempts := store.WorkflowRunFullImageAttemptsForTesting() - full
+			if mode == "full" {
+				attempts--
+			}
+			if attempts != 0 {
+				t.Fatalf("unexpected extra full attempts: %d", attempts)
+			}
+			created, err := env.repo.IssueRecord(t.Context(), env.workspace, fmt.Sprintf("issue_%d", want))
+			if err != nil || created.Number != want || created.Title != "Automatic" || created.Identifier != fmt.Sprintf("%s-%d", team.Key, want) {
+				t.Fatalf("want automatic issue %d, got %d %q %q, %v", want, created.Number, created.Identifier, created.Title, err)
+			}
+		})
 	}
 }

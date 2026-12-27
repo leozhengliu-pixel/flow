@@ -226,6 +226,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		data.NextIssueNumber = last + 1
+		if err := s.reserveIssueKeys(ctx, tx, workspace, &data); err != nil {
+			return err
+		}
 		if verifyFamily != nil {
 			if err := verifyFamily(); err != nil {
 				return err

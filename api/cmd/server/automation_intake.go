@@ -821,7 +821,7 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			if teamIndex < 0 {
 				return fmt.Errorf("workflow team no longer exists")
 			}
-			number := nextIssueNumber(data.Issues)
+			number := allocateIssueNumber(data, data.Teams[teamIndex], 1)
 			settings := teamSettings(data, teamID)
 			state := stateForTeam(data, teamID, settings.DefaultStateID)
 			if state == nil {
@@ -1231,7 +1231,7 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 			return "", errInvalid
 		}
 		now := time.Now().UTC()
-		number := max(data.NextIssueNumber, nextIssueNumber(data.Issues))
+		number := allocateIssueNumber(data, data.Teams[teamIndex], 1)
 		description := strings.TrimSpace(input.Text)
 		if len(input.Attachments) > 0 {
 			description += "\n\nAttachments:\n- " + strings.Join(input.Attachments, "\n- ")

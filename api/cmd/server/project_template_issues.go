@@ -268,6 +268,7 @@ func createProjectTemplateIssues(data *domain.Bootstrap, template domain.Project
 			}
 			labels = append(labels, label)
 		}
+		number = allocateIssueNumber(data, team, number)
 		projectSummary := *summary
 		issue := domain.Issue{
 			ID: fmt.Sprintf("issue_%d", number), Version: 1, Identifier: fmt.Sprintf("%s-%d", team.Key, number), Number: number,

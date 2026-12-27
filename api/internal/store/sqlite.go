@@ -2101,6 +2101,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		if base != nil {
+			next.NextIssueNumber = base.lastNumber + 1
 			if err := base.fingerprintLoaded(next); err != nil {
 				return err
 			}

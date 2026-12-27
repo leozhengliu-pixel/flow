@@ -61,7 +61,6 @@ type workflowRunWrite struct {
 	event                    domain.DomainEvent
 	realtime                 json.RawMessage
 	eventOwner               *ResourceRead
-	occupiedNumber           int
 	attempts                 int
 	written                  bool
 }
@@ -234,11 +233,12 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	if err := s.yieldToInteractiveWrites(ctx); err != nil {
 		return err
 	}
-	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, max(base.lastNumber, w.occupiedNumber), nil)
+	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, base.lastNumber, nil)
 	if err != nil {
 		return err
 	}
 	data := &attempt.inputs.data
+	data.NextIssueNumber = base.lastNumber + 1
 	attempt.lookups, err = newLegacyIssueEditorLookups(ctx, attempt.inputs.issueHotInputs, workspace, data.Workspace.ID, domain.Issue{})
 	if err != nil {
 		return err
@@ -323,7 +323,6 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 			}
 		}
 		if taken || slices.ContainsFunc(created[:i], matches) {
-			w.occupiedNumber = max(w.occupiedNumber, issue.Number)
 			return ErrConcurrentWrite
 		}
 	}

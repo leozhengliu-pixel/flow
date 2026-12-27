@@ -123,6 +123,9 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		metadata.NextIssueNumber = last + 1
+		if err := s.reserveIssueKeys(ctx, tx, workspace, &metadata); err != nil {
+			return err
+		}
 		if verifyFamily != nil {
 			if err := verifyFamily(); err != nil {
 				return err

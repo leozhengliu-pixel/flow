@@ -662,7 +662,6 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		releaseMap[oldID] = source.ID
 		completeMapping(job, "release", oldID, source.ID, source.Name)
 	}
-	nextNumber := nextIssueNumber(data.Issues)
 	for _, source := range bundle.Issues {
 		oldID := source.ID
 		if err := checkIssueTitle(source.Title); err != nil {
@@ -673,9 +672,9 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		}
 		source.ID = migrationID("issue")
 		source.Team = teamForMigration(data, mapOne(source.Team.ID, teamMap, fallbackTeamID))
+		nextNumber := allocateIssueNumber(data, source.Team, 1)
 		source.Number = nextNumber
 		source.Identifier = fmt.Sprintf("%s-%d", source.Team.Key, nextNumber)
-		nextNumber++
 		if id := stateMap[source.State.ID]; id != "" {
 			if index := slices.IndexFunc(data.States, func(item domain.WorkflowState) bool { return item.ID == id }); index >= 0 {
 				source.State = data.States[index]

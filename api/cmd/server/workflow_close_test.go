@@ -900,13 +900,13 @@ func workflowCloseCases() []workflowCloseCase {
 		}, seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 			env.target(data).ArchivedAt = &env.past
 		}, want: "succeeded"},
-		// The point writer hands these to the full-image writer.
+		// A workflow ID in notification history requires the full image.
 		workflowCloseCase{name: "full-workflow-id-is-notification-id", issue: true, actions: workflowCloseActions(workflowCloseAction("setIssuePriority", "priority", "1")),
 			seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 				data.Notifications = append(data.Notifications, domain.Notification{ID: env.workflowID, RecipientID: env.viewer.ID, Type: "comment",
 					IssueID: env.issue.ID, Actor: env.viewer, Category: "comments", LatestActorIDs: []string{}, CreatedAt: env.fixtureClock})
 			}, want: "succeeded", full: true},
-		workflowCloseCase{name: "full-created-id-stored", actions: func(env *workflowCloseEnv) []domain.WorkflowAction {
+		workflowCloseCase{name: "created-id-stored", actions: func(env *workflowCloseEnv) []domain.WorkflowAction {
 			return []domain.WorkflowAction{workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", "Collides")}
 		}, seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 			number := 0
@@ -919,7 +919,7 @@ func workflowCloseCases() []workflowCloseCase {
 					data.Issues[index].Identifier = env.prefix + "COLLIDE-1"
 				}
 			}
-		}, want: "succeeded", full: true},
+		}, want: "succeeded", full: false},
 	)
 	for _, schedule := range []string{"@hourly", "@daily", "@weekly", "0 10 * * 1-5", "0 10 * * 0", "*/5 * * * *", "30 9-17 * 1,6,12 1-5", "bad schedule", "@every 30s"} {
 		cases = append(cases, workflowCloseCase{

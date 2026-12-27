@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"reflect"
 
@@ -35,7 +36,7 @@ func (r *workflowRunInputs) close() {
 }
 
 // Only definitions with createIssue reserve the sequence.
-type workflowRunIssueNumbers func(context.Context) (largest int, found bool, err error)
+type workflowRunIssueNumbers func(context.Context, *domain.Bootstrap) (largest int, found bool, err error)
 
 type workflowRetryOccurrenceKey struct{}
 
@@ -245,11 +246,12 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 	if err := source.fields[issues].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		value, err := work.projectNode(ctx, node, "Number")
+		value, err := work.projectNode(ctx, node, "Number", "ID", "Identifier")
 		if err != nil {
 			return err
 		}
 		header := value.Interface().(domain.Issue)
+		read.data.ReservedIssueKeys = append(read.data.ReservedIssueKeys, "id:"+header.ID, "ref:"+header.Identifier, fmt.Sprintf("id:issue_%d", header.Number))
 		if header.Number >= next {
 			next = header.Number + 1
 		}
@@ -277,7 +279,7 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			read.resourceNode = node
 			read.data.Issues = []domain.Issue{value.Interface().(domain.Issue)}
 		}
-		return nil
+		return read.reserve(ctx, uint64(len(header.ID)+len(header.Identifier)+192))
 	}); err != nil {
 		return nil, err
 	}
@@ -293,7 +295,7 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			read.before = cloneBootstrap(read.data)
 			return read, nil
 		}
-		largest, found, err := numbers(ctx)
+		largest, found, err := numbers(ctx, &read.data)
 		if err != nil {
 			return nil, err
 		}

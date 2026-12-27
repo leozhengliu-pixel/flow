@@ -89,6 +89,7 @@ func seedWorkspaceTutorial(data *domain.Bootstrap, locale string) error {
 	byName := map[string]int{}
 	newIssue := func(name, title string, state domain.WorkflowState) {
 		created := now.Add(-time.Duration(len(issues)) * time.Second) // the welcome issue is the newest, the tour runs in order below it
+		number = allocateIssueNumber(data, team, number)
 		issue := domain.Issue{
 			ID: fmt.Sprintf("issue_%d", number), Version: 1, Identifier: fmt.Sprintf("%s-%d", team.Key, number), Number: number,
 			Title: title, PriorityLabel: priorityLabel(0), SortOrder: float64(number), CreatedAt: created, UpdatedAt: created,
