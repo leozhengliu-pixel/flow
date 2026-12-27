@@ -108,7 +108,6 @@ func agentChangeTarget(tool string, args map[string]any) (entity, action string,
 }
 
 type agentEntitySnapshot struct {
-	Version  int64
 	ID       string
 	ParentID string
 	Label    string
@@ -124,7 +123,6 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
-type agentMoveVersionKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -222,6 +220,8 @@ func agentToolResultParts(part domain.AgentMessagePart) []domain.AgentMessagePar
 	return parts
 }
 
+const agentMoveNote = "An issue team change cannot be replayed in full, so the move was left alone."
+
 func finishAgentChange(workspace string, capture *agentChangeCapture, result []byte) *domain.AgentChange {
 	var receipt map[string]any
 	_ = json.Unmarshal(result, &receipt)
@@ -250,6 +250,10 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 	case "deleted":
 		change.Undoable = change.EntityID != "" && agentChangeTrashTypes[capture.entity]
 	case "updated":
+		if capture.entity == "issue" && stringArg(capture.args, "team") != "" {
+			change.Note = agentMoveNote
+			break
+		}
 		after := capture.after
 		if capture.before == nil || after == nil {
 			break
@@ -264,10 +268,6 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 		}
 		if len(change.Fields) == 0 {
 			break
-		}
-		if capture.entity == "issue" && slices.Contains(change.Fields, "team") {
-			// Moving back can clear an estimate even when the original move kept it.
-			before["estimate"], next["estimate"] = capture.before.Fields["estimate"], after.Fields["estimate"]
 		}
 		beforeRaw, _ := json.Marshal(before)
 		afterRaw, _ := json.Marshal(next)
@@ -422,8 +422,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
-		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Version: issue.Version, Fields: map[string]any{
-			"team":  issue.Team.ID,
+		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Fields: map[string]any{
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
@@ -765,6 +764,13 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
+	if change.EntityType == "issue" && change.Action == "updated" {
+		// Earlier snapshots omitted the team. The original call retains the requested destination.
+		var args map[string]any
+		if slices.Contains(change.Fields, "team") || json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" {
+			return change, agentChangeConflict{agentMoveNote}
+		}
+	}
 	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
 	var err error
 	switch {
@@ -817,14 +823,6 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	args := map[string]any{"id": change.EntityID}
 	if change.EntityType == "milestone" {
 		args["project"] = change.ParentID
-	}
-	if change.EntityType == "issue" && slices.Contains(change.Fields, "team") {
-		for _, field := range []string{"team", "estimate"} {
-			if !agentValuesEqual(current.Fields[field], expected[field]) || slices.Contains(change.Skipped, field) {
-				return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so the move was left alone", agentChangeName(change), field)}
-			}
-		}
-		ctx = context.WithValue(ctx, agentMoveVersionKey{}, current.Version)
 	}
 	written, conflicts := []string{}, slices.Clone(change.Skipped)
 	for _, field := range change.Fields {

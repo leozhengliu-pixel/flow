@@ -190,7 +190,7 @@ dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
-dialect	./cmd/server	TestAgentUndoInheritedEstimateMove
+dialect	./cmd/server	TestAgentTeamMoveLeftAlone
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory

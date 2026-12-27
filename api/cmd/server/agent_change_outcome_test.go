@@ -706,7 +706,7 @@ func TestAgentChangeRequestedSteps(t *testing.T) {
 	}
 }
 
-func TestAgentUndoInheritedEstimateMove(t *testing.T) {
+func TestAgentTeamMoveLeftAlone(t *testing.T) {
 	repo, f := toolWaitDatabase(t)
 	ws := f.data.Workspace.URLKey
 	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
@@ -730,38 +730,23 @@ func TestAgentUndoInheritedEstimateMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := domain.AgentToolCall{Name: "save_issue", Change: finishAgentChange(ws, capture, nil)}
-	if !slices.Contains(call.Change.Fields, "team") || !slices.Contains(call.Change.Fields, "estimate") {
-		t.Fatalf("move fields %v", call.Change.Fields)
+	if call.Change.Undoable || !strings.Contains(call.Change.Note, "so the move was left alone") || len(call.Change.Before)+len(call.Change.After)+len(call.Change.Fields) != 0 {
+		t.Fatalf("move card: %+v", call.Change)
 	}
-	check := func(team string, estimate *float64) {
-		t.Helper()
-		got, err := repo.IssueRecord(t.Context(), ws, issue.ID)
-		if err != nil || got.Team.ID != team || (estimate == nil) != (got.Estimate == nil) || estimate != nil && *estimate != *got.Estimate {
-			t.Fatalf("team %s estimate %v err %v", got.Team.ID, got.Estimate, err)
-		}
+	moved, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+	if err != nil || moved.Team.ID != child || moved.Estimate != nil {
+		t.Fatal(moved.Team.ID, err)
 	}
-	check(child, nil)
+	// Older cards kept the team argument but recorded only the estimate change.
+	call.Arguments, _ = json.Marshal(capture.args)
+	call.Change = &domain.AgentChange{Action: "updated", EntityType: "issue", EntityID: issue.ID, Undoable: true, Fields: []string{"estimate"}, Before: json.RawMessage(`{"estimate":3}`), After: json.RawMessage(`{"estimate":null}`)}
 	for _, undo := range []bool{true, false} {
-		change, err := f.service.applyAgentChange(ctx, actor, call, undo)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := f.service.applyAgentChange(ctx, actor, call, undo); err == nil || !strings.Contains(err.Error(), "so the move was left alone") {
+			t.Fatalf("undo=%v: %v", undo, err)
 		}
-		call.Change = &change
-		if undo {
-			check(source, new(3.0))
-		} else {
-			check(child, nil)
-		}
-	}
-	for _, later := range []map[string]any{{"estimate": 5}, {"teamId": parent}} {
-		authRequest[domain.Issue](t, f.admin, http.MethodPatch, path+"/"+issue.ID, later, ws, http.StatusOK)
-		if _, err := f.service.applyAgentChange(ctx, actor, call, true); err == nil {
-			t.Fatal("expected move conflict after later edit")
-		}
-		if later["estimate"] != nil {
-			check(child, new(5.0))
-		} else {
-			check(parent, nil)
+		got, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+		if err != nil || got.Version != moved.Version || got.Team.ID != child || got.Estimate != nil {
+			t.Fatal("move changed", err)
 		}
 	}
 }
