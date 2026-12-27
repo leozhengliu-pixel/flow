@@ -27,7 +27,7 @@ const issue = { identifier: 'ENG-12', title: 'Plans & notes' }
 const review = r.reviewPath(w, slug)
 const template = { id, name: 'Example', priority: 1, labelIds: [], creator: data.viewer, createdAt: '', updatedAt: '' }
 type Address = [string | undefined, r.AppRoute['kind'], Record<string, unknown>?, Record<string, string>?]
-type Builder = Extract<keyof typeof r, `${string}Path`>
+type Builder = Exclude<Extract<keyof typeof r, `${string}Path`>, "codingEnvironmentIdFromPath">
 const routes = {
   workspaceRootPath: [r.workspaceRootPath(w), 'workspace-root'],
   newIssuePath: [r.newIssuePath(w, teamKey), 'new-issue', team],
