@@ -652,32 +652,29 @@ func (layout *sessionLayout) indexSession(ctx context.Context, node metadataLogi
 	if err != nil || !ok {
 		return false
 	}
-	return layout.addRow(id, slug, node, false)
+	messages, err := legacyMetadataRecordField(ctx, node, "Messages")
+	if err != nil {
+		return false
+	}
+	n, _, err := metadataLogicalCollectionSize(ctx, messages)
+	if err != nil {
+		return false
+	}
+	layout.addRow(id, slug, n > 0)
+	return true
 }
 
-func (layout *sessionLayout) addRow(id, slug string, node metadataLogicalNode, populated bool) bool {
+func (layout *sessionLayout) addRow(id, slug string, populated bool) {
 	layout.ids[id] = layout.count
 	if _, seen := layout.slugs[slug]; seen {
 		layout.slugs[slug] = -1
 	} else {
 		layout.slugs[slug] = layout.count
 	}
-	if node.source != nil {
-		messages, err := legacyMetadataRecordField(ctx, node, "Messages")
-		if err != nil {
-			return false
-		}
-		n, _, err := metadataLogicalCollectionSize(ctx, messages)
-		if err != nil {
-			return false
-		}
-		populated = n > 0
-	}
 	layout.rows[layout.count] = sessionLayoutRow{id, slug, populated}
 	if populated && layout.count < layout.firstMessages {
 		layout.firstMessages = layout.count
 	}
-	return true
 }
 
 func (frame metadataLogicalNode) sessionAt(ctx context.Context, ordinal int) (metadataLogicalNode, error) {

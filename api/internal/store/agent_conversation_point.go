@@ -540,10 +540,10 @@ func (frame metadataLogicalNode) patchSessionLayout(ctx context.Context, prior *
 			}
 			if v, ok := changed[id]; ok {
 				next := v.Interface().(domain.AgentSession)
-				updated.addRow(strings.Clone(id), strings.Clone(next.SlugID), metadataLogicalNode{}, len(next.Messages) > 0)
+				updated.addRow(strings.Clone(id), strings.Clone(next.SlugID), len(next.Messages) > 0)
 			} else if old, ok := prior.ids[id]; ok {
 				row := prior.rows[old]
-				updated.addRow(row.id, row.slug, metadataLogicalNode{}, row.messages)
+				updated.addRow(row.id, row.slug, row.messages)
 			} else {
 				return nil, ErrBoundedMetadataCoverage
 			}
