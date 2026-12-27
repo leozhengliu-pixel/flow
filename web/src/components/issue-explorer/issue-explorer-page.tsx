@@ -1,3 +1,4 @@
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
@@ -41,7 +42,7 @@ import { confirmAction } from '@/components/ui/action-dialog-service'
 import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
   ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions, explorerFilterOptions,
-  explorerPropertyOptions, explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
+  explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
   stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
@@ -230,7 +231,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const insightIssues = useMemo(() => insightsOpen ? filterInsightTeams(issuesForScope(data.issues, scope, view, true, scopeTeamIds), initialInsightFilters?.teamIds).filter(issue => !scopeFilter || scopeFilter(issue)) : [], [data.issues, initialInsightFilters?.teamIds, insightsOpen, scope, scopeFilter, scopeTeamIds, view])
   const issueRecords = scopedDisplay ? scopedDisplayResult.issues : pagedIssues
   const issuesById = useMemo(() => new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue])), [data.issues, issueRecords])
-  const rowOptions = useMemo(() => explorerPropertyOptions(data, scopedIssues), [data, scopedIssues])
+  const { pickerOptions, rowOptions } = useRowPickerOptions(data, scopedIssues)
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
@@ -758,7 +759,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           rows={desktop ? summaryRows : rows}
           summaryQuery={usesPagedList ? pagedQuery : undefined}
           summaryRevision={data.issueCollectionRevision}
-          summaryOptions={rowOptions}
+          summaryOptions={rowOptions()}
           team={data.teams.find(team => team.id === savedView.teamId)}
           users={data.users}
           view={shownSavedView!}
@@ -783,7 +784,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}
         nestedSubIssues={display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={selection.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
         keyboardPreview={split}
@@ -810,7 +811,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}
         nestedSubIssues={display.nestedSubIssues}
         emptyState={viewEmptyState}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         mutationErrors={mutationErrors}
         onCreateIssue={group => { const stateId = stateIdForExplorerGroup(group, data); const context = group.createContext ?? (stateId ? { stateId } : undefined); onCreateIssue?.(scope.kind === 'team' ? { ...context, teamId: scope.team.id } : context) }}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
@@ -825,7 +826,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         showEmptyGroups={display.showEmptyGroups}
         hiddenGroupIds={display.hiddenGroupIds}
         properties={display.properties}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={selection.selectedIds}
         onCreateIssue={group => { const stateId = stateIdForExplorerGroup(group, data); const context = group.createContext ?? (stateId ? { stateId } : undefined); onCreateIssue?.(scope.kind === 'team' ? { ...context, teamId: scope.team.id } : context) }}
         onHideGroup={groupId => changeDisplay({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, groupId])] })}
@@ -856,7 +857,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions}
+              summaryOptions={rowOptions()}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -896,7 +897,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions}
+              summaryOptions={rowOptions()}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -922,7 +923,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value) => {
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions(), { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value) => {
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
       void executeExplorerBulkAction({ action, deleteRows, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
     }} onClear={selection.clearSelection}/>}

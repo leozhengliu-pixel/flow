@@ -171,7 +171,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (!next) { setActiveField(undefined); setQuery('') }
     onOpenChange(next)
   }
-  const visibleGroups = (layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
+  const visibleGroups = (!open ? [] : layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
     const field = item.id as MyIssuesFilterKey
     if (field === 'advanced' && (variant === 'advanced' || !onAdvanced)) return false
     if (field === 'ai' && (variant === 'advanced' || !aiAllowed || optionsPending)) return false

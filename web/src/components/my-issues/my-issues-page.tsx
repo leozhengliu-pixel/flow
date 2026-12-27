@@ -1,3 +1,4 @@
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
@@ -19,7 +20,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -79,7 +80,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const sourceIssues = useMemo(() => data.issueCollectionPaged ? pagedIssues : issuesForView(data, projectedView), [data, projectedView, pagedIssues])
   const sourceIssueIds = useMemo(() => new Set(sourceIssues.map(issue => issue.id)), [sourceIssues])
   const hierarchyIssues = useMemo(() => data.issueCollectionPaged ? sourceIssues : issuesWithHierarchyContext(sourceIssues, data.issues), [data.issueCollectionPaged, data.issues, sourceIssues])
-  const initialGroups = useMemo(() => groupIssues(hierarchyIssues, workspaceSlug, data, sourceIssueIds), [data, hierarchyIssues, sourceIssueIds, workspaceSlug])
+  const pagedRows = useMemo(() => createExplorerRowCache((issue, hierarchy, current) => toRow(issue, workspaceSlug, current, true, hierarchy)), [workspaceSlug])
+  const initialGroups = useMemo(() => groupIssues(hierarchyIssues, workspaceSlug, data, sourceIssueIds,
+    data.issueCollectionPaged ? pagedRows(hierarchyIssues, data) : undefined), [data, hierarchyIssues, pagedRows, sourceIssueIds, workspaceSlug])
   const groupsForIssues = useCallback((issues: Issue[], hierarchy: Issue[], showTree: boolean) => {
     const rows = showTree ? issuesWithHierarchyContext(issues, hierarchy) : issues
     return groupIssues(rows, workspaceSlug, { ...data, issues: hierarchy }, new Set(issues.map(issue => issue.id)))
@@ -120,7 +123,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
   const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
-  const rowOptions = useMemo(() => explorerPropertyOptions(data, issueRecords), [data, issueRecords])
+  const { pickerOptions, rowOptions } = useRowPickerOptions(data, issueRecords)
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
@@ -316,7 +319,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (controller.detailsOpen && previewIssueId) ? splitProperties : controller.display.properties}
         nestedSubIssues={controller.display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={controller.selectedIds}
         activeIssueId={split ? previewIssueId : undefined}
         keyboardPreview={split}
@@ -335,7 +338,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         showEmptyGroups={controller.display.showEmptyGroups}
         hiddenGroupIds={controller.display.hiddenGroupIds}
         properties={controller.display.properties}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         selectedIds={controller.selectedIds}
         onCreateIssue={group => onCreateIssue?.(group.createContext ?? (stateIdForGroup(group, data) ? { stateId: stateIdForGroup(group, data) } : undefined))}
         onHideGroup={groupId => controller.changeDisplay({ ...controller.display, hiddenGroupIds: [...new Set([...controller.display.hiddenGroupIds, groupId])] })}
@@ -355,7 +358,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (controller.detailsOpen && previewIssueId) ? splitProperties : controller.display.properties}
         nestedSubIssues={controller.display.nestedSubIssues}
-        propertyOptions={rowOptions}
+        propertyOptions={pickerOptions}
         mutationErrors={mutationErrors}
         onClearError={!error && controller.scopedDisplay.error ? controller.scopedDisplay.retry : onClearError}
         onCreateIssue={group => onCreateIssue?.(group.createContext ?? (stateIdForGroup(group, data) ? { stateId: stateIdForGroup(group, data) } : undefined))}
@@ -413,7 +416,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions.status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions)} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 
@@ -445,19 +448,19 @@ function issuesWithHierarchyContext(primary: Issue[], issues: Issue[]) {
   return issues.filter(issue=>included.has(issue.id)&&!issue.archivedAt)
 }
 
-function groupIssues(issues: Issue[], workspaceSlug: string, data: BootstrapData, viewMatches: ReadonlySet<string>): MyIssuesGroupData[] {
+function groupIssues(issues: Issue[], workspaceSlug: string, data: BootstrapData, viewMatches: ReadonlySet<string>, projected?: MyIssuesRowData[]): MyIssuesGroupData[] {
   const groups = new Map<string, MyIssuesGroupData>()
-  for (const issue of issues) {
+  for (const [index, issue] of issues.entries()) {
     const id = issue.state.type === 'started' ? 'other-active' : issue.state.id
     const group = groups.get(id) ?? { id, label: issue.state.type === 'started' ? 'Other active' : issue.state.name, translatableLabel: issue.state.type === 'started' || undefined, stateType: issue.state.type, state: issue.state, createContext: issue.state.type === 'started' ? undefined : { stateId: issue.state.id }, issues: [] }
-    group.issues.push(toRow(issue, workspaceSlug, data, viewMatches.has(issue.id))); groups.set(id, group)
+    group.issues.push(projected?.[index] ?? toRow(issue, workspaceSlug, data, viewMatches.has(issue.id))); groups.set(id, group)
   }
   return [...groups.values()]
 }
 
-function toRow(issue: Issue, workspaceSlug: string, data: BootstrapData, viewMatch = true): MyIssuesRowData {
+function toRow(issue: Issue, workspaceSlug: string, data: BootstrapData, viewMatch = true, hierarchy = data.issues): MyIssuesRowData {
   const sla=data.issueSlas.find(item=>item.issueId===issue.id&&item.status!=='removed');const rule=sla?data.slaRules.find(item=>item.id===sla.ruleId):undefined
-  return { ...issueToExplorerRow(issue,workspaceSlug,data.issues,data), viewMatch, sla:sla?{...sla,ruleName:rule?.name}:undefined }
+  return { ...issueToExplorerRow(issue,workspaceSlug,hierarchy,data), viewMatch, sla:sla?{...sla,ruleName:rule?.name}:undefined }
 }
 
 function bulkOptions(action: MyIssuesBulkAction, options: ReturnType<typeof explorerPropertyOptions>): MyIssuesBulkActionOption[] | undefined {
