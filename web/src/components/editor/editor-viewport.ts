@@ -19,34 +19,43 @@ function activate(slot: Slot) {
 export function prepareDiaryFields(page: HTMLElement) {
   const fields = Array.from(page.querySelectorAll('.diary-entry__editor'), el => slots.get(el))
     .filter((slot): slot is Slot => !!slot)
+  if (!fields.length) return
   let frame = 0
-  const prepare = () => {
+  const prepare = (initial = false) => {
     cancelAnimationFrame(frame)
-    const pending = fields.filter(slot => !slot.live).map(slot => {
+    const pending = fields.filter(slot => !slot.live || !slot.direct).map(slot => {
       const rect = slot.element.getBoundingClientRect()
       if (rect.height) slot.direct = true
       return { slot, height: rect.height, distance: Math.max(-rect.bottom, rect.top - window.innerHeight) }
-    }).filter(item => item.height).sort((a, b) => a.distance - b.distance)
+    }).filter(item => item.height && !item.slot.live).sort((a, b) => a.distance - b.distance)
     let index = 0
     const advance = () => {
       while (index < pending.length && pending[index].slot.live) index++
       if (index === pending.length) return
+      // Finish the visible screen together, then prepare a pair per frame.
+      const end = index + 2
       flushSync(() => {
-        do activate(pending[index++].slot)
-        while (index < pending.length && pending[index].distance <= 0)
+        while (index < pending.length && (index < end || pending[index].distance <= 0)) {
+          activate(pending[index++].slot)
+        }
       })
       if (index < pending.length) frame = requestAnimationFrame(advance)
     }
-    advance()
+    if (initial) {
+      // Start the nearest visible field now and finish the screen before paint.
+      if (pending[0]?.distance <= 0) activate(pending[index++].slot)
+      if (index < pending.length) frame = requestAnimationFrame(advance)
+    } else advance()
   }
-  const resize = new ResizeObserver(prepare)
+  const refresh = () => prepare()
+  const resize = new ResizeObserver(refresh)
   resize.observe(page)
-  frame = requestAnimationFrame(prepare)
-  page.addEventListener('scroll', prepare)
+  prepare(true)
+  page.addEventListener('scroll', refresh)
   return () => {
     cancelAnimationFrame(frame)
     resize.disconnect()
-    page.removeEventListener('scroll', prepare)
+    page.removeEventListener('scroll', refresh)
   }
 }
 
@@ -159,9 +168,10 @@ export function observe(element: HTMLElement, setLive: Slot['setLive'], live: bo
   slots.set(element, slot)
   observer.observe(element)
   // The observer runs after paint. Fill the first screen before then.
-  const rect = element.getBoundingClientRect()
-  if (rect.height && element.classList.contains('diary-entry__editor')) slot.direct = true
-  if (rect.height && rect.bottom >= 0 && rect.top <= window.innerHeight) activate(slot)
+  if (!element.classList.contains('diary-entry__editor')) {
+    const rect = element.getBoundingClientRect()
+    if (rect.height && rect.bottom >= 0 && rect.top <= window.innerHeight) activate(slot)
+  }
   return () => {
     clearTimeout(slot.timer)
     observer?.unobserve(element)

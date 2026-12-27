@@ -539,7 +539,8 @@ describe('Diary field preparation', () => {
     let visible = true
     let resize!: () => void
     vi.stubGlobal('ResizeObserver', class {
-      constructor(private callback: () => void) {}
+      callback: () => void
+      constructor(callback: () => void) { this.callback = callback }
       observe(node: HTMLElement) { if (node.classList.contains('diary-page')) resize = this.callback }
       unobserve() {}
       disconnect() {}
