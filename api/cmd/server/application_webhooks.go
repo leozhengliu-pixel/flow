@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -812,10 +813,13 @@ func appUserNotificationAction(notification domain.Notification) string {
 	return ""
 }
 
+type notificationRetry struct{ owner, hook, user, id string }
+
 // sweepAppUserNotifications sends the recent inbox notifications of each
 // installed application's user to its webhook. Delivery ids are derived from
 // the notification and its update time, so each change is sent once.
 func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string, now time.Time) {
+	maps.DeleteFunc(s.notificationRetries, func(_ notificationRetry, until time.Time) bool { return !now.Before(until) })
 	read, found, err := s.store.BeginApplicationWebhookSweepRead(ctx, workspace, "app_user_notifications")
 	if err != nil || !found {
 		return
@@ -845,20 +849,41 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 		appUserID := installations[index].UserID
 		page, err := s.store.QueryNotifications(ctx, store.NotificationQuery{Workspace: workspace, UserID: appUserID, IncludeArchived: true, IncludeSnoozed: true, Limit: 50, SkipUnreadCount: true})
 		if err != nil {
-			continue
+			page.Notifications = nil
+		}
+		for key := range s.notificationRetries {
+			if key.owner == hooks.Workspace.ID && key.hook == hook.ID && key.user == appUserID && !slices.ContainsFunc(page.Notifications, func(n domain.Notification) bool { return n.ID == key.id }) {
+				n, err := s.store.NotificationRecord(ctx, workspace, appUserID, key.id)
+				if err == nil && n.DeletedAt == nil {
+					page.Notifications = append(page.Notifications, n)
+				} else if !replayLookupUnavailable(err) {
+					delete(s.notificationRetries, key)
+				}
+			}
 		}
 		for _, notification := range page.Notifications {
-			if now.Sub(notification.UpdatedAt) > 15*time.Minute || notification.Category == "assignments" {
+			key := notificationRetry{hooks.Workspace.ID, hook.ID, appUserID, notification.ID}
+			_, retry := s.notificationRetries[key]
+			if !retry && now.Sub(notification.UpdatedAt) > 15*time.Minute || notification.Category == "assignments" {
 				continue
 			}
 			action := appUserNotificationAction(notification)
 			if action == "" {
 				continue
 			}
-			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
+			pass := &webhookPass{}
+			s.queueAppUserNotification(context.WithValue(ctx, webhookPassKey{}, pass), workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
 				"id": notification.ID, "type": action, "issueId": notification.IssueID, "commentId": notification.CommentID,
 				"actorId": notification.Actor.ID, "createdAt": notification.CreatedAt, "updatedAt": notification.UpdatedAt,
 			}, notification.IssueID, notification.CommentID)
+			if len(pass.retry) == 0 {
+				delete(s.notificationRetries, key)
+			} else if !retry && len(s.notificationRetries) < maxWaitingEvents {
+				if s.notificationRetries == nil {
+					s.notificationRetries = make(map[notificationRetry]time.Time)
+				}
+				s.notificationRetries[key] = now.Add(15 * time.Minute)
+			}
 		}
 	}
 }
@@ -869,8 +894,10 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 		// The installation's list also names the public teams it may read. The
 		// managed webhook has the teams of the last reconcile.
 		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
+			if replayLookupUnavailable(err) {
 				retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+				return
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				return
 			}
 			// Without the issue's content; each attempt looks for its team.
@@ -886,8 +913,10 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		} else if replayLookupUnavailable(err) {
 			retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+			return
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return
 		}
 	}

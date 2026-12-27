@@ -1731,28 +1731,47 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 	}
 	viewer := f.s.store.Bootstrap().Viewer
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
-		data.Notifications = append(data.Notifications, domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	note := domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now}
+	add := func(notes ...domain.Notification) {
+		t.Helper()
+		if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
+			data.Notifications = append(data.Notifications, notes...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	pass := &webhookPass{}
-	f.s.sweepAppUserNotifications(context.WithValue(refusedHookRead(t, "ResourceComment"), webhookPassKey{}, pass), f.workspace, now)
-	if !pass.retry[webhookDeliveryID(hook.ID, "notification:note:"+now.Format(time.RFC3339Nano))] {
-		t.Fatal("comment read did not request a retry")
+	boundary := note
+	boundary.ID, boundary.CreatedAt, boundary.UpdatedAt = "boundary", now.Add(-15*time.Minute), now.Add(-15*time.Minute)
+	add(note, boundary)
+	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, now)
+	for _, id := range []string{note.ID, boundary.ID} {
+		if _, ok := f.delivery(t, hook, "notification:"+id+":"); ok {
+			t.Fatal("queued before the comment read succeeded")
+		}
 	}
-	if _, ok := f.delivery(t, hook, "notification:note:"); ok {
-		t.Fatal("queued before the comment read succeeded")
+	newer := make([]domain.Notification, 50)
+	for i := range newer {
+		newer[i] = domain.Notification{ID: idgen.New("later_"), Category: "other", RecipientID: note.RecipientID, Actor: viewer, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)}
 	}
-	for range 2 {
-		f.s.sweepAppUserNotifications(t.Context(), f.workspace, now)
+	add(newer...)
+	f.s.sweepAppUserNotifications(refusedHookRead(t, "NotificationRecord"), f.workspace, now.Add(defaultDeliverySchedulerInterval))
+	for tick := range 2 {
+		f.s.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(time.Duration(tick+2)*defaultDeliverySchedulerInterval))
+	}
+	expired := note
+	expired.ID, expired.CreatedAt, expired.UpdatedAt = "expired", now.Add(time.Minute), now.Add(time.Minute)
+	add(expired)
+	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, expired.UpdatedAt)
+	f.s.sweepAppUserNotifications(t.Context(), f.workspace, expired.UpdatedAt.Add(16*time.Minute))
+	if _, ok := f.delivery(t, hook, "notification:expired:"); ok {
+		t.Fatal("retried after the retry window")
 	}
 	page, err := f.s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook.ID, Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for prefix, body := range map[string]string{key: issue.Title, "notification:note:": comment.Body} {
+	for prefix, body := range map[string]string{key: issue.Title, "notification:note:": comment.Body, "notification:boundary:": comment.Body} {
 		count := 0
 		for _, item := range page.Items {
 			if strings.HasPrefix(item.EventID, prefix) {
