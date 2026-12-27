@@ -47,6 +47,13 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 			if strings.HasPrefix(key, "X") {
 				parent = id
 			}
+			// Let the workspace writer choose the layout for unusable IDs.
+			if variant == "duplicate" && key == "X" {
+				key = "B"
+			}
+			if variant == "empty" && key == "B" {
+				key = ""
+			}
 			d.SLAEvents = append(d.SLAEvents, domain.SLAEvent{ID: key, IssueID: parent, Type: "start"})
 		}
 		d.CustomerRequests = []domain.CustomerRequest{{ID: "request", CustomerID: "customer", IssueID: id}}
@@ -56,9 +63,9 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 		t.Fatal(err)
 	}
 	switch variant {
-	case "duplicate", "empty", "mismatch", "swapped":
+	case "physical-duplicate", "physical-empty", "mismatch", "swapped":
 		key, native, parent := "X", "B", id
-		if variant == "empty" {
+		if variant == "physical-empty" {
 			key, native, parent = "B", "", "other"
 		}
 		if variant == "mismatch" {
@@ -110,10 +117,57 @@ type deleteKeyResult struct {
 	live                             string
 }
 
+// Check the planner directly on synthetic rows. The workspace writer keeps
+// duplicate and empty IDs inline in the end-to-end cases below.
+func TestIssueDeleteStoredKeyFallback(t *testing.T) {
+	for _, variant := range []string{"physical-duplicate", "physical-empty"} {
+		t.Run(variant, func(t *testing.T) {
+			f, _, _ := deleteKeyFixture(t, variant)
+			ctx, ws := t.Context(), f.data.Workspace.URLKey
+			old, err := f.store.retainMetadataLogicalSource(ctx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Release()
+			work := &ResourceRead{store: f.store}
+			defer work.Close()
+			p := issueDeleteImage{selection: f.selection, deleting: map[string]bool{f.selection.ID: true}}
+			before, err := p.inputs(ctx, work, old)
+			if err != nil || !slices.Equal(p.ordinals["slaEvents"], []int{2}) {
+				t.Fatalf("selected SLA rows=%v err=%v", p.ordinals["slaEvents"], err)
+			}
+			after := before
+			after.SLAEvents = nil
+			next, err := p.image(ctx, work, old, before, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Release()
+			tx := beginFenceTx(t, f.store)
+			defer tx.Rollback()
+			plan := legacyMetadataWritePlan{store: f.store, workspace: ws, baseStamp: old.Stamp(), keyState: old.fenceState.Load(), tx: tx, work: work, requested: next}
+			field, _ := metadataFieldByName("slaEvents")
+			selected := &legacyMetadataWriteField{field: field, before: old.fields[field.index], next: next.fields[field.index]}
+			if plan.keyState == nil || !plan.keyState.fenceableCollection(field.name) || len(plan.keyState.records[field.name]) != 5 {
+				t.Fatal("expected five physical SLA keys")
+			}
+			if ok, err := plan.pointHeaders(ctx, selected); err != nil || ok || len(selected.rows) != 0 {
+				t.Fatalf("point plan=%t rows=%d err=%v", ok, len(selected.rows), err)
+			}
+			if err := plan.headers(ctx, selected); err != nil || !selected.full || !selected.changed || len(selected.rows) != 5 {
+				t.Fatalf("complete plan=%t changed=%t rows=%d err=%v", selected.full, selected.changed, len(selected.rows), err)
+			}
+		})
+	}
+}
+
 func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 	t.Helper()
 	f, peer, drops := deleteKeyFixture(t, variant)
 	ws, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	if (variant == "duplicate" || variant == "empty") && rolloutCollectionShapes(t, f.store, ws)["slaEvents"] != "" {
+		t.Fatal("expected inline SLA events before deletion")
+	}
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
 	head := scaleHeadOf(t, peer, workspaceID)
@@ -227,7 +281,7 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 	if len(out.events) != 1 || len(out.requests) != 0 || len(out.releases) != 1 || out.releases[0][1] != "keep" {
 		t.Fatalf("events=%v request links=%v release links=%v", out.events, out.requests, out.releases)
 	}
-	if race || variant == "duplicate" {
+	if race || variant == "duplicate" || variant == "empty" {
 		want := []string{"A:start", "B:start", "C:start", "D:start"}
 		if variant == "interior" {
 			want[2] = "C:ended"
@@ -239,14 +293,28 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 		for _, row := range out.rows {
 			if row[0] == "slaEvents" {
 				var event domain.SLAEvent
-				if err := json.Unmarshal([]byte(row[3]), &event); err != nil || event.ID != row[1] {
-					t.Fatalf("stored event %q: %v", row[1], err)
+				if err := json.Unmarshal([]byte(row[3]), &event); err != nil || event.ID != row[1] || event.IssueID != "other" {
+					t.Fatalf("stored key=%q event=%q issue=%q err=%v", row[1], event.ID, event.IssueID, err)
+				}
+				got = append(got, event.ID+":"+event.Type)
+			}
+		}
+		raw := inlineWriterField(t, f.store, ws, "slaEvents")
+		if variant == "empty" {
+			want[1] = ":start"
+			var inline []domain.SLAEvent
+			if err := json.Unmarshal(raw, &inline); err != nil || len(got) != 0 || rolloutCollectionShapes(t, f.store, ws)["slaEvents"] != "" {
+				t.Fatalf("expected only inline SLA events, rows=%v err=%v", got, err)
+			}
+			for _, event := range inline {
+				if event.IssueID != "other" {
+					t.Fatalf("inline event %q linked to %q", event.ID, event.IssueID)
 				}
 				got = append(got, event.ID+":"+event.Type)
 			}
 		}
 		var stored any
-		if err := json.Unmarshal(inlineWriterField(t, f.store, ws, "slaEvents"), &stored); err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(stored, out.installed["slaEvents"]) || !reflect.DeepEqual(stored, out.applied["slaEvents"]) {
+		if err := json.Unmarshal(raw, &stored); err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(stored, out.installed["slaEvents"]) || !reflect.DeepEqual(stored, out.applied["slaEvents"]) {
 			t.Fatalf("surviving links=%v want %v err=%v", got, want, err)
 		}
 	}
