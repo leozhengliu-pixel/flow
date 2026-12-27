@@ -12,6 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Browsers can load similar issues during workspace refresh. The server checks access again before returning the results.
 - During workspace refresh, browsers can load project task lists, project and environment coding sessions, and task activity for those resources and standalone sessions.
 - Browsers can resume realtime summaries during workspace refresh. Replay checks the workspace ID and current access before delivery.
+- Administrators can see the tool, stage and elapsed time of MCP calls still running after 30 seconds, followed by the outcome or a caller disconnect.
 - Browsers can load issue suggestions while the server refreshes the workspace.
 - Suggestion polls retry once when another member’s access changes during authorization.
 - Browser suggestion polls recheck session duration, sign-in requirements and Triage Intelligence before delivery.
