@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent chats keep earlier text and tool results when a storage read fails during a reply.
+- Loops and delegated tasks wait for saved run details before deciding whether work has stopped.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.

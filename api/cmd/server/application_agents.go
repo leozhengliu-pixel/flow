@@ -623,8 +623,11 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		defer closeOutputs()
 	}
 	// coding sessions (track B): a coding anchor is driven by its session, never by the application worker.
-	if s.codingAnchorTask(ctx, task) {
+	if _, err := s.store.CodingSessionByAgentSession(ctx, task.WorkspaceKey, task.ID); err == nil {
 		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
+		return
+	} else if !errors.Is(err, store.ErrCodingNotFound) {
+		s.deferApplicationTask(ctx, task, time.Minute)
 		return
 	}
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
