@@ -1132,6 +1132,7 @@ dialect	./cmd/server	TestProjectFrameUnrelatedWriteProgress
 dialect	./cmd/server	TestProjectHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectInstallReceiptGap
 dialect	./cmd/server	TestProjectInstallReceiptRename
+dialect	./cmd/server	TestProjectLabelDirectoryWrites
 dialect	./cmd/server	TestProjectListCustomerAccess
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
