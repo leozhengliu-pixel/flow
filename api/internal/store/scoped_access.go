@@ -316,6 +316,75 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	ctx = WithMetadataRecords(ctx, scope)
 	ctx = context.WithValue(ctx, scopedMetadataWriteKey{}, true)
 	ctx, collector, callback := collectMutationAudit(ctx, workspace, mutate)
+	// Provider configuration is serialized by the caller. An account audit
+	// stages only its event and audit entry. Neither refreshes the directory.
+	chat := event == "integration.updated" && len(scope.Write) == 1 && scope.Write[0].Kind == "integrationConnections" &&
+		strings.HasPrefix(scope.Write[0].ID, "chat_") && slices.Equal(metadataAppendKinds(ctx), []string{"integrationConnections"})
+	audit := event == "audit.code_host_account" && len(scope.Write) == 0 && slices.Equal(fields, []string{"auditLog"})
+	if s.SmallRecordWritesEnabled() && legacyFieldScoped && !refreshActor && len(scope.Fields)+len(scope.Read) == 0 && (chat || audit) {
+		err = s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
+			if err := lockDocumentJournalMode(ctx, a.tx); err != nil {
+				return err
+			}
+			if lockedReservation {
+				if err := a.owner.reserve(ctx, 8<<20); err != nil {
+					return err
+				}
+			}
+			before, err := a.source.Select(ctx, scope, 2<<20)
+			if err != nil {
+				return err
+			}
+			if chat {
+				key := scope.Write[0]
+				if len(before.IntegrationConnections) == 0 {
+					// Appending allocates a position in the collection.
+					if err := s.ensureScopedMetadataShape(ctx, a.tx, workspace, key.Kind, "array", a.lock, true); err != nil {
+						return err
+					}
+				} else if err := a.lockArrayRecord(ctx, key.Kind, key.ID); err != nil {
+					return err
+				}
+				if err := a.current(ctx); err != nil {
+					return err
+				}
+			}
+			next := cloneBootstrap(before)
+			if hasActor {
+				next.Viewer = actor
+			}
+			id, err := callback(&next)
+			if err != nil {
+				return err
+			}
+			next.Viewer = before.Viewer
+			if err := validateScopedMetadataChanges(before, next, scope); err != nil {
+				return err
+			}
+			_, orders, err := s.prepareMetadataAppends(ctx, a.tx, workspace, before, next, scope)
+			if err != nil {
+				return err
+			}
+			if chat {
+				changes, _, err := scaleRecordChanges(ctx, a.owner, before, next)
+				if err != nil {
+					return err
+				}
+				writeCtx := context.WithValue(ctx, metadataAppendOrdersKey{}, orders)
+				if err := scaleWriteChanges(writeCtx, a.tx, workspace, newIssueReferences(next), changes); err != nil {
+					return err
+				}
+			}
+			candidate, err := a.source.Fork(ctx, before, next, scope, a.base, orders)
+			if err != nil {
+				return err
+			}
+			return a.commitEvent(ctx, candidate, event, id, payload)
+		})
+		if !errors.Is(err, ErrMetadataFieldInline) {
+			return err
+		}
+	}
 	var committed domain.DomainEvent
 	var display projectDisplayReceipt
 	var realtime json.RawMessage
