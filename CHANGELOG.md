@@ -7,34 +7,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Document comments and sharing permissions, initiative details and updates, Pulse feeds and trash can load during a workspace refresh.
-- Team settings, recurring issues, integrations, push subscriptions, webhooks, recent deliveries and the audit log can load during a workspace refresh.
-- Coding settings, usage, chat history, reviews, loop templates, connected accounts and security settings can load during a workspace refresh.
-- Browsers can retry a resource window read when repeated access changes leave the reader’s permissions intact.
-- Browsers can check coding environment proposals, snapshots and build logs during workspace refresh.
-- The account panel can check export progress while the server refreshes the workspace.
-- Browsers can check for missed resource window changes and resume their local issue copy while the server refreshes the workspace.
-- Browsers can load issue pages and groups with release filters or status history during workspace refresh.
-- Browsers can load similar issues during workspace refresh. The server checks access again before returning the results.
-- During workspace refresh, browsers can load project task lists, project and environment coding sessions, and task activity for those resources and standalone sessions.
-- Browsers can resume realtime summaries during workspace refresh. Replay checks the workspace ID and current access before delivery.
-- Administrators can see the tool, stage and elapsed time of MCP calls still running after 30 seconds, followed by the outcome or a caller disconnect.
-- Browsers can load issue suggestions while the server refreshes the workspace.
-- Suggestion polls retry once when another member’s access changes during authorization.
-- Browser suggestion polls recheck session duration, sign-in requirements and Triage Intelligence before delivery.
-- Refreshed suggestions now match the generation time and explanation shown with them.
-- Issue reads can finish while workspace creation waits for a database connection.
-- A directory read that retries after an access change now counts once against the caller’s rate limit.
-- Opening a project now retries once across preparation and delivery, then returns a retry delay if access keeps changing.
-- Bootstrap and resource window retries stop if the workspace address now belongs to a different workspace.
-- Sync manifests now report project and initiative revisions from the same snapshot.
+- While one server applies changes from another, signed-in browser users can read document comments and sharing permissions, open initiative details and updates, and browse Trash.
+- The Recent tab in Pulse can load during a workspace refresh when no filters are set. Large project changes can still make it wait.
+- During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. Flow rechecks access before returning similar issues.
+- Issue suggestions can load during a refresh. Flow rechecks session duration, sign-in rules and Triage Intelligence before delivery. It can retry once after a team membership change and reload updated suggestions with their generation time and explanation.
+- During a refresh, browsers can load project tasks, project coding sessions and their activity. They can also show activity from standalone sessions such as agent chats. Administrators can open environment setup sessions and see their activity.
+- Coding settings, model choices, usage and AI credits can load during a refresh. Where coding is enabled, members can view environments, pending proposals and build history. Workspace administrators and environment owners can also read build logs.
+- Agent chat history, review lists, loop templates, team settings and recurring issues can load during a workspace refresh.
+- During a refresh, you can check connected accounts, linked identities, passkeys, sessions, your signing key status, push subscriptions and export progress.
+- Browsers can load the integration and webhook lists and recent webhook deliveries during a refresh. Administrators can also read the unfiltered audit log.
+- During a refresh, browsers can check for missed list updates and catch up on issue edits where local storage is enabled. If permissions keep changing during a list check, Flow checks access again before asking the browser to retry.
+- Retries for the initial workspace load and paged list sync stop if the workspace address now belongs to a different workspace.
+- The default sync manifest now reads the project and initiative revisions together.
+- A directory request counts once against your rate limit even if the server retries it after a permissions change.
+- Issue reads that already have a database connection can finish while a new workspace waits for one.
+- For MCP calls still running 30 seconds after the workspace check, server logs show the tool, stage and elapsed time. A later entry can report completion, failure or cancellation.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
 - Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
 - Selected public MCP database reads and waits for a tool slot now report a retryable timeout after one minute.
 - MCP issue lists and issue details skip unrelated workspace catalogs.
-- Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
-- Browsers can open paged realtime connections and resume them from a numeric workspace cursor while a server installs workspace changes. Replaying a workspace preferences update starts a refresh when the server is behind. Older event IDs still wait for installation. Project lists, issue details and sync manifests can also load during installation.
+- Flow can check project details and visibility together during a refresh. A project detail request can retry once if permissions change. A busy response after that retry keeps the original rate limit headers and tells the caller how long to wait.
+- Browsers can open or resume live updates for paged issue lists during a refresh, including live summaries. Flow checks the workspace and access before replay from a numeric cursor. Older event IDs still wait.
+- Replaying a workspace preferences update starts a refresh when the server is behind. Project lists, issue details and sync manifests can also load during a refresh.
 - Inbox and its unread badge, Pulse unread counts and capabilities, draft lists, presence, recent items, issue visibility, project summaries, issue tasks and coding sessions, agent status, viewer details, API keys and workspace access can continue loading while another server’s changes are installed.
 - On coordinated servers, other edits can proceed while Flow prepares to delete an issue with links or sub-issues. Flow checks for cancellation before writing the deletion.
 - Other members can keep working on issues while chat connections are saved or linked account activity is recorded.
