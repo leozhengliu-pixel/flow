@@ -787,3 +787,71 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopCommentTargets(t *testing.T) {
+	f := newCommentToolFixture(t)
+	f.service.agent.ToolsEnabled, f.service.agent.WriteTools = true, true
+	trigger := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Trigger", "teamId": f.data.Teams[0].ID}, f.key, http.StatusCreated)
+	home := f
+	home.issue = trigger.ID
+	root := home.write(t, f.data.Viewer, []string{"home"})("issue", "home")
+	other := f.write(t, f.data.Viewer, []string{"other"})
+	data, ok := f.repository.BootstrapForContext(workspaceFixtureContext(t.Context()), f.key)
+	if !ok {
+		t.Fatal("missing loop data")
+	}
+	loop := domain.Loop{TeamID: f.data.Teams[0].ID, TeamAccess: "selected"}
+	entity := loopTrigger{Kind: "event", EntityType: "issue", EntityID: trigger.ID}
+	scope := f.service.newLoopScope(data, loop, entity)
+	actor := mcpActor{WorkspaceKey: f.key, User: f.data.Viewer, APIKey: scope.toolKey()}
+	ctx := withCodingLoopRun(mcpRouteContext(t.Context(), actor), loop, "comment-run", entity, scope.codeAccess)
+	check := func(args map[string]any) error {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scope.check(ctx, domain.AgentToolCall{Name: "save_comment", Arguments: raw})
+	}
+	before := f.stored(t)
+	for _, field := range []string{"id", "parentId"} {
+		for _, kind := range []string{"issue", "document", "project", "initiative", "project update", "initiative update"} {
+			args := map[string]any{field: other(kind, "other"), "body": "Different " + kind, "issueId": trigger.ID}
+			if err := check(args); err == nil || !strings.Contains(err.Error(), "only change the issue") {
+				t.Errorf("%s %s loop decision: %v", kind, field, err)
+			}
+			if _, refused := f.tool(t, "admin", "save_comment", args); refused == "" {
+				t.Errorf("%s %s accepted different parents", kind, field)
+			}
+			delete(args, "issueId")
+			if err := check(args); err == nil {
+				t.Errorf("%s %s allowed outside the trigger", kind, field)
+			}
+		}
+		for _, issue := range []string{trigger.ID, trigger.Identifier, ""} {
+			args := map[string]any{field: root, "body": "Same " + field + issue, "statusUpdateType": "project"}
+			if issue != "" {
+				args["issueId"] = issue
+			}
+			if err := check(args); err != nil {
+				t.Fatalf("same issue %s: %v", field, err)
+			}
+			got, err := f.service.callFlowTool(ctx, actor, "save_comment", args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := got.(domain.Comment)
+			if field == "id" && saved.ID != root || field == "parentId" && optionalID(saved.ParentID) != root || home.stored(t)[saved.ID] != args["body"] {
+				t.Errorf("same issue %s did not save on the expected thread", field)
+			}
+		}
+	}
+	after := f.stored(t)
+	if len(before) != len(after) {
+		t.Errorf("other threads have %d comments, want %d", len(after), len(before))
+	}
+	for id, text := range before {
+		if after[id] != text {
+			t.Errorf("other thread %s changed", id)
+		}
+	}
+}

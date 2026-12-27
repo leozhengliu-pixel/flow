@@ -430,6 +430,7 @@ dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
+dialect	./cmd/server	TestCommentToolDocumentReadRetry
 dialect	./cmd/server	TestCommentToolIssueStatements
 dialect	./cmd/server	TestCommentToolScopeDifferential
 dialect	./cmd/server	TestCommentToolSkipsUnrelatedIssues
@@ -945,6 +946,7 @@ dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
 dialect	./cmd/server	TestLogoInputDifferential
 dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
+dialect	./cmd/server	TestLoopCommentTargets
 dialect	./cmd/server	TestLoopDraftDiscardAfterPublish
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject

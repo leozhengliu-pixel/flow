@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -457,5 +458,41 @@ func TestCommentToolIssueStatements(t *testing.T) {
 	count(false)
 	if want, got := count(false), count(true); want == 0 || got != want {
 		t.Fatalf("issue comment statements: tool %d, direct %d", got, want)
+	}
+}
+
+func TestCommentToolDocumentReadRetry(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := commentToolFixtureWithStore(t, openScaleServerTestStore(t, config))
+	db := openOutageVerificationDB(t, config)
+	actor := mcpActor{WorkspaceKey: f.key, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx, finish := beginMetadataOutputReads(store.WithColdTool(mcpRouteContext(t.Context(), actor)))
+	defer finish()
+	query := pinnedRequestRebind(config.Driver, "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?")
+	for _, changes := range []int{2, 3} {
+		args := map[string]any{"documentId": f.document, "body": fmt.Sprintf("Document %d", changes)}
+		data, err := f.service.mcpWorkspaceDataForTool(ctx, actor, "save_comment", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := 0
+		call := store.WithSQLStatementObserver(ctx, func(q string) {
+			if !strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode") {
+				return
+			}
+			checks++
+			if checks%2 == 0 && checks <= 2*changes {
+				if _, err := db.ExecContext(t.Context(), query, f.data.Workspace.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		_, err = f.service.saveMCPComment(call, actor, data, args)
+		if changes == 2 && (err != nil || checks < 6) || changes == 3 && (!errors.Is(err, store.ErrResourceAccessChanged) || checks != 6) {
+			t.Fatalf("%d epoch changes: %d checks, %v", changes, checks, err)
+		}
+	}
+	if got, err := f.repository.ResourceComments(t.Context(), f.key, f.document); err != nil || len(got) != 1 || got[0].Body != "Document 2" {
+		t.Fatalf("document saves: %d, %v", len(got), err)
 	}
 }
