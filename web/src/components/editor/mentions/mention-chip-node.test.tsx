@@ -1,3 +1,4 @@
+import { editorViewport } from '@/test/editor-viewport'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -12,7 +13,7 @@ const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: v
 vi.mock('@/lib/api', () => api)
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment, RichComment } from '@/components/activity/rich-comment'
 import { mentionFixture, mentionLabels, mentionUrls } from './mention-fixtures'
 import { mentionAttrsForTarget } from './mention-model'
 import { parseAgentEntityUrl } from '@/components/agent/agent-entity-refs'
@@ -70,6 +71,20 @@ describe('mention chips in rich text', () => {
     const data = mentionFixture({ issues: [makeIssue({ title: 'Renamed issue' })] })
     renderMentions(data, { mentionType: 'issue', id: 'issue-1', label: 'TST-1', title: 'Old title', href: mentionUrls.issue })
     expect(await chip('issue')).toHaveTextContent('TST-1 Renamed issue')
+  })
+
+  it('follows the first click when a distant comment scrolls into view', async () => {
+    const show = editorViewport()
+    try {
+      const data = mentionFixture()
+      const doc = bodyDoc(attrsFor(data, 'document'))
+      const { container } = render(<Shell data={data}><ActivityComment body="" data={doc}/></Shell>)
+      expect(container).toHaveTextContent('Launch plan')
+      expect(container.querySelector('[contenteditable="false"]')).toBeNull()
+      show([container])
+      await userEvent.setup().click(await chip('document'))
+      expect(screen.getByTestId('location')).toHaveTextContent('/workspace/document/plan-abc')
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('navigates inside the app on click and leaves a modified click to the browser', async () => {

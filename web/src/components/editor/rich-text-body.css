@@ -293,3 +293,7 @@
   background: var(--rt-chip-bg);
   color: var(--text);
 }
+
+@media print {
+  :has(.project-activity) { height: auto !important; overflow: visible !important; }
+}
