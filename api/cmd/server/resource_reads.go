@@ -308,10 +308,10 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	}
 }
 
-func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
+func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext, beforeRetry ...func()) bool {
 	if r.Context().Value(issueReadSnapshotKey{}) != nil && (r.URL.Path == "/api/resource-windows/trash" ||
 		r.Pattern == "GET /api/documents/{id}/history" || r.Pattern == "GET /api/documents/{id}/history/{revisionId}") {
-		return s.validateIssueRead(w, r, nil)
+		return s.validateIssueRead(w, r, append(beforeRetry, nil)[0])
 	}
 	if err := s.validateReadCredential(r); err != nil {
 		writeSyncError(w, err)
@@ -722,13 +722,13 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ref := r.PathValue("id")
 	var doc domain.Document
+	var read *store.DocumentRead
 	if s.store.BoundedMetadataEnabled() {
 		userID := authUser(r).ID
 		if s.authDisabled {
 			userID = ""
 		}
 		request := store.DocumentReadRequest{Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true}
-		var read *store.DocumentRead
 		pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
 		if pinned {
 			read, err = s.beginDocumentDetailRead(r, request)
@@ -765,7 +765,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 			for index, item := range page {
 				headers[index] = scaleRevisionHeader{DocumentRevision: item, BodyOmitted: true, Current: index == 0 && current}
 			}
-			if s.validateResourceWindowAccess(w, r, access) {
+			if s.validateResourceWindowAccess(w, r, access, read.Close) {
 				writeSelectedPage(w, headers, min(start, total)+len(page), total)
 			}
 			return true
@@ -786,7 +786,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if start > 0 && len(headers) > 0 {
 		headers[0].Current = false
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	if s.validateResourceWindowAccess(w, r, access, read.Close) {
 		writeSelectedPage(w, headers, end, total)
 	}
 	return true
@@ -812,7 +812,7 @@ func (s *server) scaleRevision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
 		return
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	if s.validateResourceWindowAccess(w, r, access, closeRead) {
 		writeJSON(w, http.StatusOK, revisions[0])
 	}
 }
