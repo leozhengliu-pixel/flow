@@ -10,9 +10,11 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { User } from '@/types/flow'
 import { makeBootstrap } from '@/test/fixtures'
+import { DraftAutosave } from '@/lib/draft-autosave'
+import { Composer } from '@/components/editor/composer'
 import { DetailPane } from './detail-pane'
 vi.mock('@/components/issue/issue-description-editor',()=>({IssueDescriptionEditor:({readOnly}:{readOnly?:boolean})=> <div data-testid="description" data-readonly={Boolean(readOnly)}/>}))
-vi.mock('@/components/editor/composer',()=>({Composer:()=> <div/>}))
+vi.mock('@/components/editor/composer',()=>({Composer:vi.fn(()=> <div/>)}))
 const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
 vi.mock('./similar-issues',()=>({SimilarIssues:()=> <section aria-label="Similar issues"/>}))
@@ -78,6 +80,24 @@ function titlePane() {
   localStorage.clear()
   return { props, view, key }
 }
+
+it('does not repeat the comment draft effect on unchanged detail renders', async () => {
+  const real = await vi.importActual<typeof import('@/components/editor/composer')>('@/components/editor/composer')
+  const { props, view } = titlePane()
+  await vi.mocked(Composer).withImplementation(real.Composer, async () => {
+    const page = render(view())
+    await screen.findByRole('textbox', { name: 'Leave a comment…' })
+    const effects = vi.spyOn(DraftAutosave.prototype, 'pristine', 'get')
+    try {
+      for (let i = 0; i < 3; i++) page.rerender(view())
+      // Three unchanged renders previously ran the draft effect three times. They now run it zero times.
+      expect(effects).toHaveBeenCalledTimes(0)
+      props.data = { ...props.data, drafts: [] }
+      page.rerender(view())
+      expect(effects).toHaveBeenCalledTimes(1)
+    } finally { effects.mockRestore() }
+  })
+})
 
 it('offers the refused title for download and leaves the newer title alone on logout', async () => {
   const { props, view } = titlePane()

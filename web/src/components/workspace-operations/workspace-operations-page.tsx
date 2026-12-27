@@ -70,8 +70,8 @@ function RowMenu({ children }: { children: ReactNode }) { return <DropdownMenu.R
 function OperationsMenuItem({ icon, children, onSelect, danger }: { icon: ReactNode; children: ReactNode; onSelect: () => void; danger?: boolean }) { return <DropdownMenu.Item className={danger ? 'danger' : ''} onSelect={onSelect}>{icon}<span>{children}</span></DropdownMenu.Item> }
 function relative(value: string) { const delta = Date.now() - new Date(value).getTime(); const minutes = Math.max(0, Math.floor(delta/60000)); if (minutes < 60) return `${minutes || 1}m`; const hours = Math.floor(minutes/60); if (hours < 24) return `${hours}h`; return `${Math.floor(hours/24)}d` }
 
-function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
-  const { t } = useI18n()
+function collectDrafts(workspace: BootstrapData, storage: ReturnType<typeof draftSources>) {
+  const { sources, prepareClear } = storage
   const prepareDiscard = (draft: Draft) => {
     let clear: (() => void) | undefined
     const copy = draft.id.startsWith('local:') ? draft : issueCopies.get(draft.id)
@@ -88,17 +88,6 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     return () => { clear?.(); forgetDraft(serverDraftId(draft)) }
   }
   const user = workspace.viewer.id
-  const { targets, sources, prepareClear } = useMemo(() => {
-    const targets = new Map(workspace.teams.map(team => [issueDraftPrefix(user) + team.id, issueDraftPrefix(user, workspace.workspace.id) + team.id]))
-    for (const draft of readLocalComposerDrafts(user, '')) {
-      const remote = draft.metadata?.remoteId
-      if (remote ? !workspace.drafts.some(item => item.id === remote && item.userId === user)
-        : /^issue_\d+$/.test(draft.resourceId) || !resourcePath(workspace, draft)) continue
-      targets.set(draft.storageKey, composerDraftKey(draft.type, draft.resourceId, user, workspace.workspace.id))
-    }
-    return draftSources(user, targets)
-  }, [workspace, user])
-  useLayoutEffect(() => migrateLocalDrafts(user, targets), [user, targets])
   const serverDrafts = new Map(workspace.drafts.filter(item => item.userId === user).map(item => [item.id, item]))
   const localComposerDrafts = readLocalComposerDrafts(user, workspace.workspace.id, sources).map<Draft>(local => {
     const remote = serverDrafts.get(serverDraftId(local) ?? '')
@@ -115,6 +104,34 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
   const batchDrafts = [...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
   const drafts = [...loopDrafts, ...batchDrafts]
+  return { storage, serverDrafts, prepareDiscard, loopDrafts, batchDrafts, drafts }
+}
+
+function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
+  const { t } = useI18n()
+  const user = workspace.viewer.id
+  const storage = useMemo(() => {
+    const targets = new Map(workspace.teams.map(team => [issueDraftPrefix(user) + team.id, issueDraftPrefix(user, workspace.workspace.id) + team.id]))
+    for (const draft of readLocalComposerDrafts(user, '')) {
+      const remote = draft.metadata?.remoteId
+      if (remote ? !workspace.drafts.some(item => item.id === remote && item.userId === user)
+        : /^issue_\d+$/.test(draft.resourceId) || !resourcePath(workspace, draft)) continue
+      targets.set(draft.storageKey, composerDraftKey(draft.type, draft.resourceId, user, workspace.workspace.id))
+    }
+    return draftSources(user, targets)
+  }, [workspace, user])
+  useLayoutEffect(() => migrateLocalDrafts(user, storage.targets), [user, storage.targets])
+  const [cached, setCached] = useState(() => collectDrafts(workspace, storage))
+  const current = cached.storage === storage ? cached : collectDrafts(workspace, storage)
+  if (current !== cached) setCached(current)
+  const { serverDrafts, prepareDiscard, loopDrafts, batchDrafts, drafts } = current
+  useLayoutEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (!event.key || event.key.includes('draft')) setCached(collectDrafts(workspace, storage))
+    }
+    window.addEventListener('storage', changed)
+    return () => window.removeEventListener('storage', changed)
+  }, [workspace, storage])
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && (draft.metadata?.resourceType ?? 'issue') === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
   type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
@@ -123,7 +140,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const displayed = useRef(new Map<Draft, () => void>())
   useLayoutEffect(() => {
     displayed.current = new Map(drafts.map(draft => [draft, prepareDiscard(draft)]))
-  })
+  }, [drafts, prepareDiscard])
   const revisions = Object.fromEntries(batchDrafts.flatMap(draft => {
     const id = serverDraftId(draft)
     return id ? [[id, serverDrafts.get(id)?.updatedAt ?? draft.updatedAt]] : []
@@ -149,7 +166,10 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not discard draft'))
       if (!(error instanceof ApiError) || error.status !== 409) return
-    } finally { setDeleting(false) }
+    } finally {
+      setDeleting(false)
+      setCached(collectDrafts(workspace, storage))
+    }
     setConfirm(undefined)
     refreshAfterConfirmedWrite(onReload)
   }
