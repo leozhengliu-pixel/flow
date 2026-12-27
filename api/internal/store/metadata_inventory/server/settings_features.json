@@ -1,6 +1,6 @@
 {
   "source": "server/settings_features.go",
-  "unmigrated": 12,
+  "unmigrated": 11,
   "consumers": {
     "connectIntegration": {
       "owner": "P21",
