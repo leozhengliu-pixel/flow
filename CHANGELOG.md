@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - When an issue joins an open cycle, the list loads only that issue instead of the whole cycle.
 - The OpenAPI document and the TypeScript SDK list the `releaseId` filter for issue queries.
 - Coding session and agent task lists can load loops with long instructions.
