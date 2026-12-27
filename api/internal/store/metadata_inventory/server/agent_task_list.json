@@ -5,7 +5,7 @@
     "listApplicationAgentTasks": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Explicit bindings skip metadata identity reads. The default uses only WorkspaceSettingsMetadata or an owned installed workspace identity. Empty app lists need no resource projection. Task filtering uses scoped issue reads or selected project and document headers. TestAgentTaskListAuthorization and the existing installed default-source tests cover both metadata modes.",
+      "reason": "Authenticated issue polls use the authorization snapshot for visibility and tasks. Project and document anchors require installed headers. Explicit bindings skip metadata identity reads. The default uses only WorkspaceSettingsMetadata or an owned installed workspace identity. Empty app lists need no resource projection. Task filtering uses scoped issue reads or selected project and document headers. TestAgentTaskListAuthorization and the existing installed default-source tests cover both metadata modes.",
       "accessors": ["BeginInstalledWorkspaceIdentityRead"]
     }
   }

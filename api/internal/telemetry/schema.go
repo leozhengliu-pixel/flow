@@ -130,6 +130,7 @@ const (
 	AuthenticationSession
 	AuthenticationBearer
 	WorkspaceFreshness
+	WorkspacePeerWait
 	ProjectDetailPointPolicy
 	ProjectDetailPointRead
 	ProjectDetailFallbackAccess
@@ -170,7 +171,6 @@ const (
 	ProjectListCustomers
 	ProjectListAccessCheck
 	ProjectListEncode
-	WorkspaceReloadWait
 	stageCount
 )
 
@@ -200,7 +200,7 @@ var stageNames = [stageCount]string{
 	"db.commit.journal", "db.commit.sql", "db.commit.events",
 	"sync.snapshot.preflight",
 	"reviews.list.policy", "reviews.list.rows", "reviews.list.linked_issues", "reviews.list.favorites",
-	"authentication.session", "authentication.bearer", "authorization.workspace_freshness",
+	"authentication.session", "authentication.bearer", "authorization.workspace_freshness", "authorization.workspace_peer_wait",
 	"project.detail.point_policy", "project.detail.point_read", "project.detail.fallback_access",
 	"project.detail.access_check", "resource.credential_check",
 	"issue.create.prepare", "response.generate", "request.cleanup",
@@ -214,7 +214,6 @@ var stageNames = [stageCount]string{
 	"bootstrap.batch.wait", "bootstrap.batch.encode",
 	"project.list.access", "project.list.page", "project.list.issue_counts", "project.list.customers",
 	"project.list.access_check", "project.list.encode",
-	"authorization.workspace_reload_wait",
 }
 
 func (s Stage) authorizationTable() string {

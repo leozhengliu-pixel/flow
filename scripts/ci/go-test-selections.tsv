@@ -1944,6 +1944,11 @@ dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
 dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
+dialect	./cmd/server	TestWorkspaceReadAdmission
+dialect	./cmd/server	TestWorkspaceReadAgentRun
+dialect	./cmd/server	TestWorkspaceReadCodingFallback
+dialect	./cmd/server	TestWorkspaceReadRetryIdentity
+dialect	./cmd/server	TestWorkspaceReadsDuringPeerLag
 dialect	./cmd/server	TestWorkspaceReloadRunsAsPeerInstall
 dialect	./cmd/server	TestWorkspaceReloadSuccessor
 dialect	./cmd/server	TestWorkspaceRenameBack

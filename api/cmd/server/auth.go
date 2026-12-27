@@ -957,6 +957,18 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
+		if _, tool := w.(*toolRecorder); rule.early && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+			limiter := s.apiRateLimits()
+			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) && !limiter.check(r.Context(), r, subject).write(w) {
+				return false
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records/visibility" && bufferedAuthorizationJSON(r) == nil {
+			body := prepareAuthorizationBody(r)
+			body.afterAccess = true
+			body.err = json.NewDecoder(&jsonNULReader{source: http.MaxBytesReader(w, r.Body, jsonRequestLimit())}).Decode((*json.RawMessage)(&body.raw))
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
@@ -1027,9 +1039,15 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if original, retry := r.Context().Value(issueReadRetryKey{}).(string); retry && (!snapshot || original == "" || data.Workspace.ID != original) {
-		writeError(w, http.StatusForbidden, "Workspace access required")
-		return false
+	if retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); again && !snapshot {
+		id, err := s.store.WorkspaceIDForKey(r.Context(), key)
+		if writeAuthorizationReadFailure(w, r, err) {
+			return false
+		}
+		if !retry.anchorRetry || r.Context().Value(installedAnchorKey{}) == nil || id == "" || id != retry.workspaceID || data.Workspace.ID != id {
+			writeError(w, http.StatusForbidden, "Workspace access required")
+			return false
+		}
 	}
 	// The membership selection precedes both the settings snapshot and
 	// write admission. Keep its identity through installed retries too.

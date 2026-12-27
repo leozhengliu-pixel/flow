@@ -109,7 +109,7 @@ func (s *server) codingViewerFor(w http.ResponseWriter, r *http.Request) (coding
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Coding sessions are not available", "code": string(domain.CodingErrSandboxDisabled)})
 		return codingViewer{}, false
 	}
-	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	data, ok := s.store.IssueAccessMetadata(r.Context(), workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return codingViewer{}, false
@@ -158,7 +158,9 @@ func (s *server) codingSessionAccess(w http.ResponseWriter, r *http.Request, edi
 		err = s.codingSessionAnchorAccess(r, session, editing)
 	}
 	if err != nil {
-		if errors.Is(err, coding.ErrNotFound) || errors.Is(err, coding.ErrForbidden) {
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+		} else if errors.Is(err, coding.ErrNotFound) || errors.Is(err, coding.ErrForbidden) {
 			writeCodingError(w, err)
 		} else {
 			writeCodingReadFailure(w, err)
@@ -449,7 +451,7 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.codingSessionAnchorAccess(r, session, false) == nil
 	})
-	writeJSON(w, http.StatusOK, sessions)
+	s.writeIssueRead(w, r, sessions)
 }
 
 // createCodingSession answers POST /api/coding/sessions (Idempotency-Key honoured).
@@ -525,7 +527,7 @@ func (s *server) createCodingSession(w http.ResponseWriter, r *http.Request) {
 // getCodingSession answers GET /api/coding/sessions/{id}.
 func (s *server) getCodingSession(w http.ResponseWriter, r *http.Request) {
 	if _, session, ok := s.codingSessionAccess(w, r, false); ok {
-		writeJSON(w, http.StatusOK, session)
+		s.writeIssueRead(w, r, session)
 	}
 }
 
