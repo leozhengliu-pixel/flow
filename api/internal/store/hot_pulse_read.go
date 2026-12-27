@@ -481,7 +481,7 @@ func (r *PulseRead) sourceHeaders(ctx context.Context, projectFields, initiative
 					return err
 				}
 				if commentID != "" {
-					if err := r.findComment(ctx, node, commentID, &initiative.Comments); err != nil {
+					if err := r.findComment(ctx, node, commentID, &initiative.Comments); !errors.Is(err, errPulseFieldsRead) {
 						return err
 					}
 				}
@@ -491,8 +491,14 @@ func (r *PulseRead) sourceHeaders(ctx context.Context, projectFields, initiative
 			if err == nil {
 				r.releases = append(r.releases, release)
 			}
+			if err == nil && commentID != "" {
+				return errPulseFieldsRead
+			}
 			return err
 		})
+		if errors.Is(err, errPulseFieldsRead) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -1305,7 +1311,7 @@ func (r *PulseRead) findComment(ctx context.Context, node metadataLogicalNode, i
 			return err
 		}
 		*result = append(*result, comment)
-		return nil
+		return errPulseFieldsRead
 	})
 }
 
@@ -1321,7 +1327,7 @@ func (r *PulseRead) LoadCommentTargets(ctx context.Context, updateID, commentID 
 				return items.Children(ctx, func(_ reflect.Value, item metadataLogicalNode) error {
 					var comments []domain.Comment
 					if commentID != "" {
-						if err := r.findComment(ctx, item, commentID, &comments); err != nil || len(comments) == 0 {
+						if err := r.findComment(ctx, item, commentID, &comments); !errors.Is(err, errPulseFieldsRead) {
 							return err
 						}
 					} else if match, err := pulseRecordIDEqual(ctx, item, updateID); err != nil || !match {
@@ -1340,10 +1346,17 @@ func (r *PulseRead) LoadCommentTargets(ctx context.Context, updateID, commentID 
 					} else {
 						r.Snapshot.InitiativeUpdates = map[string][]domain.InitiativeUpdate{parent.String(): {{ID: header.ID, Comments: comments}}}
 					}
-					return nil
+					return errPulseFieldsRead
 				})
 			})
-			if err != nil || len(r.Snapshot.ProjectUpdates) > 0 {
+			if errors.Is(err, errPulseFieldsRead) {
+				if kind == "project" {
+					return nil
+				}
+				commentID = ""
+				break
+			}
+			if err != nil {
 				return err
 			}
 		}
