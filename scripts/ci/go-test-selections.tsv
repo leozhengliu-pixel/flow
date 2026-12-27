@@ -80,6 +80,7 @@ bounded-activation	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
 bounded-activation	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestAIPolicyHandlerLookupOutage
 dialect	./cmd/server	TestAPIKeyAndMCPSettingsRoutes
+dialect	./cmd/server	TestAPIKeyCreateAcrossTeamBatches
 dialect	./cmd/server	TestAPIKeyTeamDirectoryWrite
 dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs

@@ -108,6 +108,11 @@ func (s *server) createAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id})
 		}
 	}
+	// Reserve the actor and the appended key alongside the policy input.
+	if len(scope.Read)+2 > store.MetadataRecordBatchMaxKeys {
+		scope.Read = scope.Read[:1]
+		scope.Fields = []string{"teams"}
+	}
 	err := repo.MutateWorkspaceAppendingWithAggregate(r.Context(), workspaceKey(r), "api_key.created", input, scope, func(data *domain.Bootstrap) (string, error) {
 		if s.authDisabled {
 			data.ViewerRole = "admin"
