@@ -282,11 +282,10 @@ authentication fails or Flow never recognizes a tool call. Unknown tool
 names also appear as `other`. The longest call supplies both `flow.kind`
 and `flow.mcp.error`. The first recorded call wins a tie.
 
-Selected public read tools have one minute for tool admission and execution
-combined. The timer starts after the workspace freshness check, so the full
-request can take longer. On expiry, clients see
-“The tool timed out. Please retry.” and `flow.mcp.error` is `timeout`.
-An earlier refusal because all tool slots are busy uses `busy`.
+Selected public read tools share one minute for queueing and execution
+after the workspace freshness check. If the deadline expires in the queue,
+`flow.mcp.error` is `busy`. If it expires during execution, `flow.mcp.error`
+is `timeout` and clients see “The tool timed out. Please retry.”
 Traces and slow logs include the error category. The duration metric
 groups calls by route and tool.
 

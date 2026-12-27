@@ -15,8 +15,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening a project records one visit in Recents, including when returning from the project list.
 - On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
 - Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard and selection unchanged.
-- Scrolling through a project keeps earlier selections for bulk edits. An issue that leaves the project or its active filters drops out of the selection. Moving between groups can clear the selection for that issue.
-- Adding a subscriber in bulk keeps existing subscribers, including on paged team lists. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
+- Scrolling through a project keeps earlier selections for bulk edits. Moving between groups or a large change by someone else can clear part of the selection. After you confirm a bulk deletion, Flow rechecks each selected issue in the paged list and skips any that no longer match.
+- Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
@@ -43,7 +43,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - During a workspace refresh, you can open an individual agent conversation, view activity on an issue task and see suggested actions for issue comments.
 - Workspace preferences and the unfiltered people picker can load during a refresh.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP read tools, including issue lists and issue details, have one minute for tool admission and execution combined, starting after the workspace freshness check. On timeout, Flow asks you to retry.
 - Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
