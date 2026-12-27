@@ -27,6 +27,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Long Diary pages scroll to their last entry.
 - Undo and Restore recognize same-team agent edits made with an issue’s former identifier.
 - Issue lists read related records in fewer database queries and reuse records that already fit on the page.
+- When a bulk deletion exceeds the content limit, the issue list shows the server’s explanation.
+- Bulk issue deletion counts stored comments, trash entries and events toward its memory limit.
+- Issue deletion events include viewers who inherit access through a grandparent issue.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.

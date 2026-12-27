@@ -193,6 +193,9 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			maps.Copy(records, found)
 		}
 		if !raw {
+			if len(records) > 1000 {
+				return errIssueDeleteScope
+			}
 			return nil
 		}
 		// Use the stored child representation even for explicit targets.
@@ -211,12 +214,13 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil
 	}
 	// Discover the explicit targets and their links before walking the family.
-	var linked []string
+	var linked, ancestors []string
 	for _, id := range scope.IssueIDs {
 		p.deleting[id] = true
 		if record, ok := records[id]; ok {
 			if record.issue.ParentID != nil {
 				linked = append(linked, *record.issue.ParentID)
+				ancestors = append(ancestors, *record.issue.ParentID)
 			}
 			for _, relation := range record.issue.Relations {
 				linked = append(linked, relation.IssueID, relation.RelatedIssueID)
@@ -229,8 +233,23 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	if err := add(linked, false); err != nil {
 		return nil, err
 	}
-	if len(records) > 1000 {
-		return nil, errIssueDeleteScope
+	// Include inherited grants in the preimage and the same sorted lock pass.
+	walked := map[string]bool{}
+	for depth := 1; len(ancestors) > 0; depth++ {
+		var next []string
+		for _, id := range ancestors {
+			if parent := records[id].issue.ParentID; !walked[id] && parent != nil && *parent != "" {
+				walked[id] = true
+				next = append(next, *parent)
+			}
+		}
+		if depth >= 63 && len(next) > 0 {
+			return nil, ErrIssueDeleteAncestors
+		}
+		if err := add(next, false); err != nil {
+			return nil, err
+		}
+		ancestors = next
 	}
 	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001, simple)
 	if err != nil {
@@ -538,9 +557,79 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 	return data, nil
 }
 
-func (*issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
-	// The callback retains encoded issue preimages and captured links as trash.
-	return (&boundedDiscussionAttempt{owner: owner}).reserveCallback(ctx, data, payload)
+type issueDeleteEvent struct {
+	domain.DomainEvent
+	realtime json.RawMessage
+}
+
+func (p *PostCommitPlan) AddIssueDelete(id string, payload any) error {
+	event := &issueDeleteEvent{DomainEvent: domain.DomainEvent{Type: "issue.deleted", AggregateID: id}}
+	var err error
+	if p.encodeDelete != nil {
+		err = p.encodeDelete(event, payload)
+	} else {
+		event.Payload, err = json.Marshal(payload)
+		event.realtime = enrichRealtimePayload(event.Payload, nil, event.Type)
+	}
+	if err == nil {
+		p.ExtraDeletes = append(p.ExtraDeletes, event)
+	}
+	return err
+}
+
+func (r *ResourceRead) issueDeleteRealtime(ctx context.Context, id string, raw json.RawMessage) (json.RawMessage, error) {
+	// A deleted issue has no postimage. The callback supplies its audience.
+	publication, err := r.store.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) { return nil, ctx.Err() }, id, false, raw, "issue.deleted", true)
+	if err != nil {
+		return nil, err
+	}
+	r.release = append(r.release, publication.Close)
+	return publication.RealtimePayload, nil
+}
+
+func (p *PostCommitPlan) CaptureIssueTrash(data *domain.Bootstrap, value any, links domain.TrashLinks, save func() error) error {
+	if p.issueTrash == nil {
+		return save()
+	}
+	return p.issueTrash(data, value, links, save)
+}
+
+func (p *issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
+	if plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan); plan != nil {
+		plan.encodeDelete = func(event *issueDeleteEvent, payload any) error {
+			raw, release, err := owner.store.encodeMetadataMutationPayload(ctx, payload)
+			if err != nil {
+				return err
+			}
+			owner.release = append(owner.release, release)
+			event.Payload = raw
+			event.realtime, err = owner.issueDeleteRealtime(ctx, event.AggregateID, raw)
+			return err
+		}
+		// Each trash entry is encoded separately. Keep its payload and captured
+		// links, releasing encoder scratch before starting the next issue.
+		plan.issueTrash = func(data *domain.Bootstrap, value any, links domain.TrashLinks, save func() error) error {
+			_, release, err := owner.store.reserveMetadataAggregatePayload(ctx, []any{value, links})
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err := save(); err != nil {
+				return err
+			}
+			size, err := bootstrapNativeBytes(ctx, reflect.ValueOf(data.Trash[0]), 0)
+			if err != nil {
+				return err
+			}
+			return owner.reserve(ctx, size+128)
+		}
+		owner.release = append(owner.release, func() { plan.encodeDelete, plan.issueTrash, plan.ExtraDeletes = nil, nil, nil })
+	} else if err := (&boundedDiscussionAttempt{owner: owner}).reserveContent(ctx, data, payload); err != nil {
+		return err
+	}
+	// Prepending retains both backing arrays during growth. Content reads
+	// already own the issue history and existing notifications.
+	return owner.reserve(ctx, uint64(len(p.deleting))*(2*uint64(reflect.TypeFor[domain.TrashEntry]().Size())+1024)+64<<10)
 }
 
 func (p *issueDeleteImage) validate(before, after domain.Bootstrap) error {
