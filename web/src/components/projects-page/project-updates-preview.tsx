@@ -42,7 +42,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   const history = useProjectHistory(remote.enabled ? undefined : project.id)
   const window = remote.enabled ? remote : { ...remote, ...history }
   const [posted, setPosted] = useState<ProjectUpdate[]>([])
-  const partial = !remote.enabled && (history.loading || history.error)
+  const partial = !remote.enabled && !legacyUpdates.length && (history.loading || history.error)
   const updates = partial ? posted : window.items
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
