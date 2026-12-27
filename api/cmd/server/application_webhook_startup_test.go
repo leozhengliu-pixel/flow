@@ -19,7 +19,7 @@ func TestApplicationWebhookStartup(t *testing.T) {
 	ctx, ws := t.Context(), p.workspace
 	<-p.service.backgroundWork().stop()
 	p.seed(t, "edit-team", [2]string{"during-startup"})
-	teams, err := p.writer.ApplicationGrantTeams(ctx, ws, []string{p.data.Viewer.ID}, true)
+	teams, err := p.writer.ApplicationGrantTeams(ctx, ws, []string{p.data.Viewer.ID}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestApplicationWebhookStartup(t *testing.T) {
 	plans, holds := store.ColdPublishFieldPlansForTesting(), store.WriteLockHoldsSnapshot()
 	for _, repo := range replicas {
 		go func() {
-			(&server{store: repo, authDisabled: true}).reconcileApplicationWebhookBatch(observe, []string{ws}, false, true)
+			(&server{store: repo}).reconcileApplicationWebhookBatch(observe, []string{ws}, false, true)
 			done <- struct{}{}
 		}()
 	}
@@ -149,6 +149,11 @@ func TestApplicationWebhookStartup(t *testing.T) {
 		case <-done:
 			t.Fatal("no changed hooks were published")
 		}
+	}
+	if applicationWebhookReconcile.TryLock() {
+		applicationWebhookReconcile.Unlock()
+	} else {
+		t.Error("startup held the process reconcile mutex during publication")
 	}
 	hook, err := p.writer.WebhookForDelivery(ctx, ws, managedWebhookID(ws, client(0)))
 	if err != nil || hook.Name != client(0) {
@@ -201,19 +206,22 @@ func TestApplicationWebhookStartup(t *testing.T) {
 		t.Error("clean pass took workspace lock")
 		return store.ErrConcurrentWrite
 	}))
-	var mutations int
+	var mutations, grants int
 	clean := store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") {
+			grants++
+		}
 		if strings.Contains(q, "FOR UPDATE") || strings.Contains(q, "FOR SHARE") || strings.HasPrefix(q, "INSERT ") || strings.HasPrefix(q, "UPDATE ") || strings.HasPrefix(q, "DELETE ") {
 			mutations++
 		}
 	})
-	service := &server{store: fresh, authDisabled: true}
+	service := &server{store: fresh}
 	registry, err := service.applicationWebhookClients(clean)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer registry.close()
-	if err := service.reconcileApplicationWebhooksWith(clean, ws, registry); err != nil || mutations != 0 {
-		t.Fatalf("clean pass: locking or writing statements=%d err=%v", mutations, err)
+	if err := service.reconcileApplicationWebhooksWith(clean, ws, registry); err != nil || mutations != 0 || grants == 0 {
+		t.Fatalf("clean pass: membership reads=%d locking or writing statements=%d err=%v", grants, mutations, err)
 	}
 }
