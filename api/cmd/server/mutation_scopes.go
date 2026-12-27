@@ -193,7 +193,10 @@ func workflowIssueScope(ctx context.Context, teamID string, stateIDs ...string) 
 	}})
 }
 
-// Resolve the winning order after the edit, including the default action.
+// slaRuleScope loads the issues applySLARules can change once the rule write
+// lands: issues with an open SLA (non-matching ones are marked removed) and
+// issues an enabled rule can match, found through the rule's team, project,
+// label, status or priority. Rules without a selector use the full workspace path.
 func slaRuleScope(ctx context.Context, ruleID string, input slaRuleInput) context.Context {
 	return store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 		if !slaEnabled(&data) {
@@ -201,9 +204,8 @@ func slaRuleScope(ctx context.Context, ruleID string, input slaRuleInput) contex
 		}
 		rules := slices.Clone(data.SLARules)
 		candidate := domain.SLARule{TeamIDs: []string{}, Filters: map[string]any{}, TargetMinutes: 1440, PauseStatuses: []string{}, Enabled: true}
-		index := len(rules)
 		if ruleID != "" {
-			index = slices.IndexFunc(rules, func(rule domain.SLARule) bool { return rule.ID == ruleID })
+			index := slices.IndexFunc(rules, func(rule domain.SLARule) bool { return rule.ID == ruleID })
 			if index < 0 {
 				return store.MutationScope{}
 			}
@@ -213,15 +215,14 @@ func slaRuleScope(ctx context.Context, ruleID string, input slaRuleInput) contex
 		if applySLARuleInput(&data, &candidate, input) != nil {
 			return store.MutationScope{}
 		}
-		return slaIssueScope(data, slices.Insert(rules, index, candidate))
+		return slaIssueScope(data, append(rules, candidate))
 	}})
 }
 
 // slaIssueScope lists the issues applySLARules can change under rules.
 func slaIssueScope(data domain.Bootstrap, rules []domain.SLARule) store.MutationScope {
 	scope := store.MutationScope{IssueFilter: func(issue domain.Issue) bool {
-		winner := slaWinner(rules, issue)
-		return winner != nil && !winner.Removes()
+		return slices.ContainsFunc(rules, func(rule domain.SLARule) bool { return slaMatches(rule, issue) })
 	}}
 	for _, sla := range data.IssueSLAs {
 		if sla.Status != "completed" && sla.Status != "removed" {
@@ -235,13 +236,6 @@ func slaIssueScope(data domain.Bootstrap, rules []domain.SLARule) store.Mutation
 		value := func(key string) (string, bool) {
 			raw, ok := rule.Filters[key]
 			return fmt.Sprint(raw), ok
-		}
-		if rule.Removes() {
-			// Only existing clocks can be removed. A default ends the search.
-			if len(rule.TeamIDs) == 0 && len(rule.Filters) == 0 {
-				return scope
-			}
-			continue
 		}
 		switch {
 		case len(rule.TeamIDs) > 0:
@@ -271,8 +265,7 @@ func slaIssueScope(data domain.Bootstrap, rules []domain.SLARule) store.Mutation
 				}
 				scope.IssueColumns = append(scope.IssueColumns, store.IssueColumnScope{Column: "priority", Values: []string{priority}})
 			} else {
-				// New clocks also start on archived and closed issues.
-				return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "archived", Values: []string{"0", "1"}}}}
+				scope.AllIssues = true
 			}
 		}
 	}
