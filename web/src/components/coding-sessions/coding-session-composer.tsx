@@ -27,21 +27,19 @@ export type ComposerRequest =
 /** The queue of messages typed while the agent works, kept per session in this browser. */
 function useCodingMessageQueue(workspace: string, sessionId: string, viewerMismatch: boolean) {
   const [owner] = useState(() => currentWriteSession())
-  const [messages, setMessages] = useState<QueuedMessage[]>(() => readQueuedMessages(workspace, sessionId))
-  // Another session (or workspace) has its own queue.
-  const [queueKey, setQueueKey] = useState({ workspace, sessionId })
-  if (queueKey.workspace !== workspace || queueKey.sessionId !== sessionId) {
-    setQueueKey({ workspace, sessionId })
-    setMessages(readQueuedMessages(workspace, sessionId))
-  }
-  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setMessages(current => {
+  const load = () => ({ workspace, sessionId, messages: readQueuedMessages(workspace, sessionId) })
+  const [queue, setQueue] = useState(load)
+  const matches = (current: typeof queue) => current.workspace === workspace && current.sessionId === sessionId
+  if (!matches(queue)) setQueue(load())
+  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setQueue(current => {
     if (owner.aborted || viewerMismatch) return current
-    const value = next(current)
-    writeQueuedMessages(workspace, sessionId, value)
-    return value
+    const active = matches(current)
+    const messages = next(active ? current.messages : readQueuedMessages(workspace, sessionId))
+    writeQueuedMessages(workspace, sessionId, messages)
+    return active ? { ...current, messages } : current
   })
   return {
-    messages: owner.aborted || viewerMismatch ? [] : messages,
+    messages: owner.aborted || viewerMismatch ? [] : queue.messages,
     add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
     refuse: (id: string) => update(current => current.map(message => message.id === id ? { ...message, refused: true } : message)),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),

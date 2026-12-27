@@ -486,6 +486,34 @@ describe('composer', () => {
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
+  it.each(['refused', 'sent'])('keeps the open draft and updates only the original queue after a switch (%s)', async outcome => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    const first = { id: 'q', text: 'First', createdAt: '' }
+    const other = { ...first, text: 'Other' }
+    writeQueuedMessages(key, 'cs-1', [first])
+    writeQueuedMessages(key, 'cs-2', [other])
+    let finish!: () => void
+    const prompt = vi.mocked(api.promptCodingSession).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'sent' ? resolve(makeSession()) : reject(new ApiError('Refused', 403))
+    }))
+    const conversation = (id: string) => <I18nProvider><CodingSessionConversation session={makeSession({ id })} data={data} onChange={vi.fn()}/></I18nProvider>
+    const view = render(conversation('cs-1'))
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox'), 'Still editing')
+    await user.click(within(screen.getByRole('list', { name: 'Queued messages' })).getByRole('button', { name: 'Send' }))
+    expect(prompt).toHaveBeenCalledOnce()
+    view.rerender(conversation('cs-2'))
+    await act(async () => finish())
+    expect(readQueuedMessages(key, 'cs-2')).toEqual([other])
+    expect(readQueuedMessages(key, 'cs-1')).toEqual(outcome === 'sent' ? [] : [{ ...first, refused: true }])
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toHaveTextContent('Other')
+    view.rerender(conversation('cs-1'))
+    expect(screen.getByRole('textbox')).toHaveValue('Still editing')
+  })
+
   it('paces retries of a refused queued prompt and allows Send', async () => {
     vi.useFakeTimers()
     announceSessionChange(viewer.id)
