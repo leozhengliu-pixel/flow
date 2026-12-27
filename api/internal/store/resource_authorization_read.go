@@ -19,6 +19,7 @@ import (
 // ResourceAuthorizationRead owns only the point-resource authorization result.
 // Response projection, favorites and display references belong to the handler.
 type ResourceAuthorizationRead struct {
+	ID      string
 	Allowed bool
 	mu      sync.Mutex
 	owner   *ResourceRead
@@ -183,6 +184,7 @@ func (r *ResourceAuthorizationRead) installed(ctx context.Context, p *resourceAc
 				}
 			}
 			if visible {
+				r.ID = strings.Clone(value.FieldByName("ID").String())
 				best, allowed = rank, permit
 				if rank == domain.SlugMatchExact {
 					return ErrMetadataIterationDone
@@ -369,6 +371,9 @@ func (r *ResourceAuthorizationRead) canonical(ctx context.Context, tx *sqlTx, p 
 			return item.ID, item.SlugID, item.PreviousSlugIDs
 		},
 		func(item domain.Initiative) bool { return p.initiativeVisible(data, item) })
+	if index >= 0 {
+		r.ID = data.Initiatives[index].ID
+	}
 	return index >= 0 && p.initiativeAllowed(data, data.Initiatives[index]), nil
 }
 

@@ -363,7 +363,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/internal_record_requirements.go": "2f992dd89f37ea70e71e320f246e64788717ee424572cf2ebd5122920374043b",
 		"read_leaf_rows.go": "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		// Initiative updates check the source and linked team grants at the same stamp as detail.
-		"resource_authorization_read.go": "ee12eb78e854708ca64fd5e1283264e9f22cda2c272d3a9317a553d8e85932ad",
+		"resource_authorization_read.go": "824e00699435a2e6aa2dc1419edb44136d2f4cb2f58e08c3ff08eda235771b1f",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.

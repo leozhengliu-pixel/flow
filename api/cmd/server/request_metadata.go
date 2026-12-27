@@ -38,6 +38,7 @@ func handOffResourceRead(r *http.Request, result *resourceReadHandoff) {
 type pointResourceAuthorityKey struct{}
 
 type pointResourceAuthority struct {
+	id                           string
 	workspace, userID, kind, ref string
 	access                       store.AccessContext
 }
