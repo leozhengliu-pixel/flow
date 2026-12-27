@@ -127,9 +127,9 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     <ResourceSection data={issueData} documents={documents} onOpenDocumentHistory={onOpenDocumentHistory} onReload={onReloadWorkspace} users={users} onCreate={input => onCreateResource(project.id, input)} onDelete={resourceId => onDeleteResource(project.id, resourceId)} onUpdate={(resourceId, input) => onUpdateResource(project.id, resourceId, input)} resources={project.resources ?? []} teams={teams}/>
     {customersEnabled && issueData && <ProjectCustomersRow data={issueData} project={project} issueIds={projectIssueIds}/>}
 
-    <section className={`project-overview__latest${projectUpdates[0] ? '' : ' is-empty'}`}>
+    <section tabIndex={-1} className={`project-overview__latest${projectUpdates[0] ? '' : ' is-empty'}`}>
       {history.loading ? <span role="status">{t('Loading…')}</span>
-        : history.error ? <button type="button" onClick={history.reload}>{t('Retry')}</button>
+        : history.error ? <button type="button" onClick={event => { event.currentTarget.parentElement?.focus(); history.reload() }}>{t('Retry')}</button>
         : projectUpdates[0] ? <div aria-label="Open latest project update" className="project-overview__latest-update" onClick={event => { if (!(event.target as HTMLElement).closest('a')) onTabChange('activity') }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onTabChange('activity') } }} role="button" tabIndex={0}><span className={`project-overview__health is-${projectUpdates[0].health}`}/><div><strong data-i18n-ignore>{projectUpdates[0].user.displayName}</strong><time>{formatDistanceToNowStrict(new Date(projectUpdates[0].createdAt), { addSuffix: true })}</time><div className="project-overview__latest-update-body" data-i18n-ignore><RichComment body={projectUpdates[0].body} data={projectUpdates[0].bodyData}/></div></div></div> : <button className="project-overview__first-update" onClick={() => onTabChange('activity')} type="button"><ProjectFirstUpdateIcon className="project-overview__desktop-icon" height={14} width={14}/><ProjectFirstUpdateIcon className="project-overview__mobile-icon"/>Write first project update</button>}
     </section>
 

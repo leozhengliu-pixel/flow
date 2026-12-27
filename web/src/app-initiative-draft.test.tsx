@@ -203,3 +203,20 @@ it('resolves linked project marks on Activity with details closed before visitin
   await userEvent.click(screen.getByText('initiatives'))
   expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
 })
+
+it('keeps keyboard navigation inside the preview while Retry loads', async () => {
+  let release!: (response: Response) => void
+  const load = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 500 }))
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  await visitInitiative(load)
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  retry.focus()
+  await userEvent.keyboard('{Enter}{Shift>}{ArrowUp}{/Shift}')
+  const panel = screen.getByRole('dialog', { name: 'Project 0 project updates' })
+  expect(panel).toHaveFocus()
+  await act(async () => release(Response.json(previewReports)))
+  expect(panel.querySelector('article.is-active')).toHaveTextContent('August report')
+  await userEvent.keyboard('{Shift>}{ArrowUp}{/Shift}')
+  expect(panel.querySelector('article.is-active')).toHaveTextContent('September report')
+})

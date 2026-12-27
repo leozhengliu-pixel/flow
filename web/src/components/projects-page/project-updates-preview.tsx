@@ -134,7 +134,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
       <div className="lp-project-updates-preview__body">
         {mode !== 'list' && <ProjectUpdateComposer body={body} health={health} mode={mode} saving={saving} setBody={setBody} setHealth={setHealth} onCancel={() => setMode('list')} onSubmit={() => void submit()} viewer={viewer}/>} 
         {mode === 'list' && window.loading && <div role="status">{t('Loading…')}</div>}
-        {mode === 'list' && window.error && <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button>}
+        {mode === 'list' && window.error && <button type="button" onClick={() => { ref.current?.focus(); void window.reload() }}>{t('Retry')}</button>}
         {mode === 'list' && !window.loading && !window.error && updates.length === 0 && <ProjectUpdatesEmptyState onCreate={beginCreate}/>}
         {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
       </div>
