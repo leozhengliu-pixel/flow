@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk estimates in Insights include issues outside the current list page. If some updates fail, Flow shows the count and keeps those issues selected.
 - When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
 - Drafts lists separate local and server issues for the same team. Discarding one keeps the others.
 - Switching teams before the first autosave keeps the destination team’s earlier draft separate.

@@ -42,7 +42,7 @@ import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
   ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions, explorerFilterOptions,
   explorerPropertyOptions, explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
-  stateIdForExplorerGroup, withMapKey, withoutMapKey,
+  stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
 import { useIsSplitView } from '@/components/split-view'
@@ -276,6 +276,16 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   }))
   const selection = useMyIssuesSelection(groups, !usesPagedList)
   const bulkRows = drillRows ? selection.selectedIssues.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined) : issueRecords
+  const estimateDrillSelection = async (value: number) => {
+    const generation = refreshGeneration.current
+    const selected = new Map(selection.selectedIssues.map(row => [row.id, row]))
+    const changes = teamEstimateChanges(data, [...selected.values()], value)
+    const results = await Promise.allSettled(changes.map(({ ids, estimate }) => onUpdateIssues(ids, { estimate }, bulkRows)))
+    if (generation !== refreshGeneration.current) return
+    for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
+    selection.setSelectedIds(selected.keys())
+    if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', String(selected.size)))
+  }
   useActionGroupsForSelection(['Issues', 'Projects'])
   useEffect(() => {
     if (selection.selectedIds.size > 0) setSelectedModels(['Issue'])
@@ -911,7 +921,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {}) }} onClear={selection.clearSelection}/>}
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => {
+      if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
+      void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {})
+    }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }
 

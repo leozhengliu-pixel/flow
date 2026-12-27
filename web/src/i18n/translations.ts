@@ -263,6 +263,7 @@ export const zhCN: Record<string, string> = {
   "Accept related suggestion": "接受相关建议",
   "Loading triage": "正在加载分流",
   "Could not update issue": "无法更新事项",
+  "Could not update estimates ({count} failed)": "有 {count} 个事项的估算值更新失败",
   "Issue changed in another session": "事项已在另一个会话中修改",
   "Issue URL copied to clipboard": "已复制事项链接",
   "Favorite page": "收藏页面",

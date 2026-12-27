@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { backlog, started, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
@@ -153,6 +154,41 @@ describe('complete issue grouping', () => {
     render(page(data, { savedView: { ...savedView, id: 'new' } }))
     expect(screen.getByRole('button', { name: 'Toggle details' })).toHaveAttribute('aria-pressed', 'false')
     vi.unstubAllGlobals()
+  })
+
+  it.each(['success', 'conflict', 'disabled'])('sets estimates for selected drill rows outside the list (%s)', async outcome => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    onTestFinished(() => { panel.mockRestore(); list.mockRestore(); bar.mockRestore(); error.mockRestore() })
+    const first = makeIssue({ version: 3 })
+    const second = makeIssue({ id: 'other', title: 'Insights only', version: 5,
+      team: outcome === 'success' ? first.team : { ...first.team, id: 'team-2', key: 'TWO' } })
+    const data = makeBootstrap({ issues: [first], favorites: [], issueCollectionPaged: true, teams: outcome === 'success' ? [first.team] : [first.team, second.team],
+      teamSettings: {
+        'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as BootstrapData['teamSettings'][string],
+        'team-2': { teamId: 'team-2', estimateType: outcome === 'disabled' ? 'notUsed' : 'exponential' } as BootstrapData['teamSettings'][string],
+      } })
+    const issues = [first, second]
+    const onUpdateIssues = vi.fn(async (ids: string[]) => {
+      if (outcome === 'conflict' && ids.includes(second.id)) throw new Error('Conflict')
+      return issues.filter(issue => ids.includes(issue.id))
+    })
+    render(page(data, { onUpdateIssues }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    act(() => panel.mock.calls.at(-1)![0].onDrillChange!(issues.map(issue => model.issueToExplorerRow(issue, data.workspace.urlKey))))
+    for (const checkbox of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(checkbox)
+    const props = () => bar.mock.calls.at(-1)![0]
+    expect(props().selectedIssues).toHaveLength(2)
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    const ids = onUpdateIssues.mock.calls.flatMap(([ids]) => ids)
+    expect(ids.sort()).toEqual(outcome === 'disabled' ? [first.id] : [first.id, second.id].sort())
+    expect(onUpdateIssues).toHaveBeenCalledWith(expect.arrayContaining([first.id]), { estimate: 3 },
+      expect.arrayContaining(issues.map(({ id, version }) => expect.objectContaining({ id, version }))))
+    if (outcome === 'success') expect(error).not.toHaveBeenCalled()
+    else expect(error).toHaveBeenCalledWith('Could not update estimates (1 failed)')
+    expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [second.id])
   })
 
   it('retries a drill selection with the refreshed version', async () => {
