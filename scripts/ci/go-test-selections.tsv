@@ -2797,6 +2797,7 @@ dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
 dialect	./internal/store	TestIssueCreateSessionCycleLock
 dialect	./internal/store	TestIssueCreateSessionFailureClassification
+dialect	./internal/store	TestIssueCreateSessionHistoryLookup
 dialect	./internal/store	TestIssueCreateSessionInstallFailure
 dialect	./internal/store	TestIssueCreateSessionMissingWorkspace
 dialect	./internal/store	TestIssueCreateSessionParallel
@@ -2923,6 +2924,7 @@ dialect	./internal/store	TestIssueRowWriteCommitRefused
 dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
 dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
 dialect	./internal/store	TestIssueRowWriteDeadlineAfterEvent
+dialect	./internal/store	TestIssueRowWriteDeadlineLookup
 dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
 dialect	./internal/store	TestIssueRowWriteFamilyLimitAuthority
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
@@ -2931,6 +2933,7 @@ dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteKeyExpiry
 dialect	./internal/store	TestIssueRowWriteMissingIssue
+dialect	./internal/store	TestIssueRowWriteMoveLookup
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWritePeerLoop
 dialect	./internal/store	TestIssueRowWriteProjectMilestones

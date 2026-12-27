@@ -74,6 +74,7 @@ func (r *issueRowInputs) retainInstalled(ctx context.Context) (domain.Bootstrap,
 	if err != nil || src == nil {
 		return domain.Bootstrap{}, nil, err
 	}
+	src.prepareIssueRows(ctx, "issueSlas")
 	policy := domain.Bootstrap{
 		Workspace:         data.Workspace,
 		Teams:             data.Teams,
