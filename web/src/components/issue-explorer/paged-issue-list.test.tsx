@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
 import { translateToChinese } from '@/i18n/translate'
-import { backlog, completed, label, makeBootstrap, makeIssue, started, teammate, viewer } from '@/test/fixtures'
+import { backlog, completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
-import { listIssueRecordGroups, listIssueRecords } from '@/lib/api'
+import type { BootstrapData, Issue } from '@/types/flow'
+import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -102,6 +103,212 @@ describe('server-backed issue groups', () => {
       expect(totals()).toBe(2)
       expect(screen.getByLabelText('5 estimate points')).toBeVisible()
     } finally { vi.useRealTimers() }
+  })
+
+  it('keeps status points through ten foreign priority edits at the existing page cadence', async () => {
+    let rows = Array.from({ length: 10 }, (_, i) => makeIssue({ id: `row-${i}`, title: `Row ${i}`, state: backlog, estimate: 3, version: 1 }))
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } } } as never)
+    const requests = { groups: [] as number[], pages: [] as number[], points: [] as number[] }
+    vi.useFakeTimers()
+    const start = Date.now()
+    try {
+      vi.mocked(listIssueRecordGroups).mockImplementation(async query => {
+        requests['aggregate' in query ? 'points' : 'groups'].push(Date.now() - start)
+        return { groups: [{ value: backlog.id, count: rows.length, ...('aggregate' in query ? { estimatePoints: 30 } : {}) }] }
+      })
+      vi.mocked(listIssueRecords).mockImplementation(async () => {
+        requests.pages.push(Date.now() - start)
+        return { items: rows, hasMore: false, total: rows.length }
+      })
+      const view = () => <I18nProvider><PagedIssueList data={{ ...data, issues: rows }} query={{ groupBy: 'status', sort: 'priority' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view())
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await advance(0)
+      expect(screen.getByText('Row 9')).toBeVisible()
+      expect(screen.getByLabelText('30 estimate points')).toBeVisible()
+      for (let i = 0; i < 10; i++) {
+        const edit = { ...rows[i], priority: 1, priorityLabel: 'Urgent', version: 2 }
+        foreignIssueUpdates.add(edit)
+        rows = rows.map(row => row.id === edit.id ? edit : row)
+        rerender(view())
+        for (let step = 0; step < 200; step++) await advance(1)
+      }
+      await advance(1000)
+      expect(requests).toEqual({ groups: [0, 80, 911, 1880], pages: [0, 80, 911, 1880], points: [0] })
+      expect(screen.getByLabelText('30 estimate points')).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
+  describe('paged point refreshes', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+    const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const totals = () => vi.mocked(listIssueRecordGroups).mock.calls.filter(([query]) => query.aggregate === 'estimatePoints')
+    const row = makeIssue({ title: 'Edited row', state: backlog, version: 1, estimate: 3 })
+    const other = makeIssue({ id: 'other', title: 'Other row', state: backlog, version: 1, estimate: 5 })
+    const foreign = (issue: Issue, changes: Partial<Issue>) => {
+      const edit = { ...issue, ...changes, version: issue.version + 1 }
+      foreignIssueUpdates.add(edit)
+      return edit
+    }
+    async function mount(query: IssueQueryInput = {}, layout: 'list' | 'board' = 'list', visible = [row, other], known = visible) {
+      const data = makeBootstrap({ issues: known, issueCollectionPaged: true, teamSettings: { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } } } as never)
+      const server = { visible, points: visible.reduce((sum, issue) => sum + issue.estimate!, 0) }
+      vi.mocked(listIssueRecordGroups).mockImplementation(async input => {
+        const value = input.groupBy === 'priority' ? '2' : input.groupBy === 'none' ? 'all' : backlog.id
+        return { groups: [{ value, count: server.visible.length, ...(input.aggregate ? { estimatePoints: server.points } : {}) }] }
+      })
+      vi.mocked(listIssueRecords).mockImplementation(async input => ({
+        items: server.visible.filter(issue => !input?.nested || !issue.parentId),
+        descendants: input?.nested ? server.visible.filter(issue => issue.parentId) : undefined,
+        hasMore: false, total: server.visible.length,
+      }))
+      const view = (patch: Partial<BootstrapData>, active = query) => <I18nProvider><PagedIssueList data={{ ...data, ...patch }} query={{ groupBy: 'status', sort: 'priority', ...active }} layout={layout} nestedSubIssues={active.nested} displayProperties={new Set(['estimate'])} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view({}))
+      await advance()
+      if (query.groupBy !== 'none') expect(screen.getByLabelText(`${server.points} estimate points`)).toBeVisible()
+      return { data, server, update: (patch: Partial<BootstrapData>, active = query) => rerender(view(patch, active)) }
+    }
+
+    const archived = { archivedAt: '2026-08-03T00:00:00Z' }
+    const priority = { field: 'priority', values: ['2'] }
+    it.each<{ name: string; changes: Partial<Issue>; query?: IssueQueryInput; leaves?: boolean }>([
+      { name: 'estimate', changes: { estimate: 8 } },
+      { name: 'status', changes: { state: started }, leaves: true },
+      { name: 'active group', changes: { priority: 1 }, query: { groupBy: 'priority' }, leaves: true },
+      { name: 'team', changes: { team: { ...row.team, id: 'other-team' } }, leaves: true },
+      { name: 'project', changes: { project } },
+      { name: 'cycle', changes: { cycleId: 'cycle' } },
+      { name: 'labels', changes: { labels: [] } },
+      { name: 'access grants', changes: { permissions: [{ subjectType: 'user', subjectId: teammate.id }] } },
+      { name: 'archive', changes: archived, leaves: true },
+      { name: 'priority filter', changes: { priority: 1 }, query: { filter: { and: [{ or: [priority] }] } }, leaves: true },
+      { name: 'negated filter', changes: { assignee: teammate }, query: { filter: { not: { field: 'assigneeId', values: [teammate.id] } } }, leaves: true },
+      { name: 'search', changes: { title: 'New title', description: '' }, query: { q: 'row' }, leaves: true },
+      { name: 'case filter', changes: { priority: 1 }, query: { groupBy: 'cases', groupCases: [{ value: backlog.id, filter: priority }] }, leaves: true },
+      { name: 'server filter', changes: { priority: 1 }, query: { filter: { field: 'subscribers', values: [viewer.id] } } },
+    ])('reads current points after a change to $name', async ({ changes, query, leaves }) => {
+      const { update, server } = await mount(query)
+      const edited = foreign(row, changes)
+      server.visible = leaves ? [other] : [edited, other]
+      server.points = leaves ? 5 : edited.estimate! + 5
+      update({ issues: [edited, other] })
+      await advance(80)
+      expect(totals()).toHaveLength(2)
+      expect(screen.getByLabelText(`${server.points} estimate points`)).toBeVisible()
+    })
+
+    it.each(['restore', 'enter filter', 'unknown row'])('reads current points on %s', async cause => {
+      const previous = cause === 'restore' ? { ...row, ...archived } : { ...row, priority: 1 }
+      const { update, server } = await mount({ filter: priority }, 'list', [other], cause === 'unknown row' ? [other] : [previous, other])
+      server.points = 8
+      server.visible = [row, other]
+      update({ issues: [foreign(previous, { priority: row.priority, archivedAt: undefined }), other] })
+      await advance(80)
+      expect(totals()).toHaveLength(2)
+      expect(screen.getByLabelText('8 estimate points')).toBeVisible()
+    })
+
+    it.each(['delete', 'force', 'access epoch', 'team settings', 'collection recovery'])('reloads points on %s', async cause => {
+      const { update, server, data } = await mount()
+      server.points = 5
+      server.visible = [other]
+      if (cause === 'team settings') update({ teamSettings: { 'team-1': { ...data.teamSettings['team-1'], estimateType: 'exponential' } } })
+      else if (cause === 'access epoch') update({ sync: { schema: 2, authzEpoch: 'next', head: '', capabilities: [], collections: {}, revision: 1 } })
+      else if (cause === 'collection recovery') update({ issueCollectionRevision: 2 })
+      else act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, issueId: row.id, force: cause === 'force' } })) })
+      await advance(80)
+      expect(totals().length).toBeGreaterThan(1)
+      expect(screen.getByLabelText('5 estimate points')).toBeVisible()
+    })
+
+    it.each(['list', 'board'] as const)('keeps a mixed edit through the trailing %s refresh', async layout => {
+      const { update, server } = await mount({}, layout)
+      const first = foreign(row, { priority: 1 })
+      update({ issues: server.visible = [first, other] })
+      await advance(200)
+      expect(totals()).toHaveLength(1)
+      const second = foreign(first, { priority: 2 }), estimated = foreign(other, { estimate: 8 })
+      server.points = 11
+      update({ issues: server.visible = [second, estimated] })
+      await advance(200)
+      update({ issues: server.visible = [foreign(second, { priority: 3 }), estimated] })
+      await advance(800)
+      expect(totals()).toHaveLength(2)
+      expect(screen.getByLabelText('11 estimate points')).toBeVisible()
+    })
+
+    it('recovers points when retrying a failed group read', async () => {
+      const { data, server } = await mount()
+      server.points = 13
+      vi.mocked(listIssueRecordGroups).mockImplementationOnce(async query => {
+        expect(query.aggregate).toBeUndefined()
+        throw new ApiError('Unavailable', 400)
+      })
+      act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+      await advance()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await advance()
+      expect(screen.getByLabelText('13 estimate points')).toBeVisible()
+    })
+
+    it('keeps the newer total after an older response arrives', async () => {
+      const { update, server } = await mount()
+      let finish!: (result: Awaited<ReturnType<typeof listIssueRecordGroups>>) => void
+      vi.mocked(listIssueRecordGroups).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const edit = foreign(row, { estimate: 5 })
+      update({ issues: [edit, other] })
+      await advance()
+      expect(totals()).toHaveLength(2)
+      server.points = 13
+      update({ issues: [foreign(edit, { estimate: 8 }), other] })
+      await advance()
+      expect(screen.getByLabelText('13 estimate points')).toBeVisible()
+      await act(async () => { finish({ groups: [{ value: backlog.id, count: 2, estimatePoints: 10 }] }) })
+      expect(screen.getByLabelText('13 estimate points')).toBeVisible()
+    })
+
+    it('checks the last edit when an older page replaces the cached estimate', async () => {
+      const { update, server } = await mount()
+      let finish!: (result: Awaited<ReturnType<typeof listIssueRecords>>) => void
+      vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const sorted = foreign(row, { priority: 1 })
+      update({ issues: [sorted, other] })
+      await advance(80)
+      const estimated = foreign(sorted, { estimate: 8 })
+      server.points = 13
+      update({ issues: [estimated, other] })
+      await advance()
+      expect(screen.getByLabelText('13 estimate points')).toBeVisible()
+      await act(async () => { finish({ items: [sorted, other], hasMore: false, total: 2 }) })
+      server.points = 8
+      update({ issues: [foreign(estimated, { estimate: 3 }), other] })
+      await advance(1000)
+      expect(screen.getByLabelText('8 estimate points')).toBeVisible()
+    })
+
+    it('checks nested parent membership after a child changes order', async () => {
+      const child = { ...row, parentId: other.id }
+      const { update, server } = await mount({ nested: true }, 'list', [other, child])
+      expect(screen.getByText(child.title)).toHaveAttribute('data-depth', '1')
+      const edit = foreign(child, { priority: 1 })
+      update({ issues: server.visible = [other, edit] })
+      await advance(200)
+      expect(totals()).toHaveLength(1)
+      update({ issues: server.visible = [other, foreign(edit, { parentId: undefined })] })
+      await advance(1000)
+      expect(totals()).toHaveLength(2)
+      expect(screen.getByLabelText('8 estimate points')).toBeVisible()
+    })
+
+    it('requests points only after switching a flat list to groups', async () => {
+      const { update } = await mount({ groupBy: 'none' })
+      expect(screen.getByText(row.title)).toBeVisible()
+      expect(totals()).toHaveLength(0)
+      update({}, { groupBy: 'status' })
+      await advance()
+      expect(screen.getByLabelText('8 estimate points')).toBeVisible()
+    })
   })
 
   it('refreshes confirmed points when only the page retains the pending estimate', async () => {

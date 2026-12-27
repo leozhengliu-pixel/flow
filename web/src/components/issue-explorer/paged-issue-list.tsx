@@ -79,7 +79,12 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [generation, readController] = useIssueReadGeneration(workspaceKey, false)
   const authority = JSON.stringify([viewerId, workspaceKey, data.workspace.id, data.sync?.authzEpoch, generation])
   const signature = pagedIssueListSignature(viewerId, authority, query)
-  const [retry, setRetry] = useState(0)
+  const [fullRetry, setRetry] = useState(0)
+  const [estimateRevision, setEstimateRevision] = useState(0)
+  const [orderRevision, setOrderRevision] = useState(0)
+  const retry = fullRetry + orderRevision
+  // A later sort edit can replace the trailing callback, but must keep any pending points read.
+  const pointsPending = useRef(false)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const active = useRef<ListRequest | undefined>(undefined)
   // Set once the refresh timer fires, until that reload starts: it reads after any write that lands meanwhile.
@@ -88,9 +93,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // before a restarted load returns, so the list would never render. The list reloads once after it settles instead.
   // Allow for the 80 ms stream drain. The normal list delay overlaps the window on trailing reads.
   const edits = useRef(accessReadWindow(910))
-  const requestRefresh = useCallback((delay = 80) => {
+  const requestRefresh = useCallback((delay = 80, points = true) => {
+    pointsPending.current ||= points
     const request = active.current
-    if (reloadQueued.current) return
+    if (reloadQueued.current) { if (pointsPending.current) setEstimateRevision(value => value + 1); return }
     if (request && listRequestBusy(request)) { request.outdated = true; return }
     clearTimeout(refreshTimer.current)
     refreshTimer.current = setTimeout(() => {
@@ -98,13 +104,14 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const current = active.current
       if (current && listRequestBusy(current)) { current.outdated = true; return }
       reloadQueued.current = true
-      setRetry(value => value + 1)
+      const reload = pointsPending.current ? setRetry : setOrderRevision
+      reload(value => value + 1)
     }, delay)
   }, [setRetry])
   const settle = useCallback((request: ListRequest) => {
     if (listRequestBusy(request) || request.abort.signal.aborted || !request.outdated) return
     request.outdated = false
-    requestRefresh()
+    requestRefresh(80, false)
   }, [requestRefresh])
   useEffect(() => () => { edits.current.cancel(); clearTimeout(refreshTimer.current) }, [signature])
   const cachedState = useMemo(() => issueListState(signature, { viewerId, workspaceKey }), [signature, viewerId, workspaceKey])
@@ -117,9 +124,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
-  // One aggregate request: list headers always show point totals, boards with the Estimate property.
-  const [estimateRevision, setEstimateRevision] = useState(0)
-  const boardPoints = useBoardEstimateTotals(layout === 'list' || rowProps.displayProperties?.has('estimate') ? query : undefined, groups, data, retry + estimateRevision)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
       const value = typeof next === 'function' ? next(current) : next
@@ -208,6 +212,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const request: ListRequest = { signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
     active.current = request
     reloadQueued.current = false
+    pointsPending.current = false
     const changed = renderedSignature.current !== signature
     renderedSignature.current = signature
     if (changed || !cache.retainedEntities) { recordsRef.current?.([]); updateGroups([]); setLoading(true) }
@@ -344,15 +349,19 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       const previous = cache.update(issue)
       if (previous) updated = true
-      if (((previous ?? oldRecord)?.estimate !== issue.estimate || (previous?.pendingEstimate || oldRecord?.pendingEstimate) && !issue.pendingEstimate) && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
-      if (previous ? issueQueryChanged(previous, issue, queryRef.current) : (!oldRecord || issueQueryChanged(oldRecord, issue, queryRef.current)) && (issueMayMatchQuery(issue, queryRef.current, dataRef.current) || Boolean(oldRecord && issueMayMatchQuery(oldRecord, queryRef.current, dataRef.current)))) refresh = true
+      const before = previous ?? oldRecord, query = queryRef.current
+      if (!previous && !issueMayMatchQuery(issue, query, dataRef.current) && !(oldRecord && issueMayMatchQuery(oldRecord, query, dataRef.current))) continue
+      if (!before || issueQueryChanged(before, issue, query)) refresh = true
+      // A late page can predate the most recent edit in the detail cache.
+      if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, true)))) estimatesChanged = true
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
     if (refresh && foreign) {
+      pointsPending.current ||= estimatesChanged
       const due = Date.now() + 80
-      edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now())))
-    } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
+      edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now()), false))
+    } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(80, estimatesChanged); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, requestRefresh, rowProps.selectedIds])
@@ -535,6 +544,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (summaryKey) onGroupSummariesChange?.(JSON.parse(summaryKey))
   }, [summaryKey, onGroupSummariesChange])
   const listGroups = orderedGroups.filter(group => !hidden(group) && (group.count > 0 || showEmptyGroups))
+  const flatList = hideGroupHeaders && listGroups.length === 1
+  const showPoints = layout === 'list' ? query.groupBy !== 'none' && !flatList : rowProps.displayProperties?.has('estimate')
+  const boardPoints = useBoardEstimateTotals(showPoints ? query : undefined, groups, data, fullRetry + estimateRevision)
   const counts = listGroups.map(group => collapsed(group) ? 0 : group.loaded + (group.hasMore ? 1 : 0))
   const previewCursor = useRef<{ signature: string; issueId: string; cursor?: IssueNavigationCursor }>(undefined)
   const openIssue = (issue: Issue, group: Group, visibleGroups: Group[]) => {
@@ -708,7 +720,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         return <><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
     const listProps = { className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
-    return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{hideGroupHeaders && listGroups.length === 1
+    return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
       ? <Virtuoso {...listProps} totalCount={counts[0]} itemContent={index => renderRow(index, 0)}/>
       : <GroupedVirtuoso {...listProps} groupCounts={counts}
         groupContent={index => {
@@ -745,8 +757,9 @@ function VisibleIssueColumn({ label, children }: { label: string; children: Reac
   return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
 }
 
-function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput) {
-  const fields = new Set([query.groupBy ?? 'status', query.sort ?? 'sortOrder'])
+function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, points = false) {
+  const fields = new Set([query.groupBy ?? 'status', ...(points ? ['estimate', 'status', 'project', 'cycle', 'labels', 'projectMilestoneId'] : [query.sort ?? 'sortOrder'])])
+  if (points && (query.releaseId || JSON.stringify(before.permissions) !== JSON.stringify(after.permissions))) return true
   // Nested lists place a sub-issue by its parent.
   if (query.nested) fields.add('parent')
   const visit = (node: unknown) => {
@@ -759,6 +772,8 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput) 
   visit(query.filter)
   // Focus cases: a change of what decides an issue's bucket moves it to another group.
   if (query.groupBy === 'cases') { fields.delete('cases'); for (const item of query.groupCases ?? []) visit(item.filter) }
+  // Server-only predicates cannot be compared on the cached row.
+  if (points && [...fields].some(field => !['status', 'statusType', 'team', 'project', 'cycle', 'labels', 'label', 'labelGroup', 'assignee', 'creator', 'parent', 'estimate', 'none', 'milestone', 'projectMilestoneId'].includes(field) && !(field in before || field in after))) return true
   if (before.archivedAt !== after.archivedAt || before.team.id !== after.team.id) return true
   if (query.projectId && before.project?.id !== after.project?.id || query.stateId && before.state.id !== after.state.id) return true
   const value = (issue: Issue, field: string | undefined) => field === 'status' ? issue.state.id : field === 'statusType' ? issue.state.type : field === 'team' ? issue.team.id : field === 'delegateId' ? issue.delegate?.id : field?.startsWith('relation:') ? (issue.relations ?? []).filter(relation => relation.type === field.slice(9)).length : field === 'project' ? issue.project?.id : field === 'assignee' ? issue.assignee?.id : field === 'creator' ? issue.creator.id : field === 'cycle' ? issue.cycleId : field === 'label' || field === 'labels' || field === 'labelGroup' ? (issue.labels ?? []).map(label => label.id).sort().join(',') : field === 'parent' ? issue.parentId : field ? issue[field as keyof Issue] : undefined
