@@ -134,43 +134,74 @@ func (f *currentAuditFixture) duringFirst(t *testing.T, change func()) {
 	}
 }
 
+func (f *currentAuditFixture) refresh(t *testing.T) {
+	t.Helper()
+	if err := f.worker.store.RefreshMetadataRecord(t.Context(), f.db.key, "webhooks", f.db.workspaceID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuditStreamCurrentDuringBatch(t *testing.T) {
-	f := newCurrentAuditFixture(t, 3)
-	f.duringFirst(t, func() {
-		f.edit(t, func(h *domain.Webhook) { h.URL = f.url + "/new" })
-	})
-	f.check(t, "")
-	f.worker.streamAuditLog(t.Context(), f.db.key, f.now)
-	f.check(t, "three", "/new/one", "/new/two", "/new/three")
+	for _, change := range []string{"url", "url-refreshed", "rename"} {
+		t.Run(change, func(t *testing.T) {
+			f := newCurrentAuditFixture(t, 3)
+			f.duringFirst(t, func() {
+				f.edit(t, func(h *domain.Webhook) {
+					if change == "rename" {
+						h.Name = "Renamed"
+					} else {
+						h.URL = f.url + "/new"
+					}
+				})
+				if change == "url-refreshed" {
+					f.refresh(t)
+				}
+			})
+			if change == "rename" {
+				f.check(t, "three", "/old/two", "/old/three")
+				hook, err := f.peer.store.WebhookForDelivery(t.Context(), f.db.key, f.db.workspaceID)
+				if err != nil || hook.Name != "Renamed" {
+					t.Fatalf("stored name %q, want Renamed: %v", hook.Name, err)
+				}
+				f.worker.streamAuditLog(t.Context(), f.db.key, f.now)
+				f.check(t, "three")
+				return
+			}
+			f.check(t, "one")
+			f.worker.streamAuditLog(t.Context(), f.db.key, f.now)
+			f.check(t, "three", "/new/two", "/new/three")
+		})
+	}
 }
 
 func TestAuditStreamCurrentCursor(t *testing.T) {
-	for _, worker := range []string{"stale", "refreshed"} {
-		t.Run(worker, func(t *testing.T) {
-			f := newCurrentAuditFixture(t, 1)
-			var saves atomic.Int32
-			for _, s := range []*server{f.worker, f.peer} {
-				s.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
-					if e.Type == "webhook.audit_stream_progress" {
-						saves.Add(1)
-					}
-				})
-				defer s.store.SetRealtimeSink(nil)
-			}
-			f.duringFirst(t, func() {
-				f.peer.streamAuditLog(t.Context(), f.db.key, f.now)
-				if worker == "refreshed" {
-					if err := f.worker.store.RefreshMetadataRecord(t.Context(), f.db.key, "webhooks", f.db.workspaceID); err != nil {
-						t.Fatal(err)
-					}
-				}
-			})
-			f.check(t, "one", "/old/one")
-			if saves.Load() != 1 {
-				t.Fatalf("saved the cursor %d times", saves.Load())
+	t.Run("already saved", func(t *testing.T) {
+		f := newCurrentAuditFixture(t, 1)
+		var saves atomic.Int32
+		f.worker.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+			if e.Type == "webhook.audit_stream_progress" {
+				saves.Add(1)
 			}
 		})
-	}
+		defer f.worker.store.SetRealtimeSink(nil)
+		f.duringFirst(t, func() {
+			f.peer.streamAuditLog(t.Context(), f.db.key, f.now)
+			f.refresh(t)
+		})
+		f.check(t, "one", "/old/one")
+		if saves.Load() != 0 {
+			t.Fatal("worker saved the peer's cursor again")
+		}
+	})
+	t.Run("peer ahead", func(t *testing.T) {
+		f := newCurrentAuditFixture(t, 3)
+		f.duringFirst(t, func() {
+			f.peer.streamAuditLog(t.Context(), f.db.key, f.now)
+		})
+		f.check(t, "three", "/old/one", "/old/two", "/old/three")
+		f.worker.streamAuditLog(t.Context(), f.db.key, f.now)
+		f.check(t, "three")
+	})
 }
 
 func TestAuditStreamCurrentReadFailure(t *testing.T) {
