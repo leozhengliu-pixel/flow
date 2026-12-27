@@ -55,9 +55,16 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id, workspaceId),
     ...(linked && !wasDiscardedDraft(serverDraftId(linked)) && { [linked.type]: linked }),
   }), [drafts, linked, project.id, workspaceId])
-  const initialDraft = linked ?? parentDrafts.comment ?? parentDrafts.project_update
-  const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
+  const selectedDraft = linked ?? parentDrafts.comment ?? parentDrafts.project_update
+  const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => selectedDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
+  // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
+  const [openingDrafts] = useState(parentDrafts)
+  const draftAutosaves = useMemo(() => ({
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment, parentDrafts === openingDrafts ? 'open' : 'refresh'),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update, parentDrafts === openingDrafts ? 'open' : 'refresh'),
+  }), [openingDrafts, parentDrafts, project.id, workspaceId])
+  const initialDraft = draftAutosaves[draftType].latest ?? selectedDraft
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
   const latestDraftType = useLatestRef(draftType)
@@ -68,11 +75,6 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const fileRef = useRef<HTMLInputElement>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProjectUpdate>()
   const [editing, setEditing] = useState<ProjectUpdate>()
-  // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
-  const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
-  }), [parentDrafts, project.id, workspaceId])
   // Replies live in the same project comment list (parentId) and render
   // inside their root comment's card thread, never as feed entries. Inline
   // threads on the description stay beside it (the reference app leaves them out of Activity).

@@ -15,7 +15,7 @@ import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, pro
 import { useI18n } from '@/i18n/i18n'
 import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
-import { forgetDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { forgetDraft, isDraftOlder, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
@@ -68,15 +68,6 @@ function AsksPage({ data, surface, onSurfaceChange, onOpenSidebar, onCreate, onO
 function RowMenu({ children }: { children: ReactNode }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className="operations-row-menu" aria-label="Open actions"><MoreHorizontal size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="operations-menu" align="end" sideOffset={5}>{children}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 function OperationsMenuItem({ icon, children, onSelect, danger }: { icon: ReactNode; children: ReactNode; onSelect: () => void; danger?: boolean }) { return <DropdownMenu.Item className={danger ? 'danger' : ''} onSelect={onSelect}>{icon}<span>{children}</span></DropdownMenu.Item> }
 function relative(value: string) { const delta = Date.now() - new Date(value).getTime(); const minutes = Math.max(0, Math.floor(delta/60000)); if (minutes < 60) return `${minutes || 1}m`; const hours = Math.floor(minutes/60); if (hours < 24) return `${hours}h`; return `${Math.floor(hours/24)}d` }
-
-function isDraftOlder(current?: string, updatedAt?: string) {
-  if (!current || !updatedAt) return false
-  const delta = Date.parse(updatedAt) - Date.parse(current)
-  if (delta !== 0) return delta > 0
-  // Server revisions can differ within the same millisecond.
-  const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
-  return fraction(updatedAt) > fraction(current)
-}
 
 function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
   const { t } = useI18n()

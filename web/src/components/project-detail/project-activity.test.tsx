@@ -11,6 +11,8 @@ import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { writeComposerDraft } from '@/lib/composer-drafts'
+import { announceSessionChange } from '@/lib/local-store-db'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
 
 // Every case renders the same project; each starts from a fresh page, with no draft (autosave or local copy) left from the
@@ -301,6 +303,69 @@ describe('ProjectActivity', () => {
     expect(screen.getByLabelText('Project update')).toHaveTextContent('Chosen')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
+  })
+
+  it.each(['comment', 'project_update'] as const)('opens the server card after leaving a local %s mirror', async type => {
+    const original = location.href
+    const data = makeBootstrap()
+    const draft = { id: 'mirror-' + type, userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Server', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '2026-09-01', updatedAt: '2026-09-02' }
+    const open = (drafts: typeof draft[]) => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data} drafts={drafts}/></I18nProvider>)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Project comment' : 'Project update')
+    announceSessionChange(viewer.id)
+    try {
+      writeComposerDraft({ ...draft, body: 'Mirror', updatedAt: draft.createdAt }, data.workspace.id)
+      const page = open([])
+      expect(field()).toHaveTextContent('Mirror')
+      page.unmount()
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      vi.useFakeTimers()
+      open([draft])
+      expect(field()).toHaveTextContent('Server')
+      await act(() => vi.advanceTimersByTimeAsync(350))
+      expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
+    } finally { vi.useRealTimers(); history.replaceState(null, '', original); announceSessionChange() }
+  })
+
+  it.each([
+    ['comment', 'saving'], ['comment', 'retrying'],
+    ['project_update', 'saving'], ['project_update', 'retrying'],
+  ] as const)('reopens the pending %s edit while %s', async (type, phase) => {
+    const original = location.href
+    const draft = { id: 'pending-' + type, userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Saved', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+    const open = () => render(<I18nProvider><ProjectActivity {...activityProps()} drafts={[draft]}/></I18nProvider>)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Project comment' : 'Project update') as HTMLElement & { editor: import('@tiptap/react').Editor }
+    let finish!: () => void
+    apiMocks.updateDraft.mockClear().mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => phase === 'retrying' ? reject(new TypeError('offline')) : resolve({ ...draft, updatedAt: '2026-09-02T00:00:00Z' })
+    }))
+    vi.useFakeTimers()
+    try {
+      const page = open()
+      act(() => { field().editor.commands.setContent('<p>Typed</p>') })
+      page.unmount()
+      expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'Typed' }), expect.any(String))
+      if (phase === 'retrying') await act(async () => { finish() })
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      open()
+      expect(field()).toHaveTextContent('Typed')
+      if (phase === 'saving') finish()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(apiMocks.updateDraft).toHaveBeenCalledTimes(phase === 'retrying' ? 2 : 1)
+      expect(apiMocks.updateDraft).toHaveBeenLastCalledWith(draft.id, expect.objectContaining({ body: 'Typed' }), expect.any(String))
+    } finally { vi.useRealTimers(); history.replaceState(null, '', original) }
+  })
+
+  it('opens a newer project update without saving it again', async ({ onTestFinished }) => {
+    onTestFinished(() => { vi.useRealTimers() })
+    const props = activityProps()
+    const draft = { id: 'reopened-update', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '2026-09-01T00:00:00Z' }
+    const open = (body: string, updatedAt: string) => render(<I18nProvider><ProjectActivity {...props} drafts={[{ ...draft, body, updatedAt }]}/></I18nProvider>)
+    open('First', draft.createdAt).unmount()
+    vi.useFakeTimers()
+    open('Second', '2026-09-02T00:00:00Z')
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Second')
+    await act(() => vi.advanceTimersByTimeAsync(350))
+    expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
   })
 
   it('skips the save when a focused project edit is undone after a list update', async ({ onTestFinished }) => {
