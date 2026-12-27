@@ -16,6 +16,7 @@ import (
 func (s *server) sessionBootstrapUsesSQL(r *http.Request, workspace string) bool {
 	if s.coordinator == nil || !s.ownedIssueBootstrap(r) || !s.store.RecordJournalReady() || workspace == "" ||
 		r.Header.Get("X-Workspace-Key") != workspace || r.URL.RawQuery != "" ||
+		r.Header.Get("X-Flow-Projection") != "" && !s.peerSnapshot(r, workspace) ||
 		r.Header.Get("X-Flow-File-Urls-Expire-In") != "" ||
 		r.Header.Get("Public-File-Urls-Expire-In") != "" || localStoreBrowserViewer(r) == "" {
 		return false

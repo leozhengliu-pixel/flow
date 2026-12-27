@@ -25,6 +25,7 @@ type realtimeSession struct {
 
 func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
 	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" || workspace == "" ||
+		r.URL.RawQuery != "" && !s.peerSnapshot(r, workspace) ||
 		r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
 		s.authDisabled || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
 		return false

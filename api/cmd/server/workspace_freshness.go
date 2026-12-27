@@ -314,6 +314,9 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 
 // A write's deadline limits only its own wait, whoever started the reload.
 func (load *workspaceReload) wait(ctx context.Context) error {
+	if ctx.Value(peerReadProbe{}) != nil {
+		return store.ErrPeerSnapshotRequired
+	}
 	defer telemetry.Begin(ctx, telemetry.WorkspacePeerWait).End()
 	write := store.WriteAdmissionFrom(ctx)
 	if write != nil {

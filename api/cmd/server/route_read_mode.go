@@ -20,6 +20,7 @@ const (
 )
 
 type routeReadRule struct {
+	probe  bool // Try installed freshness, then recheck snapshot eligibility before waiting.
 	cookie bool
 	early  bool // Charge the HTTP rate limit before opening the snapshot.
 	mode   routeReadMode
@@ -29,6 +30,16 @@ type routeReadRule struct {
 
 func waitForInstall(reason string) routeReadRule {
 	return routeReadRule{mode: installedWait, reason: reason}
+}
+
+type peerReadProbe struct{}
+
+func (s *server) peerSnapshot(r *http.Request, workspace string) bool {
+	ctx, v := r.Context(), &s.workspaceVersions
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.loading[workspace] != nil || ctx.Value(peerReadProbe{}) != nil || ctx.Value(issueReadRetryKey{}) != nil ||
+		ctx.Value(searchCheckpointAttemptKey{}) != nil || ctx.Value(realtimeSessionKey{}) != nil || writeRestartFrom(r) != nil
 }
 
 func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
@@ -44,6 +55,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	rule, registered := routeReadModes[pattern]
 	if !registered {
 		return waitForInstall("cold or unknown route without a snapshot contract")
+	}
+	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
+		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
 	}
 	// Application grants still consult the installed team directory. Do
 	// not mix those grants with a newer SQL policy on a lagging replica.

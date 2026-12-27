@@ -101,7 +101,7 @@ func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
 	if s.coordinator == nil && pattern != desktopAckPattern {
 		return nil
 	}
-	if s.pointRoute(r) && (pattern == "POST /api/recent" && recentPointRequest(r) || pattern == "POST /api/realtime/presence" && presencePointRequest(r)) {
+	if (pattern == "POST /api/recent" || pattern == "POST /api/realtime/presence") && s.peerSnapshot(r, workspaceKey(r)) && s.pointRoute(r) && (recentPointRequest(r) || presencePointRequest(r)) {
 		return personalPointWrite
 	}
 	return routeWriteModes[pattern]

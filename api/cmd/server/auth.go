@@ -946,6 +946,19 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	streamRead := s.realtimeSessionRead(r, key)
 	rule := s.readMode(r, key)
+	rule.probe = rule.probe || !streamRead && !bootstrapSQL && admittedWrite == nil && slices.Contains([]string{"/api/realtime/events", "/api/issue-records/bootstrap", "/api/recent", "/api/realtime/presence"}, r.URL.Path)
+	if rule.probe {
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, true)
+		started, timing := workspaceCheckStart(), telemetry.Begin(ctx, telemetry.WorkspaceFreshness)
+		err := s.ensureCurrentWorkspace(ctx, key)
+		timing.End()
+		if errors.Is(err, store.ErrPeerSnapshotRequired) || err == nil && s.peerSnapshot(r, key) {
+			probe := r.WithContext(ctx)
+			rule, streamRead, bootstrapSQL, admittedWrite = s.readMode(probe, key), s.realtimeSessionRead(probe, key), s.sessionBootstrapUsesSQL(probe, key), s.writeAdmissionFor(r, key)
+		} else if !s.workspaceCheckResult(w, r, key, started, err) {
+			return false
+		}
+	}
 	snapshot := rule.mode == snapshotOnly
 	if bootstrapSQL || snapshot || streamRead || admittedWrite != nil {
 		// Reserve the directory projection before taking the SQL connection.
@@ -990,7 +1003,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
 		// empty and selects the default workspace.
-		if !s.requireCurrentWorkspace(w, r, key) {
+		if !rule.probe && !s.requireCurrentWorkspace(w, r, key) {
 			return false
 		}
 	}

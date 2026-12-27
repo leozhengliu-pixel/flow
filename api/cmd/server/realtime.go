@@ -1310,7 +1310,7 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 	active := input.Active == nil || *input.Active
 	minimal := minimalPresenceRequest(r)
 	var point *store.PointAuthorization
-	if s.pointRoute(r) && presencePointRequest(r) && (!minimal || active && (input.IssueID != "" || input.DocumentID != "")) {
+	if s.pointRoute(r) && presencePointRequest(r) && (writeAdmissionFrom(r.Context()) != nil || !r.URL.Query().Has("issues")) && (!minimal || active && (input.IssueID != "" || input.DocumentID != "")) {
 		issueID, documentID := input.IssueID, input.DocumentID
 		if !active {
 			issueID, documentID = "", ""
