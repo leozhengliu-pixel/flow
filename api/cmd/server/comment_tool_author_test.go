@@ -160,7 +160,7 @@ const commentToolText = "As written"
 func (f commentToolFixture) write(t *testing.T, author domain.User, names []string) func(kind, name string) string {
 	t.Helper()
 	run := idgen.New("comment_")
-	id := func(kind, name string) string { return run + "_" + strings.ReplaceAll(kind+"_"+name, " ", "_") }
+	id := func(kind, name string) string { return run + "_" + strings.ReplaceAll(kind+"-"+name, " ", "_") }
 	now := time.Now().UTC()
 	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
 		if data.Comments == nil {
