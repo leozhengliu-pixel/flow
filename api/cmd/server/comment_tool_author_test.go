@@ -464,6 +464,36 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 	checkCommentTool(t, "author without the initiative permission", "delete", f.stored(t), id("initiative", "tool"), false)
 }
 
+func TestCommentToolProjectReferences(t *testing.T) {
+	f := newCommentToolFixture(t)
+	projects := f.host.URL + "/api/projects"
+	project := authRequest[domain.Project](t, f.admin, http.MethodGet, projects+"/"+f.project, nil, f.key, http.StatusOK)
+	team, _ := f.privateIssue(t)
+	hidden := authRequest[domain.Project](t, f.admin, http.MethodPost, projects, map[string]any{"name": "Private plan", "teamIds": []string{team}}, f.key, http.StatusCreated)
+	if project.SlugID == "" || project.SlugID == project.ID || hidden.SlugID == "" || hidden.SlugID == hidden.ID {
+		t.Fatal("expected project slugs distinct from IDs")
+	}
+	save := func(ref string) (string, string) {
+		return f.tool(t, "author", "save_comment", map[string]any{"projectId": ref, "body": "Comment for " + ref})
+	}
+	for _, ref := range []string{project.SlugID, project.ID} {
+		answer, refused := save(ref)
+		var saved domain.Comment
+		if refused != "" || json.Unmarshal([]byte(answer), &saved) != nil || saved.ID == "" || f.stored(t)[saved.ID] != "Comment for "+ref {
+			t.Errorf("project %q: refusal %q, comment %q", ref, refused, saved.ID)
+		}
+	}
+	for _, ref := range []string{hidden.SlugID, "missing-project"} {
+		if _, refused := save(ref); refused != "comment parent not found" {
+			t.Errorf("project %q: got %q", ref, refused)
+		}
+	}
+	f.project = hidden.ID
+	if len(f.stored(t)) != 0 {
+		t.Error("unexpected comment on the private project")
+	}
+}
+
 // An administrator who is on a private team deletes a comment on its document
 // through an application, and one who has left the team does not.
 func TestCommentToolAsksForThePersonsTeam(t *testing.T) {

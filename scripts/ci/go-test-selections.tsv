@@ -432,6 +432,7 @@ dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
 dialect	./cmd/server	TestCommentToolDocumentReadRetry
 dialect	./cmd/server	TestCommentToolIssueStatements
+dialect	./cmd/server	TestCommentToolProjectReferences
 dialect	./cmd/server	TestCommentToolReleasesTargetRead
 dialect	./cmd/server	TestCommentToolScopeDifferential
 dialect	./cmd/server	TestCommentToolSkipsUnrelatedIssues

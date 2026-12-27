@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -36,6 +37,26 @@ func mentionFixture() (*domain.Bootstrap, []domain.Issue) {
 	}
 	issues := []domain.Issue{{ID: "issue_4", Identifier: "DEV-4", Title: "Import your data!"}}
 	return data, issues
+}
+
+func TestMentionMarkdownOwnsCommentTargetStrings(t *testing.T) {
+	data, issues := mentionFixture()
+	doc, initiative := data.Documents[0], data.Initiatives[0]
+	for _, target := range []struct{ path, id, label string }{
+		{"/dev/document/" + doc.SlugID, doc.ID, doc.Title},
+		{"/dev/initiative/" + initiative.SlugID, initiative.ID, initiative.Name},
+	} {
+		mentions := loopMentionsIn(mentionMarkdownDocument(data, issues, "[link]("+target.path+")"))
+		if len(mentions) != 1 {
+			t.Fatalf("%s: got %d mentions", target.path, len(mentions))
+		}
+		for key, source := range map[string]string{"id": target.id, "label": target.label} {
+			got, _ := mentions[0][key].(string)
+			if got != source || unsafe.StringData(got) == unsafe.StringData(source) {
+				t.Errorf("%s: expected an owned copy of %s %q, got %q", target.path, key, source, got)
+			}
+		}
+	}
 }
 
 func TestMentionMarkdownConvertsEveryKind(t *testing.T) {
