@@ -62,7 +62,7 @@ export interface InboxPageProps {
   loadError?: boolean
   onRetryLoad: () => void
   onShowAllNotifications?: () => void
-  fill?: { scope: string; pages: number }
+  fill?: import('./use-paged-inbox').InboxFill
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void

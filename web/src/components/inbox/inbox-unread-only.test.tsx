@@ -415,3 +415,121 @@ it('updates both tabs and counts when a rule changes in another tab', async () =
   expect(queryRow('Alpha')).toBeUndefined()
   expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
 })
+
+describe('Inbox continuation', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('follows an empty server page on a single scroll in a full list', async () => {
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(160)
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([unread[0]], 'first'))
+      .mockResolvedValueOnce(page([], 'second')).mockResolvedValueOnce(list([unread[1]]))
+    renderInbox()
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    await act(async () => { fireEvent.scroll(screen.getByRole('list')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    expect(titles()).toEqual(['Alpha', 'Bravo'])
+  })
+
+  it('retries a failed continuation with the keyboard after empty pages', async () => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+      .mockResolvedValueOnce(page([], 'second')).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(list([unread[1]]))
+    priorityOn()
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(3))
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    retry.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByText('Bravo')).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps the filter allowance across refreshes and offers a keyboard action', async () => {
+    let calls = 0
+    priorityOn()
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+      calls++
+      return calls > 6 ? list([unread[0]]) : page([{ ...other, id: String(calls) }], String(calls))
+    })
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(5))
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect.soft(calls).toBe(6)
+    const more = screen.getByRole('button', { name: 'Load more' })
+    expect(more).toBeVisible()
+    more.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByText('Alpha')).toBeVisible()
+    expect(calls).toBe(7)
+  })
+
+  it('continues a filtered list only while the tab is visible', async () => {
+    priorityOn()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first')).mockResolvedValueOnce(list(unread))
+    renderInbox()
+    await act(async () => {})
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(await screen.findByText('Alpha')).toBeVisible()
+  })
+})
+
+it('offers keyboard recovery when the first readable page fails after two empty server pages', async () => {
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([], 'one'))
+    .mockResolvedValueOnce(page([], 'two')).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(list([unread[0]]))
+  renderInbox()
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+  retry.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(await screen.findByText('Alpha')).toBeVisible()
+})
+
+it('waits for visibility if a page lands in a hidden tab', async () => {
+  priorityOn()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  let finish!: (result: NotificationList) => void
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(list(unread))
+  try {
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => finish(page([other], 'second')))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+  } finally { visibility.mockRestore() }
+})
+
+it('keeps interrupted automatic paging paused during a hidden reconnect', async () => {
+  priorityOn()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(page([other], 'fresh'))
+    .mockResolvedValueOnce(list(unread))
+  try {
+    renderInbox()
+    await screen.findByRole('list')
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    visibility.mockReturnValue('hidden')
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+  } finally { visibility.mockRestore() }
+})

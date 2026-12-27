@@ -126,7 +126,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   // Desktop/email notifications link to `/inbox?notification=<id>`.
   const [linkedId, setLinkedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
   const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
-  const pagedInbox = usePagedInbox({ enabled: paged, maxEmptyPages: 1, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
   const [changes] = useStoredState(PRIORITY_INBOX_RULES_STORAGE_KEY, {}, 'local', readPriorityInboxOverrides)
   const source = useMemo(() => projectInbox(inboxData, t, changes), [inboxData, t, changes])
@@ -350,7 +350,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     loading={listPending}
     loadError={paged && pagedInbox.error && !pagedInbox.notifications.length}
     hasMore={paged && pagedInbox.hasMore}
-    fill={{ scope: JSON.stringify([contextScope, activeTab, displayOptions, filters, pagedInbox.run]), pages: pagedInbox.pages }}
+    fill={{ scope: JSON.stringify([contextScope, activeTab, displayOptions.priorityInbox, displayOptions.showRead, displayOptions.showSnoozed, filters, changes, visibleNotifications.map(row => row.id)]),
+      pages: pagedInbox.pages, failed: pagedInbox.error }}
     loadingMore={paged && pagedInbox.loadingMore}
     onLoadMore={paged ? pagedInbox.loadMore : undefined}
     onShowAllNotifications={() => {

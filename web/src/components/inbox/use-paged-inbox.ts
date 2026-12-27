@@ -10,6 +10,7 @@ const MAX_RELOAD = 500
 const ISSUE_BATCH = 100
 const EMPTY_NOTIFICATIONS: Notification[] = []
 
+export type InboxFill = { scope: string; pages: number; failed?: boolean }
 type PageState = { scope: string; run?: number; pages?: number; items: Notification[]; cursor?: string; hasMore: boolean; loading: boolean; loadingMore: boolean; error: boolean; settled: boolean }
 
 function upsertAll(current: Notification[], incoming: Notification[]) {
@@ -38,7 +39,7 @@ function query(limit: number, cursor?: string) {
  * first page on realtime activity, and loads the summaries of issues the
  * loaded notifications point at that the app does not hold.
  */
-export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId, activeId, maxEmptyPages = 5 }: { maxEmptyPages?: number; enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null; activeId?: string | null }) {
+export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId, activeId }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null; activeId?: string | null }) {
   const scopeKey = `${workspaceKey}\0${viewerId}`
   const scopeRef = useLatestRef(scopeKey)
   const [page, setPage] = useState<PageState>(() => ({ scope: scopeKey, items: EMPTY_NOTIFICATIONS, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false }))
@@ -79,7 +80,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
         if (!result.nextCursor || cursor === result.nextCursor) hasMore = false
         cursor = result.nextCursor
-        if (!result.notifications?.length && (items.length || pages >= maxEmptyPages)) break
       } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
       const id = link.scope === targetScope && hasMore ? link.id : undefined
@@ -91,7 +91,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (active.current === id && row?.id === id && !row.deletedAt && !row.archivedAt &&
             !(row.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now())) items.push(row)
       }
-      setPage({ scope: targetScope, run, pages, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
+      setPage({ scope: targetScope, run, pages: pageRef.current.pages ?? pages, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         morePending.current = false
@@ -100,7 +100,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
           : { scope: targetScope, run, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
       }
     }
-  }, [active, applyCount, link, maxEmptyPages, pageRef, scopeKey, scopeRef, workspaceKey])
+  }, [active, applyCount, link, pageRef, scopeKey, scopeRef, workspaceKey])
 
   const cancel = useCallback(() => { generation.current++ }, [])
   useEffect(() => {
@@ -120,7 +120,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     }
   }, [cancel, enabled, reload, scopeKey])
 
-  const loadMore = useCallback(async () => {
+  const loadMore = useCallback(async (automatic = false) => {
     const { cursor: start, loadingMore, loading, run } = pageRef.current
     if (!start || loadingMore || morePending.current) return
     // Keep the request pending until its page lands or a refresh supplies a new cursor.
@@ -139,18 +139,18 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (run !== generation.current || scopeRef.current !== targetScope) return
         pages++
         cursor = result.nextCursor === read || result.hasMore === false ? undefined : result.nextCursor
-      } while (!result.notifications?.length && cursor && pages < maxEmptyPages)
+      } while (!result.notifications?.length && cursor && !automatic)
       setPage(current => current.scope === targetScope
-        ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], pages: (current.pages ?? 0) + pages, cursor, hasMore: Boolean(cursor), loadingMore: false }
+        ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], pages: (current.pages ?? 0) + pages, cursor, hasMore: Boolean(cursor), error: false, loadingMore: false }
         : current)
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
-        setPage(current => current.scope === targetScope ? { ...current, loadingMore: false } : current)
+        setPage(current => current.scope === targetScope ? { ...current, error: true, loadingMore: false } : current)
       }
     } finally {
       if (run === generation.current && scopeRef.current === targetScope) morePending.current = false
     }
-  }, [maxEmptyPages, pageRef, scopeKey, scopeRef])
+  }, [pageRef, scopeKey, scopeRef])
 
   // Scroll and endReached may fire only once while the list stays at the end.
   useEffect(() => {
@@ -158,7 +158,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     queueMicrotask(() => {
       if (!morePending.current || activePage.run !== generation.current) return
       morePending.current = false
-      if (activePage.hasMore) void loadMore()
+      if (activePage.hasMore && document.visibilityState !== 'hidden') void loadMore()
     })
   }, [activePage, enabled, loadMore])
 
@@ -315,7 +315,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   return {
     notifications: activePage.items, waitForSummary,
     pages: activePage.pages ?? 0,
-    run: activePage.run,
     issues,
     loading: activePage.loading,
     settled: activePage.settled,
@@ -327,4 +326,24 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     loadMore,
     replace,
   }
+}
+
+export function useInboxContinuation(list: React.RefObject<HTMLElement | null>, fill: InboxFill | undefined, count: number, load?: (automatic: boolean) => void) {
+  const { scope, pages = 0, failed } = fill ?? {}
+  const [start, setStart] = useState({ scope, page: count ? pages : 0 })
+  if (scope !== start.scope) setStart({ scope, page: pages })
+  const action = failed ? 'Retry' : pages - start.page >= 5 ? 'Load more' : undefined
+  useEffect(() => {
+    const element = list.current
+    if (!load || !element || !scope || action) return
+    const check = () => {
+      if (document.visibilityState !== 'hidden' && (!count || element.clientHeight && element.scrollHeight <= element.clientHeight)) load(true)
+    }
+    check()
+    const abort = new AbortController()
+    window.addEventListener('resize', check, { signal: abort.signal })
+    document.addEventListener('visibilitychange', check, { signal: abort.signal })
+    return () => abort.abort()
+  }, [action, count, list, load, pages, scope])
+  return load && action
 }
