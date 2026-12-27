@@ -368,6 +368,7 @@ type resourceWindowTrashHeader struct {
 	Icon            string   `json:"icon,omitempty"`
 	Color           string   `json:"color,omitempty"`
 	TeamIDs         []string `json:"teamIds"`
+	InheritedTeams  []string `json:"inheritedTeamIds,omitempty"`
 	ProjectIDs      []string `json:"projectIds"`
 }
 
@@ -401,13 +402,30 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 		return nil, ErrResourceAccessChanged
 	}
 	length, err := cursor.uint()
-	if err != nil || length > uint64(node.size) || cursor.offset+int64(length) > node.offset+node.size {
+	if err != nil {
+		return nil, err
+	}
+	if length > uint64(node.size) || cursor.offset+int64(length) > node.offset+node.size {
 		return nil, ErrMetadataRecordQuery
 	}
 	return r.readTrashPayload(ctx, node.source, cursor.offset, int64(length), true)
 }
 
-func (r *ResourceWindowRead) readTrashPayload(ctx context.Context, source io.ReaderAt, offset, length int64, installed bool) (json.RawMessage, error) {
+type trashHeaderReader struct {
+	io.ReaderAt
+	err error
+}
+
+func (r *trashHeaderReader) ReadAt(p []byte, offset int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, offset)
+	if err != nil && r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
+func (r *ResourceWindowRead) readTrashPayload(ctx context.Context, input io.ReaderAt, offset, length int64, installed bool) (json.RawMessage, error) {
+	source := &trashHeaderReader{ReaderAt: input}
 	scanner := metadataCollectionScanner{ctx: ctx, input: bufio.NewReaderSize(io.NewSectionReader(source, offset, length), metadataRecordChunkBytes)}
 	if err := scanner.spaces(); err != nil {
 		return nil, err
@@ -492,6 +510,9 @@ func (r *ResourceWindowRead) readTrashPayload(ctx context.Context, source io.Rea
 	}
 	if err == nil {
 		err = scanner.end()
+	}
+	if source.err != nil {
+		return nil, source.err
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1048,6 +1069,7 @@ func (s *SQLiteStore) TrashWindowPage(ctx context.Context, access AccessContext,
 		var payload map[string]json.RawMessage
 		if json.Unmarshal(entry.Payload, &payload) == nil && payload != nil {
 			delete(payload, "issue")
+			delete(payload, "inheritedTeamIds")
 			payload["deletedAt"], _ = json.Marshal(entry.DeletedAt)
 			entry.Payload, _ = json.Marshal(payload)
 		}

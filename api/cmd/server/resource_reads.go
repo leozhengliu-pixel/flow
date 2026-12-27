@@ -86,6 +86,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 			var payload map[string]json.RawMessage
 			if json.Unmarshal(data.Trash[index].Payload, &payload) == nil && payload != nil {
 				delete(payload, "issue")
+				delete(payload, "inheritedTeamIds")
 				payload["deletedAt"], _ = json.Marshal(data.Trash[index].DeletedAt)
 				data.Trash[index].Payload, _ = json.Marshal(payload)
 			}
