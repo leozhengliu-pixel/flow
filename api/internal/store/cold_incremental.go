@@ -765,7 +765,7 @@ func (s *SQLiteStore) readColdPublishState(ctx context.Context, tx *sqlTx, works
 }
 
 // readColdPublishStateWithStamp requires a stamp read for workspace in tx's snapshot.
-func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase) (*coldPublishState, error) {
+func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase, keyFields ...string) (*coldPublishState, error) {
 	state := &coldPublishState{stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
 	var enabled, capturing int
 	if err := tx.QueryRowContext(ctx, `SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing, &state.generation); err != nil {
@@ -774,7 +774,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if enabled != 1 || capturing != 1 {
 		return nil, coldPublishInexact("record journal not capturing")
 	}
-	if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
+	if len(keyFields) != 0 {
+		state.workspace = workspace
+	} else if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
 		return nil, err
 	}
 	rootLength := "LENGTH(data)"
@@ -811,7 +813,12 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if s.dialect == "sqlite" {
 		physical = "CASE WHEN typeof(r.record_key)='blob' THEN 1 ELSE 0 END"
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, workspace)
+	query, args := `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, []any{workspace}
+	if len(keyFields) != 0 {
+		where, values := bindList("r.field", keyFields)
+		query, args = `SELECT r.field,r.record_key,r.collection_order,-1,`+physical+` FROM workspace_metadata_records r WHERE r.workspace_key=? AND `+where, append(args, values...)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

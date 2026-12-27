@@ -1149,6 +1149,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		persistContext := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, profile.extraFields())
 		persistContext = withLegacyMetadataPointFields(persistContext, pointRequest)
+		if deleting && len(deletion.family) > 0 && len(deletion.removals) > 0 && stored.fenceState.Load() == nil && len(legacyMetadataPointFields(persistContext)) > 0 {
+			progress.deleteKeys, err = s.readColdPublishStateWithStamp(ctx, tx, workspace, baseStamp, nil, nil, sortedKeys(deletion.removals)...)
+			if err != nil && !errors.Is(err, errColdPublishInexact) {
+				return err
+			}
+		}
 		if documentUpdate && fold == nil && len(payloadRaw) >= packedFullDocumentMin {
 			persistContext = context.WithValue(persistContext, largeFullDocumentSaveKey{}, true)
 		}

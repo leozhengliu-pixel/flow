@@ -158,6 +158,9 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		}
 	}
 	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), keyState: before.fenceState.Load(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	if p, ok := progress.(*scopedIssueReactionProgress); ok && p != nil && plan.keyState == nil && stamp == plan.baseStamp {
+		plan.keyState = p.deleteKeys
+	}
 	defer func() {
 		if plan.inlineRoot != nil {
 			plan.inlineRoot.Close()

@@ -52,6 +52,7 @@ type issueDeleteImage struct {
 	recordIDs  []string
 	deleting   map[string]bool
 	ordinals   map[string][]int
+	removals   map[string]bool
 	policy     domain.Bootstrap
 	family     []string
 	lockKeys   []RecordKey
@@ -505,6 +506,7 @@ func (p *issueDeleteImage) validate(before, after domain.Bootstrap) error {
 }
 
 func (p *issueDeleteImage) image(ctx context.Context, _ *ResourceRead, source *metadataLogicalSource, before, after domain.Bootstrap) (*metadataLogicalSource, error) {
+	p.removals = map[string]bool{}
 	frames, err := newMetadataLogicalBuilderIn(ctx, source.spoolGroup())
 	if err != nil {
 		return nil, err
@@ -545,6 +547,9 @@ func (p *issueDeleteImage) image(ctx context.Context, _ *ResourceRead, source *m
 			}
 			if !selected.link && j != next.Len() {
 				return nil, false, ErrBoundedMetadataCoverage
+			}
+			if drops := len(overlay.remove); drops > 0 && drops < legacyMetadataPointRowsMax {
+				p.removals[name] = true
 			}
 			return overlay, len(overlay.remove)+len(overlay.fields) != 0, nil
 		}

@@ -719,6 +719,7 @@ func validateScopedIssueReaction(before, after domain.Bootstrap) error {
 
 type scopedIssueReactionProgress struct {
 	persistFamily   func(*metadataLogicalSource) error
+	deleteKeys      *coldPublishState // Only this attempt's removal keys, checked against viewerStamp before planning.
 	store           *SQLiteStore
 	inputs          *issueHotInputs
 	before, after   []domain.Issue
