@@ -10,7 +10,7 @@ import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
 import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, requireLogoutViewerCheck, verifyViewer } from '@/lib/local-store-db'
-import { enqueueDocumentWrite } from '@/lib/serial-save'
+import { createSerialSave, enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
   ThreadSubscriptionState,
@@ -2970,11 +2970,21 @@ export function deleteAgentSkill(id: string): Promise<void> {
 export function clearSearchHistory(): Promise<void> {
   return request("/api/search/history", { method: "DELETE" });
 }
+const recentVisits = new Map<string, { session: AbortSignal; save: ReturnType<typeof createSerialSave>; pending: Promise<void> }>();
 export function recordRecentResource(
   type: SearchResourceType,
   id: string,
 ): Promise<void> {
-  return request("/api/recent", jsonRequest("POST", { type, id }));
+  const workspace = currentWorkspaceKey();
+  const key = JSON.stringify([workspace, type, id]);
+  const session = currentWriteSession();
+  const current = recentVisits.get(key);
+  const save = current?.session === session ? current.save : createSerialSave();
+  const pending = save(() => workspaceRequest(workspace)<void>("/api/recent", jsonRequest("POST", { type, id })));
+  recentVisits.set(key, { session, save, pending });
+  return pending.finally(() => {
+    if (recentVisits.get(key)?.pending === pending) recentVisits.delete(key);
+  });
 }
 export function updatePresence(
   clientId: string,

@@ -32,17 +32,22 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-it('records each project visit once, including a return through the issues link', async () => {
+it.each([false, true])('records each project visit once, including a return through the issues link (delayed first write %s)', async delayed => {
   const data = makeBootstrap({
     teamMembers: [], teamSettings: {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], savedViews: [], drafts: [],
     integrationConnections: [], userSettings: {}, comments: {}, notifications: [], customers: [], customerRequests: [],
   })
   const recent: unknown[] = []
+  let finish!: () => void
+  const first = new Promise<void>(resolve => { finish = resolve })
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/issue-records/bootstrap')) return Response.json(data)
-    if (url === '/api/recent' && init.method === 'POST') recent.push(JSON.parse(String(init.body)))
+    if (url === '/api/recent' && init.method === 'POST') {
+      recent.push(JSON.parse(String(init.body)))
+      if (delayed && recent.length === 1) await first
+    }
     return Response.json([])
   })
   await act(async () => {
@@ -55,9 +60,13 @@ it('records each project visit once, including a return through the issues link'
   fireEvent.click(back)
   fireEvent.click(await screen.findByText('Open issues'))
   await screen.findByText('Back to projects')
-  expect(recent).toEqual([visit, visit])
+  expect(recent).toEqual(delayed ? [visit] : [visit, visit])
   fireEvent.click(screen.getByText('Search projects'))
   fireEvent.click(await screen.findByText('Open result'))
   await screen.findByText('Back to projects')
-  expect(recent).toEqual([visit, visit, visit])
+  if (delayed) {
+    expect(recent).toEqual([visit])
+    await act(async () => finish())
+    expect(recent).toEqual([visit, visit])
+  } else expect(recent).toEqual([visit, visit, visit])
 })
