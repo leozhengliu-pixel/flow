@@ -157,11 +157,29 @@ var aggregateEventKinds = map[string]string{
 	"audit.oauth_application_credential": "oauthApplications",
 }
 
+type aggregateMarker struct{ event, id string }
+
+// Fixed markers affect publication only. Some events also name real records.
+var aggregateMarkers = map[aggregateMarker]bool{
+	{"agent.sessions_purged", "agent_sessions"}:                    true,
+	{"ai.conversation_created", "ai"}:                              true,
+	{"custom_emoji.created", "custom_emoji"}:                       true,
+	{"cycles.automatically_maintained", "cycles"}:                  true,
+	{"drafts.deleted", "all"}:                                      true,
+	{"notification.welcome_test", "welcome"}:                       true,
+	{"project_update_settings.updated", "project_update_settings"}: true,
+	{"release_pipeline.created", "release_pipeline"}:               true,
+	{"release_pipeline.reordered", "release_pipelines"}:            true,
+	{"review.imported", "review-import"}:                           true,
+	{"schedules.maintained", "advanced_schedules"}:                 true,
+	{"webhook.deleted", "audit_log_stream"}:                        true,
+	{"webhook.updated", "application_webhooks"}:                    true,
+	{"webhook.updated", "audit_log_stream"}:                        true,
+}
+
 // eventAggregateRef is the reference an event's aggregate ID names.
 func eventAggregateRef(event, id string) RecordKey {
-	// Managed reconciliation publishes a batch, but its stored event
-	// keeps the original NULL aggregate_field.
-	if event == "webhook.updated" && id == "application_webhooks" {
+	if aggregateMarkers[aggregateMarker{event, id}] {
 		return RecordKey{Kind: aggregateExternal, ID: id}
 	}
 	return storedEventAggregateRef(event, id)

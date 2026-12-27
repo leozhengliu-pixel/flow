@@ -204,6 +204,9 @@ var batchPublicationCases = []struct{ event, id, payload string }{
 }
 
 func TestBatchMarkerPublication(t *testing.T) {
+	if len(batchPublicationCases) != len(aggregateMarkers) {
+		t.Fatal("each aggregate marker needs a publication comparison")
+	}
 	useProductionAggregateLookups(t)
 	before := localSQLiteFixture()
 	before.Webhooks = []domain.Webhook{{ID: "webhook_app_42", Name: "Before", ManagedBy: "application"}, {ID: "webhook_stream", AuditLog: true}}
@@ -246,6 +249,9 @@ func TestBatchMarkerPublication(t *testing.T) {
 			defer want.Close()
 			if got := counts(); got.ImageSearches != 2 {
 				t.Fatalf("legacy before and after lookups: %+v", got)
+			}
+			if nativeAggregateEntity(before, tc.id) != nil || nativeAggregateEntity(after, tc.id) != nil {
+				t.Fatal("legacy native lookup found an entity")
 			}
 			counts = CountAggregateResolutionForTesting()
 			ref := eventAggregateRef(tc.event, tc.id)
