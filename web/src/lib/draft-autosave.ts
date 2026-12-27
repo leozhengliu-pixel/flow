@@ -68,6 +68,7 @@ interface Generation {
   /** Last confirmed revision for local cleanup, even while an update awaits retry. */
   lastConfirmed?: string
   serverRevision?: string
+  edited?: boolean
   /** Content the server refused for good, or gave up retrying; waits for different content. */
   parked?: string
   parkedForRetry?: boolean
@@ -154,9 +155,12 @@ export class DraftAutosave {
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
   get idle() { return !this.dirty && !this.generation.inflight && !this.generation.uncertainCreate }
-  /** Only a newer server revision can replace the same saved draft on open. */
+  /** An untouched mirror can adopt its first server revision on open. */
   seed(seed?: DraftSeed, serverRevision?: string) {
-    if (seed?.id && seed.id === this.draftId && this.idle && isDraftOlder(this.generation.serverRevision, serverRevision)) this.abandon()
+    if (seed?.id && seed.id === this.draftId && this.idle && serverRevision) {
+      const previous = this.generation.serverRevision
+      if (previous ? isDraftOlder(previous, serverRevision) : !this.generation.edited) this.abandon()
+    }
     const generation = this.generation
     if (!seed?.id || discardedDraftIds.has(seed.id) || !this.pristine) return
     generation.id = seed.id
@@ -178,6 +182,7 @@ export class DraftAutosave {
       this.pending = undefined
       return
     }
+    generation.edited = true
     this.pending = input
     this.debounce = setTimeout(() => this.flush(), DRAFT_AUTOSAVE_DELAY)
   }
@@ -439,7 +444,12 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       }
     } : undefined,
   }
-  if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } }, serverRevision)
+  if (persisted && !wasDiscardedDraft(id)) {
+    // A linked mirror's remoteId identifies the draft, but isn't part of the saved content.
+    const metadata = { ...persisted.metadata }
+    if (persisted.id?.startsWith('local:')) delete metadata.remoteId
+    autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata } }, serverRevision)
+  }
   return autosave
 }
 
