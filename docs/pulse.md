@@ -34,8 +34,13 @@ project status, project status type or project labels, with "is" / "is not"
 conditions that must all match or any match. Use **Find in feed…** to search
 update text, project and initiative names, and authors.
 
-Updates you have not seen yet are above the **Last seen** line. When new updates
-arrive while Pulse is open, a **New updates available** pill appears at the top.
+In Recent and For me, the **Last seen** line moves when you fully refresh
+the feed. Popular and For me append newly ranked cards as you scroll.
+Choose **New updates available** to catch up on up to 100 updates at once.
+Refreshing keeps cards with open threads or unsent replies, even beyond
+the first 100 updates. Switching views keeps only cards with unsent replies.
+If the next page fails to load, choose **Retry** to continue.
+
 Archived projects and resources you cannot access never appear in the feed.
 
 ### Why am I seeing this?

@@ -892,8 +892,10 @@ client host).
 | `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Size limit for the serialized workspace root. Separate issue and metadata records do not count toward its size. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
-The first change to a team's shared issue statuses also updates issues in that team and its inheriting sub-teams, and HTTP 413 for the transaction limit means the whole change rolled back.
-For this change, temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
+The first change to a team's shared statuses also updates issues in that team
+and in sub-teams that inherit its statuses. If the transaction exceeds the
+limit, Flow returns HTTP 413 and rolls back the whole change.
+To retry that change, temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
 
 On MySQL and PostgreSQL, allow for each server's main pool, eight extra
 connections for session and account reads and one startup lock connection.
@@ -938,7 +940,7 @@ Flow keeps history it no longer serves out of the database, or bounded:
   caller exactly like the SSE stream. `resyncRequired: true` means the cursor is
   older than retention, ahead of the head, or unparseable: reload a snapshot and
   resume from `head`. If `since` cannot be parsed and Flow cannot read `head`,
-  the request returns HTTP 503 with `Retry-After`: retry after that delay.
+  the request returns HTTP 503. Wait for the delay in `Retry-After` before retrying.
   `/api/bootstrap` and `/api/issue-records/bootstrap` send
   the cursor they were read at in the `X-Flow-Change-Cursor` header, SSE and
   socket events carry `seq`, and the SSE `connected` event carries the head as
@@ -2043,10 +2045,15 @@ writes the workspace metadata. On first start after the upgrade, runs kept in
 the workspace metadata by earlier versions are copied into `loop_run_records`
 once (`migrateLoopRunRecords`, idempotent; about 0.7 s per 1,000 runs on MySQL)
 and removed from the metadata. In-process runs renew their leases every
-quarter of `FLOW_LOOP_LEASE_TTL`. Agent workers send heartbeats every 15 seconds.
-Runs whose lease expired, or that a previous process on the same host still
-held at startup, are marked `interrupted`. Every run works within these budgets;
-exceeding one fails the run with `failureReason` `budget_exhausted` or `timeout`.
+quarter of `FLOW_LOOP_LEASE_TTL`. Flow marks an in-process run `interrupted`
+if its lease expires or a previous process on the same host still held it at startup.
+
+Agent workers send heartbeats every 15 seconds. When a worker lease expires,
+Flow cancels a stopped run. It can requeue a run if it made no writes and has
+attempts left. Otherwise, the loop run is interrupted.
+
+Exceeding a run budget fails the run with `failureReason` set to
+`budget_exhausted` or `timeout`.
 
 Both concurrency limits apply per server for in-process runs. In worker mode,
 Flow counts running loops across the database, both overall and per workspace.
@@ -3075,7 +3082,7 @@ The workflow scheduler checks for due workflow runs every 15 seconds. With Redis
 
 Team stale-issue and closed-item archive sweeps run once per minute with up to 100 stale and 100 archive candidates per team. Production release completion rules run on the status transition, from either the API or a CI event, and do not repeat for a replayed completion. A pipeline-specific rule takes precedence over an all-production-pipelines rule. Invalid cross-team statuses or pipeline scopes are rejected when saving rules.
 
-Pulse summaries run at 09:00 in the member's first team's configured timezone (UTC when unavailable); weekly summaries run on Mondays. Personal `daily`, `weekly` or `never` overrides the workspace schedule; `default` inherits it. Summaries count updates visible to the recipient and use the normal Inbox/email/desktop delivery preferences. A persisted per-recipient cursor prevents duplicates across scheduler restarts. New summary notifications are appended without rewriting existing notifications or issue records.
+[Pulse summaries](pulse.md#summary-notifications) run at 06:00 in the member’s browser time zone, falling back to a team time zone and then UTC. Weekly summaries run on Mondays. Personal `daily`, `weekly` or `never` overrides the workspace schedule; `default` inherits it. Summaries count updates visible to the recipient and use the normal Inbox/email/desktop delivery preferences. A persisted per-recipient cursor prevents duplicates across scheduler restarts. New summary notifications are appended without rewriting existing notifications or issue records.
 
 Asks email addresses must reference enabled, DNS-verified team intake addresses. Production verification reads the `_flow-intake` TXT record; sending the displayed verification string alone is insufficient. Forward received messages through the existing token-authenticated email intake endpoint. Matching addresses create a linked Ask and issue in the address's team. Message IDs deduplicate delivery retries. Flow does not run an SMTP receiving server; configure your mail service to forward inbound messages.
 
@@ -3112,9 +3119,10 @@ snapshot versions remain checked.
 
 The legacy `/api/bootstrap` response still includes complete collections. Issue
 bodies and discussion records stream from SQL; a lightweight issue outline is
-retained for visibility and reference projection. Bootstrap and export downloads
-share one concurrency slot per API handler, with a five-minute request/write
-deadline. Cancelled queued requests do not load the workspace. Each download
+retained for visibility and reference projection. Each server admits one `GET /api/bootstrap` and one
+`GET /api/exports/{id}/download` at a time, independently. A busy route
+returns HTTP 503 with `Retry-After` immediately. The work deadline is
+24 seconds for bootstrap and five minutes for exports. Each download
 uses one consistent SQL read snapshot and releases it on completion or
 cancellation. This reduces transient memory but does not turn the legacy client
 into a paged client. Other compatibility workflows still require complete

@@ -279,10 +279,12 @@ flow namespace                         opensandbox-system           opensandbox
 
 1. Check the release notes for runner, proxy and values changes. If upgrading
    from the old browser queue shared by viewers, ask users to copy waiting
-   messages before reloading or signing out. Flow cannot send messages from
-   that queue. Per-viewer queues reuse the message key on retry. If a message stays refused, check your files and press **Send**. After the
-   upgrade, check both the conversation and the waiting queue. Resend only
-   messages missing from both, attaching their files again.
+   messages and keep their files before reloading or signing out. Flow cannot
+   send messages from that queue. After the upgrade, check the conversation
+   and the waiting queue. Recreate only messages missing from both.
+   Per-viewer queues retry temporary failures with the same message key in
+   the original workspace. After a permanent refusal, check the queued
+   message and files and press **Send** to retry.
 2. Prepare matching versions of Flow, the sandbox image and the egress proxy image. The egress image defaults to the chart's appVersion; keep `coding.image` pinned to the matching sandbox image.
 3. Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version).
    [Drain agent queue workers](bounded-metadata-activation.md#what-to-stop) before

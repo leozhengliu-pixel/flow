@@ -65,7 +65,7 @@ scripts/acceptance/run.sh --profile groups --db mysql --paged true --revision HE
 
 The `groups` profile runs once on a fresh database with the small fixture,
 one English desktop context per journey and no background load. It defaults
-to the database and build arm above. The nine journeys share a six-minute
+to `--db mysql --paged true`. The nine journeys share a six-minute
 browser budget. Inspect `browser.json` and the failing journey's screenshot
 and trace in `groups/`. The request log marks the single simulated batch
 conflict as injected. The import fixture supplies a running job and progress
