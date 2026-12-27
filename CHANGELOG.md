@@ -21,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Joining a workspace through an invite link skips unrelated issues and comments.
 - Team edits skip unrelated issues and comments. Making a team private checks only that team’s issues for nonmember assignees and subscribers.
 - Customer merges within the record limits skip unrelated issues and comments when customer requests cover the project links.
-- Saving SLA rules that filter only by priority now uses the priority index to find matching issues.
+- Saving SLA rules uses the priority index for priority-only filters and matches issues using current label names and statuses.
 - Coding session starts and availability checks on issues and reviews normally skip unrelated issues and comments.
 - Webhook tests and redeliveries report delivery lookup failures. Developer token requests stop on database read errors and can replace an unreadable saved token.
 - Workspace, identity provider, integration, OAuth application and webhook settings now skip unrelated issues and comments during lookups.

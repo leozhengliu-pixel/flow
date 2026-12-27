@@ -732,6 +732,10 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	for _, id := range direct {
 		keep[id] = true
 	}
+	var refs issueReferences
+	if scope.IssueFilter != nil {
+		refs = newIssueReferences(metadata)
+	}
 	accept := func(id string, fragmentRequired bool) {
 		record, ok := records[id]
 		if !ok || keep[id] {
@@ -745,7 +749,7 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 		if scope.IssueContains != "" && !bytes.Contains(record.raw, []byte(scope.IssueContains)) {
 			return
 		}
-		if scope.IssueFilter != nil && !scope.IssueFilter(record.issue) {
+		if scope.IssueFilter != nil && !scope.IssueFilter(refs.resolve(record.issue)) {
 			return
 		}
 		keep[id] = true
