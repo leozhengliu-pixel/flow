@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 
@@ -141,14 +140,23 @@ func (s *server) agentSessionResourceReadable(ctx context.Context, delivery doma
 				return false, err
 			}
 			defer read.Close()
+			release, err := s.store.RetainDocumentSnapshot(ctx, len(granted)*8192)
+			if err != nil {
+				return false, err
+			}
+			defer release()
 			data.TeamSettings = map[string]domain.TeamSettings{}
 			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
 				part, err := read.Select(ctx, store.MetadataRecordScope{Read: batch})
 				if err != nil {
 					return false, err
 				}
-				data.Teams = append(data.Teams, part.Data.Teams...)
-				maps.Copy(data.TeamSettings, part.Data.TeamSettings)
+				for _, team := range part.Data.Teams {
+					data.Teams = append(data.Teams, domain.Team{ID: strings.Clone(team.ID), Private: team.Private})
+					policy := part.Data.TeamSettings[team.ID]
+					data.TeamSettings[strings.Clone(team.ID)] = domain.TeamSettings{Access: strings.Clone(policy.Access), MembershipRestriction: strings.Clone(policy.MembershipRestriction), ParentTeamID: strings.Clone(policy.ParentTeamID)}
+				}
+				part.Close()
 			}
 		} else {
 			data, _ = s.store.WorkspaceMetadataFields(delivery.WorkspaceKey, "teams", "teamSettings")

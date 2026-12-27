@@ -70,6 +70,11 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			defer read.Close()
+			release, err := s.store.RetainDocumentSnapshot(r.Context(), len(scope.Read)*2048)
+			if writeAuthorizationReadFailure(w, r, err) {
+				return
+			}
+			defer release()
 			viewerData.Users = nil
 			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
 				part, err := read.Select(r.Context(), store.MetadataRecordScope{Read: batch})
@@ -77,7 +82,10 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 					respondMutation(w, err, http.StatusOK, nil)
 					return
 				}
-				viewerData.Users = append(viewerData.Users, part.Data.Users...)
+				for _, user := range part.Data.Users {
+					viewerData.Users = append(viewerData.Users, domain.User{ID: strings.Clone(user.ID)})
+				}
+				part.Close()
 			}
 		}
 	}
