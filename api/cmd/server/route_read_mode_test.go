@@ -187,6 +187,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records/visibility", nil), "workspace", snapshotOnly)
 	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", nil), "workspace", installedWait)
+	run := withAgentRun(ctx, store.AgentRun{WorkspaceKey: "workspace"})
+	check(httptest.NewRequestWithContext(run, http.MethodGet, "/api/agent-tasks?issueId=i", nil), "workspace", installedWait)
 	anchor := context.WithValue(ctx, issueReadRetryKey{}, true)
 	check(httptest.NewRequestWithContext(anchor, http.MethodGet, "/api/coding/sessions/id", nil), "workspace", installedWait)
 	for _, user := range []domain.User{{App: true}, {ID: "app_sync"}} {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,11 +19,12 @@ import (
 
 type workspaceReadBuckets struct {
 	scriptedBuckets
+	starts atomic.Int64
 	pinned bool
 }
 
 func (b *workspaceReadBuckets) TakeTokens(ctx context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
-	b.pinned = b.pinned || ctx.Value(issueReadSnapshotKey{}) != nil
+	b.pinned = b.pinned || ctx.Value(issueReadSnapshotKey{}) != nil || b.starts.Load() != 0
 	return b.scriptedBuckets.TakeTokens(ctx, key, capacity, period, cost, now)
 }
 
@@ -36,6 +38,7 @@ func (b *malformedVisibilityBody) Read(p []byte) (int, error) {
 func TestWorkspaceReadAdmission(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
+	issue, project := f.issueOf(t, f.public), f.project(t, "Summary", f.public)
 	previous := s.apiRateLimits()
 	defer func() { s.apiRateLimiter = previous }()
 	limits := defaultAPIRateLimitConfig()
@@ -60,12 +63,20 @@ func TestWorkspaceReadAdmission(t *testing.T) {
 	t.Run("before transaction", func(t *testing.T) {
 		buckets := &workspaceReadBuckets{}
 		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
-		for i, path := range []string{"/api/viewer", "/api/agent/status", "/api/api-keys", "/api/workspaces/" + f.key + "/access-status", "/api/issue-records/visibility"} {
+		for i, path := range []string{
+			"/api/viewer", "/api/agent/status", "/api/api-keys", "/api/workspaces/" + f.key + "/access-status",
+			"/api/issue-records/visibility", "/api/agent-tasks?issueId=" + issue, "/api/issue-records/project-summary?projectId=" + project,
+		} {
 			method := http.MethodGet
 			if strings.HasSuffix(path, "/visibility") {
 				method = http.MethodPost
 			}
-			w := f.serve(t.Context(), f.admin, "", method, path, "{}")
+			buckets.starts.Store(0)
+			ctx := store.WithSQLTransactionCountForTesting(t.Context(), &buckets.starts)
+			w := f.serve(ctx, f.admin, "", method, path, "{}")
+			if buckets.starts.Load() == 0 {
+				t.Errorf("%s: expected a snapshot", path)
+			}
 			if w.Code != http.StatusOK || buckets.pinned || len(buckets.keys) != i+1 {
 				t.Fatalf("%s: status %d, charged inside snapshot %t, charges %d", path, w.Code, buckets.pinned, len(buckets.keys))
 			}
@@ -132,6 +143,16 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project, TeamID: f.public,
 		CreatorID: f.data.Viewer.ID, CodingSessionID: idgen.New("session-"), Status: "pending", CreatedAt: time.Now().UTC()}
 	session := domain.CodingSession{ID: task.CodingSessionID, WorkspaceKey: f.key, AgentSessionID: task.ID, CreatorID: task.CreatorID, CreatedAt: task.CreatedAt}
+	created := false
+	create := func(t *testing.T) {
+		t.Helper()
+		if !created {
+			if _, _, err := f.peers.stores[1].CreateCodingSession(t.Context(), session, task, ""); err != nil {
+				t.Fatal(err)
+			}
+			created = true
+		}
+	}
 	const list = "/api/coding/sessions"
 	run := func(t *testing.T, path string, change func(int, bool), attempts, status int) {
 		t.Helper()
@@ -152,7 +173,8 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 		}
 		mux.HandleFunc("GET "+list, before(s.listCodingSessions))
 		mux.HandleFunc("GET "+list+"/{id}", before(s.getCodingSession))
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, f.host.URL+path, nil)
+		ctx := store.WithSQLTransactionCountForTesting(t.Context(), &buckets.starts)
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+path, nil)
 		r.Header.Set("X-Workspace-Key", f.key)
 		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
 			r.AddCookie(cookie)
@@ -172,14 +194,13 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 				t.Errorf("attempt %d pinned %t", attempt, pinned)
 			}
 			if attempt == 1 {
-				if _, _, err := f.peers.stores[1].CreateCodingSession(t.Context(), session, task, ""); err != nil {
-					t.Fatal(err)
-				}
+				create(t)
 				move()
 			}
 		}, 3, http.StatusOK)
 	})
 	t.Run("policy changed during installed list", func(t *testing.T) {
+		create(t)
 		run(t, list, func(_ int, pinned bool) {
 			if !pinned {
 				move()
@@ -187,6 +208,7 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 		}, 2, http.StatusServiceUnavailable)
 	})
 	t.Run("session ended during installed detail", func(t *testing.T) {
+		create(t)
 		run(t, list+"/"+session.ID, func(_ int, pinned bool) {
 			if !pinned {
 				if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
