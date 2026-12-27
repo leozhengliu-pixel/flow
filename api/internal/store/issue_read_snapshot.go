@@ -456,6 +456,7 @@ func (r *IssueReadSnapshot) Close() {
 	_ = r.closeTransaction()
 	r.work.Close()
 	r.policyScratch = nil
+	r.state = nil
 	r.ctx = nil
 }
 
