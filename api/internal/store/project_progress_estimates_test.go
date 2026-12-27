@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -163,5 +164,40 @@ func TestProjectProgressEstimateRebuilds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectProgressEstimateWarmCheck(t *testing.T) {
+	f, view, issue, parent := estimateHistoryFixture(t, true, false)
+	ws, ctx := f.data.Workspace.URLKey, t.Context()
+	updated := scaleIssuePersistenceUpdate(t, view, ws, issue, false)
+	runProjectProgressFixture(t, view, ws)
+	project := documentPointStoredProject(t, f, issue.Project.ID)
+	meta := domain.ActivityMetadata{"stateBeforeId": updated.State.ID}
+	data := domain.Bootstrap{Projects: []domain.Project{project}, Issues: []domain.Issue{updated}, States: []domain.WorkflowState{updated.State},
+		TeamSettings: map[string]domain.TeamSettings{issue.Team.ID: {ParentTeamID: parent, InheritIssueEstimation: true}, parent: {EstimateCountUnestimated: new(true)}},
+		Activities:   map[string][]domain.ActivityEvent{issue.ID: {{Type: "issue.updated", CreatedAt: issue.CreatedAt.AddDate(0, 0, 7), Metadata: meta}}},
+	}
+	stale, warm, err := view.checkProjectProgress(ctx, ws, data, nil, nil)
+	if err != nil || len(stale) != 0 || warm == nil || len(warm.clean) != 1 {
+		t.Fatalf("cold check %v %v", stale, err)
+	}
+	meta["estimateBefore"] = ""
+	stale, _, err = view.checkProjectProgress(ctx, ws, data, nil, warm)
+	if err != nil || !slices.Equal(stale, []string{project.ID}) {
+		t.Fatalf("empty previous estimate %v %v", stale, err)
+	}
+	image := newProjectProgressCheckImage(data, time.Now().UTC())
+	before := image.digest(project)
+	data.TeamSettings[parent] = domain.TeamSettings{EstimateCountUnestimated: new(false)}
+	if before == image.digest(project) {
+		t.Error("parent change reused the history check")
+	}
+	delete(meta, "stateBeforeId")
+	delete(meta, "estimateBefore")
+	before = image.digest(project)
+	meta["estimateBefore"] = ""
+	if before == image.digest(project) {
+		t.Error("estimate-only edit reused the history check")
 	}
 }
