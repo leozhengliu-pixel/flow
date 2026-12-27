@@ -2,7 +2,9 @@
  * LS-0099 BaseUpdateInboxView — shared update split chrome for project and
  * initiative update hosts (title header, subscribe, write form, update stream).
  */
-import { useMemo, useState } from 'react'
+import { useProjectHistory } from '@/lib/entity-updates'
+import { useI18n } from '@/i18n/i18n'
+import { createContext, useContext, useMemo, useState } from 'react'
 import { Check, PenSquare } from 'lucide-react'
 
 import type { Project, User } from '@/types/flow'
@@ -28,6 +30,7 @@ export type BaseUpdateInboxViewProps = {
   /** LS id for storybook / tests */
   surfaceId: 'LS-0099' | 'LS-0493' | 'LS-0320' | 'LS-0491' | 'LS-0317'
   entityKind: 'project' | 'initiative'
+  entityId?: string
   entityName: string
   entityColor: string
   entityIcon?: string
@@ -41,7 +44,7 @@ export type BaseUpdateInboxViewProps = {
   emptyTitle?: string
   emptyBody?: string
   onOpenEntity: () => void
-  onCreateUpdate?: (input: { body: string; health: Project['health'] }) => Promise<void>
+  onCreateUpdate?: (input: { body: string; health: Project['health'] }) => Promise<BaseUpdateItem | void>
 }
 
 const HEALTH_OPTIONS: { id: Project['health']; label: string }[] = [
@@ -51,9 +54,13 @@ const HEALTH_OPTIONS: { id: Project['health']; label: string }[] = [
 ]
 
 
+export const useInboxUpdates = () => useState<Record<string, BaseUpdateItem[]>>({})
+export const InboxUpdates = createContext<ReturnType<typeof useInboxUpdates> | null>(null)
+
 export function BaseUpdateInboxView({
   surfaceId,
   entityKind,
+  entityId,
   entityName,
   entityColor,
   subscribed = true,
@@ -67,6 +74,12 @@ export function BaseUpdateInboxView({
   onOpenEntity,
   onCreateUpdate,
 }: BaseUpdateInboxViewProps) {
+  const { t } = useI18n()
+  const history = useProjectHistory(entityId, entityKind)
+  const key = `${entityKind}:${entityId}`
+  const local = useInboxUpdates()
+  const [posted, setPosted] = useContext(InboxUpdates) ?? local
+  const partial = history.loading || history.error
   const [composing, setComposing] = useState(promptMode || updates.length === 0)
   const [body, setBody] = useState('')
   const [health, setHealth] = useState<Project['health']>('onTrack')
@@ -74,18 +87,19 @@ export function BaseUpdateInboxView({
   const [localSubscribed, setLocalSubscribed] = useState(subscribed)
 
   const ordered = useMemo(() => {
-    const list = [...updates].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const list = [...(partial ? posted[key] ?? [] : updates)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     if (!initialUpdateId) return list
     const match = list.find(item => item.id === initialUpdateId)
     if (!match) return list
     return [match, ...list.filter(item => item.id !== initialUpdateId)]
-  }, [initialUpdateId, updates])
+  }, [initialUpdateId, key, partial, posted, updates])
 
   const submit = async () => {
     if (!body.trim() || !onCreateUpdate || saving) return
     setSaving(true)
     try {
-      await onCreateUpdate({ body: body.trim(), health })
+      const saved = await onCreateUpdate({ body: body.trim(), health })
+      if (partial && saved) setPosted(rows => ({ ...rows, [key]: [saved, ...(rows[key] ?? []).filter(row => row.id !== saved.id)] }))
       setBody('')
       setComposing(false)
     } finally {
@@ -179,7 +193,7 @@ export function BaseUpdateInboxView({
       ) : null}
 
       <div className="flow-inbox-host__stream">
-        {ordered.length === 0 && !composing ? (
+        {history.loading ? <div role="status">{t('Loading…')}</div> : history.error ? <button type="button" onClick={history.reload}>{t('Retry')}</button> : ordered.length === 0 && !composing ? (
           <div className="flow-inbox-host__empty">
             <strong>{emptyTitle ?? (entityKind === 'project' ? 'No project updates yet' : 'No initiative updates yet')}</strong>
             <p>

@@ -1,3 +1,4 @@
+import { InboxUpdates, useInboxUpdates } from './hosts/base-update-inbox-view'
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
 import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
@@ -72,6 +73,7 @@ export interface InboxPageProps {
 }
 
 export function InboxPage(props: InboxPageProps) {
+  const updates = useInboxUpdates()
   const [pageError, setPageError] = useState<string | null>(null)
   const [bulkPending, setBulkPending] = useState<string | null>(null)
   const compositionRef = useRef<HTMLDivElement>(null)
@@ -133,7 +135,7 @@ export function InboxPage(props: InboxPageProps) {
       pulseFrequency={props.pulseFrequency}
       onPulseFrequencyChange={props.onPulseFrequencyChange}
     >
-      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : detail.content}
+      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : <InboxUpdates value={updates}>{detail.content}</InboxUpdates>}
     </InboxDetailPreview>
   ) : undefined
 

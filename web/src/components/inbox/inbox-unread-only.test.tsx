@@ -1,3 +1,5 @@
+import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -1137,4 +1139,61 @@ it('keeps a shared link to a notification in the other tab', async () => {
   await screen.findByText('Alpha')
   expect(location.search).toBe('?notification=integration')
   expect(row('Alpha')).not.toHaveAttribute('aria-current')
+})
+
+function updateReminders(kind: 'project' | 'initiative', post = vi.fn()) {
+  stubEditorEnvironment()
+  const data = mentionFixture({ notifications: [], comments: {}, userSettings: {}, issueCollectionPaged: true })
+  const names = ['North', 'South']
+  data.projects = names.map(name => ({ ...data.projects[0], id: name, name }))
+  data.initiatives = names.map(name => ({ ...data.initiatives[0], id: name, name }))
+  const notices = names.map(name => notification(name, '', READ_AT, {
+    type: `${kind}UpdateReminder` as Notification['type'], sourceType: kind, sourceId: name,
+    projectId: kind === 'project' ? name : undefined,
+  }))
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(notices))
+  vi.mocked(updateInboxNotification).mockImplementation(async id => ({ ...notices.find(item => item.id === id)!, readAt: READ_AT }))
+  const noop = vi.fn(async () => undefined)
+  const page = (value = data) => <MentionShell data={value}><TooltipProvider>
+    <InboxAppPage data={value} onCreateProjectUpdate={post} onCreateInitiativeUpdate={post}
+      onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop}
+      onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop}/>
+  </TooltipProvider></MentionShell>
+  const view = render(page())
+  const user = userEvent.setup()
+  const open = async (name: string) => {
+    await waitFor(() => expect(queryRow(name)).toBeDefined())
+    await user.click(row(name))
+  }
+  return { data, user, open, change: (value: typeof data) => view.rerender(page(value)) }
+}
+
+describe.each(['project', 'initiative'] as const)('%s reminders', kind => {
+  it('shows the confirmed report while history loads, fails and retries', async () => {
+    const saved = { id: 'report', projectId: 'North', initiativeId: 'North', user: viewer, body: 'Confirmed', health: 'onTrack' as const, createdAt: READ_AT, comments: [], reactions: {}, attachments: [] }
+    const { open, user, change, data } = updateReminders(kind, vi.fn().mockResolvedValue(saved))
+    await open('North')
+    await user.click(await screen.findByRole('textbox', { name: /update/i }))
+    await user.keyboard('Confirmed')
+    await user.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(screen.queryByText(`No ${kind} updates yet`)).toBeNull()
+    expect(screen.getByRole('article', { name: '' })).toHaveTextContent('Confirmed')
+    expect(screen.getByText('Loading…')).toBeVisible()
+    fireEvent(window, new CustomEvent(`flow:${kind}-history-failed`, { detail: 'North' }))
+    expect(screen.getByRole('article', { name: '' })).toHaveTextContent('Confirmed')
+    const request = vi.fn()
+    window.addEventListener('flow:entity-updates-request', request)
+    try {
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ kind, ids: ['North'] }) }))
+    } finally { window.removeEventListener('flow:entity-updates-request', request) }
+    await open('South')
+    expect(screen.queryByText('Confirmed')).toBeNull()
+    await open('North')
+    expect(screen.getByRole('article', { name: '' })).toHaveTextContent('Confirmed')
+    change({ ...data, [`${kind}Updates`]: { North: [saved, { ...saved, id: 'old', body: 'Earlier' }] } })
+    expect(screen.getAllByRole('article', { name: '' })).toHaveLength(2)
+    expect(screen.getByText('Earlier')).toBeVisible()
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
 })

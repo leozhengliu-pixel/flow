@@ -4139,6 +4139,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       bodyData?: Record<string, unknown>;
       health?: Project["health"];
     },
+    fromInbox = false,
   ) => {
     const owner = currentWriteSession();
     const update = await run(
@@ -4146,13 +4147,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post initiative update",
     );
     if (owner.aborted) return update;
+    if (fromInbox && dataRef.current?.issueCollectionPaged && !dataRef.current.initiativeUpdates[id]) requestEntityUpdates("initiative", [id], "refresh");
     setData((current) =>
       current
         ? {
             ...current,
-            initiativeUpdates: {
+            initiativeUpdates: fromInbox && current.issueCollectionPaged && !current.initiativeUpdates[id] ? current.initiativeUpdates : {
               ...current.initiativeUpdates,
-              [id]: [update, ...(current.initiativeUpdates[id] ?? [])],
+              [id]: [update, ...(current.initiativeUpdates[id] ?? []).filter(item => item.id !== update.id)],
             },
             initiatives: current.initiatives.map((item) =>
               item.id === id
@@ -7672,7 +7674,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onOpenProject={openProject}
             onOpenInitiative={openInitiative}
             onCreateProjectUpdate={addProjectUpdate}
-            onCreateInitiativeUpdate={addInitiativeUpdate}
+            onCreateInitiativeUpdate={(id, input) => addInitiativeUpdate(id, input, true)}
             onNavigate={navigateTo}
             onOpenReview={(review, sessionId) =>
               navigateTo(sessionId ? reviewAgentPath(data.workspace.urlKey, review, sessionId) : reviewPath(data.workspace.urlKey, review))
