@@ -1,6 +1,6 @@
 {
   "source": "server/settings_features.go",
-  "unmigrated": 13,
+  "unmigrated": 12,
   "consumers": {
     "connectIntegration": {
       "owner": "P21",
@@ -282,7 +282,8 @@
     },
     "listWorkspaceIssueTemplates": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "TestWorkspaceTemplateScope and TestWorkspaceTemplateDifferential compare paged template metadata with the full projection for team visibility and selected-team keys.",
       "accessors": [
         "workspaceData"
       ],

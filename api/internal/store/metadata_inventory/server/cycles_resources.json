@@ -1,6 +1,6 @@
 {
   "source": "server/cycles_resources.go",
-  "unmigrated": 5,
+  "unmigrated": 4,
   "consumers": {
     "createCycleResource": {
       "owner": "P21",
@@ -45,7 +45,8 @@
     },
     "getCycleCapacity": {
       "owner": "P21",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "Capacity uses paged member and cycle metadata plus the existing velocity query. TestCycleCapacityScope and TestCycleCapacityDifferential cover completed issues, overrides and team visibility.",
       "accessors": [
         "workspaceData"
       ],

@@ -448,6 +448,8 @@ dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
+dialect	./cmd/server	TestCycleCapacityDifferential
+dialect	./cmd/server	TestCycleCapacityScope
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
@@ -465,6 +467,8 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
 dialect	./cmd/server	TestDeliveryAuditOutcomes
+dialect	./cmd/server	TestDeliveryHistoryDifferential
+dialect	./cmd/server	TestDeliveryHistoryScope
 dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliverySchedulerContinuesAfterImportError
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
@@ -1769,6 +1773,8 @@ dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
+dialect	./cmd/server	TestTeamTemplateDifferential
+dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
@@ -1973,6 +1979,8 @@ dialect	./cmd/server	TestWorkspaceStreamHeartbeatDuringMemberChanges
 dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect
+dialect	./cmd/server	TestWorkspaceTemplateDifferential
+dialect	./cmd/server	TestWorkspaceTemplateScope
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionExpiredSession
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
