@@ -305,7 +305,7 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	}
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.ResourceType == "review" })
 	data.Subscriptions = slices.DeleteFunc(data.Subscriptions, func(item domain.Subscription) bool { return item.ResourceType == "review" })
-	visibleReviews := make(map[string]bool, 2*len(data.Reviews))
+	visibleReviews := make(map[string]bool, len(data.Reviews))
 	for i := range data.Reviews {
 		visibleReviews[data.Reviews[i].ID] = true
 		visibleReviews[data.Reviews[i].SlugID] = true
