@@ -118,7 +118,8 @@ function listCrumbs(data: BootstrapData, issue: Issue, href: string, route: Retu
   if (route.kind === 'workspace-issues') return [{ label: 'Issues', href }]
   if (route.kind === 'cycle' || route.kind === 'cycle-upcoming' || route.kind === 'team-cycles') {
     const team = data.teams.find(team => team.key.toLowerCase() === route.teamKey.toLowerCase()) ?? issue.team
-    const cycle = route.kind === 'cycle' ? data.cycles.find(cycle => cycle.id === route.cycleId || route.cycleId === 'active' && cycle.teamId === team.id && cycle.status === 'current') : undefined
+    const cycle = route.kind === 'cycle' ? data.cycles.find(cycle =>
+      cycle.teamId === team.id && (String(cycle.number) === route.cycleId || cycle.id === route.cycleId || route.cycleId === 'active' && cycle.status === 'current')) : undefined
     return [{ label: team.name, href: teamHomePath(workspace, team.key), entity: true, team: { color: team.color, icon: team.icon } }, { label: cycle?.name || 'Cycles', href, entity: Boolean(cycle?.name) }]
   }
   if (route.kind === 'team-archive') return [{ label: 'Archive', href }]

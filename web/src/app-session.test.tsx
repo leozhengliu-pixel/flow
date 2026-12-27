@@ -2,6 +2,8 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
+import { cyclePath } from '@/lib/app-routes'
+import { issueBreadcrumbs } from '@/lib/issue-navigation-context'
 import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
@@ -41,6 +43,7 @@ vi.mock('@/lib/route-pages', async () => {
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: (props: Parameters<typeof AuthPage>[0]) => useLocation().pathname.startsWith('/invite/') ? <AuthPage {...props}/> : <div>Signed out</div>,
+    CycleDetailPage: ({ cycle }: { cycle: { name: string } }) => <h1 data-testid="cycle-title">{cycle.name}</h1>,
     WorkspaceOnboarding: () => <div>Create workspace</div>,
     MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
       data: ReturnType<typeof makeBootstrap>
@@ -846,4 +849,21 @@ it('opens the first workspace from a mail invitation after sign-in', async () =>
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Join workspace' })) })
   expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues/assigned')
   expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
+})
+
+it('opens a numbered cycle link in its team and keeps the cycle in the issue trail', async () => {
+  const data = makeBootstrap({ userSettings: {}, teamSettings: {}, cycleSettings: {}, teamMembers: [], members: [], favorites: [], savedViews: [], documents: [] })
+  const team = data.teams[0]
+  const other = { ...team, key: 'OTH', id: 'other' }
+  data.teams = [other, team]
+  const cycle = {
+    id: 'release', teamId: team.id, number: 1, name: 'Release week', status: 'current' as const,
+    description: '', startsAt: '2026-08-01', endsAt: '2026-08-07', capacity: 5, resources: [],
+    favorite: false, createdAt: '2026-07-31', updatedAt: '2026-07-31',
+  }
+  data.cycles = [{ ...cycle, id: 'planning', name: 'Planning week', teamId: other.id }, cycle]
+  const path = cyclePath(data.workspace.urlKey, team.key, cycle)
+  await openPage(path, async () => Response.json(data))
+  expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
+  expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
 })
