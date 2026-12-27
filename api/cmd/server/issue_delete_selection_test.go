@@ -28,7 +28,7 @@ func selectionFixture(t *testing.T) parentRelationFixture {
 
 func TestIssueDeleteSelectionAtomic(t *testing.T) {
 	f := selectionFixture(t)
-	repo := f.resources.repo
+	repo := f.repository
 	a, b, c := f.issue(t, f.admin, "First", nil), f.issue(t, f.admin, "Second", nil), f.issue(t, f.admin, "Third", nil)
 	ids := []string{c, b, a, c}
 	seen := domain.IssueVersions{a: f.stored(t, a).Version, b: f.stored(t, b).Version, c: f.stored(t, c).Version}
@@ -74,6 +74,15 @@ func TestIssueDeleteSelectionAtomic(t *testing.T) {
 	if !slices.Equal(hooks, ids[:3]) || !slices.Equal(live, ids[:3]) {
 		t.Fatalf("webhooks %v, realtime %v", hooks, live)
 	}
+	page, err := repo.WorkspaceChanges(t.Context(), f.data.Workspace.ID, before, 10)
+	if err != nil || len(page.Records) != 3 {
+		t.Fatalf("durable events=%d: %v", len(page.Records), err)
+	}
+	for i, row := range page.Records {
+		if row.Event.Type != "issue.deleted" || row.Event.AggregateID != ids[i] {
+			t.Fatalf("unexpected deletion at offset %d", i)
+		}
+	}
 	for _, id := range ids[:3] {
 		entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: id})
 		if err != nil || len(slices.DeleteFunc(entries, func(e domain.AuditLogEntry) bool { return e.Action != "deleted" })) != 1 {
@@ -89,7 +98,17 @@ func TestIssueDeleteSelectionFamily(t *testing.T) {
 		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
 		grandchild := f.issue(t, f.admin, "Grandchild", map[string]any{"parentId": child})
 		other := f.issue(t, f.admin, "Other", nil)
-		repo := f.resources.repo
+		repo := f.repository
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "selection.fixture", "", nil, func(data *domain.Bootstrap) error {
+			for _, id := range []string{parent, other} {
+				n := domain.Notification{ID: "notice-" + id, IssueID: id, RecipientID: data.Viewer.ID, SourceType: "issue", SourceID: id, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+				data.Notifications = append(data.Notifications, n)
+				data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery-" + id, NotificationID: n.ID, RecipientID: n.RecipientID, CreatedAt: n.CreatedAt})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		var roots []string
 		repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
 			if e.Type == "issue.deleted" {
@@ -97,6 +116,9 @@ func TestIssueDeleteSelectionFamily(t *testing.T) {
 			}
 		})
 		body := map[string]any{"issueIds": []string{child, parent, other}, "keepSubIssues": keep}
+		body["expectedVersions"] = domain.IssueVersions{child: f.stored(t, child).Version + 1, parent: f.stored(t, parent).Version, other: f.stored(t, other).Version}
+		authRequest[any](t, f.admin, "POST", f.host.URL+"/api/issue-records/batch/delete", body, f.key, 409)
+		delete(body, "expectedVersions")
 		authRequest[any](t, f.admin, "POST", f.host.URL+"/api/issue-records/batch/delete", body, f.key, 204)
 		want := []string{parent, other}
 		if keep {
@@ -109,6 +131,11 @@ func TestIssueDeleteSelectionFamily(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := repo.BootstrapFor(f.key)
+		for _, id := range []string{parent, other} {
+			if slices.ContainsFunc(data.Notifications, func(n domain.Notification) bool { return n.ID == "notice-"+id }) || slices.ContainsFunc(data.NotificationDeliveries, func(d domain.NotificationDelivery) bool { return d.ID == "delivery-"+id }) {
+				t.Fatal("deleted issue retained its notice or delivery")
+			}
+		}
 		var entry string
 		for _, item := range data.Trash {
 			if item.ResourceID == parent {
@@ -234,6 +261,12 @@ func TestIssueDeleteSelectionLimit(t *testing.T) {
 	url := f.host.URL + deleteSelectionPath
 	authRequest[any](t, f.admin, "POST", url, body, f.key, 413)
 	f.stored(t, ids[0])
+	parent := f.issue(t, f.admin, "Parent", nil)
+	child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+	body["issueIds"] = append(slices.Clone(ids[:999]), parent)
+	authRequest[any](t, f.admin, "POST", url, body, f.key, 413)
+	f.stored(t, child)
+	f.stored(t, parent)
 	body["issueIds"] = ids[:1000]
 	authRequest[any](t, f.admin, "POST", url, body, f.key, 204)
 	f.stored(t, ids[1000])
@@ -244,8 +277,15 @@ func TestIssueDeleteSelectionStatements(t *testing.T) {
 		t.Helper()
 		f := selectionFixture(t)
 		ids := selectionRows(t, f, 100)
-		var total atomic.Int64
-		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { total.Add(1) })
+		f.repository.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+		defer f.repository.SetWorkspaceCoordinator(nil)
+		var total, point atomic.Int64
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			total.Add(1)
+			if strings.Contains(q, "SELECT 1 FROM issue_permission_records WHERE workspace_key=? AND issue_id=? LIMIT 1") {
+				point.Add(1)
+			}
+		})
 		do := func(r *http.Request) {
 			t.Helper()
 			r.Header = scaleSmallReadRequest(f.scalePlatformFixture, r.URL.Path).Header
@@ -263,6 +303,9 @@ func TestIssueDeleteSelectionStatements(t *testing.T) {
 			}
 			do(httptest.NewRequest("DELETE", base+ids[0], nil))
 			first := total.Load()
+			if point.Load() != 1 {
+				t.Fatalf("single delete permission probes=%d", point.Load())
+			}
 			if !checked {
 				for _, id := range ids[1:] {
 					do(httptest.NewRequest("DELETE", base+id, nil))
@@ -280,6 +323,9 @@ func TestIssueDeleteSelectionStatements(t *testing.T) {
 		}
 		raw, _ := json.Marshal(body)
 		do(httptest.NewRequest("POST", deleteSelectionPath, bytes.NewReader(raw)))
+		if point.Load() != 0 {
+			t.Fatal("selection entered single session path")
+		}
 		return total.Load(), 0
 	}
 	singles, first := count(false, true)
