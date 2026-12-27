@@ -317,6 +317,7 @@ export function parseAgentEntityUrl(url: string, data: BootstrapData, linkText?:
       return entityTarget(cycle ? { kind: 'cycle', cycle, team } : undefined)
     }
     case 'label': {
+      if (route.groupId) return undefined
       const label = linkedLabel(data.labels ?? [], route.resourceType, route.resourceName, route.resourceId)
       return entityTarget(label ? { kind: 'label', label } : undefined)
     }

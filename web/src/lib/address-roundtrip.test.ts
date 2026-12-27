@@ -70,6 +70,7 @@ const routes = {
   teamDashboardsNewPath: [r.teamDashboardsNewPath(w, teamKey), 'dashboards', { teamKey, creating: true }],
   customerPath: [r.customerPath(w, { name: 'A & B', id: 'client_123456789012' }), 'customer', { customerSlugId: 'a-b-123456789012' }],
   releaseNotePath: [r.releaseNotePath(w, id), 'release-note', { releaseNoteId: id }],
+  labelGroupPath: [r.labelGroupPath(w, 'project', id), 'label', { groupId: id, resourceType: 'project' }],
   labelPath: [r.labelPath(w, 'initiative', id), 'label', { resourceName: id, resourceType: 'initiative' }],
   documentPath: [r.documentPath(w, slug), 'document', { documentSlugId: id }],
   draftsPath: [r.draftsPath(w), 'drafts'],

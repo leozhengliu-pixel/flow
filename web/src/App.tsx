@@ -6953,6 +6953,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               route.kind === "automation-runs" ? route.runId : undefined
             }
             editing={route.kind === "automation-detail" ? route.editing : undefined}
+            groupId={route.kind === "label" ? route.groupId : undefined}
             resourceId={route.kind === "label" ? route.resourceId : undefined}
             resourceName={route.kind === "label" ? route.resourceName : undefined}
             resourceType={route.kind === "label" ? route.resourceType : undefined}
@@ -7697,9 +7698,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "workspace-issues" && route.kind === "label" && route.resourceType === "issue" && (() => {
           // The reference app `label` view: the full issue view scoped to one label.
-          const label = linkedLabel(data.labels, route.resourceType, route.resourceName, route.resourceId);
+          const label = route.groupId ? undefined : linkedLabel(data.labels, route.resourceType, route.resourceName, route.resourceId);
           // A label group's "View labeled issues": the same view over every label of the group.
-          const group = label || route.resourceId ? undefined : data.labelGroups.find((item) => item.name.toLowerCase() === route.resourceName.toLowerCase() && (item.resourceType ?? "issue") === "issue" && !item.archivedAt);
+          const group = label || route.resourceId ? undefined : data.labelGroups.find((item) => (route.groupId ? item.id === route.groupId : item.name.toLowerCase() === route.resourceName.toLowerCase()) && (item.resourceType ?? "issue") === "issue" && !item.archivedAt);
           if (group) {
             const memberIds = data.labels.filter((item) => item.groupId === group.id).map((item) => item.id);
             return (

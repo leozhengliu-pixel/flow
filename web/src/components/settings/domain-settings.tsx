@@ -24,7 +24,7 @@ import { TeamIcon } from '@/components/issue/issue-icons'
 import type { BootstrapData, IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
 import { toggleFavoriteFor } from '@/lib/favorites'
 import { groupsForResource, isWorkspaceLabel, labelResourceType } from '@/lib/labels'
-import { labelPath } from '@/lib/app-routes'
+import { labelGroupPath, labelPath } from '@/lib/app-routes'
 import { useStoredState } from '@/hooks/use-stored-state'
 import { useI18n } from '@/i18n/i18n'
 import { ColorSwatchPicker } from '@/components/ui/color-swatch-picker'
@@ -578,7 +578,7 @@ function GroupRowMenu({ group, workspaceSlug, resourceType, usage, canConvert, o
       {([false, true] as const).map(multiSelect => <DropdownMenuItem key={String(multiSelect)} className="domain-label-group-type-option" aria-checked={Boolean(group.multiSelect) === multiSelect} onSelect={() => { if (Boolean(group.multiSelect) !== multiSelect) onGroupType(multiSelect) }}><span>{t(multiSelect ? 'Multi-select' : 'Single-select')}</span>{Boolean(group.multiSelect) === multiSelect && <MenuCheckGlyph/>}</DropdownMenuItem>)}
     </DropdownMenuSubContent></DropdownMenuSub>
     {canConvert && <DropdownMenuItem onSelect={onConvert}><MenuIcon name="label"/><span>{t('Convert to label')}</span></DropdownMenuItem>}
-    {usage > 0 && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={labelPath(workspaceSlug, resourceType, group.name.toLowerCase())}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
+    {usage > 0 && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={labelGroupPath(workspaceSlug, resourceType, group.id)}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
     <DropdownMenuSeparator/>
     <DropdownMenuItem onSelect={() => void onArchive()}><MenuIcon name="archive"/><span>{t('Archive')}</span></DropdownMenuItem>
     <DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem>

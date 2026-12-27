@@ -252,6 +252,7 @@ export type AppRoute =
       workspaceSlug: string;
       resourceName: string;
       resourceId?: string;
+      groupId?: string;
       resourceType: "issue" | "project" | "initiative";
     }
   | { kind: "drafts"; workspaceSlug: string }
@@ -690,12 +691,12 @@ export function parseAppRoute(pathname: string, search = "", hash = ""): AppRout
     return { kind: "document", workspaceSlug, documentSlugId: third };
   if (section === "release-note" && third && segments.length === 3)
     return { kind: "release-note", workspaceSlug, releaseNoteId: third };
-  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && (segments.length === 3 || (third === "id" && fourth && segments.length === 4)))
+  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && (segments.length === 3 || ((third === "id" || third === "group") && fourth && segments.length === 4)))
     return {
       kind: "label",
       workspaceSlug,
       resourceName: third,
-      ...(fourth ? { resourceId: fourth } : {}),
+      ...(fourth ? third === "group" ? { groupId: fourth } : { resourceId: fourth } : {}),
       resourceType: section === "issue-label" ? "issue" : section === "project-label" ? "project" : "initiative",
     };
   if (section === "drafts" && segments.length === 2)
@@ -1853,6 +1854,9 @@ export function customerPath(
 }
 export function releaseNotePath(workspaceSlug: string, releaseNoteId: string) {
   return `${workspaceRootPath(workspaceSlug)}/release-note/${encode(releaseNoteId)}`;
+}
+export function labelGroupPath(workspaceSlug: string, resourceType: "issue" | "project" | "initiative", groupId: string) {
+  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/group/${encode(groupId)}`;
 }
 export function labelPath(
   workspaceSlug: string,
