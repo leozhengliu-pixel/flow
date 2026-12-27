@@ -122,17 +122,11 @@ func sweepAgentRunConnectorCache() {
 
 // discoverAgentRunConnectors discovers a run's connector tools as its principal user.
 func (s *server) discoverAgentRunConnectors(ctx context.Context, grant *agentRunGrant) ([]connectorTool, error) {
-	scope := store.MetadataRecordScope{
-		Fields: []string{"workspaceSettings"},
-		Read:   []store.RecordKey{{Kind: "settings", ID: "applicationPolicies"}},
-	}
+	var scope store.MetadataRecordScope
 	selected := grant.run.Kind == store.AgentRunKindLoop || len(grant.principal.Connectors) > 0
 	needsPolicies := s.agent.ToolsEnabled && s.agent.WriteTools && (!selected || len(grant.principal.Connectors) > 0)
-	if s.store.BoundedMetadataEnabled() {
-		scope.Read = nil
-		if !needsPolicies {
-			scope.Fields = nil
-		}
+	if needsPolicies {
+		scope.Read = []store.RecordKey{{Kind: "workspaceSettings", ID: "mcpConnectors"}, {Kind: "workspaceSettings", ID: "hipaaCompliance"}}
 	}
 	data, ok, err := s.store.WorkspaceMetadataScoped(ctx, grant.run.WorkspaceKey, scope)
 	if err != nil {
@@ -144,10 +138,7 @@ func (s *server) discoverAgentRunConnectors(ctx context.Context, grant *agentRun
 	// Selected runs need entries even when connectors are disabled, to retain
 	// the distinction between a missing connection and an unavailable one.
 	if s.store.BoundedMetadataEnabled() && needsPolicies && (selected || data.WorkspaceSettings.MCPConnectorsActive()) {
-		data, ok, err = s.store.WorkspaceMetadataScoped(ctx, grant.run.WorkspaceKey, store.MetadataRecordScope{
-			Fields: []string{"workspaceSettings"},
-			Read:   []store.RecordKey{{Kind: "settings", ID: "applicationPolicies"}},
-		})
+		data, ok, err = s.store.WorkspaceMetadataScoped(ctx, grant.run.WorkspaceKey, connectorPolicyScope())
 		if err != nil {
 			return nil, err
 		}
