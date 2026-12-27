@@ -123,6 +123,13 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if samples == 0 {
+			// Only the first server handles the counted request. Stop and
+			// join the peer's fixture reloads before measuring it.
+			if err := f.peers.servers[1].Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, step := range []documentCostStep{
 			{"comment", http.MethodPost, path + "/comments", `{"body":"New comment"}`, notificationDocumentNewComment},
 			{"edit", http.MethodPatch, path, `{"content":"Edited"}`, notificationDocumentChanges},
@@ -138,7 +145,7 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 			prepareDocumentSample(t, f)
 			var w *httptest.ResponseRecorder
 			var elapsed time.Duration
-			var statements int64
+			var statements, peakStatements int64
 			for attempt := 0; ; attempt++ {
 				r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
 				r.Header.Set("Content-Type", "application/json")
@@ -148,9 +155,24 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 				}
 				w = httptest.NewRecorder()
 				elapsed, statements = measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
+				peakStatements = max(peakStatements, statements)
 				if step.method != http.MethodPatch || attempt == 2 || w.Code != http.StatusServiceUnavailable ||
 					!slices.Contains(w.Header().Values("Server-Timing"), `write-refused;desc="mutation.commit database_busy"`) {
 					break
+				}
+				if samples == 0 {
+					// Repeat only a confirmed refusal, after the advertised delay.
+					delay, err := time.ParseDuration(w.Header().Get("Retry-After") + "s")
+					refusal := decodeErrorBody(t, w)
+					if err != nil || delay != busyDeadlineRetryAfter || refusal["code"] != apiErrorUnavailable || refusal["error"] != writeLockBusyMessage {
+						break
+					}
+					t.Logf("%s attempt %d refused after %s, %d SQL, retrying in %s", step.name, attempt+1, elapsed, statements, delay)
+					select {
+					case <-time.After(delay):
+					case <-t.Context().Done():
+						t.Fatal(t.Context().Err())
+					}
 				}
 			}
 			if w.Code < 200 || w.Code >= 300 {
@@ -167,6 +189,12 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 					}
 				}
 				t.Fatalf("%s sample %d after %s, %d SQL, timing %v: %d %.160s", step.name, sample, elapsed, statements, w.Header().Values("Server-Timing"), w.Code, w.Body)
+			}
+			if samples == 0 {
+				saved := decodeRecorder[domain.Document](t, w, http.StatusOK)
+				if saved.ID != doc.ID || saved.Content != "Edited" {
+					t.Fatalf("%s did not return the edited document", step.name)
+				}
 			}
 			recipients := map[string]bool{}
 			rows := reader.query(t, `SELECT data FROM workspace_content_records WHERE kind='notification' AND resource_id=?`, doc.ID)
@@ -194,8 +222,8 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 			if samples == 0 && reader.config.Driver == "mysql" {
 				// Keep the same subscriber bound after accounting for the document's own journal statements.
 				delta := int64(documentCaptureStatementDelta(t, f.repository))
-				if statements-delta > 110 {
-					t.Fatalf("edit with 200 subscribers used %d statements, want at most 110 plus %d for %s capture", statements, delta, f.repository.RecordJournalCapture())
+				if peakStatements-delta > 110 {
+					t.Fatalf("edit with 200 subscribers used %d statements, want at most 110 plus %d for %s capture", peakStatements, delta, f.repository.RecordJournalCapture())
 				}
 			}
 			if sample > 0 {
