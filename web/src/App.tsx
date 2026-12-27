@@ -1416,10 +1416,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       navigateTo(destination === current ? "/" : destination, { replace: true });
     }
   }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, location.search, location.hash, navigateTo, session]);
-  const formerKeys = useMemo(() => ({ viewer: account?.viewer.id, requests: new Map<string, Promise<string>>() }), [account?.viewer.id]);
+  const membership = useMemo(() => JSON.stringify(account?.workspaces.map(({ workspace }) => [workspace.id, workspace.urlKey])), [account?.workspaces]);
+  const formerKeys = useMemo(() => ({ viewer: account?.viewer.id, membership, requests: new Map<string, Promise<string>>() }), [account?.viewer.id, membership]);
   const formerKey = !authPath && !oauthPath && !connectPath && account?.workspaces.length &&
     !account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey) ? requestedWorkspaceKey : "";
   const [resolvedKey, setResolvedKey] = useState<{ scope: typeof formerKeys; key: string; id: string }>();
+  if (resolvedKey && (resolvedKey.key !== formerKey || resolvedKey.scope !== formerKeys)) setResolvedKey(undefined);
   const formerId = resolvedKey?.scope === formerKeys && resolvedKey.key === formerKey ? resolvedKey.id : undefined;
   const renamed = formerId && account?.workspaces.find(item => item.workspace.id === formerId)?.workspace;
   const resolvingKey = Boolean(formerKey && (formerId === undefined || renamed));
@@ -1429,7 +1431,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!lookup) {
       lookup = request<AccountBootstrap & { renamedWorkspaceId?: string }>(
         `/api/account/bootstrap?previousKey=${encodeURIComponent(formerKey)}`, { headers: { "X-Workspace-Key": "" } },
-      ).then(result => result.viewer.id === formerKeys.viewer ? result.renamedWorkspaceId ?? "" : "").catch(() => "");
+      ).then(result => result.viewer.id === formerKeys.viewer ? result.renamedWorkspaceId ?? "" : "").catch(() => {
+        formerKeys.requests.delete(formerKey);
+        return "";
+      });
       formerKeys.requests.set(formerKey, lookup);
     }
     let active = true;

@@ -1882,10 +1882,11 @@ export function labelPath(
   resourceType: "issue" | "project" | "initiative",
   resourceName: string,
   label?: Pick<IssueLabel, "id">,
-  labels: IssueLabel[] = [],
+  labels: IssueLabel[] | ReadonlyMap<string, number> = [],
 ) {
-  const ref = label && labels.some(item =>
-    item.id !== label.id && labelResourceType(item) === resourceType && item.name === resourceName)
+  const ref = label && (Array.isArray(labels)
+    ? labels.some(item => item.id !== label.id && labelResourceType(item) === resourceType && item.name === resourceName)
+    : (labels.get(resourceName) ?? 0) > 1)
     ? "id/" + encode(label.id) : resourceName === "." || resourceName === ".." ? "name/~" + resourceName : encode(resourceName);
   return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${ref}`;
 }

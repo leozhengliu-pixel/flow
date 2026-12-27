@@ -205,14 +205,22 @@ const IDENTIFIER_IN_TEXT = /(?<![\w/#.@-])([A-Za-z][A-Za-z0-9]*-\d+)(?![\w-])/g
 
 type Span = { start: number; end: number; attrs: MentionAttrs }
 
-function textSpans(data: BootstrapData, text: string, unresolved: AgentEntityTarget[]): Span[] {
+function textSpans(data: BootstrapData, text: string, unresolved: AgentEntityTarget[], preserveLinks = false): Span[] {
   const spans: Span[] = []
-  const free = (start: number, end: number) => spans.every(span => end <= span.start || start >= span.end)
+  const stored: Array<{ start: number; end: number }> = []
+  const free = (start: number, end: number) => {
+    const outside = (span: { start: number; end: number }) => end <= span.start || start >= span.end
+    return spans.every(outside) && stored.every(outside)
+  }
   const keys = agentTeamKeys(data)
   for (const match of text.matchAll(URL_IN_TEXT)) {
     const start = match.index ?? 0
     const trailing = match[0].match(/[.,;:!?]+$/)?.[0] ?? ''
     const url = match[0].slice(0, match[0].length - trailing.length)
+    if (preserveLinks) {
+      stored.push({ start, end: start + url.length })
+      continue
+    }
     const target = reviewTargetForPullUrl(data, url) ?? parseAgentEntityUrl(url, data)
     if (!target || target.kind === 'update' || target.kind === 'comment') continue
     if (!free(start, start + url.length)) continue
@@ -286,7 +294,7 @@ export function convertMentionLinks(content: JSONContent, data: BootstrapData | 
       }
       if (first.type === 'text') {
         const text = first.text ?? ''
-        const spans = options.text && !first.marks?.some(mark => mark.type === 'code') ? textSpans(data, text, unresolved) : []
+        const spans = options.text && !first.marks?.some(mark => mark.type === 'code') ? textSpans(data, text, unresolved, options.preserveLinks) : []
         if (!spans.length) { output.push(first); continue }
         let cursor = 0
         for (const span of spans) {

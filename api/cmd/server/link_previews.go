@@ -46,6 +46,15 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 		writeStoreFailure(w, err, "could not read the connection")
 		return
 	}
+	workspace, kind, ref, canonical := previewAddress(w, r)
+	if workspace != "" && workspaceKey(r) != workspace {
+		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+	} else if workspace != "" {
+		s.writeLinkPreview(w, r, kind, ref, canonical)
+	}
+}
+
+func previewAddress(w http.ResponseWriter, r *http.Request) (workspace, kind, ref, canonical string) {
 	link, err := url.Parse(strings.TrimSpace(r.URL.Query().Get("url")))
 	base, baseErr := url.Parse(appBaseURL())
 	if err != nil || baseErr != nil || link.User != nil || !strings.EqualFold(link.Scheme, base.Scheme) || !strings.EqualFold(link.Host, base.Host) {
@@ -62,24 +71,21 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "There is no preview for this link")
 		return
 	}
-	workspace, kind, ref := segments[0], segments[1], segments[2]
+	workspace, kind, ref = segments[0], segments[1], segments[2]
 	if unescaped, err := url.PathUnescape(workspace); err == nil {
 		workspace = unescaped
 	}
 	if unescaped, err := url.PathUnescape(ref); err == nil {
 		ref = unescaped
 	}
-	scoped := r.Clone(r.Context())
-	scopedURL := *r.URL
-	values := scopedURL.Query()
-	values.Set("workspace", workspace)
-	scopedURL.RawQuery = values.Encode()
-	scoped.URL = &scopedURL
-	canonical := base.Scheme + "://" + base.Host + prefix + "/" + url.PathEscape(workspace) + "/" + kind + "/" + url.PathEscape(ref)
+	canonical = base.Scheme + "://" + base.Host + prefix + "/" + url.PathEscape(workspace) + "/" + kind + "/" + url.PathEscape(ref)
 	if link.Fragment != "" {
 		canonical += "#" + link.EscapedFragment()
 	}
+	return
+}
 
+func (s *server) writeLinkPreview(w http.ResponseWriter, scoped *http.Request, kind, ref, canonical string) {
 	switch kind {
 	case "issue":
 		_, query, err := s.issueRecordsQuery(scoped)
@@ -87,7 +93,7 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 			issueRecordsError(w, err)
 			return
 		}
-		issue, err := s.store.AuthorizedIssueRecord(r.Context(), query, ref)
+		issue, err := s.store.AuthorizedIssueRecord(scoped.Context(), query, ref)
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "issue not found")
 			return

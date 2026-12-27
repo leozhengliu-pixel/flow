@@ -606,6 +606,7 @@ function ReviewDetail({
       }), { replace: true });
       return;
     }
+    if (anchored?.path) return;
     const timer = window.setTimeout(() => scrollToAnchoredComment(hash), 50);
     return () => window.clearTimeout(timer);
   }, [review.events, review.id, tab, data.workspace.urlKey, onNavigate, review]);

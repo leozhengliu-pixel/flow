@@ -41,7 +41,8 @@ vi.mock('@/lib/route-pages', async () => {
     CreateIssueDialog: page, PulsePage: page, IssueExplorerPage: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
       ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
-    SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
+    SettingsPage: ({ onLogout, onWorkspaceUpdate }: { onLogout: () => void; onWorkspaceUpdate: (input: { name: string }) => void }) =>
+      <><button onClick={onLogout}>Sign out</button><button onClick={() => onWorkspaceUpdate({ name: 'Updated' })}>Update workspace</button></>,
     AuthPage: (props: Parameters<typeof AuthPage>[0]) => useLocation().pathname.startsWith('/invite/') ? <AuthPage {...props}/> : <div>Signed out</div>,
     CycleDetailPage: ({ cycle }: { cycle: { name: string } }) => <h1 data-testid="cycle-title">{cycle.name}</h1>,
     WorkspaceOnboarding: () => <div>Create workspace</div>,
@@ -866,6 +867,41 @@ it('opens a numbered cycle link in its team and keeps the cycle in the issue tra
   await openPage(path, async () => Response.json(data))
   expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
   expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
+})
+
+it.each(['failed request', 'membership change'])('retries a former workspace address after a %s', async reason => {
+  const data = makeBootstrap({ userSettings: {} })
+  const path = myIssuesPath('former', 'created')
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const joined = { ...data.workspace, id: 'new', urlKey: 'joined' }
+  const lookup = vi.fn()
+    .mockImplementationOnce(() => reason === 'failed request' ? Response.json({}, { status: 400 }) : Response.json(account))
+    .mockImplementation(() => Response.json({ ...account, renamedWorkspaceId: reason === 'failed request' ? data.workspace.id : joined.id }))
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap?previousKey=former') return lookup()
+    if (url === '/api/account/bootstrap') return new Headers(init.headers).get('X-Workspace-Key') === 'former'
+      ? Response.json({}, { status: 404 }) : Response.json(account)
+    if (url === '/api/workspaces/workspace') {
+      account.workspaces.push({ workspace: joined })
+      return Response.json(data)
+    }
+    if (url === '/api/issue-records/bootstrap') return Response.json(new Headers(init.headers).get('X-Workspace-Key') === 'joined' ? { ...data, workspace: joined } : data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Location/>
+      <Link to="/workspace/settings/account/preferences">Workspace settings</Link><Link to={path}>Former address</Link><App/>
+    </I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+  expect(lookup).toHaveBeenCalledOnce()
+  await act(async () => { fireEvent.click(screen.getByText('Workspace settings')) })
+  if (reason === 'membership change') await act(async () => { fireEvent.click(screen.getByText('Update workspace')) })
+  await act(async () => { fireEvent.click(screen.getByText('Former address')) })
+  expect(lookup).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('status')).toHaveTextContent(myIssuesPath(reason === 'failed request' ? 'workspace' : 'joined', 'created'))
 })
 
 it.each([true, false])('waits for one former key lookup and uses the latest address (found %s)', async found => {

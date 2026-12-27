@@ -36,6 +36,7 @@ import (
 // member, and never reach the browser.
 
 const (
+	linkPreviewPath            = "/api/notion/link-preview"
 	googleCalendarCallbackPath = "/api/account/connections/google-calendar/callback"
 	googleCalendarReadScope    = "https://www.googleapis.com/auth/calendar.events.readonly"
 	googleCalendarWindow       = 14 * 24 * time.Hour
@@ -121,7 +122,7 @@ func (s *server) registerPersonalConnectionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/account/connections/google-calendar", s.disconnectGoogleCalendar)
 	mux.HandleFunc("POST /api/account/connections/notion/connect", s.connectNotion)
 	mux.HandleFunc("DELETE /api/account/connections/notion", s.disconnectNotion)
-	mux.HandleFunc("GET /api/notion/link-preview", s.getLinkPreview)
+	mux.HandleFunc("GET "+linkPreviewPath, s.getLinkPreview)
 }
 
 type personalConnectionOption struct {
