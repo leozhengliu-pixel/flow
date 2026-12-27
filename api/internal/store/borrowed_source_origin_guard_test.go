@@ -291,7 +291,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
-		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
+		"resource_reads.go":           "f9001d1c18796cb6c9aab9cf1161115ba3bbb3680c4661639ab6c3d351912dcd",
 		"issue_authorization_read.go": "73548d17dbae944e4f22449bc06dcd95a9142709c6d73ed2fc80a0fdcee8395a",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
