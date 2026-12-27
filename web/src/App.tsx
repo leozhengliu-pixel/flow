@@ -381,7 +381,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -410,6 +410,7 @@ import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
+import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
@@ -901,6 +902,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
+  useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);
@@ -1948,6 +1950,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
   const historyRefreshSequence = useRef(0);
+  const initialHistory = useRef<AbortController | undefined>(undefined);
   const issueVisit = useRef<IssueVisit | undefined>(undefined);
   useEffect(() => () => issueVisit.current?.abort(), [openLocalWorkspace, session?.user.id]);
   const recordIdentifier = route.kind === 'issue' ? route.identifier : '';
@@ -2021,6 +2024,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const scope = historyLocalWorkspaceId ? { workspaceId: historyLocalWorkspaceId, workspaceKey: workspace, viewerId } : undefined;
     const controller=new AbortController();
     const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
+    initialHistory.current = controller;
     const sequence=++historyRefreshSequence.current;
     const warmHistory = scope && issueVisit.current?.takeHistory(id, scope, syncClient);
     if (!warmHistory) setIssueHistoryState({key,loading:true,error:false});
@@ -2057,15 +2061,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectOverviewPending = route.kind === "project" && route.tab === "overview" && projectBodyPending;
   useEffect(() => {
     let active:AbortController|undefined;
-    const refresh = async (event: Event) => {
-      const issueId = (event as CustomEvent<string>).detail;
-      if (historyIssueId !== issueId) return;
+    let lastForce: string | undefined;
+    const refresh = async (issueId: string, verifyWorkspace?: string) => {
       active?.abort();
       const controller=new AbortController();active=controller;
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
       const sequence = ++historyRefreshSequence.current;
-      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true);
-      if (signal.aborted || sequence !== historyRefreshSequence.current) return;
+      const failed = () => {
+        if (verifyWorkspace && !signal.aborted && sequence === historyRefreshSequence.current)
+          setIssueHistoryState({key:`${verifyWorkspace}:${issueId}`,loading:false,error:true});
+      };
+      if (verifyWorkspace) {
+        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal).catch(failed);
+        if (signal.aborted || !visible || !visible.ids.includes(issueId)) return;
+      }
+      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true).catch(failed);
+      if (!context || signal.aborted || sequence !== historyRefreshSequence.current) return;
+      active = undefined;
       dispatchData(current => current && current.workspace.urlKey === data?.workspace.urlKey && current.viewer.id===data?.viewer.id && syncScopeMatches(current,syncClient) ? { ...current,
         comments: { ...current.comments, [issueId]: context.comments }, activities: { ...current.activities, [issueId]: context.activities },
         issueHistoryCursors: { ...current.issueHistoryCursors, [issueId]: { commentsCursor: context.commentsCursor, activitiesCursor: context.activitiesCursor } },
@@ -2073,9 +2085,34 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
       setIssueHistoryState({key:`${data?.workspace.urlKey}:${issueId}`,loading:false,error:false});
     };
-    const listener = (event: Event) => { void refresh(event).catch(() => undefined) };
+    const edits = accessReadWindow(910);
+    const listener = (event: Event) => {
+      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId) return;
+      const read = () => { void refresh(historyIssueId).catch(() => undefined) };
+      if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
+      else { edits.cancel(); read(); }
+    };
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
+      if (detail.eventId && detail.eventId === lastForce) return;
+      lastForce = detail.eventId;
+      edits.cancel(); active?.abort(); initialHistory.current?.abort();
+      if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
+    };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     window.addEventListener('flow-issue-history-changed', listener);
-    return () => { active?.abort(); window.removeEventListener('flow-issue-history-changed', listener) };
+    return () => {
+      if (historyIssueId && (active || edits.pending())) dispatchData(current => {
+        if (!current || current.workspace.urlKey !== data?.workspace.urlKey || current.viewer.id !== data?.viewer.id) return current;
+        const issueHistoryCursors = { ...current.issueHistoryCursors };
+        delete issueHistoryCursors[historyIssueId];
+        return { ...current, issueHistoryCursors };
+      });
+      edits.cancel(); active?.abort();
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
+      window.removeEventListener('flow-issue-history-changed', listener);
+    };
   }, [historyIssueId, historyNavigationKey, historyLocation, data?.workspace.urlKey, data?.viewer.id, syncClient]);
   useEffect(() => {
     const resolved = (event: Event) => {
@@ -2552,7 +2589,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
         if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
-          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+          const foreignEdit = !mixedIssueEdits.has(event) && event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
+          window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }), { foreignEdit }));
         }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;

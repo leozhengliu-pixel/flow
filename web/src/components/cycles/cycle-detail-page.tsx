@@ -37,6 +37,7 @@ import { useCycleGraph } from './use-cycle-graph'
 import type { CycleGraphData } from '@/lib/api'
 import { cycleStats, cycleStatusText, formatCycleDay } from './cycle-model'
 import { CyclePlanning } from './cycle-planning'
+import { recurrenceDate } from '@/lib/recurrence'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { LoadingContainer } from '@/components/ui/loading-caret'
@@ -57,9 +58,12 @@ export function CycleDetailPage({cycle,team,data,onBack,onUpdateCycle,onStartCyc
   const cycleQuery=useMemo(()=>({teamId:team.id,archived:'false' as const,filter:{field:'cycle',operator:'in',values:[cycle.id]}}),[cycle.id,team.id])
   const {issues:allCycleIssues,loading,error,retry}=useScopedIssueRecords(data,cycleQuery,cyclePredicate)
   const cycleIssues=useMemo(()=>applyExplorerFilters(allCycleIssues,filters,data),[allCycleIssues,filters,data])
-  // Refetch the server-built graph whenever the cycle's issues change.
-  const graphKey=useMemo(()=>allCycleIssues.map(issue=>`${issue.id}:${issue.state.id}:${issue.estimate??''}:${issue.updatedAt??''}`).join('|'),[allCycleIssues])
-  const {graph}=useCycleGraph(cycle.id,graphKey)
+  const graphKey=useMemo(()=>allCycleIssues.map(issue=>JSON.stringify([
+    issue.id, issue.state.id, issue.state.type, issue.estimate, issue.startedAt, issue.completedAt, issue.canceledAt,
+    issue.assignee?.id, issue.project?.id, issue.labels.map(label=>label.id)])).sort().join('|'),[allCycleIssues])
+  const {timezone,estimateType,estimateAllowZero,estimateCountUnestimated}=resolvedTeamSettings(data.teamSettings,team.id)??{}
+  const day=recurrenceDate(undefined,timezone||'UTC').getTime()
+  const {graph}=useCycleGraph(panel && !loading && !error ? cycle.id : undefined,JSON.stringify([day,timezone,estimateType,estimateAllowZero,estimateCountUnestimated])+graphKey)
   const teamStates=useMemo(()=>teamWorkflowStates(data,team.id),[data,team.id])
   const estimateSettingsFor=useCallback((teamId:string)=>resolvedTeamSettings(data.teamSettings,teamId),[data.teamSettings])
   const rows=useMemo(()=>cycleIssues.map(issue=>issueToExplorerRow(issue,data.workspace.urlKey,allCycleIssues,data)),[allCycleIssues,cycleIssues,data])

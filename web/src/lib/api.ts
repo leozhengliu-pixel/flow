@@ -630,8 +630,8 @@ export type SimilarIssueMatch = { issue: Issue; score: number; possibleDuplicate
 export function fetchSimilarIssues(id: string, signal?: AbortSignal, workspaceKey?: string): Promise<{ results: SimilarIssueMatch[] }> {
   return request(`/api/issue-records/${encodeURIComponent(id)}/similar?limit=5`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
 }
-export function fetchVisibleIssueIds(workspaceKey: string, ids: string[]): Promise<{ids:string[]}> {
-  return request('/api/issue-records/visibility', {...jsonRequest('POST',{ids}),headers:{'Content-Type':'application/json','X-Workspace-Key':workspaceKey}})
+export function fetchVisibleIssueIds(workspaceKey: string, ids: string[], signal?: AbortSignal): Promise<{ids:string[]}> {
+  return request('/api/issue-records/visibility', {...jsonRequest('POST',{ids}),signal,headers:{'Content-Type':'application/json','X-Workspace-Key':workspaceKey}})
 }
 
 export type IssueRecordTotals = { total: number; started: number; completed: number }
