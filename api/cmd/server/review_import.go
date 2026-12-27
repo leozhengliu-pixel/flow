@@ -698,7 +698,11 @@ func (run *reviewImportRun) scanRepository(ctx context.Context, data domain.Boot
 		}
 	}
 	if len(candidates) > 0 {
-		batch.linked = run.s.importLinkedMembers(ctx, run.workspace, repository, candidates)
+		batch.linked, err = run.s.importLinkedMembers(ctx, run.workspace, repository, candidates)
+		if err != nil {
+			run.addError(reviewImportFailure{Target: label, Code: reviewImportCodeUnknown, Message: "could not read linked members"})
+			return batch, nil, false, true
+		}
 		now := time.Now().UTC()
 		for _, pull := range candidates {
 			key := repository.pullKey(pull.Number)
@@ -743,10 +747,10 @@ func importedReview(data domain.Bootstrap, repository reviewImportRepository, pu
 
 // importLinkedMembers maps the logins of the requests' authors and reviewers
 // to members who linked their account on the request's host.
-func (s *server) importLinkedMembers(ctx context.Context, workspace string, repository reviewImportRepository, pulls []importedPull) map[string]domain.User {
-	members, ok := s.store.WorkspaceMetadataFields(workspace, "users", "members")
-	if !ok {
-		return map[string]domain.User{}
+func (s *server) importLinkedMembers(ctx context.Context, workspace string, repository reviewImportRepository, pulls []importedPull) (map[string]domain.User, error) {
+	members, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "users", "members")
+	if err != nil || !ok {
+		return nil, err
 	}
 	logins, hostName := []string{}, ""
 	for _, pull := range pulls {
@@ -755,7 +759,7 @@ func (s *server) importLinkedMembers(ctx context.Context, workspace string, repo
 			hostName = strings.ToLower(parsed.Host)
 		}
 	}
-	return s.codeHostMemberLogins(ctx, &members, repository.Provider, hostName, logins...)
+	return s.readCodeHostMemberLogins(ctx, &members, repository.Provider, hostName, logins...)
 }
 
 // fetchImportedPull reads one request's state. One the code host no longer

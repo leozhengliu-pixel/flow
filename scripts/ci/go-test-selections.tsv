@@ -1335,11 +1335,13 @@ dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
+dialect	./cmd/server	TestReviewCommentRetriesInstallationRead
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
+dialect	./cmd/server	TestReviewImportRetriesMemberRead
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewLargeApprovalSavedOnce
 dialect	./cmd/server	TestReviewLargeSyncedDiscussion
@@ -1353,6 +1355,7 @@ dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewSyncExactID
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestReviewWebhookRetriesMemberRead
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuildReachesStreams
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag

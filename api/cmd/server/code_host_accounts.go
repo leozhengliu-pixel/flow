@@ -1257,6 +1257,11 @@ func (s *server) workspaceMemberAccount(ctx context.Context, workspace, userID, 
 // members who linked an account on the host to their Flow user, for
 // attribution of webhook and API activity.
 func (s *server) codeHostMemberLogins(ctx context.Context, data *domain.Bootstrap, codeHost, hostName string, logins ...string) map[string]domain.User {
+	linked, _ := s.readCodeHostMemberLogins(ctx, data, codeHost, hostName, logins...)
+	return linked
+}
+
+func (s *server) readCodeHostMemberLogins(ctx context.Context, data *domain.Bootstrap, codeHost, hostName string, logins ...string) (map[string]domain.User, error) {
 	result := map[string]domain.User{}
 	hostName = strings.ToLower(strings.TrimSpace(hostName))
 	if hostName == "" {
@@ -1270,11 +1275,11 @@ func (s *server) codeHostMemberLogins(ctx context.Context, data *domain.Bootstra
 		}
 	}
 	if hostName == "" || len(logins) == 0 {
-		return result
+		return result, nil
 	}
 	accounts, err := s.store.CodeHostAccountsByLogin(ctx, codeHost, hostName, logins)
 	if err != nil {
-		return result
+		return result, err
 	}
 	members := map[string]domain.User{}
 	for _, user := range data.Users {
@@ -1295,5 +1300,5 @@ func (s *server) codeHostMemberLogins(ctx context.Context, data *domain.Bootstra
 			result[key] = user
 		}
 	}
-	return result
+	return result, nil
 }
