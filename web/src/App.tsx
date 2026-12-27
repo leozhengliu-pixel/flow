@@ -147,7 +147,7 @@ import type {
   Issue,
   IssueLabel,
   IssueRelationType,
-  IssueBatchEdit, IssueUpdateInput,
+  IssueUpdateInput,
   Loop,
   Project,
   ProjectRelation,
@@ -388,7 +388,7 @@ import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
 import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
-import { batchLabelEdit, labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
+import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
 import { applyAccountTheme, themeNeedsAccountSync } from "@/lib/theme";
 import { persistUserSettings } from "@/lib/settings-persistence";
 import { useExitPresence } from '@/components/ui/motion';
@@ -514,9 +514,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const visibleEdits = pendingEdits && pendingScope && pendingScope.viewerId === session?.user.id && pendingScope.viewerId === baseData?.viewer.id &&
     pendingScope.workspaceId === baseData.workspace.id && pendingScope.workspaceKey === baseData.workspace.urlKey &&
     retainedLocalAuthority(pendingScope.viewerId, pendingScope.workspaceId, pendingScope.workspaceKey)?.token === pendingEdits.token ? pendingEdits.edits : undefined;
-  const [labelBatches, setLabelBatches] = useState<{ scope: string; rows: Issue[]; answer: Promise<Issue[]> }[]>([]);
-  const labelScope = JSON.stringify([baseData?.workspace.id, baseData?.viewer.id, session?.user.id, baseData?.sync?.authzEpoch]);
-  const confirmed = useMemo(() => {
+  const data = useMemo(() => {
     if (!baseData || !visibleEdits?.length) return baseData;
     const byIssue = new Map<string, Issue>();
     for (const edit of visibleEdits) {
@@ -525,15 +523,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     return byIssue.size ? deriveResourceCounts({ ...baseData, issues: baseData.issues.map(issue => byIssue.get(issue.id) ?? issue) }) : baseData;
   }, [baseData, visibleEdits]);
-  const data = useMemo(() => {
-    if (!confirmed || !labelBatches.length) return confirmed;
-    const rows = new Map(confirmed.issues.map(issue => [issue.id, issue]));
-    for (const batch of labelBatches) if (batch.scope === labelScope) for (const row of batch.rows) {
-      const current = rows.get(row.id);
-      rows.set(row.id, { ...(current ?? row), labels: row.labels, pendingLabels: true });
-    }
-    return { ...confirmed, issues: [...rows.values()] };
-  }, [confirmed, labelBatches, labelScope]);
   const updateHash = pathRoute.kind === "project" || pathRoute.kind === "initiative" ? location.hash : "";
   const route = useMemo(() => withUpdateFragment(pathRoute, updateHash, data), [pathRoute, updateHash, data]);
   // Label pickers read each group's type (single- or multi-select) from the workspace's label groups.
@@ -5175,38 +5164,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     return settings;
   };
-  const updateIssuesFromPage = async (ids: string[], input: IssueBatchEdit, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => {
+  const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => {
     const selection = new Set(ids);
     const pending = visibleEdits?.some(edit => selection.has(edit.issueId)) || (localRealtimeScope && hasPendingIssueEdit(localRealtimeScope, selection));
     const versions = pending ? undefined : Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
     const apply = (issues: Issue[]) => setData(current => current?.issueCollectionPaged
       ? { ...current, issues: mergeIssueRecords(current.issues, issues) } : current && mergeRefreshedIssues(current, issues));
-    const choice = input.labelChoice;
-    const prior = choice && labelBatches.filter(batch => batch.scope === labelScope && batch.rows.some(row => selection.has(row.id)));
-    let cancelled = false;
-    const prepare = prior?.length && choice && data ? async () => {
-      // Only follow answers for edits that supplied the visible selection.
-      const answers = await Promise.all(prior.map(batch => batch.answer)).catch(error => { cancelled = true; throw error });
-      const latest = new Map(answers.flat().map(row => [row.id, row]));
-      return batchLabelEdit(choice.issues.map(row => latest.get(row.id) ?? row), data.labels, choice.labelId, choice.selected);
-    } : undefined;
-    const answer = batchUpdateIssues(ids, input, data?.workspace.urlKey, versions, prepare);
-    if (choice && data && ids.length <= 1000) {
-      const labels = new Map(data.labels.map(label => [label.id, label]));
-      const optimistic = choice.issues.map(row => ({ ...row, labels: input.labelIdsByIssue![row.id].flatMap(id =>
-        labels.get(id) ?? row.labels.find(label => label.id === id) ?? []) }));
-      setLabelBatches(current => [...current, { scope: labelScope, rows: optimistic, answer }]);
-    }
-    const issues = await answer.catch(error => {
-      if (cancelled || !sameWorkspace(dataRef.current)) throw error;
+    const issues = await batchUpdateIssues(ids, input, data?.workspace.urlKey, versions).catch(error => {
+      if (!sameWorkspace(dataRef.current)) throw error;
       const conflict = error instanceof ApiError && error.status === 409 && error.code === "VERSION_CONFLICT";
       if (conflict && Array.isArray(error.current)) apply(error.current);
       toast.error(translateTitle(conflict ? "Issue changed in another session" : message), {
         description: conflict ? translateTitle("Review the selected issues and try again.") : error instanceof Error ? translateTitle(error.message) : undefined,
       });
       throw error;
-    }).finally(() => {
-      if (choice) setLabelBatches(current => current.filter(batch => batch.answer !== answer));
     });
     apply(issues);
     return issues;
@@ -7511,7 +7482,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onUpdateCycle={(input) => changeCycle(selectedCycle.id, input)}
               onStartCycle={() => startCycle(selectedCycle)}
               onUpdateIssue={updateIssueById}
-              onUpdateIssues={updateIssuesFromPage}
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateIssue={(context) => openCreateIssue({ ...context, teamId: cycleTeam.id, cycleId: selectedCycle.id })}
@@ -8541,7 +8511,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }}
               onOpenIssue={openIssue}
               onUpdateIssue={(id, input, record) => record ? updateIssueById(record, input) : updateIssueFromPage(id, input)}
-              onUpdateIssues={updateIssuesFromPage}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
                 setCreateProjectId(projectId);

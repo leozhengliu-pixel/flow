@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-types'
@@ -11,6 +12,7 @@ import {
   applyExplorerFilters,
   buildExplorerIssueGroups,
   createExplorerRowCache,
+  deleteIssueSelection,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
   executeExplorerBulkAction,
@@ -490,6 +492,41 @@ describe('paged explorer row sources', () => {
   })
 })
 
+it('refuses any overlap with a pending deletion and allows disjoint issues and later retries', async () => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const remove = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+  const confirm = vi.fn().mockResolvedValue(true)
+  const start = (...ids: string[]) => deleteIssueSelection(ids.map(id => ({ id, version: 1 })), remove, confirm)
+  const first = start('one', 'two')
+  await Promise.resolve()
+  try {
+    expect(remove).toHaveBeenCalledOnce()
+    expect.soft(await start('two', 'three')).toBeNull()
+    expect.soft(await start('two')).toBeNull()
+    expect(await start()).toBeNull()
+    await start('three')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(remove.mock.calls.map(([ids]) => ids)).toEqual([['one', 'two'], ['three']])
+  } finally { finish(); await first }
+  await start('two')
+  expect(remove).toHaveBeenLastCalledWith(['two'], { two: 1 })
+})
+
+it.each([1, 2])('explains trash retention before deleting a selection of %i', async count => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(false)
+  const remove = vi.fn()
+  const rows = [makeIssue({ id: 'one', identifier: 'ISS-1' }), makeIssue({ id: 'two' })].slice(0, count)
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: rows.map(row => row.id), data: makeBootstrap(),
+      issuesById: new Map(rows.map(row => [row.id, row])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: remove })
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(count === 1 ? 'Delete ISS-1?' : 'Delete 2 issues?', {
+      description: issueDeleteDescription(), confirmLabel: 'Delete',
+    })
+    expect(remove).not.toHaveBeenCalled()
+  } finally { confirm.mockRestore() }
+})
+
 it('refuses an oversized deletion before reading or writing any issue', async () => {
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   const error = vi.spyOn(toast, 'error').mockReturnValue(0)
@@ -514,28 +551,4 @@ it('reuses unchanged rows when an unpaged filter hides or shows relatives and mi
   expect(first.milestoneProgress).toBe(50)
   expect(rows([item], data)[0]).toBe(first)
   expect(rows(data.issues, data)[0]).toBe(first)
-})
-
-it('sends one versioned replacement per selected issue, preserving unrelated labels and replacing single-select peers', async () => {
-  const a = { ...label, id: 'a', groupId: undefined }, b = { ...a, id: 'b' }
-  const peer = { ...label, groupId: 'kind', id: 'old' }, next = { ...peer, id: 'next' }
-  const issues = Array.from({ length: 30 }, (_, i) => makeIssue({ id: 'row-' + i, version: i + 1, labels: i % 2 ? [b, next] : [a, peer] }))
-  const ids = issues.map(issue => issue.id)
-  const onUpdateIssue = vi.fn(async () => issues[0]), onUpdateIssues = vi.fn(async () => issues)
-  const args = { action: 'labels' as const, value: 'next', ids, issuesById: new Map(issues.map(issue => [issue.id, issue])),
-    data: makeBootstrap({ issues, labels: [a, b, peer, next] }), onUpdateIssue, onUpdateIssues }
-  await executeExplorerBulkAction(args)
-  expect(onUpdateIssue).not.toHaveBeenCalled()
-  expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
-    labelChoice: { issues, labelId: 'next', selected: true },
-    expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
-    labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, [i % 2 ? 'b' : 'a', 'next']])),
-  })
-  onUpdateIssues.mockClear()
-  await executeExplorerBulkAction({ ...args, selectLabel: false })
-  expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
-    labelChoice: { issues, labelId: 'next', selected: false },
-    expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
-    labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, i % 2 ? ['b'] : ['a', 'old']])),
-  })
 })

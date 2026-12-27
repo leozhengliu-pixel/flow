@@ -15,7 +15,7 @@ import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
 import { compareDateFilter, localDay, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
-import { batchLabelEdit, labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
+import { labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
 import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy'
 import { estimateOnTeamScale } from '@/lib/estimates'
@@ -24,6 +24,7 @@ import { statusGroupIndex, type StatusGroupIndex } from '@/lib/status-groups'
 import { milestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { buildIssueGroups, groupMoveUpdate, nestIssueRows } from './issue-grouping'
 import { confirmAction } from '@/components/ui/action-dialog-service'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { AGENT_SESSION_STATE_FILTERS, agentSessionStatesFor, agentsAvailable, assigneeCandidates, assigneeUpdate, isAssignableAgent } from '@/lib/agent-members'
 import { CUSTOMER_NUMBER_PREFIXES, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues } from './customer-filter'
 import { countTriageSuggestions, emptyTriageCounts, matchesTriageIntelligence, triageIntelligenceFilterOptions } from './triage-intelligence-filter'
@@ -498,22 +499,21 @@ const deleting = new Set<string>()
 type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
 export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
   const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
-  if (confirming.has(session) || [...versions.keys()].every(id => deleting.has(id))) return null
+  if (!versions.size || confirming.has(session) || [...versions.keys()].some(id => deleting.has(id))) return null
   if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
   confirming.add(session)
   let accepted: boolean
   try {
-    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
+    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: issueDeleteDescription(), confirmLabel: 'Delete' }))
   } finally { confirming.delete(session) }
   if (!accepted || session.aborted) return null
   const ids = [...versions.keys()]
   ids.forEach(id => deleting.add(id))
   try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, batchLabels = true, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
-  batchLabels?: boolean
   subscribersLoaded?: boolean
   ids: string[]
   value?: string
@@ -532,9 +532,6 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
-    const issues = ids.map(id => issuesById.get(id)!)
-    if (issues.some(issue => !issue)) { toast.error('Could not load issue'); return null }
-    if (batchLabels && issues.length > 1 && issues.every(issue => issue.version > 0)) return onUpdateIssues(ids, batchLabelEdit(issues, data.labels, value, selected))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
   if (action === 'subscribers' && value != null) {
