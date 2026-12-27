@@ -36,7 +36,7 @@
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
-        "WorkspaceMetadata"
+        "BeginSettingsDirectory"
       ],
       "reason": "Declares webhook/failure fields for configuration and one webhook key for background cursor updates; canonical persistence retains audits, events and secret storage outside the transaction. Off mode forwards to the original accessor. The worked examples cover creation, read, deletion and cursor writes."
     },
@@ -58,7 +58,7 @@
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
-        "WorkspaceMetadataFields"
+        "BeginSettingsDirectory"
       ],
       "reason": "Declares webhook/failure fields for configuration and one webhook key for background cursor updates; canonical persistence retains audits, events and secret storage outside the transaction. Off mode forwards to the original accessor. The worked examples cover creation, read, deletion and cursor writes."
     },

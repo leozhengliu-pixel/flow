@@ -2,6 +2,11 @@
   "source": "store/triage_suggestion_read.go",
   "unmigrated": 0,
   "consumers": {
+    "BeginSettingsDirectory": {
+      "owner": "P21", "status": "reviewed",
+      "reason": "The caller owns the complete fields of one installed generation through Close. Legacy reads copy the requested fields.",
+      "accessors": ["BeginInstalledMetadataRead", "WorkspaceMetadataFieldsContext"]
+    },
     "ViewerProjectionScope": {
       "owner": "P21",
       "status": "reviewed",

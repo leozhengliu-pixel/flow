@@ -47,7 +47,7 @@ func auditStreamWebhook(data *domain.Bootstrap) int {
 }
 
 func (s *server) getAuditStream(w http.ResponseWriter, r *http.Request) {
-	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), auditStreamScope())
+	read, ok, err := s.store.BeginSettingsDirectory(r.Context(), workspaceKey(r), auditStreamScope().Fields...)
 	if err != nil {
 		issueRecordsError(w, err)
 		return
@@ -56,6 +56,8 @@ func (s *server) getAuditStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
+	defer read.Close()
+	data := read.Data
 	status := auditStreamStatus{Failures: []domain.WebhookFailureEvent{}}
 	if index := auditStreamWebhook(&data); index >= 0 {
 		webhook := publicWebhook(data.Webhooks[index])
@@ -208,14 +210,12 @@ func (s *server) deleteAuditStream(w http.ResponseWriter, r *http.Request) {
 // first. Each entry is retried with backoff; after the last attempt it is
 // recorded as a failure and skipped. A stream failing for a day is disabled.
 func (s *server) streamAuditLog(ctx context.Context, workspace string, now time.Time) {
-	hooks, ok, readErr := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, store.MetadataRecordScope{Fields: []string{"webhooks"}}, "webhooks")
-	if readErr != nil || !ok || auditStreamWebhook(&hooks) < 0 {
-		return
-	}
-	data, ok, readErr := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, store.MetadataRecordScope{Fields: []string{"webhooks"}}, "webhooks")
+	read, ok, readErr := s.store.BeginSettingsDirectory(ctx, workspace, "webhooks")
 	if readErr != nil || !ok {
 		return
 	}
+	defer read.Close()
+	data := read.Data
 	index := auditStreamWebhook(&data)
 	if index < 0 {
 		return

@@ -361,13 +361,28 @@ func (r *InstalledMetadataRead) TriageProjectedWorkspace(ctx context.Context, us
 	return r.projectedWorkspace(ctx, userID, false, fields, "projects", "labels", "labelGroups", "initiatives")
 }
 
+// BeginSettingsDirectory owns complete fields from one generation until Close.
+func (s *SQLiteStore) BeginSettingsDirectory(ctx context.Context, workspace string, fields ...string) (*ProjectedWorkspaceRead, bool, error) {
+	if !s.BoundedMetadataEnabled() {
+		data, ok, err := s.WorkspaceMetadataFieldsContext(ctx, workspace, fields...)
+		return &ProjectedWorkspaceRead{Data: data}, ok, err
+	}
+	source, ok, err := s.BeginInstalledMetadataRead(ctx, workspace)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	defer source.Close()
+	read, err := source.TrustedWorkspace(ctx, fields...)
+	return read, err == nil, err
+}
+
 // trustedWorkspaceFields are the complete collections TrustedWorkspace may
 // read besides the core fields.
-var trustedWorkspaceFields = []string{"teams", "teamParents", "teamSettings", "states", "users", "members"}
+var trustedWorkspaceFields = []string{"teams", "teamParents", "teamSettings", "states", "users", "members", "workspaceSettings", "integrationConnections", "webhooks", "webhookFailureEvents", "releases"}
 
 // TrustedWorkspace reads this generation's core fields and the named
-// complete collections, unprojected, for a development-mode (no principal)
-// directory. Select serves record batches and refuses a selection of more
+// complete collections, unprojected, for trusted internal callers.
+// Select serves record batches and refuses a selection of more
 // than MetadataRecordBatchMaxKeys records, so it cannot answer a directory
 // of a workspace with more teams, states or users than that. Each field is
 // charged to the read's own work like ProjectedWorkspace's policy fields;

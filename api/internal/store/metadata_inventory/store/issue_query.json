@@ -5,8 +5,8 @@
     "releaseAssociatedIssueIDs": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Without a legacy view, bounded issue queries read the releases field through the scoped metadata accessor. The release ID and slug matching and the resulting issue scope stay the same.",
-      "accessors": ["WorkspaceMetadataFieldsScoped"]
+      "reason": "Without a legacy view, bounded issue queries read the releases field from one installed generation. The release ID and slug matching and the resulting issue scope stay the same.",
+      "accessors": ["BeginSettingsDirectory"]
     },
     "PagedWorkspaceMetadata": {
       "owner": "P21",
