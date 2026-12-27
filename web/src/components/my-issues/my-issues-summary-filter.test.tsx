@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import * as panels from '@/components/issue-explorer/saved-view-panels'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
 import { MyIssuesRow } from './my-issues-list'
@@ -163,4 +164,25 @@ it('projects only the changed My issues page record and defers menu counts', () 
   expect(counts).toHaveBeenCalledTimes(1)
   rerender(view({ ...data, states: [...data.states] }))
   expect(reads).toBeGreaterThan(0)
+})
+
+it('keeps delete pending until the server confirms it', async () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issueSlas: [] })
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  onTestFinished(() => { confirm.mockRestore(); bar.mockRestore() })
+  let finish!: () => void
+  const remove = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  render(<MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onDeleteIssues={remove} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  fireEvent.click(screen.getAllByRole('checkbox', { name: 'Select issue' })[0])
+  const props = () => bar.mock.calls.at(-1)![0]
+  const start = () => props().onAction('delete', props().selectedIssues)
+  await act(async () => { start() })
+  expect(remove).toHaveBeenCalledOnce()
+  expect.soft(screen.getByRole('button', { name: 'Open command menu' })).toBeDisabled()
+  await act(async () => { await model.deleteIssueSelection(props().selectedIssues, vi.fn().mockResolvedValue(null)) })
+  expect.soft(confirm).toHaveBeenCalledOnce()
+  await act(async () => finish())
+  expect(props().selectedIssues).toHaveLength(0)
 })

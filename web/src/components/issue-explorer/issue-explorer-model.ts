@@ -501,7 +501,7 @@ export async function deleteIssueSelection(rows: { id: string; version?: number;
   confirming.add(session)
   try {
     const accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
-    return accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null
+    return accepted && !session.aborted ? await remove([...versions.keys()], Object.fromEntries(versions)) : null
   } finally { confirming.delete(session) }
 }
 export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
