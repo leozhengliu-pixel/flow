@@ -887,6 +887,9 @@ client host).
 | `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized workspace state size. Mutations fail before exceeding this limit. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
+The first change to a team's shared issue statuses also updates issues in that team and its inheriting sub-teams, and HTTP 413 for the transaction limit means the whole change rolled back.
+For this change, temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
+
 On MySQL and PostgreSQL, allow for each server's main pool, eight extra
 connections for session and account reads and one startup lock connection.
 MySQL can use two more per server to interrupt canceled checks and read

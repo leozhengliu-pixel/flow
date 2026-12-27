@@ -457,6 +457,7 @@ export const zhCN: Record<string, string> = {
   "Enable Asks": "启用请求",
   "Allow members to create issues through Asks": "允许成员通过请求创建事项",
   "Loading issue statuses…": "正在加载事项状态…",
+  "This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.": "此次更改超出了配置的事务大小限制，未做任何更改。管理员可以为此次更改临时调高 server.database.maxTransactionBytes。",
   "Could not load issue statuses": "无法加载事项状态",
   "Delete issue status": "删除事项状态",
   "Delete the status": "删除状态",

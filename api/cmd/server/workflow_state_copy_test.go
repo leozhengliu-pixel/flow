@@ -1,7 +1,11 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -89,5 +93,49 @@ func TestWorkflowStateFirstDefault(t *testing.T) {
 	settings := requestJSON[domain.TeamSettings](t, h, "PATCH", "/api/teams/team_test/settings", change, 200)
 	if settings.DefaultStateID != "team_test_state_todo" || findIssue(t, db.bootstrap(t).Issues, issue.ID).State.ID != "team_test_state_progress" {
 		t.Fatal("default and inherited issue must use the copied statuses")
+	}
+}
+
+func TestWorkflowStateCopyLimit(t *testing.T) {
+	cfg := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+	cfg.MaxTransactionBytes = 1 << 20
+	db := newScaleDatabaseForStore(t, openScaleServerTestStore(t, cfg), cfg, false)
+	host := httptest.NewServer(db.handler(t, false))
+	defer host.Close()
+	owner, editor := db.login(t, host.URL, db.users[0]), db.login(t, host.URL, db.users[1])
+	issues := host.URL + "/api/issue-records"
+	small := authRequest[domain.Issue](t, editor, "POST", issues, map[string]string{"teamId": "team_test", "title": "Small edit"}, db.key, 201)
+	for range 17 {
+		authRequest[domain.Issue](t, owner, "POST", issues, map[string]string{"teamId": "team_test", "title": "Copy status", "description": strings.Repeat("x", 64<<10)}, db.key, 201)
+	}
+	team := host.URL + "/api/teams/team_test"
+	states := authRequest[[]domain.WorkflowState](t, owner, "GET", team+"/states", nil, db.key, 200)
+	before := hotMutationRows(t, db)
+	for _, test := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"PATCH", "/states/state_todo", map[string]any{"name": "Ready"}},
+		{"POST", "/states/reorder", map[string]any{"stateIds": workflowOrderIDs(states)}},
+		{"POST", "/states", map[string]any{"name": "Review", "type": "started"}},
+		{"PATCH", "/settings", map[string]any{"defaultStateId": "state_todo"}},
+	} {
+		refusal := authRequest[map[string]string](t, owner, test.method, team+test.path, test.body, db.key, http.StatusRequestEntityTooLarge)
+		if refusal["code"] != "INVALID_INPUT" || refusal["error"] != "This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change." {
+			t.Fatalf("%s refusal = %v", test.path, refusal)
+		}
+		after := hotMutationRows(t, db)
+		for _, group := range []string{"root", "metadata", "issues", "content", "events"} {
+			if !reflect.DeepEqual(before[group], after[group]) {
+				t.Fatalf("%s changed %s", test.path, group)
+			}
+		}
+		if got := authRequest[[]domain.WorkflowState](t, owner, "GET", team+"/states", nil, db.key, 200); !slices.Equal(got, states) {
+			t.Fatalf("%s changed visible states", test.path)
+		}
+	}
+	edited := authRequest[domain.Issue](t, editor, "PATCH", issues+"/"+small.ID, map[string]string{"title": "After refusal"}, db.key, 200)
+	if edited.Title != "After refusal" {
+		t.Fatal("second editor's change was not saved")
 	}
 }

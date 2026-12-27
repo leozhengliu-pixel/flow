@@ -464,6 +464,7 @@ function useTeamSettings(
   team: Team,
   onReload: () => Promise<void>,
 ) {
+  const { t } = useI18n();
   const [settings, setSettings] = useState(
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
   );
@@ -492,7 +493,7 @@ function useTeamSettings(
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setSettings(previous);
-      toast.error(message(error));
+      toast.error(t(message(error)));
     }
   };
   return { settings, setSettings, save };
@@ -2797,7 +2798,7 @@ function StatusesSettings({
       await action();
       refreshAfterConfirmedWrite(reload);
     } catch (error) {
-      toast.error(message(error));
+      toast.error(t(message(error)));
     }
   };
   const reorder = (next: WorkflowState[]) => void run(async () => {

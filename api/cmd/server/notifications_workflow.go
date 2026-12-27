@@ -578,6 +578,14 @@ func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, states)
 }
 
+func respondWorkflowMutation(w http.ResponseWriter, err error, success int, value any) {
+	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.")
+		return
+	}
+	respondMutation(w, err, success, value)
+}
+
 func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 	var input domain.WorkflowStateMutationInput
 	if !decodeJSON(w, r, &input) || input.Name == nil || strings.TrimSpace(*input.Name) == "" || input.Type == nil {
@@ -625,7 +633,7 @@ func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return created.ID, nil
 	})
-	respondMutation(w, err, http.StatusCreated, created)
+	respondWorkflowMutation(w, err, http.StatusCreated, created)
 }
 
 // A settings page can still hold the shared IDs when a team first copies its workflow.
@@ -713,7 +721,7 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 		payload["teamId"], payload["state"] = teamID, updated
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
@@ -759,7 +767,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
 			return
 		}
-		respondMutation(w, err, http.StatusOK, nil)
+		respondWorkflowMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -813,7 +821,7 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Request) {
@@ -1284,7 +1292,7 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 		updated = settings
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 // teamSettingsIssueCascade lists the teams whose issues a settings patch

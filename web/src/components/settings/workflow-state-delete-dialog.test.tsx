@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 import { WorkflowStateDeleteDialog } from './workflow-state-delete-dialog'
+import { toast } from '@/lib/toast'
+import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
+import { loadChineseDictionary } from '@/i18n/translate'
 import { reorderWorkflowStates, deleteWorkflowState, fetchWorkflowStates, listIssueRecordGroups, updateWorkflowState } from '@/lib/api'
 import { makeBootstrap, backlog, started, completed } from '@/test/fixtures'
 import type { WorkflowState } from '@/types/flow'
@@ -139,5 +142,17 @@ describe('first workflow reorder', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete status' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Delete status' }))
     expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
+  })
+
+  const refusal = 'This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.'
+  it.each([['en-US', refusal], ['zh-CN', '此次更改超出了配置的事务大小限制，未做任何更改。管理员可以为此次更改临时调高 server.database.maxTransactionBytes。']])('keeps the old order and explains the limit in %s', async (locale, message) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    await loadChineseDictionary()
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    vi.mocked(reorderWorkflowStates).mockRejectedValueOnce(new Error(refusal))
+    await moveUp()
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message))
+    expect(screen.getByText('In progress').compareDocumentPosition(screen.getByText('Staged')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    error.mockRestore()
   })
 })
