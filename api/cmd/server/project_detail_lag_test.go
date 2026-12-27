@@ -1,0 +1,105 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
+
+	"github.com/alicebob/miniredis/v2"
+)
+
+func TestProjectDetailDuringPeerLag(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := issueBootstrapRoutesSeed(t, writer)
+	workspace := f.data.Workspace.URLKey
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: workspace, ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir()}
+	peer.coordinationStarted.Store(true)
+	cleanupTestServer(t, peer)
+
+	edit := func(private bool) {
+		t.Helper()
+		err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_detail", "", nil, func(data *domain.Bootstrap) error {
+			var target, hidden *domain.Project
+			for i := range data.Projects {
+				switch data.Projects[i].ID {
+				case f.project:
+					target = &data.Projects[i]
+				case "m2-unrelated":
+					hidden = &data.Projects[i]
+				}
+			}
+			if target == nil || hidden == nil {
+				return errors.New("missing fixture project")
+			}
+			target.Name = "Latest peer edit"
+			if private {
+				target.TeamIDs = hidden.TeamIDs
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(workspace)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(false)
+	blocked := make(chan struct{})
+	timer := time.AfterFunc(4*time.Second, func() { close(blocked) })
+	defer timer.Stop()
+	peer.workspaceVersions.mu.Lock()
+	peer.workspaceVersions.loading = map[string]*workspaceReload{workspace: {done: blocked}}
+	peer.workspaceVersions.mu.Unlock()
+	mux := http.NewServeMux()
+	dispatches := 0
+	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
+		dispatches++
+		if r.Context().Value(issueReadSnapshotKey{}) == nil {
+			t.Error("detail has no authorization snapshot")
+		}
+		if dispatches == 2 {
+			// Commit a change of visibility between selection and delivery.
+			edit(true)
+		}
+		peer.getProjectRecord(w, r)
+	})
+	handler := peer.withColdMetadataRouteMux(mux, peer.authenticate(mux))
+	get := func() *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+f.project))
+		if state, err := peer.store.WorkspacePeerState(t.Context(), workspace); err != nil || state.Current {
+			t.Fatalf("expected a lagging peer, current=%t err=%v", state.Current, err)
+		}
+		select {
+		case <-blocked:
+			t.Fatal("installation gate opened before delivery")
+		default:
+		}
+		return w
+	}
+	got := decodeRecorder[domain.Project](t, get(), http.StatusOK)
+	if got.ID != f.project || got.Name != "Latest peer edit" || len(got.DependencyIDs) != 0 {
+		t.Fatal("detail did not use the committed project and dependency visibility")
+	}
+	if w := get(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), got.Name) || dispatches != 2 {
+		t.Fatalf("changed team access returned %d after %d dispatches", w.Code, dispatches)
+	}
+}

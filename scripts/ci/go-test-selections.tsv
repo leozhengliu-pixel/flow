@@ -1036,6 +1036,7 @@ dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
+dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
@@ -3359,6 +3360,7 @@ dialect	./internal/store	TestProjectDetailDisplayAfterScopedEdit
 dialect	./internal/store	TestProjectDetailDisplayInstalledOwnership
 dialect	./internal/store	TestProjectDetailDisplaySQLBatch
 dialect	./internal/store	TestProjectDetailDisplayWork
+dialect	./internal/store	TestProjectDetailSnapshotByID
 dialect	./internal/store	TestProjectDirectoryAccessPinnedAdmission
 dialect	./internal/store	TestProjectDirectoryAdmissionsIgnoreHistoryLength
 dialect	./internal/store	TestProjectDirectoryBoundaryRejectsNewEdges
