@@ -1291,9 +1291,23 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		path := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), string(filepath.Separator))
+		if strings.HasPrefix(strings.ToLower(filepath.ToSlash(path)), "assets/") || strings.HasPrefix(r.URL.Path, "/assets/") {
+			name, ok := hashedAssetName(r.URL.Path)
+			if ok && (serveDiskAsset(w, r, assetDir{path: s.staticPath}, name) || s.assets != nil && s.serveFallbackAsset(w, r, name)) {
+				return
+			}
+			ext := strings.ToLower(filepath.Ext(path))
+			fileRequest := staticAssetExtensions[ext] || ext == ".br" || ext == ".gz"
+			if strings.Contains(r.URL.Path, "/../") || fileRequest && !namedPagePath(r.URL.EscapedPath()) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.NotFound(w, r)
+				return
+			}
+			path = "" // A workspace named assets can still have page routes.
+		}
 		w, finish := compressStaticResponse(w, r)
 		defer finish()
-		path := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), string(filepath.Separator))
 		if path == "" {
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFile(w, r, filepath.Join(s.staticPath, "index.html"))
@@ -1305,18 +1319,13 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 			if r.URL.Path == "/sw.js" {
 				// The worker script must always revalidate so a fix or kill switch reaches clients.
 				w.Header().Set("Cache-Control", "no-cache")
-			} else if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fonts/") {
+			} else if strings.HasPrefix(r.URL.Path, "/fonts/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else if strings.HasPrefix(r.URL.Path, "/tour/") || strings.HasPrefix(r.URL.Path, "/email/") {
 				// Tutorial clips and email images keep their names across releases.
 				w.Header().Set("Cache-Control", "public, max-age=86400")
 			}
 			files.ServeHTTP(w, r)
-			return
-		}
-		// A hashed file another release built: a page from that release,
-		// answered by this replica during a rolling update or rollback.
-		if name, ok := hashedAssetName(r.URL.Path); ok && s.assets != nil && s.serveFallbackAsset(w, r, name) {
 			return
 		}
 		// A missing asset is a 404, not the app: a stale client asking for an

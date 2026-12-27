@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CARRIED_RELEASES_FILE, MANIFEST_FILE, carryReleaseAssets, readRelease, releaseId, releaseManifest, writeReleaseManifest } from './release-assets.ts'
 
@@ -36,6 +37,33 @@ async function image(dist: string, previousImage: string | undefined, keep = 2) 
 const files = async (dir: string) => (await readdir(dir).catch(() => [])).sort()
 
 describe('release assets', () => {
+  it('builds reproducible text encodings and carries each file once', async () => {
+    const dist = await build([], { withoutManifest: true })
+    const dir = path.join(dist, 'assets')
+    const text = 'export default "release asset"\n'.repeat(300)
+    const names = ['app.js', 'app.css', 'icon.svg', 'data.json', 'readme.txt']
+    const skipped = ['small.js', 'page.html', 'photo.png', 'noise.js']
+    for (const name of [...names, ...skipped]) await writeFile(path.join(dir, name), text)
+    await writeFile(path.join(dir, 'small.js'), 'a'.repeat(1024))
+    await writeFile(path.join(dir, 'noise.js'), gzipSync(await readFile('package.json')))
+    await writeFile(path.join(dist, 'sw.js'), text)
+    const plugin = releaseManifest() as unknown as { configResolved(config: unknown): void; closeBundle(): Promise<void> }
+    plugin.configResolved({ root: dist, build: { outDir: '.' } })
+    const expected = [...names.flatMap(name => [name, name + '.br', name + '.gz']), ...skipped].sort()
+    for (let run = 0; run < 2; run++) {
+      await plugin.closeBundle()
+      expect(await files(dir)).toEqual(expected)
+      expect((await readRelease(dist))?.assets).toEqual(expected)
+      expect(await files(dist)).toEqual([MANIFEST_FILE, 'assets', 'index.html', 'sw.js'])
+      for (const name of names) {
+        expect(await readFile(path.join(dir, name + '.br'))).toEqual(brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }))
+        expect(await readFile(path.join(dir, name + '.gz'))).toEqual(gzipSync(text, { level: 9 }))
+      }
+    }
+    const next = await image(await build(['app.js', 'app.js.br', 'app.js.gz']), await image(dist, undefined))
+    expect(await files(path.join(next, 'web-previous', 'assets'))).toEqual(expected.filter(name => !name.startsWith('app.js')))
+  })
+
   it('ids a release like the server does', () => {
     // api/cmd/server/static_assets.go releaseID: sha256 of the sorted names joined by newlines, 16 hex digits.
     expect(releaseId(['route-AAAA2222.js', 'index-AAAA1111.js'])).toBe('550de73505de6aee')
