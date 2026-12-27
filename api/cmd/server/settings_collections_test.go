@@ -1,0 +1,477 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func settingsCollectionFixture(t *testing.T, seed func(*domain.Bootstrap)) (*scaleDatabase, *server) {
+	t.Helper()
+	db := newScaleDatabase(t)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.collections", "", nil, func(data *domain.Bootstrap) error {
+		seed(data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo := db.repo
+	if !repo.BoundedMetadataEnabled() {
+		var err error
+		repo, err = repo.BoundedMetadataViewForTesting(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db, &server{store: repo, authDisabled: true}
+}
+
+func savedCollectionData(t *testing.T, db *scaleDatabase) domain.Bootstrap {
+	t.Helper()
+	data, ok := db.repo.BootstrapForContext(workspaceFixtureContext(t.Context()), db.key)
+	if !ok {
+		t.Fatal("missing workspace")
+	}
+	return data
+}
+
+func callCollectionHandler(t *testing.T, db *scaleDatabase, s *server, handler func(*server, http.ResponseWriter, *http.Request), body string, status int, result any) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := pointSettingsRequest(db.key, db.users[0], nil, body)
+	scaleCallWithOutputOwner(s, w, r, handler)
+	if w.Code != status {
+		t.Fatalf("status %d, want %d", w.Code, status)
+	}
+	if result != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func connectionList(n int) []domain.IntegrationConnection {
+	result := make([]domain.IntegrationConnection, n)
+	for i := range result {
+		id := fmt.Sprintf("source%02d", i)
+		result[i] = domain.IntegrationConnection{ID: id, Provider: id, Name: id, Status: "connected"}
+	}
+	return result
+}
+
+func TestLoopSettingsMemberDirectory(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.Members = nil
+		for i := range 60 {
+			id := fmt.Sprintf("member%02d", i)
+			data.Members = append(data.Members, domain.WorkspaceMember{User: domain.User{ID: id, Name: id, App: true}, Role: "app", Status: "active"})
+		}
+		data.IntegrationConnections = connectionList(60)
+	})
+	var got loopConfigResponse
+	callCollectionHandler(t, db, s, (*server).getLoopConfig, "", 200, &got)
+	if len(got.TrustedSourceOptions) != 121 {
+		t.Fatalf("got %d options", len(got.TrustedSourceOptions))
+	}
+	for i := range 60 {
+		if got.TrustedSourceOptions[1+i].Key != fmt.Sprintf("integration:source%02d", i) || got.TrustedSourceOptions[61+i].Key != fmt.Sprintf("appUser:member%02d", i) {
+			t.Fatalf("missing source %d", i)
+		}
+	}
+}
+
+func TestLoopSettingsSaveConnections(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.Members = []domain.WorkspaceMember{}
+		data.IntegrationConnections = connectionList(60)
+	})
+	var got loopConfigResponse
+	callCollectionHandler(t, db, s, (*server).updateLoopSettings, `{"externalLoopTriggers":true}`, 200, &got)
+	if !got.ExternalLoopTriggers || len(got.TrustedSourceOptions) != 61 {
+		t.Fatalf("saved %t, options %d", got.ExternalLoopTriggers, len(got.TrustedSourceOptions))
+	}
+	for i, c := range connectionList(60) {
+		if got.TrustedSourceOptions[1+i].Key != "integration:"+c.Provider {
+			t.Fatalf("missing %s", c.Provider)
+		}
+	}
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	saved := savedCollectionData(t, db)
+	if !saved.WorkspaceSettings.ExternalLoopTriggers || len(saved.IntegrationConnections) != 60 {
+		t.Fatal("incomplete saved settings")
+	}
+}
+
+func streamCollection(n int, stream bool) []domain.Webhook {
+	hooks := make([]domain.Webhook, n)
+	for i := range hooks {
+		hooks[i] = domain.Webhook{ID: fmt.Sprintf("hook%02d", n-i), Name: "hook", URL: "https://example.test/events"}
+	}
+	if stream {
+		hooks[n-1].AuditLog = true
+	}
+	return hooks
+}
+
+func TestAuditStreamSettingsDirectory(t *testing.T) {
+	for _, n := range []int{50, 60} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+				data.Webhooks = streamCollection(n, true)
+				data.WebhookFailureEvents = []domain.WebhookFailureEvent{}
+			})
+			var result auditStreamStatus
+			callCollectionHandler(t, db, s, (*server).getAuditStream, "", 200, &result)
+			if result.Webhook == nil || result.Webhook.ID != "hook01" || len(result.Failures) != 0 {
+				t.Fatal("missing stream")
+			}
+		})
+	}
+}
+
+func TestAuditStreamFailureDirectory(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.Webhooks = streamCollection(2, true)
+		data.WebhookFailureEvents = []domain.WebhookFailureEvent{{ID: "other", WebhookID: "hook02"}}
+		for i := range 60 {
+			data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: fmt.Sprintf("failure%02d", i), WebhookID: "hook01"})
+		}
+	})
+	var result auditStreamStatus
+	callCollectionHandler(t, db, s, (*server).getAuditStream, "", 200, &result)
+	if result.Webhook == nil || result.Webhook.ID != "hook01" || len(result.Failures) != 60 {
+		t.Fatal("missing stream history")
+	}
+	for i, item := range result.Failures {
+		if item.ID != fmt.Sprintf("failure%02d", 59-i) {
+			t.Fatalf("failure %d out of order", i)
+		}
+	}
+}
+
+func TestAuditStreamCollectionWrites(t *testing.T) {
+	enableConnectorSecrets(t)
+	for _, op := range []string{"create", "update", "remove"} {
+		t.Run(op, func(t *testing.T) {
+			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+				data.Webhooks = streamCollection(60, op != "create")
+				data.WebhookFailureEvents = []domain.WebhookFailureEvent{{ID: "other", WebhookID: "hook02"}}
+				if op == "remove" {
+					data.Webhooks[59].ID = data.Workspace.ID
+					for i := range 60 {
+						data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: fmt.Sprintf("failure%02d", i), WebhookID: data.Workspace.ID})
+					}
+				}
+			})
+			var hook domain.Webhook
+			want := 60
+			switch op {
+			case "create":
+				callCollectionHandler(t, db, s, (*server).createAuditStream, `{"url":"https://example.test/audit"}`, 201, &hook)
+				want++
+			case "update":
+				callCollectionHandler(t, db, s, (*server).updateAuditStream, `{"url":"https://example.test/audit"}`, 200, &hook)
+			case "remove":
+				callCollectionHandler(t, db, s, (*server).deleteAuditStream, "", 204, nil)
+				want--
+			}
+			if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+				t.Fatal(err)
+			}
+			data := savedCollectionData(t, db)
+			if len(data.Webhooks) != want || len(data.WebhookFailureEvents) != 1 || data.WebhookFailureEvents[0].ID != "other" {
+				t.Fatal("incorrect hook or failure count")
+			}
+			for i, original := range streamCollection(60, op != "create") {
+				if !original.AuditLog && data.Webhooks[i].ID != original.ID {
+					t.Fatalf("changed unrelated hook %d", i)
+				}
+			}
+			index := auditStreamWebhook(&data)
+			if op == "remove" {
+				if index >= 0 {
+					t.Fatal("stream remained")
+				}
+			} else if index < 0 || hook.ID != data.Webhooks[index].ID || data.Webhooks[index].URL != "https://example.test/audit" {
+				t.Fatal("stream not saved")
+			}
+		})
+	}
+}
+
+func TestAuditStreamDeliveryDirectory(t *testing.T) {
+	enableConnectorSecrets(t)
+	received := make(chan string, 64)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received <- r.Header.Get("X-Flow-Delivery") }))
+	defer target.Close()
+	now := time.Now().UTC()
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.Webhooks = streamCollection(60, true)
+		h := &data.Webhooks[59]
+		h.ID, h.URL, h.Enabled, h.AuditCursorAt = data.Workspace.ID, target.URL, true, &now
+	})
+	if err := s.store.SetAuditStreamSecret(t.Context(), db.key, db.workspaceID, "test-audit-stream-signing"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.store.DeleteAuditStreamSecret(t.Context(), db.workspaceID); err != nil {
+			t.Error(err)
+		}
+	}()
+	entry := domain.AuditLogEntry{ID: db.key, Actor: db.users[0], Action: "updated", ResourceType: "loop", CreatedAt: now.Add(time.Second)}
+	if err := s.store.AppendAuditEntries(t.Context(), db.workspaceID, entry); err != nil {
+		t.Fatal(err)
+	}
+	s.streamAuditLog(t.Context(), db.key, now.Add(2*time.Second))
+	for len(received) > 0 {
+		if <-received == entry.ID {
+			return
+		}
+	}
+	t.Fatal("audit entry not delivered")
+}
+
+func TestApplicationDocumentGrantedTeams(t *testing.T) {
+	var grants []string
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		for i := range 60 {
+			id := fmt.Sprintf("grant%02d", i)
+			grants = append(grants, id)
+			data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("G%02d", i), Name: id})
+			data.TeamSettings[id] = domain.TeamSettings{Access: "public"}
+		}
+		data.TeamSettings[grants[59]] = domain.TeamSettings{Access: "restricted"}
+	})
+	for i, id := range grants {
+		payload, err := json.Marshal(map[string]any{"agentSession": map[string]any{"document": domain.Document{InheritedTeamIDs: []string{"outside", id}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.agentSessionResourceReadable(t.Context(), domain.WebhookDelivery{WorkspaceKey: db.key, Payload: payload}, grants)
+		if err != nil || got != (i == 59) {
+			t.Fatalf("%s readable=%t err=%v", id, got, err)
+		}
+	}
+}
+
+func TestReleaseDirectoryIssueList(t *testing.T) {
+	for _, n := range []int{50, 60} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var wanted []string
+			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+				data.Releases = nil
+				for i := range n {
+					release := domain.Release{ID: fmt.Sprintf("release_%02d", i), SlugID: fmt.Sprintf("v%02d", i)}
+					if i == 0 || i == n-1 {
+						id := data.Issues[len(wanted)].ID
+						wanted = append(wanted, id)
+						release.IssueIDs = []string{id}
+					}
+					data.Releases = append(data.Releases, release)
+				}
+			})
+			page, err := s.store.QueryIssueRecords(t.Context(), store.IssueRecordQuery{Workspace: db.key, ReleaseIDs: []string{"release_00", fmt.Sprintf("v%02d", n-1)}, Archived: "all", IncludeTotal: true})
+			if err != nil || page.Total != 2 || len(page.Items) != 2 {
+				t.Fatalf("total %d, rows %d, err %v", page.Total, len(page.Items), err)
+			}
+			for _, issue := range page.Items {
+				if !slices.Contains(wanted, issue.ID) {
+					t.Fatalf("unexpected issue %s", issue.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestScopedCollectionWriteInputs(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.IntegrationConnections = connectionList(60)
+		data.Webhooks = streamCollection(60, false)
+		data.CycleSettings = map[string]domain.CycleSettings{}
+		for i := range 60 {
+			data.CycleSettings[fmt.Sprint(i)] = domain.CycleSettings{DurationWeeks: 2}
+		}
+	})
+	for _, test := range []struct{ field, event, aggregate string }{
+		{"webhooks", "webhook.updated", "application_webhooks"},
+		{"integrationConnections", "integration.disconnected", "source59"},
+		{"cycleSettings", "cycle.settings_defaults_migrated", ""},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			ctx := store.WithMetadataFields(t.Context(), test.field)
+			err := s.store.MutateWorkspaceScoped(ctx, db.key, test.event, test.aggregate, nil, store.MetadataRecordScope{Fields: []string{test.field}}, func(data *domain.Bootstrap) error {
+				switch test.field {
+				case "webhooks":
+					if len(data.Webhooks) != 60 {
+						return fmt.Errorf("hooks %d", len(data.Webhooks))
+					}
+					for i, hook := range streamCollection(60, false) {
+						if hook.ID != data.Webhooks[i].ID {
+							return fmt.Errorf("hook order at %d", i)
+						}
+					}
+					data.Webhooks[59].Name = "updated"
+				case "integrationConnections":
+					if len(data.IntegrationConnections) != 60 {
+						return fmt.Errorf("connections %d", len(data.IntegrationConnections))
+					}
+					for i, item := range connectionList(60) {
+						if data.IntegrationConnections[i].ID != item.ID {
+							return fmt.Errorf("connection order at %d", i)
+						}
+					}
+					data.IntegrationConnections = data.IntegrationConnections[:59]
+				case "cycleSettings":
+					if len(data.CycleSettings) != 60 {
+						return fmt.Errorf("teams %d", len(data.CycleSettings))
+					}
+					for i := range 60 {
+						key := fmt.Sprint(i)
+						setting := data.CycleSettings[key]
+						if setting.DurationWeeks != 2 {
+							return fmt.Errorf("missing team %s", key)
+						}
+						setting.Capacity = 4
+						data.CycleSettings[key] = setting
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	saved := savedCollectionData(t, db)
+	if len(saved.Webhooks) != 60 || saved.Webhooks[59].Name != "updated" || len(saved.IntegrationConnections) != 59 || len(saved.CycleSettings) != 60 {
+		t.Fatal("missing collection change")
+	}
+	for i := range 60 {
+		if saved.CycleSettings[fmt.Sprint(i)].Capacity != 4 {
+			t.Fatalf("missing team %d", i)
+		}
+	}
+}
+
+func manySettingKeys(t *testing.T, data *domain.Bootstrap) {
+	settings := populatedSettings(t, data.WorkspaceSettings)
+	settings.AgentInstructions = "keep"
+	settings.AllowedMCPConnectors = "approved"
+	settings.FeatureFlags = map[string]bool{"triage-intelligence": false}
+	settings.HIPAACompliance = false
+	data.WorkspaceSettings = settings
+}
+
+func TestConnectorPolicySettingKeys(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		manySettingKeys(t, data)
+		setApplicationPolicies(data, []applicationPolicy{{ID: "pending", Kind: "mcp", Shared: true, Status: "pending"}})
+	})
+	r := pointSettingsRequest(db.key, db.users[0], nil, "")
+	r.SetPathValue("id", "pending")
+	s.agent.ToolsEnabled, s.agent.WriteTools = true, true
+	t.Run("authorization", func(t *testing.T) {
+		data, item, err := s.connectorForRequest(r)
+		if !errors.Is(err, store.ErrAuthForbidden) || item.ID != "pending" || data.WorkspaceSettings.AllowedMCPConnectors != "approved" {
+			t.Fatalf("connector policy: %v", err)
+		}
+	})
+	t.Run("discovery", func(t *testing.T) {
+		grant := agentRunGrant{run: store.AgentRun{WorkspaceKey: db.key}, principal: agentRunPrincipal{UserID: db.users[0].ID}}
+		tools, err := s.discoverAgentRunConnectors(t.Context(), &grant)
+		if err != nil || len(tools) != 0 {
+			t.Fatalf("tools %d err %v", len(tools), err)
+		}
+	})
+	t.Run("call", func(t *testing.T) {
+		tool := connectorTool{Definition: agentProviderTool{Name: "read"}, Policy: applicationPolicy{ID: "pending"}}
+		ctx := context.WithValue(r.Context(), connectorToolsKey{}, []connectorTool{tool})
+		_, err := s.executeConnectorTool(r.WithContext(ctx), domain.Bootstrap{Viewer: db.users[0]}, domain.AgentToolCall{Name: "read"})
+		if err == nil || err.Error() != "MCP connection access was revoked" {
+			t.Fatalf("call policy: %v", err)
+		}
+	})
+	t.Run("headers", func(t *testing.T) {
+		target := httptest.NewServer(http.NotFoundHandler())
+		defer target.Close()
+		body := fmt.Sprintf(`{"kind":"mcp","name":"new","url":%q,"headers":{"X-Test":"value"}}`, target.URL)
+		w := httptest.NewRecorder()
+		scaleCallWithOutputOwner(s, w, pointSettingsRequest(db.key, db.users[0], nil, body), (*server).saveApplicationPolicy)
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "Connector is not allowed") {
+			t.Fatalf("policy status %d", w.Code)
+		}
+	})
+}
+
+func TestTriagePolicySettingKeys(t *testing.T) {
+	var issue domain.Issue
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		manySettingKeys(t, data)
+		issue = domain.Issue{ID: "issue_test", Team: data.Teams[0]}
+	})
+	ctx := pointSettingsRequest(db.key, db.users[0], nil, "").Context()
+	if _, err := s.generateTriageIntelligenceForIssuesBounded(ctx, db.key, []string{issue.ID}); !errors.Is(err, store.ErrNoMutation) {
+		t.Errorf("generation: %v", err)
+	}
+	if _, _, err := s.runTriageIntelligenceBounded(ctx, mcpActor{WorkspaceKey: db.key}, store.IssueRecordQuery{}, issue, issue.ID, triageRunOptions{}); !errors.Is(err, errInvalid) {
+		t.Errorf("triage policy: %v", err)
+	}
+}
+
+func TestCodingPolicySettingKeys(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) { manySettingKeys(t, data) })
+	s.coding = &codingServices{}
+	s.initCodingCore(s.coding)
+	var got codingSettingsView
+	callCollectionHandler(t, db, s, (*server).updateCodingSettings, `{"enabled":true}`, 200, &got)
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	saved := savedCollectionData(t, db).WorkspaceSettings
+	if !got.Enabled || !codingSettingsFor(saved).Enabled || saved.AgentInstructions != "keep" {
+		t.Fatal("incomplete settings")
+	}
+}
+
+func TestDocumentPermissionsUserDirectory(t *testing.T) {
+	var permissions []domain.DocumentPermission
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		for i := range 60 {
+			id := fmt.Sprintf("reader%02d", i)
+			data.Users = append(data.Users, domain.User{ID: id, Name: id, Active: true})
+			permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: id, Role: "viewer"})
+		}
+	})
+	s.uploadPath = t.TempDir()
+	handler := db.handlerFor(t, s, false)
+	doc := requestJSON[domain.Document](t, handler, "POST", "/api/documents", map[string]string{"title": "Team notes"}, 201)
+	grants := requestJSON[[]domain.DocumentPermission](t, handler, "PUT", "/api/documents/"+doc.ID+"/permissions", map[string]any{"permissions": permissions}, 200)
+	if len(grants) != 61 {
+		t.Fatalf("got %d grants", len(grants))
+	}
+	for _, p := range permissions {
+		if !slices.ContainsFunc(grants, func(grant domain.DocumentPermission) bool {
+			return grant.SubjectID == p.SubjectID && grant.Role == p.Role
+		}) {
+			t.Fatalf("missing %s", p.SubjectID)
+		}
+	}
+}
