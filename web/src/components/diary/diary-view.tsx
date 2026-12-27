@@ -69,9 +69,22 @@ export function DiaryView({
       const items = await loadEntries()
       if (signal.aborted) return
       setLoaded(!!items)
-      const pending = Object.values(latest.current).filter(draft => draft.deleting && draft.state || draft.replacing)
-      if (items) setEntries([...items, ...pending.filter(({ base }) => !items.some(item => item.id === base.id)).map(draft => draft.base)])
-      else retry.current = read
+      if (!items) {
+        retry.current = read
+        return
+      }
+      const present = new Set(items.map(item => item.id))
+      const missing: DiaryEntry[] = []
+      for (const draft of Object.values(latest.current)) {
+        const { base } = draft
+        if (present.has(base.id)) continue
+        if (draft.replacing || (draft.deleting && draft.state)) missing.push(base)
+        else if (draft.content !== base.content || draft.state === 'conflict') {
+          missing.push(base)
+          setDraft(base.id, { ...draft, state: 'conflict' })
+        }
+      }
+      setEntries([...items, ...missing])
     }
     const resume = () => retry.current?.()
     window.addEventListener('online', resume, { signal })
@@ -136,7 +149,7 @@ export function DiaryView({
       }
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
-      setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
+      setDraft(id, { ...latest.current[id], state: latest.current[id].state === 'conflict' || (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
       if (latest.current[id]?.state === 'conflict') {
         const remote = (error as { current?: DiaryEntry['document'] }).current ?? await getDocument(id, undefined, data.workspace.urlKey).catch(() => undefined)
         if (remote?.id === id) setEntries(items => items.map(item => item.id === id && (remote.version ?? 0) > (item.document.version ?? 0) ? toDiaryEntry(remote) : item))

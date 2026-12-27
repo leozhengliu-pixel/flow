@@ -219,6 +219,26 @@ describe('DiaryView', () => {
     expect(rows[0]).toHaveTextContent('Remote')
   })
 
+  it('keeps locally edited text as a conflict when the entry disappears elsewhere', async () => {
+    const own = { ...entry('Original'), id: 'removed', version: 1 }
+    const untouched = { ...entry('Other'), id: 'unchanged' }
+    vi.mocked(listDocuments).mockResolvedValue([own, untouched])
+    const user = userEvent.setup()
+    const { rerender } = render(view(own, untouched))
+    const box = (await screen.findAllByRole('textbox'))[0]
+    await user.click(box)
+    await user.keyboard('unsent')
+    vi.mocked(listDocuments).mockResolvedValue([])
+    await act(async () => rerender(view()))
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('unsent')
+    expect(screen.getByText('Could not save')).toBeInTheDocument()
+    expect(screen.queryByText('Other')).toBeNull()
+    await user.tab()
+    expect(updateDocument).not.toHaveBeenCalled()
+    expect(createDocument).not.toHaveBeenCalled()
+  })
+
   it('requests active entries for this viewer, including documents without a creator', async () => {
     vi.mocked(listDocuments).mockResolvedValue([{ ...entry('Legacy entry'), creator: { ...bootstrap().viewer, id: '' } }])
     render(view())
