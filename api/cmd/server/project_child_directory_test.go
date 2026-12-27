@@ -23,6 +23,7 @@ func TestProjectChildDirectoryReferences(t *testing.T) {
 			id, want := db.users[1].ID, "Test member"
 			if variant == "historical keys" {
 				metadataReloadSourceExec(t, db, "UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND ((field='users' AND record_key=?) OR (field IN ('teams','teamSettings') AND record_key='team_test'))", db.key, id)
+				repairFixtureJournal(t, db.repo)
 			} else {
 				want = "Last directory name"
 				if variant == "overlong" {
