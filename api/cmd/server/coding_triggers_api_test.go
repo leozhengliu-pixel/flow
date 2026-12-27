@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -161,11 +160,7 @@ type codingTriggerFixture struct {
 
 func newCodingTriggerFixture(t *testing.T, environments ...domain.CodingEnvironment) *codingTriggerFixture {
 	t.Helper()
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repository.Close() })
+	repository := selectedFixtureStore(t)
 	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
 	s.coding = &codingServices{config: appconfig.CodingConfig{Enabled: true, PRMention: "@flow", BranchPrefix: "flow/"}, hosts: map[codehost.Kind]codehost.Host{}}
 	fake := newFakeCodingStore(environments...)
