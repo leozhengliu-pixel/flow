@@ -63,6 +63,22 @@ describe('work groups', () => {
     expect(screen.getByText('Fixed it.')).toBeVisible()
   })
 
+  it('remembers expanded steps only while the conversation is mounted', async () => {
+    const user = userEvent.setup()
+    stream(activity('prompt', 'Go'), activity('thought', 'Checking'), activity('action', 'Inspect', { metadata: { result: 'Result' } }), activity('response', 'Done'))
+    const session = makeSession({ state: 'complete', phase: 'done' })
+    const page = renderConversation(session)
+    const group = await screen.findByRole('button', { name: /Worked for/ })
+    await user.click(group)
+    await user.click(screen.getByRole('button', { name: 'Inspect' }))
+    await user.click(group)
+    await user.click(group)
+    expect(screen.getByText('Result')).toBeVisible()
+    page.unmount()
+    renderConversation(session)
+    expect(await screen.findByRole('button', { name: /Worked for/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('shows the live step with the shimmer and the latest thought while working', async () => {
     stream(activity('prompt', 'Go'), activity('thought', 'Checking the tests'), activity('action', 'Bash', { metadata: { action: 'Bash', parameter: '`npm test`' } }))
     const { container } = renderConversation(makeSession({ state: 'active', phase: 'running' }))

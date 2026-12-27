@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUpRight, Link2 } from 'lucide-react'
 import { fetchGitHubApp, startGitHubAppAuthorization } from '@/lib/coding-sessions-api'
 import type { ApplicationActivity } from '@/lib/application-agents'
@@ -51,10 +51,16 @@ function InlineCode({ text }: { text: string }) {
 const plainText = (text: string) => text.replace(/`/g, '')
 
 /** Disclosure state kept per activity / group id for the page's lifetime (re-renders and refetches keep it). */
-const openState = new Map<string, boolean>()
+const DisclosureContext = createContext<Map<string, boolean> | undefined>(undefined)
+export function CodingDisclosures({ children }: { children: ReactNode }) {
+  const [choices] = useState(() => new Map<string, boolean>())
+  return <DisclosureContext value={choices}>{children}</DisclosureContext>
+}
+
 function useRememberedOpen(id: string, initial = false): [boolean, (open: boolean) => void] {
-  const [stored, setStored] = useState(() => openState.get(id))
-  return [stored ?? initial, value => { openState.set(id, value); setStored(value) }]
+  const openState = useContext(DisclosureContext)
+  const [stored, setStored] = useState(() => openState?.get(id))
+  return [stored ?? initial, value => { openState?.set(id, value); setStored(value) }]
 }
 
 /** The 16px disclosure triangle (right when closed, rotated down when open). */
