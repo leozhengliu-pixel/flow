@@ -1,3 +1,4 @@
+import { SettingsRows } from "./settings-rows";
 import { ClientStorage } from '@/lib/client-storage'
 import { clearTitleRecoveries } from '@/lib/issue-title-recovery'
 import { currentWorkspaceKey } from '@/lib/api-client'
@@ -2400,9 +2401,9 @@ function SecurityOverview({
             </Action>
           </span>
         </header>
-        {apiKeys.length > 0 && <ul className="personal-security-api-key-list">
-          {apiKeys.map((item) => (
-            <li
+        {apiKeys.length > 0 && <div role="list" className="personal-security-api-key-list">
+          <SettingsRows items={apiKeys} itemKey={item => item.id} height={66}>{item => (
+            <div
               key={item.id}
               className="personal-security-api-key-row"
               role="button"
@@ -2439,9 +2440,9 @@ function SecurityOverview({
                 onRevoke={() => setRevokeKey(item)}
                 p={p}
               />
-            </li>
-          ))}
-        </ul>}
+            </div>
+          )}</SettingsRows>
+        </div>}
       </PersonalSection>
       <PersonalSection
         id="commit-signing-key"

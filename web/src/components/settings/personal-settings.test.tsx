@@ -1,3 +1,4 @@
+import { VirtuosoMockContext } from "react-virtuoso";
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +14,7 @@ vi.hoisted(() => {
   })
 })
 
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
 import type { SettingsPageId } from '@/lib/app-routes'
@@ -485,6 +486,27 @@ describe('personal settings workflows', () => {
     expect(screen.getByRole('button', { name: '添加密钥' })).toBeEnabled()
     await userEvent.setup().click(screen.getByRole('button', { name: '新建 API 密钥' }))
     expect(input.onNavigate).toHaveBeenCalledWith('api')
+  })
+
+  it('windows a large list of personal keys and keeps the open menu mounted', async ({ onTestFinished }) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const input = props('account-security')
+    const apiKeys = Array.from({ length: 200 }, (_, i) => ({
+      id: 'key' + i, name: 'Key ' + i, scopes: [], teamIds: [], creatorId: viewer.id, prefix: 'example', createdAt: '2026-09-01T00:00:00Z',
+    }))
+    input.data = { ...input.data, apiKeys }
+    render(<MemoryRouter><I18nProvider><VirtuosoMockContext.Provider value={{ itemHeight: 66, viewportHeight: 500 }}>
+      <div className="settings-main"><PersonalSettings {...input}/></div>
+    </VirtuosoMockContext.Provider></I18nProvider></MemoryRouter>)
+    expect(await screen.findByText('Key 4')).toBeVisible()
+    expect(document.querySelectorAll('.personal-security-api-key-list .personal-security-api-key-row').length).toBeLessThan(40)
+    const trigger = within(screen.getByText('Key 4').closest<HTMLElement>('.personal-security-api-key-row')!).getByLabelText('Open menu')
+    await userEvent.setup().click(trigger)
+    fireEvent.scroll(document.querySelector('.settings-main')!, { target: { scrollTop: 6600 } })
+    expect(screen.getByText('Key 100')).toBeInTheDocument()
+    expect(trigger).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'API key menu' })).toBeVisible()
   })
 
   it('keeps the create action in the API-key card header and existing-key actions in a menu', async () => {
