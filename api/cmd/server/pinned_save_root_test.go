@@ -85,10 +85,12 @@ func TestPinnedSaveRoot(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		ws := f.data.Workspace.URLKey
 		project := f.project
-		project.ID, project.Name, project.SlugID = idgen.New("project_"), "Restored", ""
+		project.SlugID = ""
+		ids := [2]string{idgen.New("project_"), idgen.New("project_")}
 		var entries [2]string
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash", "", nil, func(data *domain.Bootstrap) error {
 			for i := range entries {
+				project.ID, project.Name = ids[i], fmt.Sprintf("Restored %d", i)
 				if err := appendTrash(data, "project", project.ID, project.Name, deletedProjectPayload{Project: project}); err != nil {
 					return err
 				}
@@ -103,7 +105,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 		_, token := d.session(f.admin)
 		for i, entry := range entries {
 			restored := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry+"/restore", nil, ws, http.StatusOK)
-			if restored.ID != project.ID {
+			if restored.ID != ids[i] {
 				t.Fatal("wrong project restored")
 			}
 			if i == 0 {
