@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
@@ -412,4 +413,18 @@ it('uses the chosen branch and prompt formats for bulk copies', async () => {
     await executeExplorerBulkAction({ action, ids: issues.map(issue => issue.id), data, issuesById: new Map(issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
     expect(writeText).toHaveBeenLastCalledWith(issues.map(issue => (action === 'copyPrompt' ? 'Fix ' : '') + issue.identifier.toLowerCase()).join('\n\n'))
   }
+})
+
+it('refuses an oversized deletion before reading or writing any issue', async () => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const read = vi.spyOn(api, 'fetchIssueRecord')
+  const onDeleteIssues = vi.fn()
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: Array.from({ length: 1001 }, (_, i) => String(i)),
+      data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues })
+    expect(onDeleteIssues).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1,000'))
+  } finally { confirm.mockRestore(); error.mockRestore(); read.mockRestore() }
 })

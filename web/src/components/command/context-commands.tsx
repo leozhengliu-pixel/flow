@@ -41,6 +41,7 @@ import type { CommandContext, CommandIssueRef, IssueCommandContext } from './com
 import type { LabelCommandLabel, LabelCommandState } from './label-command-items'
 import { useI18n } from '@/i18n/i18n'
 import { issueReleaseCommands } from './release-commands'
+import { deleteIssueSelection } from '@/components/issue-explorer/issue-explorer-model'
 import { issueDeleteConfirmation } from '@/lib/issue-delete-confirmation'
 
 export type CommandPageId =
@@ -109,7 +110,7 @@ export interface PageOption {
 export interface ContextCommandHandlers {
   onUpdateIssue?: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
   onUpdateIssues?: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
-  onDeleteIssues?: (issueIds: string[]) => Promise<void>
+  onDeleteIssues?: (issueIds: string[], versions?: Record<string, number>) => Promise<void>
   onCreateRelation?: (issueId: string, type: IssueRelationType, relatedIssueId: string) => Promise<void>
   onCreateIssueWith?: (context: MyIssuesCreateContext) => void
   /** Reload release membership after "Add to release…" / "Remove from release…". */
@@ -282,6 +283,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     { id: 'ctx-archive', label: 'Archive', icon: <Archive/>, keywords: 'close', run: choose(() => apply({ archived: true })) },
     ...(handlers.onDeleteIssues || (single && context.onDelete) ? [{ id: 'ctx-delete', label: 'Delete', icon: <Trash2/>, shortcut: ['⌘', '⌫'], keywords: 'remove', run: choose(async () => {
       const { title, ...options } = issueDeleteConfirmation(single && first ? first : { title: `${t('Delete')} ${ids.length} ${t('issues')}?`, issues }, t, data)
+      if (context.source === 'selection' && handlers.onDeleteIssues) return deleteIssueSelection(refs, handlers.onDeleteIssues, () => confirmAction(title, options)).catch(() => undefined)
       if (!await confirmAction(title, options)) return
       if (single && context.onDelete) await context.onDelete().catch(() => undefined)
       else await handlers.onDeleteIssues?.(ids).catch(() => undefined)

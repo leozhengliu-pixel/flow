@@ -335,6 +335,21 @@ the original choice of individual messages or a summary. Channel messages and
 loop starts share a 2 MiB snapshot limit. A larger snapshot, a full queue or a
 server restart can prevent delivery even though the edit was saved.
 
+## Deleting a selection
+
+The web app sends one request to the internal route
+`POST /api/issue-records/batch/delete` (also `POST /api/issues/batch/delete`).
+It sends `issueIds` and one positive `expectedVersions` entry per distinct ID.
+When supplied, these versions must match exactly. A mismatch returns
+`409 VERSION_CONFLICT` with `staleIds` in request order and no `current` array.
+If any selected issue is missing or hidden, the server returns 404.
+Neither response moves any issues.
+
+A parent and its selected descendants move to trash together. Set
+`keepSubIssues` to true to detach surviving children. Success returns 204.
+The server returns 413 if the deletion exceeds the 1,000-record scope or
+transaction size limit. It never splits the selection into smaller writes.
+
 ## People who left the workspace
 
 People removed from or suspended in the workspace keep their place on the

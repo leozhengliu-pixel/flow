@@ -39,7 +39,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// that owns its source. The filter consumes the grant header in place.
 	// The deletion profile declares field names only. The point planner
 	// checks frame origins within the retained before and requested images.
-	// Family checks use the current attempt's policy, issue rows and trash
+	// All selected families use the current attempt's policy, issue rows and trash
 	// headers. Neither a reader nor a source passes to the deletion callback.
 	// Relation removal checks the other issue in the same loaded set.
 	// The shared delivery age check compares only creation and claim times.
@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2a68e36b25110e2ce91be00d789b052b2495012be018dd8214e44c024f24de31",
+		"../../cmd/server/main.go":               "122312af3181ae6f616dcac40cd4a71859c3332349a4b6ef3913eb0c44cde8d6",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -407,7 +407,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "7c837877a7b03b99bc5c10f529c0e4f848d10f80ecbe71d94f2cc5eb7df215a2",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "f97dd3debab942b46aed6601b51870d006b06cdb59b0cc26bbceda295d8e614f",
+		"bounded_issue_lifecycle.go": "f18b7b53d62f7956c005a06e09b071e53e357b99f2922edc91999526eda8b04b",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

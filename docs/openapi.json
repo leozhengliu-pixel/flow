@@ -17642,6 +17642,31 @@
         "x-flow-source": "main.go"
       }
     },
+    "/api/issue-records/batch/delete": {
+      "post": {
+        "operationId": "post_issue_records_batch_delete",
+        "tags": [
+          "issue-records"
+        ],
+        "summary": "POST /api/issue-records/batch/delete",
+        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "responses": {
+          "2XX": {
+            "description": "Success. The response is not described by this document.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-flow-internal": true,
+        "x-flow-source": "main.go"
+      }
+    },
     "/api/issue-records/bootstrap": {
       "get": {
         "operationId": "get_issue_records_bootstrap",
@@ -18036,6 +18061,7 @@
     },
     "/api/issues/{id}": {
       "delete": {
+        "description": "Moves the issue and editable sub-issues to trash. Use subIssues=keep to detach direct children instead. For a selection, the web app sends expectedVersions to the internal POST /api/issue-records/batch/delete route. A version mismatch returns 409 and leaves the whole selection intact.",
         "operationId": "delete_issues_id",
         "parameters": [
           {
@@ -19988,6 +20014,31 @@
           "issues"
         ],
         "summary": "POST /api/issues/batch",
+        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "responses": {
+          "2XX": {
+            "description": "Success. The response is not described by this document.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-flow-internal": true,
+        "x-flow-source": "main.go"
+      }
+    },
+    "/api/issues/batch/delete": {
+      "post": {
+        "operationId": "post_issues_batch_delete",
+        "tags": [
+          "issues"
+        ],
+        "summary": "POST /api/issues/batch/delete",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
