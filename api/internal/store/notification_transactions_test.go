@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +225,89 @@ func TestNotificationBatchInterleavings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNotificationBatchOppositeEdits(t *testing.T) {
+	f := issueRows(t, false, 2)
+	ctx := t.Context()
+	ids := []string{f.notice(0), f.notice(1)}
+	batch := func(ctx context.Context, action string, ids []string) {
+		t.Helper()
+		count, err := f.edit.BatchNotificationRecords(ctx, f.workspace, f.viewer.ID, domain.NotificationBatchInput{Action: action, IDs: ids}, nil)
+		if err != nil || count != len(ids) {
+			t.Fatalf("%s matched %d of %d: %v", action, count, len(ids), err)
+		}
+	}
+	for _, outer := range []string{"markRead", "markUnread"} {
+		batch(ctx, "markUnread", ids)
+		batch(ctx, "markRead", ids[1:])
+		inner := "markRead"
+		if outer == inner {
+			inner = "markUnread"
+		}
+		ran := false
+		batch(context.WithValue(ctx, notificationPageHookKey{}, func() {
+			if !ran {
+				ran = true
+				batch(ctx, inner, ids)
+			}
+		}), outer, ids)
+		var x, y domain.Notification
+		if !ran || !f.row(t, "notification", ids[0], &x) || !f.row(t, "notification", ids[1], &y) || (x.ReadAt == nil) != (y.ReadAt == nil) {
+			t.Fatalf("outer %s, inner ran=%t, reads %v and %v", outer, ran, x.ReadAt, y.ReadAt)
+		}
+	}
+}
+
+func TestNotificationWriteReserve(t *testing.T) {
+	f := issueRows(t, true, 1)
+	s := f.edit
+	read, err := s.HoldMetadataReadWorkForTesting(s.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read()
+	queued, _ := interactiveWriteContext(t, time.Minute)
+	reserve := s.MetadataWriteReserveForTesting()
+	_, release, err := s.tryAdmitAdditionalMetadataWork(queued, reserve-reserve/4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, _ := interactiveWriteContext(t, time.Minute)
+	if _, err := s.BatchNotificationRecords(ctx, f.workspace, f.viewer.ID, domain.NotificationBatchInput{Action: "markAllRead"}, nil); err != nil {
+		t.Errorf("batch with writer reserve: %v", err)
+	}
+	got, err := s.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, f.notice(0), "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
+	if err != nil || !got.Favorite || got.ReadAt == nil {
+		t.Fatalf("single with writer reserve: favorite=%t read=%v err=%v", got.Favorite, got.ReadAt, err)
+	}
+}
+
+func TestSQLiteNotificationBatchWriterAdmission(t *testing.T) {
+	s, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "inbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	data := s.Bootstrap()
+	ws, owner := data.Workspace.URLKey, data.Viewer.ID
+	id := scaleNotifications(t, s, data)[0].ID
+	ran := false
+	ctx := context.WithValue(t.Context(), notificationPageHookKey{}, func() {
+		ran = true
+		edit, _ := WithInteractiveWrite(t.Context(), time.Now().Add(20*time.Millisecond))
+		_, err := s.UpdateNotificationRecord(edit, ws, owner, id, "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
+		if !errors.Is(err, ErrWriteLockBusy) {
+			t.Fatalf("waiting writer: %v", err)
+		}
+	})
+	if _, err := s.BatchNotificationRecords(ctx, ws, owner, domain.NotificationBatchInput{Action: "markRead", IDs: []string{id}}, nil); err != nil || !ran {
+		t.Fatalf("batch reached selection=%t: %v", ran, err)
+	}
+	got, err := s.UpdateNotificationRecord(t.Context(), ws, owner, id, "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
+	if err != nil || !got.Favorite || got.ReadAt == nil {
+		t.Fatalf("writer after batch: favorite=%t read=%v err=%v", got.Favorite, got.ReadAt, err)
 	}
 }
