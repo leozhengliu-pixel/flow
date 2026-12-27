@@ -114,11 +114,7 @@ func TestOffloadedBodiesLoadWhereTheyAreServed(t *testing.T) {
 	if len(page.Items) != 2 {
 		t.Fatal("missing history summaries")
 	}
-	for _, item := range page.Items {
-		if !item.MessagesOmitted || len(item.Messages) != 0 {
-			t.Fatal("expected a summary", item.ID)
-		}
-	}
+	assertAgentSummaryMarked(t, "GET /api/agent/sessions?cursor=", page.Items, session.ID)
 	assertAgentSummaryMarked(t, "GET /api/bootstrap", requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK).AgentSessions, session.ID)
 	assertAgentSummaryMarked(t, "GET /api/issue-records/bootstrap", requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/issue-records/bootstrap", nil, http.StatusOK).AgentSessions, session.ID)
 	opened := requestJSON[domain.AgentSession](t, handler, http.MethodGet, "/api/agent/sessions/"+session.ID, nil, http.StatusOK)

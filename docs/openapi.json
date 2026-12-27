@@ -1576,7 +1576,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 50 summaries, newest first, omit messages and set messagesOmitted.",
+            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
             "content": {
               "application/json": {
                 "schema": {

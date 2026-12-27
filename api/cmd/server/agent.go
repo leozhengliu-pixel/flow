@@ -413,11 +413,10 @@ func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
 	} else if r.URL.Query().Has("cursor") {
 		after = &domain.AgentSession{}
 	}
-	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, after, func(sessions []domain.AgentSession) {
+	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, after, func(sessions []domain.AgentSession, more bool) {
 		if after != nil {
 			next := ""
-			if len(sessions) > store.AgentHistoryPageSize {
-				sessions = sessions[:store.AgentHistoryPageSize]
+			if more && len(sessions) != 0 {
 				last := sessions[len(sessions)-1]
 				next = pageKey{At: last.UpdatedAt, ID: last.ID}.cursor("updatedAt")
 			}

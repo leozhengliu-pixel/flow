@@ -141,6 +141,13 @@ func TestAgentHistoryPages(t *testing.T) {
 		defer stmt.Close()
 		for i := lo; i <= hi; i++ {
 			session := domain.AgentSession{ID: id(i), SlugID: id(i), UserID: data.Viewer.ID, UpdatedAt: at.Add(time.Duration(i/100) * time.Nanosecond), Messages: []domain.AgentMessage{{Role: "user", Content: strings.Repeat("x", 4096)}}}
+			if i == n {
+				session.Messages[0].Content = strings.Repeat("x", 32<<10)
+				session.Feedback = []domain.AgentFeedback{{Comment: "private note"}}
+			}
+			if i == n-1 {
+				session.Messages = append(session.Messages, domain.AgentMessage{ID: "reply", Role: "assistant", Content: "Partial", Outcome: &domain.AgentReplyOutcome{Status: "interrupted"}})
+			}
 			if i == n+1 {
 				session.UserID = "someone-else"
 			}
@@ -177,12 +184,27 @@ func TestAgentHistoryPages(t *testing.T) {
 	cursor := ""
 	for i := 0; i < 2; i++ {
 		got := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+cursor, nil, 200)
-		if len(got.Items) != 50 || got.NextCursor == "" {
+		if len(got.Items) != 200 || got.NextCursor == "" {
 			t.Fatal("incomplete page", i)
 		}
 		for j, s := range got.Items {
-			if s.ID != id(n-50*i-j) || !s.MessagesOmitted || len(s.Messages) != 0 {
-				t.Fatalf("page %d item %d: %s", i, j, s.ID)
+			index := n - 200*i - j
+			if s.ID != id(index) || s.MessagesOmitted != (index == n) || len(s.Feedback) != 0 {
+				t.Fatalf("page %d item %d: %s omitted=%t", i, j, s.ID, s.MessagesOmitted)
+			}
+			switch index {
+			case n:
+				if len(s.Messages) != 0 {
+					t.Fatal("large transcript in history")
+				}
+			case n - 1:
+				if len(s.Messages) != 2 || s.Messages[1].Outcome == nil || s.Messages[1].Outcome.Status != "interrupted" {
+					t.Fatal("short interrupted reply lost")
+				}
+			default:
+				if len(s.Messages) != 1 || s.Messages[0].Content != strings.Repeat("x", 4096) {
+					t.Fatal("short message lost", s.ID)
+				}
 			}
 		}
 		cursor = got.NextCursor
@@ -190,6 +212,26 @@ func TestAgentHistoryPages(t *testing.T) {
 	last := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+(pageKey{At: at, ID: id(3)}).cursor("updatedAt"), nil, 200)
 	if len(last.Items) != 2 || last.Items[1].ID != id(1) || last.NextCursor != "" {
 		t.Fatal("last page")
+	}
+	exact := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+(pageKey{At: at.Add(2 * time.Nanosecond), ID: id(201)}).cursor("updatedAt"), nil, 200)
+	if len(exact.Items) != 200 || exact.NextCursor != "" {
+		t.Fatal("full final page should end history")
+	}
+	const budget = 5 << 20
+	defer repo.SetMetadataWorkLimitForTesting(budget)()
+	repo.MetadataWorkPeakForTesting()
+	first := requestJSON[page](t, handler, http.MethodGet, path+"?cursor=", nil, 200)
+	if len(first.Items) == 0 || len(first.Items) >= 200 || first.NextCursor == "" {
+		t.Fatal("expected an early page boundary", len(first.Items))
+	}
+	raw, err := json.Marshal(first)
+	used := repo.MetadataWorkPeakForTesting()
+	if err != nil || used < 8*len(raw)+4096*len(first.Items) || used > budget {
+		t.Fatalf("history charge %d for %d response bytes and %d chats, err=%v", used, len(raw), len(first.Items), err)
+	}
+	next := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+first.NextCursor, nil, 200)
+	if len(next.Items) == 0 || first.Items[len(first.Items)-1].ID != id(n-len(first.Items)+1) || next.Items[0].ID != id(n-len(first.Items)) {
+		t.Fatal("early page boundary lost a chat")
 	}
 	requestJSON[any](t, handler, http.MethodGet, path+"?cursor=bad", nil, 400)
 }
