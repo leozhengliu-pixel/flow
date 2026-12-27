@@ -102,16 +102,26 @@ it('keeps the answered theme when an earlier settings refresh finishes last', as
   expect(document.documentElement.dataset.theme).toBe('dark')
 })
 
-it.each(['preferences', 'name'])('preserves workspace %s saved during a directory resync', async scope => {
+it.each(['preferences', 'name'].flatMap(scope => ['local', 'peer', 'no save'].map(last => ({ scope, last }))))('checks workspace $scope during a directory resync ($last)', async ({ scope, last }) => {
   const initial = makeBootstrap({ userSettings: { [viewer.id]: { userId: viewer.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings } })
   const data = { ...initial, workspaceSettings: { ...initial.workspaceSettings, fiscalMonth: 'January' } }
   const saved = { ...data.workspaceSettings, fiscalMonth: 'April' }
   const renamed = { ...data.workspace, name: 'New name' }
-  let resync = false, reads = 0
+  const peer = { ...data, workspace: { ...data.workspace, name: 'Peer name' }, workspaceSettings: { ...saved, fiscalMonth: 'July' } }
+  const latest = last === 'local' ? { ...data, workspace: renamed, workspaceSettings: saved } : peer
+  let resync = false, reads = 0, answered = false
+  const rereads: string[] = []
   let finish: ((response: Response) => void) | undefined
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
-    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/account/bootstrap') {
+      if (answered) rereads.push('name')
+      return Response.json({ viewer, workspaces: [{ workspace: answered ? latest.workspace : data.workspace }] })
+    }
+    if (url === '/api/workspace/preferences' && init.method !== 'PATCH') {
+      rereads.push('preferences')
+      return Response.json(latest.workspaceSettings)
+    }
     if (url.startsWith('/api/issue-records/bootstrap')) {
       reads++
       if (resync) return new Promise<Response>(resolve => { finish = resolve })
@@ -128,20 +138,22 @@ it.each(['preferences', 'name'])('preserves workspace %s saved during a director
   resync = true
   const pending = receive({ type: 'resync', aggregateId: data.workspace.id })
   await waitFor(() => expect(finish).toBeDefined())
-  await act(async () => {
+  if (last !== 'no save') await act(async () => {
     if (scope === 'name') await shown.onWorkspaceUpdate({ name: renamed.name })
     else await updateWorkspacePreferences({ fiscalMonth: 'April' }, data.workspace.urlKey)
   })
   const read = () => scope === 'name' ? shown.data.workspace.name : shown.data.workspaceSettings.fiscalMonth
   const expected = scope === 'name' ? renamed.name : saved.fiscalMonth
-  expect(read()).toBe(expected)
+  if (last !== 'no save') expect(read()).toBe(expected)
   await act(async () => {
-    finish!(Response.json({ ...data, teams: [] }))
+    answered = true
+    finish!(Response.json({ ...(last === 'local' ? data : peer), teams: [] }))
     await pending
   })
   expect(shown.data.teams).toEqual([])
-  expect(read()).toBe(expected)
+  expect(read()).toBe(scope === 'name' ? latest.workspace.name : latest.workspaceSettings.fiscalMonth)
   expect(reads).toBe(2)
+  expect(rereads).toEqual(last === 'no save' ? [] : [scope])
 })
 
 it.each(['April', 'July'])('uses %s after a workspace refresh overlaps a preference save', async month => {

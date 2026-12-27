@@ -453,13 +453,6 @@ const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane')
 
 type SettingsAnswers = { user: number; workspace: number; name: number };
 
-function keepWorkspaceSaves(before: SettingsAnswers, after: SettingsAnswers, current: BootstrapData | null, next: BootstrapData) {
-  if (!current || current.viewer.id !== next.viewer.id || current.workspace.id !== next.workspace.id) return next;
-  if (before.name !== after.name) next = { ...next, workspace: { ...next.workspace, name: current.workspace.name } };
-  if (before.workspace !== after.workspace) next = { ...next, workspaceSettings: current.workspaceSettings };
-  return next;
-}
-
 type WorkspaceDataState = { data: BootstrapData | null; deletedLabels: Map<string, Set<string>> };
 type WorkspaceDataUpdate = SetStateAction<BootstrapData | null> | { workspaceId: string; deletedLabelIds: string[] };
 
@@ -533,6 +526,22 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const settingsAnswer = useRef({ user: 0, workspace: 0, name: 0 });
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
+  const settleWorkspaceSaves = useCallback(async ({ name, workspace }: SettingsAnswers, next: BootstrapData) => {
+    // Read only the scopes saved while the snapshot or a follow-up read was in flight.
+    while (sessionViewerRef.current === next.viewer.id && dataRef.current?.workspace.id === next.workspace.id && dataRef.current.viewer.id === next.viewer.id) {
+      if (workspace !== settingsAnswer.current.workspace) {
+        workspace = settingsAnswer.current.workspace;
+        next = { ...next, workspaceSettings: await fetchWorkspacePreferences(next.workspace.urlKey) };
+      } else if (name !== settingsAnswer.current.name) {
+        name = settingsAnswer.current.name;
+        const account = await fetchAccountBootstrap({ cache: 'no-store' });
+        const fresh = account.workspaces.find(item => item.workspace.id === next.workspace.id);
+        if (!fresh || account.viewer.id !== next.viewer.id) throw new Error('Workspace read was superseded');
+        next = { ...next, workspace: { ...next.workspace, name: fresh.workspace.name } };
+      } else break;
+    }
+    return next;
+  }, []);
   const projectRows = baseData?.projects;
   const projectWorkspaceId = baseData?.workspace.id;
   const projectWorkspaceKey = baseData?.workspace.urlKey;
@@ -730,14 +739,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (load === realtimeMetadataBootstrap) throw new Error('Workspace read was superseded');
       return next;
     }
+    next = await settleWorkspaceSaves(settingsBefore, next);
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
-    const settingsAfter = { ...settingsAnswer.current };
     dispatchData(current => {
       if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== next.viewer.id) return current;
-      const fresh = keepWorkspaceSaves(settingsBefore, settingsAfter, current, next);
-      if (current.issueCollectionPaged) return current.sync || fresh.sync ? fresh : mergeWorkspaceDirectory(current, fresh);
-      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, rebaseBootstrapProjectUpdates(before, current, fresh)));
+      if (current.issueCollectionPaged) return current.sync || next.sync ? next : mergeWorkspaceDirectory(current, next);
+      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, rebaseBootstrapProjectUpdates(before, current, next)));
       // A metadata projection still carries the cached notifications; until a
       // real bootstrap confirms the snapshot it must not replace the cache.
       writeNavigationCacheWhenIdle(next.viewer.id, workspaceKey, merged);
@@ -749,7 +757,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === next.viewer.id ? mergeRefreshedIssues(current, page.items) : current);
     }
     return next;
-  }, []);
+  }, [settleWorkspaceSaves]);
   // Refetch only the issues an action can have rewritten. Paged workspaces
   // hold query windows, so their queries are invalidated instead; a full
   // collection pages through the scope and drops owned issues that left it.
@@ -1539,7 +1547,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const settled = settleBootstrapRequest(request, load);
     void settled.then(clear, clear);
     settled
-      .then(next => {
+      .then(async next => {
+        if (cancelled) return;
+        next = await settleWorkspaceSaves(request.settingsBefore, next);
         if (cancelled) return;
         if (request.controller.signal.aborted || next.viewer.id !== sessionViewerRef.current) {
           syncClientFor(next)?.dispose();
@@ -1565,7 +1575,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setIssueRefresh(undefined);
         // Fresh data wins over a cached snapshot, wherever the user went meanwhile: none of the snapshot's issue
         // rows survive the merge (rows fetched from the server since do).
-        const settingsAfter = { ...settingsAnswer.current };
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
           const kept = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
@@ -1574,7 +1583,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             ? { ...kept, projects: [], issues: [], comments: {}, activities: {}, projectUpdates: {}, initiativeUpdates: {}, issueCollectionPaged: true }
             : kept;
           let merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
-          merged = keepWorkspaceSaves(request.settingsBefore, settingsAfter, current, merged);
           // Keep a newer edit only if the replacement just authorized that issue.
           if (refreshIssueId && base?.viewer.id === next.viewer.id && base.workspace.id === next.workspace.id) {
             const refreshed = next.issues.find(issue => issue.id === refreshIssueId);
@@ -1652,7 +1660,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
-  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -2717,14 +2725,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
       const crossed = personalEdit && answerAtStart !== settingsAnswer.current.user;
       const saved = crossed ? await settledSettings('user', fetchUserSettings) : undefined;
-      const settingsAfter = { ...settingsAnswer.current };
+      next = await settleWorkspaceSaves(settingsBefore, next);
       const applies = (current: BootstrapData | null): current is BootstrapData =>
         current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
-        merged = keepWorkspaceSaves(settingsBefore, settingsAfter, current, merged);
         if (crossed) {
           merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: saved?.userId === viewerId ? saved : current.userSettings[viewerId] } };
         }
