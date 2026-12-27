@@ -242,7 +242,13 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "Resource is outside your workspace")
 			return
 		}
-		respondMutation(w, s.store.RecordRecent(r.Context(), workspaceID, authUser(r).ID, input.Type, input.ID), http.StatusNoContent, nil)
+		credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		ctx := store.WithProjectResourceSession(r.Context(), credential.sessionToken, allowedAuthenticationMethodPolicy)
+		if err = s.store.RecordRecent(ctx, workspaceID, authUser(r).ID, input.Type, input.ID); errors.Is(err, store.ErrResourceAccessChanged) {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		respondMutation(w, err, http.StatusNoContent, nil)
 		return
 	}
 	data, query, err := s.issueRecordsQuery(r)

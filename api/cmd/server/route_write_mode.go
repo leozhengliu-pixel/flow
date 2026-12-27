@@ -35,6 +35,8 @@ type routeWriteRule struct {
 
 const desktopAckPattern = "POST /api/desktop-notifications/ack"
 
+var personalPointWrite = &routeWriteRule{target: func(_ *server, r *http.Request) string { return authUser(r).ID }, grant: personalSettingsGrant, restarts: 1}
+
 var routeWriteModes = map[string]*routeWriteRule{
 	desktopAckPattern: {
 		target: func(_ *server, r *http.Request) string { return authUser(r).ID },
@@ -100,6 +102,9 @@ func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
 	_, pattern := mux.Handler(r)
 	if s.coordinator == nil && pattern != desktopAckPattern {
 		return nil
+	}
+	if s.pointRoute(r) && (pattern == "POST /api/recent" && recentPointRequest(r) || pattern == "POST /api/realtime/presence" && presencePointRequest(r)) {
+		return personalPointWrite
 	}
 	return routeWriteModes[pattern]
 }

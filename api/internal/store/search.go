@@ -149,9 +149,29 @@ func (s *SQLiteStore) RecordRecent(ctx context.Context, workspaceID, userID, res
 		return nil
 	}
 	defer telemetry.Begin(ctx, telemetry.RecentUpsert).End()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO recently_viewed(user_id,workspace_id,resource_type,resource_id,last_viewed_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(user_id,workspace_id,resource_type,resource_id) DO UPDATE SET last_viewed_at=excluded.last_viewed_at`,
-		userID, workspaceID, resourceType, resourceID, formatStoredTime(time.Now()))
+	const insert = `INSERT INTO recently_viewed(user_id,workspace_id,resource_type,resource_id,last_viewed_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(user_id,workspace_id,resource_type,resource_id) DO UPDATE SET last_viewed_at=excluded.last_viewed_at`
+	args := []any{userID, workspaceID, resourceType, resourceID, formatStoredTime(time.Now())}
+	if auth := writeAuthorityFrom(ctx); auth != nil {
+		session, _ := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+		if auth.workspaceID != workspaceID || auth.actor != userID || session.token == "" {
+			return ErrAuthForbidden
+		}
+		return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+			err := lockDocumentJournalMode(ctx, tx)
+			if err == nil {
+				tx.familyDeadline, err = s.lockCommentSession(ctx, tx, auth.workspace, session.token, userID)
+			}
+			if err == nil {
+				_, err = tx.ExecContext(ctx, insert, args...)
+			}
+			if err != nil {
+				return err
+			}
+			return s.lockWriteAuthority(ctx, tx, auth, authzEpochShared)
+		})
+	}
+	_, err := s.db.ExecContext(ctx, insert, args...)
 	return err
 }
 
