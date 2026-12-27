@@ -124,14 +124,16 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		}
 	}
 	messages := teamSlackMessages(workspace, data, event, issue)
+	var ids []string
 	for _, change := range e.bulk {
 		var current domain.Issue
 		if err := json.Unmarshal(change.Snapshot, &current); err != nil {
 			return err
 		}
-		change.Type = event.Type
+		ids, change.Type = append(ids, current.ID), "issue.updated"
 		messages = append(messages, teamSlackMessages(workspace, data, change, current)...)
 	}
+	live, teamErr := s.store.IssueTeamsByID(ctx, workspace, nil, ids, 1000)
 	if read != nil {
 		teams := make([]store.SlackNotificationTeam, 0, len(messages))
 		for _, message := range messages {
@@ -149,7 +151,8 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		if channel == "" {
 			channel = strings.TrimSpace(settings.SlackChannelName)
 		}
-		if !exists || channel == "" || !settings.SlackNotifications[message.key] {
+		initial, _ := e.bulkChoices.LoadOrStore([2]string{message.id, message.key}, map[bool]string{true: channel}[settings.SlackNotifications[message.key] && (teamErr != nil || live[message.id] == message.teamID)])
+		if !exists || channel == "" || !settings.SlackNotifications[message.key] || len(e.bulk) > 0 && (live[message.id] != message.teamID || initial != channel) {
 			continue
 		}
 		if i, ok := group[channel]; ok && len(e.bulk) > 0 {
@@ -160,7 +163,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		deliveries = append(deliveries, delivery{channel, []teamSlackMessage{message}})
 	}
 	if len(deliveries) == 0 {
-		return nil
+		return teamAlertReadError(teamErr)
 	}
 	// The token is read from encrypted storage only when there is something
 	// to post.
@@ -175,6 +178,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	if read != nil {
 		var inputBytes uint64
 		for _, item := range deliveries {
+			e.bulkChoices.LoadOrStore(item.channel, len(item.messages) > 10)
 			inputBytes += uint64(len(item.channel)) + uint64(len(token))
 			for _, message := range item.messages {
 				inputBytes += uint64(len(message.text))
@@ -194,7 +198,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		for _, item := range deliveries {
 			posts.Go(func() {
 				messages := item.messages
-				if len(messages) > 10 {
+				if summary, _ := e.bulkChoices.Load(item.channel); summary == true {
 					messages = []teamSlackMessage{{text: bulkChannelSummary(workspace, language, messages)}}
 				}
 				for i, message := range messages {

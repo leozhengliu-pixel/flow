@@ -5640,7 +5640,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 	if postCommit.BatchID != "" {
-		event := domain.DomainEvent{ID: postCommit.BatchID, Type: "issue.updated", AggregateID: postCommit.BatchID, ActorID: authUser(r).ID}
+		event := domain.DomainEvent{ID: postCommit.BatchID, Type: map[bool]string{true: "issue.updated", false: "issue.batch_updated"}[postCommit.BatchLoops], AggregateID: postCommit.BatchID, ActorID: authUser(r).ID}
 		batch := &routedEvent{workspace: workspaceKey(r), workspaceID: postCommit.BatchWorkspace, event: event, step: 3, bulk: postCommit.BatchChanges, bulkBytes: store.MaxBulkTriggerBytes - postCommit.BatchRemaining}
 		if postCommit.BatchChannel {
 			batch.step, batch.bulkLocale = 2, chatDMLanguage(tutorialLocale("", r.Header.Get("Accept-Language")) == tutorialLocaleChinese)

@@ -293,6 +293,8 @@ func TestBulkChannelsCurrentTeam(t *testing.T) {
 		if e.Type != "issue.batch_updated" {
 			return
 		}
+		client := &http.Client{Transport: f.host.Client().Transport, Jar: f.admin.Jar}
+		authRequest[any](t, client, http.MethodDelete, f.host.URL+"/api/issue-records/"+f.ids[3], nil, ws, http.StatusNoContent)
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.current_team", "", nil, func(data *domain.Bootstrap) error {
 			moved, err := issueByID(data, f.ids[0])
 			if err != nil {
@@ -310,10 +312,18 @@ func TestBulkChannelsCurrentTeam(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if w := f.batch(f.service, f.data.Viewer, nil, f.ids[:3], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
+	if w := f.batch(f.service, f.data.Viewer, nil, f.ids[:4], map[string]any{"stateId": "state_todo"}, false); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	got := f.sent(t)
+	for _, i := range []int{1, 3} {
+		if _, err := f.repository.IssueRecord(t.Context(), ws, f.ids[i]); !isNoRows(err) {
+			t.Fatalf("expected issue %d absent: %v", i, err)
+		}
+	}
+	if moved, err := f.repository.IssueRecord(t.Context(), ws, f.ids[0]); err != nil || moved.Team.ID != f.private {
+		t.Fatalf("expected private team: %v", err)
+	}
 	if len(got) != 1 || len(got["open"]) != 1 || !strings.Contains(got["open"][0], "/issue/PUB-3|") || reads.Load() != 1 {
 		t.Fatalf("posts %v, issue reads %d", got, reads.Load())
 	}
@@ -348,50 +358,59 @@ func TestBulkChannelsNoLateLoop(t *testing.T) {
 }
 
 func TestBulkChannelsOutputRetry(t *testing.T) {
-	f := newBulkChannels(t, true, 0, false)
-	ws := f.data.Workspace.URLKey
-	e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, step: 2, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: "batch"}}
-	for _, id := range f.ids[:6] {
-		issue, err := f.repository.IssueRecord(t.Context(), ws, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		issue.State = domain.WorkflowState{ID: "state_done", Name: "Done", Type: "completed"}
-		raw, _ := json.Marshal(issue)
-		e.bulk = append(e.bulk, domain.DomainEvent{Snapshot: raw, PreviousValues: json.RawMessage(`{"state":{}}`)})
-	}
-	var release func()
-	ctx, _ := f.repository.WithMetadataReadDemand(t.Context())
-	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-		if release == nil && strings.Contains(q, "FROM connector_secrets") {
-			var err error
-			release, err = f.repository.HoldMetadataReadWorkForTesting(f.repository.MetadataWorkReadRoomForTesting())
-			if err != nil {
+	for _, summary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("summary=%t", summary), func(t *testing.T) {
+			f := newBulkChannels(t, true, 0, summary)
+			ws := f.data.Workspace.URLKey
+			e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, step: 2, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: "batch"}}
+			for _, id := range f.ids[:6] {
+				issue, err := f.repository.IssueRecord(t.Context(), ws, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				issue.State = domain.WorkflowState{ID: "state_done", Name: "Done", Type: "completed"}
+				raw, _ := json.Marshal(issue)
+				e.bulk = append(e.bulk, domain.DomainEvent{Snapshot: raw, PreviousValues: json.RawMessage(`{"state":{}}`)})
+			}
+			var release func()
+			ctx, _ := f.repository.WithMetadataReadDemand(t.Context())
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if release == nil && strings.Contains(q, "FROM connector_secrets") {
+					var err error
+					release, err = f.repository.HoldMetadataReadWorkForTesting(f.repository.MetadataWorkReadRoomForTesting())
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			err := f.service.routeEvent(ctx, e, false)
+			if release == nil {
+				t.Fatal("did not reach the last read")
+			}
+			release()
+			if !store.MetadataWorkContended(err) || e.step != 2 || len(f.posts) != 0 {
+				t.Fatalf("before retry: step %d err %v", e.step, err)
+			}
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_closed", "", nil, func(data *domain.Bootstrap) error {
+				data.TeamSettings[f.public].SlackNotifications[slackTeamIssueClosed] = !summary
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
-		}
-	})
-	err := f.service.routeEvent(ctx, e, false)
-	if release == nil {
-		t.Fatal("did not reach the last read")
-	}
-	release()
-	if !store.MetadataWorkContended(err) || e.step != 2 || len(f.posts) != 0 {
-		t.Fatalf("before retry: step %d err %v", e.step, err)
-	}
-	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.enable_closed", "", nil, func(data *domain.Bootstrap) error {
-		data.TeamSettings[f.public].SlackNotifications[slackTeamIssueClosed] = true
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := f.service.routeEvent(t.Context(), e, false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := f.sent(t)["open"]; len(got) != 6 || strings.Contains(strings.Join(got, "\n"), "was marked") {
-		t.Fatalf("original individual messages: %v", got)
+			for range 2 {
+				if err := f.service.routeEvent(t.Context(), e, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := f.sent(t)["open"]
+			if summary {
+				if len(got) != 1 || !strings.Contains(got[0], "6 issues moved to Done") {
+					t.Fatalf("original summary: %v", got)
+				}
+			} else if len(got) != 6 || strings.Contains(strings.Join(got, "\n"), "was marked") {
+				t.Fatalf("original individual messages: %v", got)
+			}
+		})
 	}
 }
 
@@ -402,28 +421,30 @@ func TestBulkChannelsInstalledProbe(t *testing.T) {
 	}{
 		{"slack", "connected", true, true}, {"slack", "connected", false, false}, {"slack", "disconnected", true, false}, {"other", "connected", true, false},
 	} {
-		f := newBulkChannels(t, true, 0, false)
-		edit := f.editBaseline
-		f.editBaseline = func(data *domain.Bootstrap) {
-			edit(data)
-			c := &data.IntegrationConnections[0]
-			c.Provider, c.Status, c.OAuthAuthorized = tc.provider, tc.status, tc.authorized
-		}
-		f.service = f.reset(t, "installed")
-		cleanupTestServer(t, f.service)
-		var checked atomic.Bool
-		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-			if !strings.Contains(q, "oauthAuthorized") || !strings.Contains(q, "workspace_cache_revisions") {
-				return
+		t.Run(fmt.Sprintf("%s-%s-%t", tc.provider, tc.status, tc.authorized), func(t *testing.T) {
+			f := newBulkChannels(t, true, 0, false)
+			edit := f.editBaseline
+			f.editBaseline = func(data *domain.Bootstrap) {
+				edit(data)
+				c := &data.IntegrationConnections[0]
+				c.Provider, c.Status, c.OAuthAuthorized = tc.provider, tc.status, tc.authorized
 			}
-			checked.Store(true)
-			if strings.Count(q, "CASE WHEN rev=") != 2 || len(args) < 8 || fmt.Sprint(args[5]) != "0" || fmt.Sprint(args[6]) != map[bool]string{true: "1", false: "0"}[tc.want] {
-				t.Errorf("expected installed channel decision %v for %+v", tc.want, tc)
+			f.service = f.reset(t, "installed")
+			cleanupTestServer(t, f.service)
+			var checked atomic.Bool
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if !strings.Contains(q, "oauthAuthorized") || !strings.Contains(q, "workspace_cache_revisions") {
+					return
+				}
+				checked.Store(true)
+				if strings.Count(q, "CASE WHEN rev=") != 2 || len(args) < 8 || fmt.Sprint(args[5]) != "0" || fmt.Sprint(args[6]) != map[bool]string{true: "1", false: "0"}[tc.want] {
+					t.Errorf("expected installed channel decision %v for %+v", tc.want, tc)
+				}
+			})
+			w := f.batchRequest(ctx, f.service, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, nil, false)
+			if w.Code != 200 || !checked.Load() || (len(f.sent(t)["open"]) > 0) != tc.want {
+				t.Fatalf("status %d checked %v case %+v", w.Code, checked.Load(), tc)
 			}
 		})
-		w := f.batchRequest(ctx, f.service, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_todo"}, nil, false)
-		if w.Code != 200 || !checked.Load() || (len(f.sent(t)["open"]) > 0) != tc.want {
-			t.Fatalf("status %d checked %v case %+v", w.Code, checked.Load(), tc)
-		}
 	}
 }

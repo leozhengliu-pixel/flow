@@ -35,6 +35,7 @@ type routedEvent struct {
 	bulk        []domain.DomainEvent
 	bulkBytes   int
 	bulkLocale  string
+	bulkChoices sync.Map // Initial destinations by issue and key, summary decisions by channel.
 	bulkRetry   []waitingLoopStart
 	workspace   string
 	workspaceID string
