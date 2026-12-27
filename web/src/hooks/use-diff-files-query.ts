@@ -4,9 +4,12 @@
  * REST + local ReviewFile.patch (no GraphQL). Includes PDF / binary stubs and
  * agent-context selection helpers used by DiffView / EditableDiffView.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { ensureBackgroundReviewProcessor } from "@/lib/background-review-processor";
+import {
+  ensureBackgroundReviewProcessor,
+  type BackgroundReviewProcessor,
+} from "@/lib/background-review-processor";
 import { hasParseableDiff, parseDiffFile } from "@/lib/diff-parser";
 import type { ComputedFileDiff, DiffVariant } from "@/lib/diff-computer";
 import type { CodeReview, ReviewFile } from "@/types/flow";
@@ -35,15 +38,17 @@ export function classifyDiffFile(file: ReviewFile): DiffFileKind {
   return "text";
 }
 
+function subscribeProcessor(processor: BackgroundReviewProcessor, onStoreChange: () => void) {
+  return processor.subscribe(onStoreChange);
+}
+
 export function useDiffFilesQuery(
   review: CodeReview | undefined,
   options?: { variant?: DiffVariant; enableAgentContext?: boolean },
 ) {
   const variant = options?.variant ?? "basic";
   const processor = ensureBackgroundReviewProcessor();
-  // Let React batch the pending, computing and ready notifications for a group of files.
-  const [revision, setRevision] = useState(0);
-  useEffect(() => processor.subscribe(() => setRevision((value) => value + 1)), [processor]);
+  const [, setTick] = useState(0);
 
   useEffect(() => {
     if (!review) return;
@@ -57,6 +62,17 @@ export function useDiffFilesQuery(
       processor.disengage(review.id);
     };
   }, [processor, review, variant]);
+
+  const revision = useSyncExternalStore(
+    (onChange) => subscribeProcessor(processor, onChange),
+    () => {
+      if (!review) return 0;
+      return processor.getReviewDiffs(review.id).reduce((sum, diff) => sum + diff.computedAt, 0);
+    },
+    () => 0,
+  );
+
+  useEffect(() => processor.subscribe(() => setTick((value) => value + 1)), [processor]);
 
   const files = useMemo<DiffFileEntry[]>(() => {
     if (!review) return [];
