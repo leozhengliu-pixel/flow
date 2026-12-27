@@ -844,6 +844,53 @@ func TestPulseAuthorIndexFallback(t *testing.T) {
 	}
 }
 
+func pulseTestProfileBytes(u domain.User) int {
+	profile := &pulseAuthor{Name: u.Name, DisplayName: u.DisplayName, AvatarURL: u.AvatarURL}
+	return int(decodedValueBytes(reflect.ValueOf(profile))) + len(u.ID) + 128
+}
+
+func TestPulseAuthorCacheReservation(t *testing.T) {
+	ctx := t.Context()
+	user := domain.User{ID: "a", Name: "author", DisplayName: "Author", AvatarURL: strings.Repeat("x", 2048)}
+	other := user
+	other.ID = "b"
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "profile"}, Users: []domain.User{user, other}}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	read, ok, err := view.BeginPulseSourceRead(ctx, "profile")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer read.Close()
+	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
+		t.Fatal("directory index", ok, err)
+	}
+	base := view.MetadataWorkUsedForTesting()
+	view.MetadataWorkPeakForTesting()
+	for range 2 {
+		if a, err := read.author(ctx, user.ID); err != nil || a == nil || a.AvatarURL != user.AvatarURL {
+			t.Fatal("profile", err)
+		}
+		if got := view.MetadataWorkUsedForTesting() - base; got != pulseTestProfileBytes(user) {
+			t.Fatalf("retained %d bytes for one profile, want %d", got, pulseTestProfileBytes(user))
+		}
+	}
+	// Leave room to decode an identical profile, one byte short of keeping it.
+	held := view.MetadataWorkUsedForTesting()
+	restore := view.SetMetadataWorkLimitForTesting(view.MetadataWorkPeakForTesting() + held - base - 1)
+	defer restore()
+	if a, err := read.author(ctx, other.ID); err != nil || a == nil || a.AvatarURL != other.AvatarURL {
+		t.Fatal("uncached profile", err)
+	}
+	if len(read.authors) != 1 || read.authors[user.ID] == nil || view.MetadataWorkUsedForTesting() != held {
+		t.Fatal("declined profile changed retained work")
+	}
+	read.Close()
+	read.Close()
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("read retained profile work")
+	}
+}
+
 func TestPulseAuthorProjectionCount(t *testing.T) {
 	ctx := t.Context()
 	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "profile"}, ProjectUpdates: map[string][]domain.ProjectUpdate{}}
@@ -891,6 +938,9 @@ func TestPulseAuthorProjectionCount(t *testing.T) {
 		visited++
 		return nil
 	})
+	for _, u := range data.Users {
+		held += pulseTestProfileBytes(u)
+	}
 	if err != nil || visited != 1000 || projections != 20 || len(read.releases) != pages || view.MetadataWorkUsedForTesting() != held {
 		t.Fatalf("visited %d, projected %d, extra reservations %d, error %v", visited, projections, len(read.releases)-pages, err)
 	}
@@ -933,8 +983,10 @@ func TestPulseAuthorCacheLimit(t *testing.T) {
 	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
 		t.Fatal("directory index", ok, err)
 	}
-	pages := len(read.releases)
-	for _, user := range data.Users {
+	base, pages := view.MetadataWorkUsedForTesting(), len(read.releases)
+	projections := 0
+	read.onAuthor = func() { projections++ }
+	for _, user := range data.Users[:256] {
 		if a, err := read.author(ctx, user.ID); err != nil || a == nil || a.DisplayName != "Current" {
 			t.Fatal("projection", user.ID, err)
 		}
@@ -942,10 +994,23 @@ func TestPulseAuthorCacheLimit(t *testing.T) {
 	if len(read.authors) != 256 || read.authors["256"] != nil || len(read.releases) != pages {
 		t.Fatal("unexpected cache or retained projections", len(read.authors), len(read.releases)-pages)
 	}
+	for range 1000 {
+		if a, err := read.author(ctx, "256"); err != nil || a == nil || a.DisplayName != "Current" {
+			t.Fatal("replacement profile", err)
+		}
+	}
+	if projections != 257 || len(read.authors) != 1 || read.authors["256"] == nil ||
+		view.MetadataWorkUsedForTesting() != base+pulseTestProfileBytes(data.Users[256]) || len(read.releases) != pages {
+		t.Fatalf("after replacement: %d projections, %d cached", projections, len(read.authors))
+	}
 	if err := read.LoadUpdates(ctx, "project", "p", nil); err != nil {
 		t.Fatal(err)
 	}
-	if read.Snapshot.ProjectUpdates["p"][0].User.DisplayName != "Current" || read.authors["256"] != nil || len(read.releases) != pages+1 {
-		t.Fatal("expected only the update to be retained")
+	if read.Snapshot.ProjectUpdates["p"][0].User.DisplayName != "Current" || projections != 257 || len(read.releases) != pages+1 {
+		t.Fatal("expected the selected update to reuse the replacement profile")
+	}
+	read.Close()
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("replacement profile retained after close")
 	}
 }

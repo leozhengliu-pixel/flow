@@ -41,6 +41,7 @@ func (r *PulseRead) Close() {
 		return
 	}
 	r.once.Do(func() {
+		r.clearAuthors()
 		r.Snapshot, r.authors, r.authorIndex = nil, nil, nil
 		r.releaseSince(0)
 		if r.source != nil {
@@ -952,6 +953,14 @@ func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, sear
 type pulseAuthor struct {
 	Name, DisplayName, AvatarURL string
 	Deleted                      bool
+	release                      func()
+}
+
+func (r *PulseRead) clearAuthors() {
+	for _, author := range r.authors {
+		author.release()
+	}
+	clear(r.authors)
 }
 
 func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error) {
@@ -970,6 +979,9 @@ func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error)
 	if len(rows) == 0 {
 		return nil, nil
 	}
+	if len(r.authors) == 256 {
+		r.clearAuthors()
+	}
 	if r.onAuthor != nil {
 		r.onAuthor()
 	}
@@ -983,7 +995,10 @@ func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error)
 		erased := domain.DeletedUserIdentity(id)
 		user.Name, user.DisplayName, user.AvatarURL = erased.Name, erased.DisplayName, erased.AvatarURL
 	}
-	if len(r.authors) < 256 {
+	// Charge the profile, key and map/lease overhead independently of temporary decodes.
+	cost := int(decodedValueBytes(reflect.ValueOf(user))) + len(id) + 128
+	if _, release, err := r.store.tryMetadataWork(ctx, cost, true); err == nil {
+		user.release = release
 		r.authors[id] = user
 	}
 	return user, nil
