@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import {
@@ -24,7 +24,7 @@ type Props = {
 export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
   const location = useLocation()
   const navigate = useNavigate()
-  const mirrored = useMemo(() => readGoogleLoginState(), [location.search])
+  const [mirrored] = useState(readGoogleLoginState)
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
