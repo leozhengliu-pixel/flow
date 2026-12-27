@@ -71,6 +71,9 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 	scopedURL.RawQuery = values.Encode()
 	scoped.URL = &scopedURL
 	canonical := base.Scheme + "://" + base.Host + "/" + url.PathEscape(workspace) + "/" + kind + "/" + url.PathEscape(ref)
+	if link.Fragment != "" {
+		canonical += "#" + link.EscapedFragment()
+	}
 
 	switch kind {
 	case "issue":

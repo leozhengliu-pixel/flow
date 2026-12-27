@@ -642,6 +642,11 @@ func TestNotionConnectionEnablesLinkPreviewsForTheMember(t *testing.T) {
 	if rec.Code != http.StatusOK || result.Kind != "issue" || result.Identifier != match[1] || result.Title == "" || result.URL != "https://flow.example/test-workspace/issue/"+match[1] {
 		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
 	}
+	address := notificationIssueURL("https://flow.example/test-workspace", match[1], domain.Notification{CommentID: "comment_1"})
+	rec = preview(address)
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.URL != address {
+		t.Errorf("preview of a comment returned %d %q", rec.Code, result.URL)
+	}
 	for name, bad := range map[string]string{
 		"foreign host":   "https://evil.example/test-workspace/issue/" + match[1],
 		"private target": "http://127.0.0.1/test-workspace/issue/" + match[1],
