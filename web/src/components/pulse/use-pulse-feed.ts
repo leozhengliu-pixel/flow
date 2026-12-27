@@ -51,7 +51,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const itemsRef = useLatestRef(items)
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
-  const revision = useRef(0)
+  const probes = useRef(0)
   const ranked = query.view === 'popular' || query.view === 'following'
   const abortRef = useRef<AbortController | undefined>(undefined)
   const filter = useMemo(() => pulseFilterParam(query.config), [query.config])
@@ -102,30 +102,39 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
     if (!cursor || loading || loadingMore || itemsRef.current.length >= PULSE_FEED_MAX_ITEMS) return
-    const run = generation.current, turn = ++revision.current
+    const run = generation.current
     setLoadingMore(true)
     try {
       const seen = new Set(itemsRef.current.map(item => item.id))
       for (let step = 1; step <= 2; step++) {
         const limit = ranked ? windowSize(seen.size + step * PULSE_FEED_PAGE_SIZE) : PULSE_FEED_PAGE_SIZE
         const page = await request(ranked ? undefined : cursor, undefined, limit)
-        if (run !== generation.current || turn !== revision.current) return
+        if (run !== generation.current) return
         const added = [...new Map(page.items.map(item => [item.id, item])).values()].filter(item => !seen.has(item.id))
         if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
-        setItems(current => [...current, ...added].slice(0, PULSE_FEED_MAX_ITEMS))
-        if (ranked) setNewIds(added.slice(PULSE_FEED_MAX_ITEMS - seen.size).map(item => item.id))
+        setItems(current => [...current, ...added.filter(item => !current.some(shown => shown.id === item.id))].slice(0, PULSE_FEED_MAX_ITEMS))
+        // Arrivals that no longer fit stay counted, also those a realtime read found meanwhile.
+        if (ranked) setNewIds(current => {
+          const shown = new Set(added.slice(0, PULSE_FEED_MAX_ITEMS - seen.size).map(item => item.id))
+          return [...new Set([...current, ...added.map(item => item.id)])].filter(id => !shown.has(id))
+        })
         setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
         break
       }
-    } catch { if (ranked && run === generation.current && turn === revision.current) setNextCursor(undefined) }
+    } catch {
+      // Keep what is shown. The sentinel asks again as soon as loading ends, so wait before that.
+      await new Promise(resolve => setTimeout(resolve, 5000))
+    }
     finally { if (run === generation.current) setLoadingMore(false) }
   }, [loading, loadingMore, request, cursorRef, itemsRef, ranked])
 
+  /** Realtime: re-read the loaded range, refresh shown cards, count (not insert) new ones. */
   const probe = useCallback(async () => {
-    const run = generation.current, turn = ++revision.current
+    const run = generation.current, turn = ++probes.current
+    const before = new Set(itemsRef.current.map(item => item.id))
     try {
       const page = await request(undefined, undefined, ranked ? windowSize(itemsRef.current.length) : PULSE_FEED_PAGE_SIZE)
-      if (run !== generation.current || turn !== revision.current) return
+      if (run !== generation.current || turn !== probes.current) return
       const fresh = new Map(page.items.map(item => [item.id, item]))
       const current = itemsRef.current
       const known = new Set(current.map(item => item.id))
@@ -133,13 +142,13 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       const oldestFresh = page.items.length ? new Date(page.items[page.items.length - 1].update.createdAt).getTime() : Infinity
       const next = current
         // Keep cards the reader just unsubscribed from (they turn into the "Unsubscribed" note).
-        .filter(item => fresh.has(item.id) || !item.subscribed || (page.nextCursor !== undefined && (ranked || new Date(item.update.createdAt).getTime() < oldestFresh)))
+        .filter(item => fresh.has(item.id) || !item.subscribed || !before.has(item.id) || (page.nextCursor !== undefined && (query.view === 'popular' || new Date(item.update.createdAt).getTime() <= oldestFresh)))
         .map(item => fresh.get(item.id) ?? item)
       if (!sameIds(next, current) || next.some((item, index) => item !== current[index])) setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
       setNewIds(page.items.filter(item => !known.has(item.id) && (ranked || new Date(item.update.createdAt).getTime() > newest)).map(item => item.id))
     } catch { /* the next event retries */ }
-  }, [ranked, request, itemsRef])
+  }, [query.view, ranked, request, itemsRef])
 
   useEffect(() => {
     if (!enabled) return

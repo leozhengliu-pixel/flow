@@ -292,6 +292,45 @@ describe('Pulse page', () => {
     expect(result.current.hasMore).toBe(false)
   })
 
+  it('asks again some seconds after a failed continuation', async () => {
+    const items = updates(40)
+    const { result } = await (vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' })), renderFeed('following'))
+    vi.useFakeTimers()
+    vi.mocked(fetchPulseFeed).mockRejectedValueOnce(new Error('busy')).mockResolvedValue(page(items))
+    let failed!: Promise<void>
+    act(() => { failed = result.current.loadMore() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(result.current.loadingMore).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); await failed })
+    expect(result.current).toMatchObject({ loadingMore: false, hasMore: true })
+    await act(() => result.current.loadMore())
+    expect(result.current.items).toEqual(items)
+  })
+
+  it('removes an update deleted by someone else from For me while more pages exist', async () => {
+    const items = updates(31)
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' }))
+      .mockResolvedValue(page(items.filter((_, index) => index !== 3), { nextCursor: 'more' }))
+    const { result } = await renderFeed('following')
+    await probeFeed()
+    expect(result.current.items.map(item => item.id)).not.toContain(items[3].id)
+    expect(result.current.items).toHaveLength(29)
+  })
+
+  it.each(['all', 'following'] as const)('counts a realtime arrival while %s loads its next page', async view => {
+    const items = updates(40)
+    const arrival = pulseItem('new', new Date(Date.now() + 1000).toISOString())
+    const probe = pendingPage()
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' }))
+      .mockReturnValueOnce(probe.promise).mockResolvedValueOnce(page(view === 'all' ? items.slice(30) : items))
+    const { result } = await renderFeed(view)
+    await probeFeed()
+    await act(() => result.current.loadMore())
+    await probe.finish(page([arrival, ...items.slice(0, 29)], { nextCursor: 'more' }))
+    expect(result.current.items).toHaveLength(40)
+    expect(result.current.newItemsCount).toBe(1)
+  })
+
   it('tries one larger ranked window then stops when nothing is new', async () => {
     const items = updates(30)
     const fetch = vi.mocked(fetchPulseFeed).mockResolvedValue(page(items, { nextCursor: 'more' }))
@@ -319,24 +358,18 @@ describe('Pulse page', () => {
     expect(result.current.items).toEqual([items[30], items[0]])
   })
 
-  it.each(['probe', 'continuation'])('ignores an older %s response during ranked paging', async older => {
+  it.each(['following', 'popular'] as const)('keeps cards %s added while an older realtime read was running', async view => {
     const items = updates(31)
     const pending = pendingPage()
-    const fresh = pulseItem('fresh', new Date().toISOString())
+    const promoted = pulseItem('promoted', new Date(Date.now() - 1500).toISOString())
     vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' }))
-      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([fresh, ...items]))
-    const { result } = await renderFeed('popular')
-    if (older === 'probe') {
-      await probeFeed()
-      await act(() => result.current.loadMore())
-    } else {
-      act(() => { void result.current.loadMore() })
-      await probeFeed()
-    }
-    await pending.finish(page([pulseItem('stale', new Date().toISOString())]))
-    expect(result.current.items.some(item => item.id === 'stale')).toBe(false)
-    expect(result.current.newItemsCount).toBe(older === 'probe' ? 0 : 2)
-    expect(result.current.loadingMore).toBe(false)
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([promoted, ...items]))
+    const { result } = await renderFeed(view)
+    await probeFeed()
+    await act(() => result.current.loadMore())
+    await pending.finish(page(items.slice(0, 30), { nextCursor: 'old' }))
+    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 30), promoted, items[30]].map(item => item.id))
+    expect(result.current.newItemsCount).toBe(0)
   })
 
   it('keeps later For me cards tied at the realtime page boundary', async () => {
