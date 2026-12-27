@@ -200,7 +200,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "08cd07f3957a7e8010380e195120614066ee4c0d614d1174fe3649b5eed12879",
-		"issue_query.go":         "6961466684d9c518cc4fd0615a0fe8b8764e6ec5f056e23bde6daea0425889b4",
+		"issue_query.go":         "f94dc57c5f4c064f985280e98beb4b14c28aedad0e74d8b293fc23b7a8b596ab",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
