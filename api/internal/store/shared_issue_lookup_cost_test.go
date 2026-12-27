@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -109,8 +110,8 @@ func (w *lookupWorkspace) seed(t *testing.T, f *SQLiteStore, children int) {
 	w.children = children
 }
 
-func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, analyze bool) {
-	ctx, key := t.Context(), w.data.Workspace.URLKey
+func (w *lookupWorkspace) grant(ctx context.Context, t *testing.T, f *SQLiteStore, grants int) (*IssueRecordAccess, int) {
+	key := w.data.Workspace.URLKey
 	access := &IssueRecordAccess{UserID: "member", WorkspaceID: w.data.Workspace.ID, VisibleTeamIDs: []string{w.data.Teams[0].ID}}
 	roots := min(grants, w.size-w.children)
 	// At 300 issues, 1,000 permission rows necessarily overlap. Give
@@ -134,6 +135,40 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 	if _, err := f.db.ExecContext(ctx, "INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES "+strings.Join(tuples, ","), args...); err != nil {
 		t.Fatal(err)
 	}
+	return access, roots
+}
+
+func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, analyze bool) {
+	ctx, key := t.Context(), w.data.Workspace.URLKey
+	w.lookupCases(ctx, t, f, grants, analyze, func(label, kind, product string, values []any, roots int) {
+		statements := sharedLookupStatements(t, f, product)
+		var plans [2]string
+		for i, statement := range statements {
+			plans[i] = sharedLookupPlan(t, f, statement, values, roots)
+		}
+		control := ""
+		if kind == "count" && grants == 1 && f.dialect != "sqlite" {
+			// Same table, alias and keys. Compare a known parent with a
+			// recursive one, then vary only the join spelling/order.
+			probe := "SELECT child.id FROM issue_records child WHERE child.workspace_key=? AND child.parent_id=?"
+			control = fmt.Sprintf(" stats=%q probe=%q", sharedLookupStats(t, f), sharedLookupPlan(t, f, probe, []any{key, w.id(0)}, 0))
+			inner := strings.Replace(product, sharedLookupStep, "INNER JOIN issue_records child ON child.workspace_key=? AND child.parent_id=parent.id", 1)
+			control += fmt.Sprintf(" inner=%q", sharedLookupPlan(t, f, inner, values, roots))
+			if f.dialect == "mysql" {
+				ordered := strings.Replace(product, "parent CROSS JOIN", "parent STRAIGHT_JOIN", 1)
+				control += fmt.Sprintf(" ordered=%q", sharedLookupPlan(t, f, ordered, values, roots))
+			}
+		}
+		for _, readers := range []int{1, 8} {
+			timing := sharedLookupSamples(t, f, statements, values, readers)
+			fmt.Printf("shared-lookup %s query=%s readers=%d %s product=%q candidate=%q%s\n", label, kind, readers, timing, plans[0], plans[1], control)
+		}
+	})
+}
+
+func (w *lookupWorkspace) lookupCases(ctx context.Context, t *testing.T, f *SQLiteStore, grants int, analyze bool, visit func(string, string, string, []any, int)) {
+	key := w.data.Workspace.URLKey
+	access, roots := w.grant(ctx, t, f, grants)
 	if analyze {
 		for _, table := range []string{"issue_records", "issue_permission_records", "issue_scope_counts"} {
 			if f.dialect == "mysql" {
@@ -189,28 +224,7 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 				t.Fatalf("%s page=%d more=%t: %v", label, len(page.Items), page.HasMore, err)
 			}
 		}
-		statements := sharedLookupStatements(t, f, product)
-		var plans [2]string
-		for i, statement := range statements {
-			plans[i] = sharedLookupPlan(t, f, statement, values, roots)
-		}
-		control := ""
-		if kind == "count" && grants == 1 && f.dialect != "sqlite" {
-			// Same table, alias and keys. Compare a known parent with a
-			// recursive one, then vary only the join spelling/order.
-			probe := "SELECT child.id FROM issue_records child WHERE child.workspace_key=? AND child.parent_id=?"
-			control = fmt.Sprintf(" stats=%q probe=%q", sharedLookupStats(t, f), sharedLookupPlan(t, f, probe, []any{key, w.id(0)}, 0))
-			inner := strings.Replace(product, sharedLookupStep, "INNER JOIN issue_records child ON child.workspace_key=? AND child.parent_id=parent.id", 1)
-			control += fmt.Sprintf(" inner=%q", sharedLookupPlan(t, f, inner, values, roots))
-			if f.dialect == "mysql" {
-				ordered := strings.Replace(product, "parent CROSS JOIN", "parent STRAIGHT_JOIN", 1)
-				control += fmt.Sprintf(" ordered=%q", sharedLookupPlan(t, f, ordered, values, roots))
-			}
-		}
-		for _, readers := range []int{1, 8} {
-			timing := sharedLookupSamples(t, f, statements, values, readers)
-			fmt.Printf("shared-lookup %s query=%s readers=%d %s product=%q candidate=%q%s\n", label, kind, readers, timing, plans[0], plans[1], control)
-		}
+		visit(label, kind, product, values, roots)
 	}
 }
 
@@ -268,7 +282,11 @@ func (w *lookupWorkspace) checkEdges(t *testing.T, f *SQLiteStore) {
 
 // Read raw ordered columns so the two arms compare every returned value.
 func sharedLookupRows(ctx context.Context, f *SQLiteStore, statement string, args []any) ([]string, error) {
-	rows, err := f.db.QueryContext(ctx, statement, args...)
+	return sharedLookupRead(ctx, f.db, statement, args)
+}
+
+func sharedLookupRead(ctx context.Context, db metadataReader, statement string, args []any) ([]string, error) {
+	rows, err := db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -478,4 +496,136 @@ func sharedLookupPostgresPlan(t *testing.T, raw string, roots int) string {
 	}
 	return fmt.Sprintf("visits=%.0f %s %s cond=%s filter=%s estimate=%g rows=%g removed=%g loops=%g child_ms=%.3f server_ms=%.3f%s",
 		visits, child.Kind, child.Index, child.Condition, child.Filter, child.Estimate, child.Rows, child.Removed, child.Loops, child.MS*child.Loops, plans[0].Execution, join)
+}
+
+// TestSharedIssueLookupPlans repeats the high fan-out case. The recursive
+// UNION already deduplicates IDs. Test whether an explicit DISTINCT at the
+// OR predicate makes the planner choose a hashed membership check.
+func TestSharedIssueLookupPlans(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if normalizeDatabaseDriver(config.Driver) != "postgres" {
+		t.Skip("PostgreSQL prepared plans")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+30*time.Second)
+	defer cancel()
+	config.MaxOpenConns = 20
+	fixture := openJournalScaleDatabase(t, config)
+	f := fixture.SQLiteStore
+	large := lookupWorkspace{data: fixture.data, size: 20000}
+	large.seed(t, f, 6000)
+	for i := range 2 {
+		small := lookupWorkspace{data: selectedExtraWorkspace(t, fixture, idgen.New("lookup-")), size: 300}
+		small.seed(t, f, 90)
+		if i == 0 {
+			small.grant(ctx, t, f, 1000)
+		}
+	}
+
+	// Discard idle connections so every series starts with an empty cache.
+	f.db.SetMaxIdleConns(0)
+	for _, grants := range []int{20, 100, 300, 1000} {
+		large.lookupCases(ctx, t, f, grants, true, func(label, kind, product string, values []any, _ int) {
+			const membership = " OR i.id IN (SELECT id FROM shared_issues)"
+			if strings.Count(product, membership) != 1 {
+				t.Fatalf("unexpected %s membership: %s", kind, product)
+			}
+			proposal := strings.Replace(product, membership, " OR i.id IN (SELECT DISTINCT id FROM shared_issues)", 1)
+			type lookupArm struct{ name, query string }
+			arms := []lookupArm{{"product", product}, {"distinct", proposal}}
+			if kind == "count" && grants == 1000 {
+				// Check the original child filter against the same plan history.
+				arms = append(arms, lookupArm{"child-filter", sharedLookupStatements(t, f, product)[1]})
+			}
+			lines := 60 / (3 * len(arms))
+			var want []string
+			for _, arm := range arms {
+				name := label + " query=" + kind + " arm=" + arm.name
+				want = sharedLookupSeries(ctx, t, f.db.DB, name, rewriteSQL(arm.query, f.dialect), textArgs(f.dialect, values), want, lines)
+			}
+		})
+	}
+}
+
+// Keep EXPLAIN executions off the timed connection. Replay the same plan
+// choices on a second connection. Plain EXPLAIN requests a plan for the
+// intervening calls without paying for their execution a second time.
+func sharedLookupSeries(ctx context.Context, t *testing.T, db *sql.DB, label, query string, args []any, want []string, lines int) []string {
+	connect := func() *sql.Conn {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	wait := db.Stats().WaitDuration
+	timed := connect()
+	defer timed.Close()
+	wait = db.Stats().WaitDuration - wait
+	replay := connect()
+	defer replay.Close()
+	stmt, err := replay.PrepareContext(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+
+	// Let the server quote the protocol statement name and fixture values.
+	literals := make([]string, len(args))
+	for i, arg := range args {
+		literals[i] = fmt.Sprint(arg)
+	}
+	var execute string
+	if err := replay.QueryRowContext(ctx, `SELECT format('EXECUTE %I(%s)',name,
+		(SELECT string_agg(quote_literal(v),',' ORDER BY n) FROM unnest($2::text[]) WITH ORDINALITY a(v,n)))
+		FROM pg_prepared_statements WHERE NOT from_sql AND statement=$1`, query, literals).Scan(&execute); err != nil {
+		t.Fatal(err)
+	}
+
+	counts := func(conn *sql.Conn, call int) int {
+		var custom, generic int
+		err := conn.QueryRowContext(ctx, `SELECT custom_plans,generic_plans FROM pg_prepared_statements
+			WHERE NOT from_sql AND statement=$1`, query).Scan(&custom, &generic)
+		if err != nil || custom+generic != call {
+			t.Fatalf("%s call=%d custom=%d generic=%d: %v", label, call, custom, generic, err)
+		}
+		return generic
+	}
+	var previous int
+	for call := 1; call <= 10; call++ {
+		start := time.Now()
+		got, err := sharedLookupRead(ctx, timed, query, args)
+		elapsed := time.Since(start)
+		if err != nil || len(got) == 0 {
+			t.Fatalf("%s call=%d: %v", label, call, err)
+		}
+		if want == nil {
+			want = got
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s call=%d: lookup answers differ", label, call)
+		}
+		generic := counts(timed, call)
+		sample := call == 1 || call == 3 || call == 10
+		explain := "EXPLAIN "
+		if sample {
+			explain = "EXPLAIN (ANALYZE, BUFFERS) "
+		}
+		tree, err := sharedLookupRead(ctx, replay, explain+execute, nil)
+		if err != nil || len(tree) == 0 {
+			t.Fatalf("%s call=%d: %v", label, call, err)
+		}
+		if other := counts(replay, call); other != generic {
+			t.Fatalf("%s call=%d: timed generic=%d replay generic=%d", label, call, generic, other)
+		}
+		if sample {
+			fmt.Printf("shared-plan %s call=%d elapsed_ms=%.3f series_pool_wait=%s generic=%t custom_calls=%d generic_calls=%d\n",
+				label, call, float64(elapsed)/float64(time.Millisecond), wait, generic > previous, call-generic, generic)
+			// Fold the complete tree into the remaining lines for this sample.
+			for chunk := range slices.Chunk(tree, (len(tree)+lines-2)/(lines-1)) {
+				fmt.Println(strings.Join(chunk, " | "))
+			}
+		}
+		previous = generic
+	}
+	return want
 }
