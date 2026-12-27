@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent chats reuse saved tool results after approval and keep completed answers when a worker disconnects.
+- Stopped chats dismiss queued questions, and missing reply text now produces a clear error.
 - Agent chats keep earlier text and tool results when a storage read fails during a reply.
 - Loops and delegated tasks wait for saved run details before deciding whether work has stopped.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.

@@ -696,7 +696,11 @@ func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage)
 	if err != nil {
 		return nil, err
 	}
-	return &workerChatDraft{c: c, message: message}, nil
+	draft := &workerChatDraft{c: c, message: message}
+	if _, current := c.cursorStart(message.WorkerCursor); current && store.AgentSessionHasOffloaded(one) {
+		draft.fail("Part of the saved reply is missing. Please try again.", agentReasonRunFailed, false, c.durationMS())
+	}
+	return draft, nil
 }
 
 // save puts the draft in place of the saved reply if the saved reply is still stored (errWorkerChatStale
@@ -825,7 +829,7 @@ type workerChatDraft struct {
 // stopped at a missing activity that may still arrive.
 func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting bool, err error) {
 	after, ok := d.c.cursorStart(d.message.WorkerCursor)
-	if !ok {
+	if !ok || d.finished {
 		return false, nil
 	}
 	run, attempt := d.c.run.ID, d.c.run.Attempts
