@@ -1014,3 +1014,44 @@ func TestPulseAuthorCacheLimit(t *testing.T) {
 		t.Fatal("replacement profile retained after close")
 	}
 }
+
+func TestPulseAuthorOutputLifetime(t *testing.T) {
+	ctx := t.Context()
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "profile"}}
+	for i := range 257 {
+		data.Users = append(data.Users, domain.User{ID: fmt.Sprint(i), DisplayName: "Current"})
+	}
+	data.Users[0].AvatarURL = strings.Repeat("x", 256<<10)
+	data.ProjectUpdates = map[string][]domain.ProjectUpdate{"p": {{
+		ID: "selected", User: domain.User{ID: "0"}, Comments: []domain.Comment{{User: domain.User{ID: "0"}}},
+	}}}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	read, ok, err := view.BeginPulseSourceRead(ctx, "profile")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer read.Close()
+	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
+		t.Fatal("directory index", ok, err)
+	}
+	if err := read.LoadUpdates(ctx, "project", "p", nil); err != nil {
+		t.Fatal(err)
+	}
+	held := view.MetadataWorkUsedForTesting()
+	for _, u := range data.Users[1:] {
+		if a, err := read.author(ctx, u.ID); err != nil || a == nil {
+			t.Fatal(u.ID, err)
+		}
+	}
+	update := read.Snapshot.ProjectUpdates["p"][0]
+	if read.authors["0"] != nil || update.User.AvatarURL != data.Users[0].AvatarURL || update.Comments[0].User.AvatarURL != data.Users[0].AvatarURL {
+		t.Fatal("expected the update and reply to retain the evicted profile")
+	}
+	if got, want := view.MetadataWorkUsedForTesting(), held+pulseTestProfileBytes(data.Users[256]); got != want {
+		t.Fatalf("selected output holds %d bytes after cache replacement, want %d", got, want)
+	}
+	read.Close()
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("selected profile retained after close")
+	}
+}
