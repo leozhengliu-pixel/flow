@@ -20,6 +20,19 @@ type syncV2Stream struct {
 	subscriber  *realtimeSubscriber
 	workspaceID string
 	cursor      int64
+	resetSent   bool
+}
+
+// Journal replay finishes before the live signals, so all resets in a
+// batch refer to the same final cursor.
+func duplicateSummaryReset(r *http.Request) bool {
+	stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream)
+	if stream == nil {
+		return false
+	}
+	sent := stream.resetSent
+	stream.resetSent = true
+	return sent
 }
 
 func syncResourceEvent(kind string) bool {
@@ -133,7 +146,7 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		if err != nil || head < 0 {
 			return cursor, false, false
 		}
-		return head, false, s.writeReplayResync(w, head, true)
+		return head, false, duplicateSummaryReset(r) || s.writeReplayResync(w, head, true)
 	}
 	next, err := strconv.ParseInt(page.Next, 10, 64)
 	if err != nil || next < cursor || page.HasMore && next == cursor {
@@ -174,6 +187,7 @@ func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state 
 	if !ok {
 		return false
 	}
+	state.resetSent = false
 	hasChanges, signals := false, false
 	sidechannelRequest := r.WithContext(context.WithValue(r.Context(), syncV2SidechannelKey{}, true))
 	for _, event := range batch {
@@ -185,7 +199,7 @@ func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state 
 	if signals && r.Context().Value(realtimeSessionKey{}) != nil {
 		// A reconnect cannot replay signals lost during replay or projection.
 		defer func() {
-			if !delivered && r.Context().Err() == nil && s.freshStreamCredentialError(r.Context()) == nil {
+			if !delivered && !state.resetSent && r.Context().Err() == nil && s.freshStreamCredentialError(r.Context()) == nil {
 				s.writeReplayResync(w, state.cursor, true)
 			}
 		}()

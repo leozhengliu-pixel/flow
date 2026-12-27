@@ -198,3 +198,48 @@ func TestRealtimeSummaryActivityDuringPeerLag(t *testing.T) {
 		}
 	}
 }
+
+func summaryResetStream(t *testing.T, p syncChangesPair, since string, onGreeting func()) string {
+	t.Helper()
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.refuseRefresh(t)
+	ws := p.data.Workspace
+	path := "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&sync=2&workspaceId=" + ws.ID + "&surface=projects-page&authzEpoch=old%3A1" + since
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+path, nil)
+	req.Header.Set("Accept", "text/event-stream")
+	for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+		if onGreeting != nil && strings.Contains(rec.Body.String(), `"type":"connected"`) {
+			onGreeting()
+			onGreeting = nil
+		} else if since != "" {
+			cancel()
+		}
+	}}, req)
+	if rec.Code != http.StatusOK || ctx.Err() == context.DeadlineExceeded || onGreeting != nil {
+		t.Fatalf("summary status=%d err=%v missed greeting=%t", rec.Code, ctx.Err(), onGreeting != nil)
+	}
+	return rec.Body.String()
+}
+
+func TestRealtimeSummarySingleBatchReset(t *testing.T) {
+	p := newSyncChangesPair(t)
+	task := peerProjectTask(t, p, p.data.Teams[0].ID, p.data.Viewer.ID)
+	head := p.head(t)
+	body := summaryResetStream(t, p, "", func() {
+		// Queue a journal wake and an activity signal before the live loop starts.
+		p.peer.realtime.publish(p.data.Workspace.URLKey, domain.RealtimeEvent{ID: "wake", Type: "project.updated", Seq: 1})
+		p.peer.realtime.publish(p.data.Workspace.URLKey, domain.RealtimeEvent{ID: "activity", Type: "agent_task.updated", AggregateID: task.ID, Payload: []byte(`{"taskId":"` + task.ID + `"}`)})
+	})
+	if strings.Count(body, "workspace.resync_required") != 1 || strings.Count(body, `"cursor":"`+head+`"`) != 2 || !strings.Contains(body, "retry:") || strings.Index(body, "retry:") < strings.Index(body, "workspace.resync_required") {
+		t.Fatal("expected one journal reset before the activity retry")
+	}
+}

@@ -569,6 +569,9 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	var ok bool
 	if sidechannel {
+		if projected.Type == "workspace.resync_required" && duplicateSummaryReset(r) {
+			return true
+		}
 		ok = writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
 	} else {
 		ok = writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
