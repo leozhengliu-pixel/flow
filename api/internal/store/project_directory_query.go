@@ -738,8 +738,9 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 // most projectDirectoryBatchBytes and projectDirectoryBatchKeys, each record
 // at most a quarter of a batch; larger records stay paged (canonical).
 const (
-	projectDirectoryBatchBytes = MetadataRecordPageMaxBytes
-	projectDirectoryBatchKeys  = 64
+	projectDirectoryBatchBytes    = MetadataRecordPageMaxBytes
+	projectDirectoryBatchKeys     = 64
+	projectDirectoryBatchRowBytes = projectDirectoryBatchBytes / 4
 )
 
 // fillProjectDirectoryRecords fetches, in one query, the bodies of the next
@@ -748,7 +749,7 @@ const (
 // header was read keeps no body: canonical then reads it in pages and
 // reports the concurrent write as before.
 func fillProjectDirectoryRecords(ctx context.Context, tx *sqlTx, dialect, workspace, table, payload, length string, headers []projectDirectorySQLHeader) error {
-	limit := int64(projectDirectoryBatchBytes / 4)
+	const limit int64 = projectDirectoryBatchRowBytes
 	if headers[0].size > limit {
 		return nil
 	}

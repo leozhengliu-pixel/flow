@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project lists read large project descriptions in pages while a workspace refreshes.
 - While a workspace refreshes, the project list compares record versions only for projects and the data used to display them.
 - Project pages opened through a compatibility view use the same read budget and status data as the main project list.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.

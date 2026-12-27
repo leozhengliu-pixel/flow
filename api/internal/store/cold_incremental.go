@@ -1640,12 +1640,12 @@ func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, work
 			users.runes[r] = true
 		}
 		_, inBefore := oldRows[key]
-		record, inAfter := newRows[key]
+		_, inAfter := newRows[key]
 		users.bodyOnly = users.bodyOnly && inBefore && inAfter
 		if !inAfter {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, record, nil)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, after, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1799,11 +1799,11 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 		decoded = map[string]reflect.Value{}
 	}
 	for _, key := range keys {
-		record, present := records[key]
+		_, present := records[key]
 		if !present || decoded[key].IsValid() {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, record, owner)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, after, owner)
 		if err != nil {
 			return err
 		}
@@ -1873,7 +1873,13 @@ func coldPublishRecoveryOrder(records map[string]coldPublishRecord, isMap bool) 
 
 // readColdPublishRow reads a canonical body with document markers resolved,
 // matching logical recovery.
-func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, record coldPublishRecord, owner *ResourceRead) ([]byte, error) {
+func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, after *coldPublishState, owner *ResourceRead) ([]byte, error) {
+	record := after.records[name][key]
+	limit := metadataRecoveryRecordBytes()
+	if after.pageFields != nil && name == "projects" {
+		// Keep wide rows on the directory pager, including during label checks.
+		limit = min(limit, projectDirectoryBatchRowBytes)
+	}
 	data, length := "data", "LENGTH(data)"
 	if s.dialect == "sqlite" {
 		data, length = "CAST(data AS BLOB)", "LENGTH(CAST(data AS BLOB))"
@@ -1885,17 +1891,17 @@ func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspa
 	var size int64
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN `+data+` ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`,
-		metadataRecoveryRecordBytes(), workspace, name, recordKey).Scan(&size, &raw); err != nil {
+		limit, workspace, name, recordKey).Scan(&size, &raw); err != nil {
 		return nil, err
 	}
-	if size > metadataRecoveryRecordBytes() || int64(len(raw)) != size {
+	if size > limit || int64(len(raw)) != size {
 		return nil, ErrMetadataWorkBudget
 	}
 	row := []metadataCacheRow{{Field: name, Key: key, Data: raw}}
 	if err := s.inlineOffloadedRows(ctx, workspace, tx, row, owner); err != nil {
 		return nil, err
 	}
-	if int64(len(row[0].Data)) > metadataRecoveryRecordBytes() {
+	if int64(len(row[0].Data)) > limit {
 		return nil, ErrMetadataWorkBudget
 	}
 	return row[0].Data, nil
@@ -2423,7 +2429,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	if ok && cached.version == record.version {
 		return domain.Project{ID: cached.id, LabelIDs: cached.labels, ArchivedAt: cached.archive}, nil
 	}
-	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, record, nil)
+	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, after, nil)
 	if err != nil {
 		return domain.Project{}, err
 	}
@@ -2533,9 +2539,9 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			return false, nil
 		}
 		var current []string
-		if record, ok := after.records[field][key]; ok {
+		if _, ok := after.records[field][key]; ok {
 			if field == "initiatives" {
-				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, record, nil)
+				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, after, nil)
 				if err != nil {
 					return false, err
 				}
