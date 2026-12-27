@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useStoredState } from '@/hooks/use-stored-state'
 import { ClientStorage } from '@/lib/client-storage'
 import type { InboxDisplayOptions } from './inbox-page-shell'
@@ -18,7 +18,10 @@ function readDisplay(): Partial<InboxDisplayOptions> {
 }
 
 export function useInboxDisplayOptions(legacy?: unknown) {
-  const [value, save] = useStoredState(displayKey, undefined, 'local', readDisplay)
+  // Keep only unsaved fields local. Other fields can still follow changes in another tab.
+  const pending = useRef<Partial<InboxDisplayOptions>>({})
+  const read = useCallback(() => ({ ...readDisplay(), ...pending.current }), [])
+  const [value, save] = useStoredState(displayKey, undefined, 'local', read)
   const options = useMemo<InboxDisplayOptions>(() => ({ ...defaults, ...value, priorityInbox: value?.priorityInbox ?? legacy === true }), [legacy, value])
   useEffect(() => {
     if (typeof legacy === 'boolean' && value?.priorityInbox === undefined) {
@@ -28,7 +31,10 @@ export function useInboxDisplayOptions(legacy?: unknown) {
   }, [legacy, save, value])
   const update = (next: InboxDisplayOptions) => {
     const changes = Object.fromEntries(Object.entries(next).filter(([key, v]) => options[key as keyof InboxDisplayOptions] !== v))
-    save({ ...readDisplay(), ...changes })
+    save({ ...read(), ...changes })
+    const stored = ClientStorage.get<Partial<InboxDisplayOptions>>(displayKey)
+    pending.current = Object.fromEntries(Object.entries({ ...pending.current, ...changes })
+      .filter(([key, v]) => stored?.[key as keyof InboxDisplayOptions] !== v))
   }
   return [options, update] as const
 }

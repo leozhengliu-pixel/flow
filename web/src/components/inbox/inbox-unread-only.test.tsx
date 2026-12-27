@@ -671,3 +671,32 @@ describe('Inbox paging recovery', () => {
     expect(titles()).toEqual(['Alpha', 'Bravo'])
   })
 })
+
+it.each(['full', 'private'])('keeps Inbox choices with %s storage and a second tab', async mode => {
+  const read = Storage.prototype.getItem
+  const write = Storage.prototype.setItem
+  const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+    if (key === displayKey && mode === 'private') throw new DOMException('Unavailable')
+    return read.call(this, key)
+  })
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === displayKey) throw new DOMException('Full')
+    write.call(this, key, value)
+  })
+  try {
+    renderInbox()
+    await screen.findByText('Alpha')
+    const toggle = mode === 'private' ? 'Show unreads only' : 'Show read'
+    fireEvent.click(screen.getByLabelText(toggle))
+    fireEvent.keyDown(window, { key: 'V', shiftKey: true })
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Enable priority inbox' }))
+    await userEvent.keyboard('{Escape}')
+    const next = mode === 'private' ? 'Show read' : 'Show unreads only'
+    expect.soft(screen.queryByLabelText(next)).toBeInTheDocument()
+    const newValue = JSON.stringify({ ...JSON.parse(read.call(localStorage, displayKey)!), ordering: 'oldest' })
+    write.call(localStorage, displayKey, newValue)
+    fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue }))
+    expect(screen.queryByLabelText(next)).toBeInTheDocument()
+    expect(titles()[0]).toBe(mode === 'private' ? 'Alpha' : 'Charlie')
+  } finally { get.mockRestore(); set.mockRestore() }
+})

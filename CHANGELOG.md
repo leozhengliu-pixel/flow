@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox remembers display choices during a visit when browser storage is unavailable.
 - My Issues shows a pending bulk deletion until the server responds.
 - Issue pickers and Inbox snooze fields keep their text when lists change size.
 - Settings lists keep the active editor or menu open when the number of rows changes.
