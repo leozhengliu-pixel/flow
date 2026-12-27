@@ -1,3 +1,4 @@
+import { currentReadSession } from '@/lib/api-client'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
@@ -460,8 +461,18 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
   return [...changes].map(([estimate, ids]) => ({ ids, estimate }))
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+  const results: T[] = []
+  for (let i = 0; i < ids.length; i += 6) {
+    session.throwIfAborted()
+    results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, session, workspace)))))
+  }
+  return results
+}
+
+export async function executeExplorerBulkAction({ action, ids, value, selectLabel, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
+  selectLabel?: boolean
   ids: string[]
   value?: string
   data: BootstrapData
@@ -478,7 +489,7 @@ export async function executeExplorerBulkAction({ action, ids, value, data, issu
   if (action.startsWith('copy')) { await copyIssues(action, ids, issuesById, data.workspace.urlKey); return }
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
-    const selected = !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
+    const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
   if (action === 'subscribers' && value != null) return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { subscriberIds: issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value] }) }))
@@ -778,25 +789,23 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
   const needsBody = action === 'copyDescriptionMarkdown' || action === 'copyContentMarkdown' || action === 'copyPrompt'
   if (!needsBody || rows.every(complete)) return navigator.clipboard.writeText(text(rows.filter(issue => issue !== undefined)))
 
+  const session = currentReadSession()
   let readFailed = false
   const load = async () => {
-    const issues: Issue[] = []
     try {
-      for (let i = 0; i < ids.length; i += 6) {
-        const batch = rows.slice(i, i + 6).map((issue, offset) =>
-          complete(issue) ? issue : fetchIssueRecord(ids[i + offset], undefined, workspaceSlug))
-        issues.push(...await Promise.all(batch))
-      }
+      const parts = await readBulkIssues(ids, workspaceSlug, session, issue => text([issue]), id => complete(issuesById.get(id)) ? issuesById.get(id) : undefined)
+      session.throwIfAborted()
+      return parts.join('\n\n')
     } catch (error) {
       readFailed = true
-      toast.error('Could not load issue')
+      if (!session.aborted) toast.error('Could not load issue')
       throw error
     }
-    return text(issues)
   }
   try {
-    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return navigator.clipboard.writeText(await load())
-    const blob = load().then(value => new Blob([value], { type: 'text/plain' }))
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write)
+      return await load().then(value => session.aborted ? undefined : navigator.clipboard.writeText(value))
+    const blob = load().then(value => { session.throwIfAborted(); return new Blob([value], { type: 'text/plain' }) })
     void blob.catch(() => {}) // A refused write may never consume the item.
     await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
   } catch (error) { if (!readFailed) throw error }

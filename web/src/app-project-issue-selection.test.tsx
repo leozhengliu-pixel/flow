@@ -8,14 +8,15 @@ import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
 import type { MyIssuesBulkActionBarProps } from '@/components/my-issues/my-issues-bulk-action-bar'
 import { I18nProvider } from '@/i18n/i18n'
 import { REMOVE_ALL_LABELS } from '@/lib/labels'
-import { projectPath } from '@/lib/app-routes'
+import { cancelPendingReads } from '@/lib/api-client'
+import { cyclePath, projectPath } from '@/lib/app-routes'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { ProjectDetailPage } from '@/lib/route-pages'
+import { CycleDetailPage, ProjectDetailPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
 import { toast } from '@/lib/toast'
-import { label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
-import type { IssueUpdateInput } from '@/types/flow'
+import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import type { IssueUpdateInput, TeamSettings } from '@/types/flow'
 
 // Each scroll moves the viewport to the next cursor page.
 vi.mock('react-virtuoso', async original => {
@@ -35,6 +36,8 @@ vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
     <output>{selectedIssues.length} selected</output>
     <button onClick={onClear}>Clear selection</button>
     <button onClick={() => onAction('labels', selectedIssues, REMOVE_ALL_LABELS)}>Remove all labels</button>
+    <button onClick={() => onAction('subscribers', selectedIssues, 'third')}>Add third</button>
+    <button onClick={() => onAction('estimate', selectedIssues, '5')}>Estimate five</button>
     <button onClick={() => onAction('priority', selectedIssues, '1')}>Prioritize</button>
     <button onClick={() => onAction('subscribers', selectedIssues, teammate.id)}>Subscribe</button>
     <button onClick={() => onAction('removeSubscribers', selectedIssues)}>Remove all subscribers</button>
@@ -58,7 +61,7 @@ async function flush() {
   await act(async () => { await vi.advanceTimersByTimeAsync(50) })
 }
 
-async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>) {
+async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
   vi.useFakeTimers()
   vi.setSystemTime(Date.parse('2026-08-03T18:00:00Z'))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -71,18 +74,29 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const cache = new PagedIssueCache(1)
   vi.spyOn(lists, 'issueListState').mockReturnValue({ cache, groups: [] })
   const createdAt = '2026-08-01T00:00:00Z'
-  const issues = [1, 2, 3].map(number => makeIssue({
+  const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
+    startsAt: '2026-08-01T00:00:00Z', endsAt: '2026-08-14T00:00:00Z', capacity: 5, resources: [], favorite: false, createdAt, updatedAt: createdAt }
+  const nested = mode === 'nested'
+  const estimating = mode === 'cycle' || mode === 'points'
+  if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true }))
+  if (mode === 'cycle') await CycleDetailPage.preload()
+  const issues = Array.from({ length: mode === 'many' ? 10 : 3 }, (_, i) => i + 1).map(number => makeIssue({
+    ...(mode === 'cycle' && { cycleId: cycle.id }),
+    ...(nested && (number === 1 ? { state: backlog, subIssueIds: ['row-2'] } : number === 2 ? { parentId: 'row-1' } : {})),
     id: `row-${number}`, identifier: `TST-${number}`, number, version: number, title: `Task ${number}`, project,
   }))
   const data = makeBootstrap({
-    issues: [issues[0]], issueCollectionPaged: true, states: [started],
+    issues: [issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
     projects: [{ ...project, issueCount: 3, createdAt, updatedAt: createdAt }],
     teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
     labels: [label, { ...label, id: 'extra', name: 'Extra', groupId: undefined }],
-    teamSettings: {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
+    teamSettings: estimating ? { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings } : {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
     notifications: [], integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
   const reads: string[] = []
+  const totals: number[] = []
+  let points = 3
   const pages = issues.map(issue => ({ ...issue, labels: [] as typeof issue.labels }))
   const patches: { id: string; change: IssueUpdateInput }[] = []
   const records = '/api/issue-records'
@@ -93,17 +107,26 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (path === records + '/bootstrap') return Response.json(data)
     if (path === records + '/visibility') return Response.json({ ids: data.issues.map(issue => issue.id) })
     if (path === records + '/project-summary') return Response.json({ total: 3, started: 3, labels: {}, milestones: {}, assignees: {} })
-    if (path === records + '/groups') return Response.json({ groups: [{ value: started.id, count: 3 }] })
+    if (path === '/api/cycles/cycle-1/graph') {
+      totals.push(points)
+      return Response.json({ cycleId: cycle.id, summary: { scope: points, started: 1, completed: 0 }, days: [], breakdown: { assignees: [], labels: [], projects: [] } })
+    }
+    if (path === records + '/groups') {
+      if (searchParams.has('aggregate')) totals.push(points)
+      return Response.json({ groups: [{ value: nested ? backlog.id : started.id, count: issues.length, ...(estimating && { estimatePoints: points }) }] })
+    }
     if (path === records) {
       const index = Number(searchParams.get('cursor'))
+      if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
       return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
-        hasMore: index < 2, nextCursor: index < 2 ? String(index + 1) : undefined })
+        hasMore: index < issues.length - 1, nextCursor: index < issues.length - 1 ? String(index + 1) : undefined })
     }
     const issue = issues.find(row => path === records + '/' + row.id)
     if (issue && init.method === 'PATCH') {
       const change = JSON.parse(String(init.body))
       patches.push({ id: issue.id, change })
       await holdPatch
+      if (change.estimate) points = 7
       if (change.expectedVersion !== issue.version) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current: issue }, { status: 409 })
       return Response.json({ ...issue, ...change, version: issue.version + 1 })
     }
@@ -113,10 +136,10 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (issue) await holdRead
     return response
   })
-  const route = projectPath(data.workspace.urlKey, project, 'issues')
+  const route = mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues')
   await act(async () => { render(<MemoryRouter initialEntries={[route]}><I18nProvider><App /></I18nProvider></MemoryRouter>) })
   await flush()
-  return { cache, patches, reads, pages, issues, stream }
+  return { cache, patches, reads, pages, issues, stream, totals }
 }
 
 async function selectRow(number: number) {
@@ -277,4 +300,65 @@ it('removes a moved issue even after its page was evicted', async () => {
   fireEvent.click(screen.getByText('Prioritize'))
   await flush()
   expect(patches.map(patch => patch.id)).toEqual(['row-2'])
+})
+
+it('cancels pending subscriber reads on a session change', async () => {
+  const gate = deferred()
+  const { reads, patches } = await openProject(false, gate.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  cancelPendingReads()
+  gate.release()
+  await flush()
+  expect(patches).toEqual([])
+})
+
+it('keeps the displayed add-label intent when the same label arrives before the read', async () => {
+  const { issues, patches } = await openProject()
+  await selectRow(2)
+  issues[1] = { ...issues[1], version: 3, labels: [label, { ...label, id: 'extra', groupId: undefined }] }
+  fireEvent.click(screen.getByText('Label'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-2', change: { labelIds: [label.id, 'extra'], expectedVersion: 3 } }])
+})
+
+it('accepts just one subscriber edit until the first patch settles', async () => {
+  const read = deferred(), write = deferred()
+  const { reads, patches } = await openProject(false, read.promise, write.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  fireEvent.click(screen.getByText('Add third'))
+  read.release()
+  await flush()
+  fireEvent.click(screen.getByText('Add third'))
+  write.release()
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  expect(patches).toHaveLength(1)
+})
+
+it('drops the nested child when its displayed root group is hidden', async () => {
+  await openProject(false, undefined, undefined, 'nested')
+  await selectRow(2)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Hide group' }))
+  await flush()
+  expect(screen.queryByText('Task 2')).toBeNull()
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it('starts at most six detail reads for a large subscriber selection', async () => {
+  const gate = deferred()
+  const { reads, patches } = await openProject(false, gate.promise, undefined, 'many')
+  for (let n = 2; n <= 10; n++) await selectRow(n)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  const active = reads.length
+  gate.release()
+  await flush()
+  expect(active).toBeLessThanOrEqual(6)
+  expect(patches).toHaveLength(9)
 })

@@ -28,6 +28,7 @@ import {
   createExplorerRowCache,
   explorerFilterOptions,
   executeExplorerBulkAction,
+  readBulkIssues,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
   explorerPropertyOptions,
@@ -36,7 +37,7 @@ import {
   issueHierarchyFields,
   issueToExplorerRow,
 } from "@/components/issue-explorer/issue-explorer-model";
-import { buildIssueGroups, groupDescriptors, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
+import { buildIssueGroups, nestIssueRows, groupDescriptors, groupMoveUpdate, groupSummaries, focusCasesKey, labelGroupOptions, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from "@/components/issue-explorer/issue-grouping";
 import { useScopedIssueRecords } from "@/hooks/use-scoped-issue-records";
 import { boundedIssueSequence } from "@/lib/navigation-context";
 import { MyIssuesBulkActionBar } from "@/components/my-issues/my-issues-bulk-action-bar";
@@ -56,7 +57,8 @@ import type {
 } from "@/components/my-issues/my-issues-surface";
 import { IssueBoard } from "@/components/issue-explorer/issue-board";
 import { PagedIssueList } from "@/components/issue-explorer/paged-issue-list";
-import { fetchIssueRecord, type IssueQueryInput } from "@/lib/api";
+import { currentReadSession } from "@/lib/api-client";
+import type { IssueQueryInput } from "@/lib/api";
 import { ViewIconPicker } from "@/components/views/view-icon-picker";
 import type {
   BootstrapData,
@@ -503,12 +505,14 @@ export function ProjectIssues({
     else if (action === "copyTitle") void navigator.clipboard.writeText(issue.title);
     else if (action === "openIn") onOpenIssue(issue);
   };
+  const [editingLists, setEditingLists] = useState(false);
+  const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
   const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? []) : [], [rowIssues, selected, usesPagedList]);
   const selectedRows = useMemo(() => usesPagedList && issueData
     ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => row.project?.id === project.id && (!display.hiddenGroupIds.length ||
-        groupDescriptors(row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id))))
-    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, project.id, retained, selected, selectionRows, usesPagedList]);
+        groupDescriptors(nestedRoots.has(row.id) ? issueToExplorerRow(nestedRoots.get(row.id)!, issueData.workspace.urlKey, loadedIssues, issueData) : row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id))))
+    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, loadedIssues, nestedRoots, project.id, retained, selected, selectionRows, usesPagedList]);
   if (usesPagedList && selected.size !== selectedRows.length) setSelected(new Set(selectedRows.map(row => row.id)));
   const latestSelection = useLatestRef(selected);
   const select = (issueId: string, isSelected: boolean) =>
@@ -565,7 +569,12 @@ export function ProjectIssues({
       />
       {showProjectIntro ? null : issueData && usesPagedList ? <PagedIssueList
         data={issueData} query={pagedQuery} layout={display.layout === 'board' ? 'board' : 'list'}
-        onLoadedIssuesChange={rows => setLoadedIssues(rows.length && retained.length ? [...retained, ...rows] : rows)} onOpenIssueRecord={onOpenIssue}
+        onLoadedIssuesChange={rows => {
+          const roots = display.layout === "list" && display.nestedSubIssues ? nestIssueRows(rows).roots : new Map<string, Issue>();
+          if (rows.length) for (const issue of retained) if (!roots.has(issue.id) && nestedRoots.has(issue.id)) roots.set(issue.id, nestedRoots.get(issue.id)!);
+          setNestedRoots(roots);
+          setLoadedIssues(rows.length && retained.length ? [...retained, ...rows] : rows);
+        }} onOpenIssueRecord={onOpenIssue}
         onGroupSummariesChange={onGroupSummariesChange}
         emptyGroups={allGroups.filter(group => !group.issues.length)} showEmptyGroups={display.showEmptyGroups} groupOrder={display.groupOrder}
         hiddenGroupIds={display.hiddenGroupIds} onHideGroup={hideBoardGroup} onShowGroup={showBoardGroup}
@@ -643,27 +652,38 @@ export function ProjectIssues({
       {issueData ? (
         <MyIssuesBulkActionBar
           selectedIssues={selectedRows}
+          loading={editingLists}
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, _issues, value) => {
+            if (editingLists) return;
             const ids = selectedRows.map(row => row.id);
+            const session = currentReadSession();
+            const selectLabel = action === "labels" && !selectedRows.every(row => row.labels?.some(label => label.id === value));
+            const listEdit = action === "labels" || action === "subscribers" || action === "removeSubscribers";
+            const writes: Promise<Issue>[] = [];
+            const track = (write: Promise<Issue>) => { writes.push(write); return write; };
+            if (listEdit) setEditingLists(true);
             let records = rowIssues;
             if (issueData.issueCollectionPaged && (action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS))) {
               try {
                 const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
-                records = new Map([...rowIssues, ...await Promise.all(missing.map(async ({ id }) => [id, await fetchIssueRecord(id, undefined, issueData.workspace.urlKey)] as const))]);
-                if (latestSelection.current !== selected) return;
-              } catch { toast.error("Could not load issue"); return; }
+                const details = await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session,
+                  ({ id, labels, subscriberIds, version }) => [id, { ...rowIssues.get(id)!, labels, subscriberIds, version }] as const);
+                records = new Map([...rowIssues, ...details]);
+              } catch { if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
+              if (session.aborted || latestSelection.current !== selected) { setEditingLists(false); return; }
             }
             void executeExplorerBulkAction({
               action, ids,
-              value,
+              value, selectLabel,
               data: issueData,
               issuesById: records,
-              onUpdateIssue: (id, input) => onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id)),
-              onUpdateIssues: (ids, input) => Promise.all(ids.map(id => onUpdateIssue(id, input, records.get(id)))),
+              onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
+              onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
               onDeleteIssues,
-            }).then(() => setSelected(current => current === selected ? new Set() : current), () => {});
+            }).then(() => { if (!session.aborted) setSelected(current => current === selected ? new Set() : current) }, () => {})
+              .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}
           onClear={() => setSelected(new Set())}
         />

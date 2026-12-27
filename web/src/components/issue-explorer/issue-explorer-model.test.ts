@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
@@ -189,6 +190,18 @@ describe('issue explorer workflow model', () => {
 
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+    it.each([true, false])('cancels pending copy on session change with item support %s', async supported => {
+      const { read, copied, copy, full } = setup()
+      if (!supported) vi.stubGlobal('ClipboardItem', undefined)
+      let respond!: (issue: Issue) => void
+      read.mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
+      const pending = copy()
+      cancelPendingReads()
+      respond(full)
+      await pending
+      expect(copied).toEqual([])
+    })
+
     it('starts the write during the click before the first record arrives', async () => {
       const { full, read, copied, write, writeText, copy } = setup()
       let respond!: (issue: Issue) => void
@@ -244,6 +257,22 @@ describe('issue explorer workflow model', () => {
     })
   })
 
+  it('formats a copy batch before fetching the next one', async () => {
+    const ids = Array.from({ length: 7 }, (_, i) => String(i))
+    const writeText = vi.fn()
+    let formatted = 0, atSeventh = 0
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => {
+      if (id === '6') atSeventh = formatted
+      return { ...makeIssue({ id }), get description() { formatted++; return id } }
+    })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action: 'copyPrompt', ids, data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(atSeventh).toBe(6)
+      expect(writeText).toHaveBeenCalledOnce()
+    } finally { read.mockRestore() }
+  })
+
   it.each(['copyDescriptionMarkdown', 'copyContentMarkdown', 'copyPrompt'] as const)('loads summary bodies in order for %s with at most six reads at once', async action => {
     const data = makeBootstrap({ issueCollectionPaged: true })
     const ids = Array.from({ length: 8 }, (_, i) => String(i))
@@ -262,7 +291,7 @@ describe('issue explorer workflow model', () => {
       await executeExplorerBulkAction({ action, ids, data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
       expect(writeText.mock.calls[0][0].match(/Body \d/g)).toEqual(ids.map(id => 'Body ' + id))
       expect(read).toHaveBeenCalledTimes(7)
-      expect(read).toHaveBeenCalledWith('0', undefined, data.workspace.urlKey)
+      expect(read).toHaveBeenCalledWith('0', currentReadSession(), data.workspace.urlKey)
       expect(peak).toBeLessThanOrEqual(6)
     } finally { read.mockRestore() }
   })
