@@ -22,13 +22,25 @@ function useRelatedIssue(id: string, enabled: boolean) {
     let live = true
     const workspaceKey = currentWorkspaceKey()
     const cacheKey = `${workspaceKey}\n${id}`
-    let pending = fetched.get(cacheKey)?.pending
-    if (!pending) {
-      pending = fetchIssueRecord(id).catch(() => undefined)
-      fetched.set(cacheKey, { workspaceKey, pending })
+    const entry = fetched.get(cacheKey) ?? {
+      workspaceKey, readers: 0, pending: fetchIssueRecord(id).catch(() => undefined),
     }
-    void pending.then(issue => { if (live) setLoaded(issue) })
-    return () => { live = false }
+    entry.readers++
+    fetched.set(cacheKey, entry)
+    let settled = false
+    const release = () => {
+      if (!entry.readers && fetched.get(cacheKey) === entry) fetched.delete(cacheKey)
+    }
+    void entry.pending.then(issue => {
+      settled = true
+      if (live) setLoaded(issue)
+      else release()
+    })
+    return () => {
+      live = false
+      entry.readers--
+      if (settled) release()
+    }
   }, [enabled, id, known])
   return known ?? loaded
 }

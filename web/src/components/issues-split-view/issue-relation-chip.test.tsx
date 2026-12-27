@@ -25,6 +25,41 @@ describe('IssueRelationChip', () => {
     expect(fetchIssueRecord).toHaveBeenCalledWith('issue-2')
   })
 
+  it('releases a settled read when the last related issue card closes', async () => {
+    clearNavigationCache()
+    fetchIssueRecord.mockResolvedValue(related)
+    const card = render(<IssueRelationChip kind="blocks" count={1} ids={[related.id]} />)
+    await userEvent.hover(card.container.querySelector('[data-relation="blocks"]') as HTMLElement)
+    expect(await screen.findByText(related.title)).toBeInTheDocument()
+    expect(relatedIssueCacheSize()).toBe(1)
+    card.unmount()
+    expect(relatedIssueCacheSize()).toBe(0)
+  })
+
+  it('shares a pending read across a reopen and retries a failed read on the next hover', async () => {
+    fetchIssueRecord.mockClear()
+    let reject!: (error: Error) => void
+    const read = new Promise<Issue>((_, fail) => { reject = fail })
+    fetchIssueRecord.mockReturnValueOnce(read).mockResolvedValue(related)
+    const open = async () => {
+      const card = render(<IssueRelationChip kind="blocks" count={1} ids={[related.id]} />)
+      await userEvent.hover(card.container.querySelector('[data-relation="blocks"]') as HTMLElement)
+      await screen.findByText('…')
+      return card
+    }
+    const first = await open()
+    first.unmount()
+    const second = await open()
+    expect(fetchIssueRecord).toHaveBeenCalledOnce()
+    reject(new Error('busy'))
+    second.unmount()
+    await waitFor(() => expect(relatedIssueCacheSize()).toBe(0))
+    const third = render(<IssueRelationChip kind="blocks" count={1} ids={[related.id]} />)
+    await userEvent.hover(third.container.querySelector('[data-relation="blocks"]') as HTMLElement)
+    expect(await screen.findByText(related.title)).toBeInTheDocument()
+    expect(fetchIssueRecord).toHaveBeenCalledTimes(2)
+  })
+
   it('renders only the glyph on a compact chip without ids', () => {
     const { container } = render(<IssueRelationChip kind="blocked_by" count={2} compact />)
     const chip = container.querySelector('[data-relation="blocked_by"]') as HTMLElement
