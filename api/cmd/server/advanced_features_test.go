@@ -567,6 +567,14 @@ func TestImportMappingAndBackgroundExport(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || len(payload["issues"]) == 0 || len(payload["documents"]) == 0 {
 		t.Fatalf("export package is incomplete: keys=%v error=%v", payload, err)
 	}
+	// Each download carries its own time, so compare the contents.
+	scoped := httptest.NewRecorder()
+	handler.ServeHTTP(scoped, httptest.NewRequest(http.MethodGet, req.URL.Path+"?workspace="+url.QueryEscape(bootstrap.Workspace.URLKey), nil))
+	var again map[string]json.RawMessage
+	if err := json.Unmarshal(scoped.Body.Bytes(), &again); err != nil || scoped.Code != http.StatusOK ||
+		!bytes.Equal(payload["workspace"], again["workspace"]) || !bytes.Equal(payload["issues"], again["issues"]) {
+		t.Fatalf("workspace export returned %d: %v", scoped.Code, err)
+	}
 }
 
 func TestCSVExportUsesIssueSchema(t *testing.T) {

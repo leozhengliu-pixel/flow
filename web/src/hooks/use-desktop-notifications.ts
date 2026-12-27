@@ -3,7 +3,8 @@ import { useEffect } from 'react'
 import { effectivePulseFrequency, isPulseSummaryNotification, pulseSummaryText, pulseSummaryTitle } from '@/components/inbox/pulse-summary-model'
 
 import { acknowledgeDesktopNotifications, fetchInboxNotifications, listIssueRecords } from '@/lib/api'
-import { issuePath } from '@/lib/app-routes'
+import { pointsAtSessionCard } from '@/components/inbox/agent-reply-notification'
+import { inboxPath, issuePath } from '@/lib/app-routes'
 import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { BootstrapData, Issue, Notification as FlowNotification } from '@/types/flow'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
@@ -88,6 +89,10 @@ export function useDesktopNotifications(data: BootstrapData | null) {
   }, [data])
 }
 
+export function desktopInboxLink(workspace: string, id: string) {
+  return `${inboxPath(workspace)}?notification=${encodeURIComponent(id)}`
+}
+
 function showDesktopNotification(data: BootstrapData, source: FlowNotification, issue: Issue | undefined, marker: string) {
   if (localStorage.getItem(marker)) return false
   const content = desktopNotificationContent(data, source, issue)
@@ -95,9 +100,11 @@ function showDesktopNotification(data: BootstrapData, source: FlowNotification, 
   localStorage.setItem(marker, new Date().toISOString())
   notification.onclick = () => {
     const workspace = data.workspace.urlKey
-    const comment = source.type === 'agentReply' && source.commentId ? `#comment-${encodeURIComponent(source.commentId)}` : ''
+    const comment = source.commentId || (pointsAtSessionCard(source) ? source.sourceId : undefined)
+    const anchor = comment ? `#comment-${encodeURIComponent(comment)}`
+      : source.activityId ? `#activity-${encodeURIComponent(source.activityId)}` : ''
     window.focus()
-    window.location.assign(issue ? `${issuePath(workspace, issue)}${comment}` : `/${encodeURIComponent(workspace)}/inbox?notification=${encodeURIComponent(source.id)}`)
+    window.location.assign(issue ? `${issuePath(workspace, issue)}${anchor}` : desktopInboxLink(workspace, source.id))
     notification.close()
   }
   return true

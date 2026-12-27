@@ -1,3 +1,6 @@
+import { parseAppRoute } from "@/lib/app-routes"
+import { ActivityTimeline } from "@/components/activity/activity-timeline"
+import type { Comment } from "@/types/flow"
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,4 +129,69 @@ describe('issue agent tasks',()=>{
     await waitFor(()=>expect(deleteApplicationActivity).toHaveBeenCalledWith('workspace',done,'r'))
     await waitFor(()=>expect(screen.queryByText('Done')).not.toBeInTheDocument())
   })
+})
+
+it('copies issue comments and events from an Inbox preview', async () => {
+  const user = userEvent.setup()
+  const issue = makeIssue(), data = makeBootstrap({ issues: [issue] })
+  const before = location.href
+  history.replaceState(null, '', '/workspace/inbox?notification=notice')
+  try {
+    vi.mocked(listApplicationTasks).mockResolvedValue([])
+    const createdAt = '2026-09-08T06:00:00Z'
+    const comment = { id: 'one', body: 'Hello', user: viewer, createdAt, reactions: {} } as Comment
+    const { container } = render(<I18nProvider><IssueAgentTasksProvider issue={issue} data={data}>
+      <ActivityTimeline events={[{id:'two', type:'issue.created', createdAt, actor:viewer, metadata:{}}]}
+        comments={[comment]} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/>
+    </IssueAgentTasksProvider></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Comment options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Copy link to comment' }))
+    for (const hash of ['#comment-one', '#activity-two']) {
+      if (hash === '#activity-two') await user.click(container.querySelector('.activity-time a')!)
+      const link = new URL(await navigator.clipboard.readText())
+      expect.soft(parseAppRoute(link.pathname)).toMatchObject({ kind: 'issue', identifier: issue.identifier })
+      expect(link.hash).toBe(hash)
+    }
+  } finally { history.replaceState(null, '', before) }
+})
+
+it('reveals the copied reply within its agent session', async () => {
+  const user = userEvent.setup(), done = { ...task, status: 'complete' as const, pendingTool: undefined, commentId: 'comment-one' }
+  vi.mocked(listApplicationTasks).mockResolvedValue([done])
+  vi.mocked(getApplicationTask).mockResolvedValue({ session: done, activities: [{id:'r',sessionId:task.id,actorId:app.id,type:'response',body:'Done',createdAt:''}] })
+  const issue = makeIssue({delegate:app}), data = makeBootstrap({users:[viewer,app]})
+  const page = <I18nProvider><IssueAgentTasksProvider issue={issue} data={data}><IssueAgentTasks issue={issue} data={data} commentId="comment-one"/></IssueAgentTasksProvider></I18nProvider>
+  const before = location.href
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  try {
+    history.replaceState(null, '', '/workspace/inbox')
+    const preview = render(page)
+    await user.click(await screen.findByRole('button',{name:'Comment options'}))
+    await user.click(screen.getByRole('menuitem',{name:'Copy link to comment'}))
+    const link = new URL(await navigator.clipboard.readText())
+    expect.soft(parseAppRoute(link.pathname)).toMatchObject({kind:'issue',identifier:issue.identifier})
+    expect.soft(link.hash).toContain(task.id)
+    preview.unmount()
+    history.replaceState(null, '', link.href)
+    render(page)
+    const reply = (await screen.findByText('Done')).closest('article')
+    expect(reply).toBeTruthy()
+    expect(scroll.mock.contexts).toContain(reply)
+  } finally { scroll.mockRestore(); history.replaceState(null, '', before) }
+})
+
+it('reveals a legacy reply bookmark using the session-qualified article', async () => {
+  const done = { ...task, status: 'complete' as const, pendingTool: undefined }
+  const id = '00000000000000000003'
+  vi.mocked(listApplicationTasks).mockResolvedValue([done])
+  vi.mocked(getApplicationTask).mockResolvedValue({ session: done, activities: [{ id, sessionId: done.id, actorId: app.id, type: 'response', body: 'Delivered', createdAt: '' }] })
+  const before = location.href
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  try {
+    history.replaceState(null, '', '#agent-activity-' + id)
+    render(<I18nProvider><IssueAgentTasks issue={makeIssue({ delegate: app })} data={makeBootstrap({ users: [viewer, app] })}/></I18nProvider>)
+    const reply = (await screen.findByText('Delivered')).closest('article')
+    expect(scroll.mock.contexts).toContain(reply)
+    expect(document.getElementById(location.hash.slice(1))).toBeNull()
+  } finally { scroll.mockRestore(); history.replaceState(null, '', before) }
 })

@@ -625,7 +625,7 @@ function ReviewActivityCard({
                 </span>
               )}
               <ReviewSyncState review={review} event={comment} onReload={onReload} />
-              <PullRequestCommentActions event={comment} reviewId={review.id} issueIds={review.issueIds} reviewUrl={review.url} />
+              <PullRequestCommentActions event={comment} reviewId={review.id} issueIds={review.issueIds} reviewSlug={review.slugId} />
             </header>
             <PostedAsCaption postedAs={comment.postedAs} />
             {comment.body ? <ReviewCommentBody className="review-activity-body" body={comment.body} /> : null}

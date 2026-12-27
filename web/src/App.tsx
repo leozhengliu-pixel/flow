@@ -271,6 +271,8 @@ import {
   newAsksEmailIntakePath,
   membersPath,
   memberProfileHandle,
+  memberByProfile,
+  linkedLabel,
   memberProfilePath,
   myIssuesPath,
   newReleasePipelinePath,
@@ -280,6 +282,7 @@ import {
   newProjectTemplatePath,
   newTeamPath,
   parseAppRoute,
+  withUpdateFragment,
   isProjectListRoute,
   projectPath,
   projectSavedViewPath,
@@ -404,7 +407,7 @@ import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
+import { request, cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { isDraftOlder } from '@/lib/draft-autosave'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
@@ -422,7 +425,7 @@ import { ActiveTeamProvider } from '@/lib/active-team'
 import { TeamPagesLayout } from '@/components/team/team-pages-layout'
 import { teamContentAccessible } from '@/lib/team-access'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
-import { searchResultLink } from '@/lib/search-result-link'
+import { savedViewLink, searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
@@ -480,14 +483,14 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
-    route = useMemo(
+    pathRoute = useMemo(
       () => parseAppRoute(location.pathname, location.search),
       [location.pathname, location.search],
     );
   const openIssueIdentifier = useRef<string | undefined>(undefined);
-  openIssueIdentifier.current = route.kind === 'issue' ? route.identifier : undefined;
+  openIssueIdentifier.current = pathRoute.kind === 'issue' ? pathRoute.identifier : undefined;
   const candidate = prepared?.current;
-  const localStartup = candidate?.valid() && localStoreRoute(route) && 'workspaceSlug' in route && route.workspaceSlug === candidate.checkpoint.workspaceKey ? candidate : undefined;
+  const localStartup = candidate?.valid() && localStoreRoute(pathRoute) && 'workspaceSlug' in pathRoute && pathRoute.workspaceSlug === candidate.checkpoint.workspaceKey ? candidate : undefined;
   const startedFromStore = useRef(Boolean(localStartup));
   const [renderedStartup, setRenderedStartup] = useState(!localStartup);
   useEffect(() => {
@@ -519,6 +522,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     return byIssue.size ? deriveResourceCounts({ ...baseData, issues: baseData.issues.map(issue => byIssue.get(issue.id) ?? issue) }) : baseData;
   }, [baseData, visibleEdits]);
+  const updateHash = pathRoute.kind === "project" || pathRoute.kind === "initiative" ? location.hash : "";
+  const route = useMemo(() => withUpdateFragment(pathRoute, updateHash, data), [pathRoute, updateHash, data]);
   // Label pickers read each group's type (single- or multi-select) from the workspace's label groups.
   useLayoutEffect(() => { registerLabelGroups(data?.labelGroups) }, [data?.labelGroups]);
   const [syncFallback, setSyncFallback] = useState<{ workspaceKey: string; viewerId: string; surface?: SyncSurface }>();
@@ -1411,6 +1416,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       navigateTo(destination === current ? "/" : destination, { replace: true });
     }
   }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, location.search, location.hash, navigateTo, session]);
+  const formerKeys = useMemo(() => ({ viewer: account?.viewer.id, requests: new Map<string, Promise<string>>() }), [account?.viewer.id]);
+  const formerKey = !authPath && !oauthPath && !connectPath && account?.workspaces.length &&
+    !account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey) ? requestedWorkspaceKey : "";
+  const [resolvedKey, setResolvedKey] = useState<{ scope: typeof formerKeys; key: string; id: string }>();
+  const formerId = resolvedKey?.scope === formerKeys && resolvedKey.key === formerKey ? resolvedKey.id : undefined;
+  const renamed = formerId && account?.workspaces.find(item => item.workspace.id === formerId)?.workspace;
+  const resolvingKey = Boolean(formerKey && (formerId === undefined || renamed));
+  useEffect(() => {
+    if (!formerKey || formerId !== undefined) return;
+    let lookup = formerKeys.requests.get(formerKey);
+    if (!lookup) {
+      lookup = request<AccountBootstrap & { renamedWorkspaceId?: string }>(
+        `/api/account/bootstrap?previousKey=${encodeURIComponent(formerKey)}`, { headers: { "X-Workspace-Key": "" } },
+      ).then(result => result.viewer.id === formerKeys.viewer ? result.renamedWorkspaceId ?? "" : "").catch(() => "");
+      formerKeys.requests.set(formerKey, lookup);
+    }
+    let active = true;
+    void lookup.then(id => { if (active) setResolvedKey({ scope: formerKeys, key: formerKey, id }); });
+    return () => { active = false; };
+  }, [formerKeys, formerKey, formerId]);
+  useEffect(() => {
+    if (formerKey && renamed)
+      navigateTo(location.pathname.replace(/^\/[^/]+/, () => workspaceRootPath(renamed.urlKey)) + location.search + location.hash, { replace: true });
+  }, [formerKey, renamed, location, navigateTo]);
   useEffect(() => {
     // Route bootstrap can replace the workspace and viewer together.
     const setData = dispatchData;
@@ -1449,7 +1478,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // The viewer no longer belongs to (or never had) this workspace: nothing cached for it may be shown again.
       clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
       setData(null);
-      setError(true);
+      setError(!resolvingKey);
       return;
     }
     // Dropping a refused snapshot changes loadedWorkspaceKey and runs this effect again.
@@ -1680,7 +1709,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
-  }, [account, authPath, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -5749,9 +5778,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     )
       canonicalize(membersPath(workspace), { replace: true });
     if (route.kind === "member-profile") {
-      const user = data.users.find(
-        (item) => item.name === route.username || item.username === route.username || item.id === route.username,
-      );
+      const user = memberByProfile(data.users, route.username);
       if (user) {
         // Profiles live at the member's username; links by name or id land there.
         const canonical = memberProfilePath(workspace, memberProfileHandle(user), route.view);
@@ -5814,6 +5841,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       canonicalize(upcomingCyclePath(workspace, route.teamKey), {
         replace: true,
       });
+    if ((route.kind === "workspace-saved-view" || route.kind === "team-saved-view") && !route.editing) {
+      const view = data.savedViews.find(item => item.id === route.viewId || item.slugId === route.viewId);
+      if (view && (view.projectId || (view.resource && view.resource !== "issues"))) {
+        const canonical = savedViewLink(data, view);
+        if (location.pathname !== canonical) canonicalize(canonical, { replace: true });
+        return;
+      }
+    }
     if (
       route.kind === "workspace-saved-view" &&
       selectedSavedView &&
@@ -6206,7 +6241,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
-  if (!account && !error) return withStore(<AppStartup />);
+  if (resolvingKey || (!account && !error)) return withStore(<AppStartup />);
   if (!account)
     return withStore(
       <WorkspaceBootShell sidebarLabel="Loading account navigation">
@@ -6674,9 +6709,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     rememberResult("initiative", initiative.id);
     navigateTo(initiativePath(data.workspace.urlKey, initiative, tab));
   };
-  const openSearchResult = (result: SearchResult) => {
+  const openSearchResult = (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => {
     if (result.type !== "project") rememberResult(result.type, result.id);
-    const target = searchResultLink(data, result);
+    const target = searchResultLink(data, result, views);
     const originPath = location.pathname + location.search;
     startTransition(() => {
       if (result.type === 'document') {
@@ -6822,7 +6857,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           <WorkspaceSearchPage
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onOpenResult={openSearchResult}
-            getResultHref={result=>searchResultLink(data,result)}
+            getResultHref={(result, views) => searchResultLink(data, result, views)}
             users={data.users}
             fiscalMonthName={data.workspaceSettings.fiscalMonth ?? 'January'}
             teams={data.teams}
@@ -6932,6 +6967,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               route.kind === "automation-runs" ? route.runId : undefined
             }
             editing={route.kind === "automation-detail" ? route.editing : undefined}
+            groupId={route.kind === "label" ? route.groupId : undefined}
+            resourceId={route.kind === "label" ? route.resourceId : undefined}
             resourceName={route.kind === "label" ? route.resourceName : undefined}
             resourceType={route.kind === "label" ? route.resourceType : undefined}
             releaseNote={
@@ -7341,10 +7378,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {route.kind === "member-profile" &&
           (() => {
-            const user = data.users.find(
-              (item) =>
-                item.name === route.username || item.username === route.username || item.id === route.username,
-            );
+            const user = memberByProfile(data.users, route.username);
             return user ? (
               <MemberProfilePage
                 data={data}
@@ -7531,6 +7565,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           route.kind === "initiative" &&
           selectedInitiative && (
             <InitiativeDetailPage
+              targetedUpdateId={route.updateId}
               key={selectedInitiative.id}
               onCreateInitiative={addInitiative}
               onOpenInitiative={openInitiative}
@@ -7677,10 +7712,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "workspace-issues" && route.kind === "label" && route.resourceType === "issue" && (() => {
           // The reference app `label` view: the full issue view scoped to one label.
-          const label = data.labels.find((item) => item.name === route.resourceName && (item.resourceType ?? "issue") === "issue")
-            ?? data.labels.find((item) => item.name.toLowerCase() === route.resourceName.toLowerCase() && (item.resourceType ?? "issue") === "issue");
+          const label = route.groupId ? undefined : linkedLabel(data.labels, route.resourceType, route.resourceName, route.resourceId);
           // A label group's "View labeled issues": the same view over every label of the group.
-          const group = label ? undefined : data.labelGroups.find((item) => item.name.toLowerCase() === route.resourceName.toLowerCase() && (item.resourceType ?? "issue") === "issue" && !item.archivedAt);
+          const group = label || route.resourceId ? undefined : data.labelGroups.find((item) => (route.groupId ? item.id === route.groupId : item.name.toLowerCase() === route.resourceName.toLowerCase()) && (item.resourceType ?? "issue") === "issue" && !item.archivedAt);
           if (group) {
             const memberIds = data.labels.filter((item) => item.groupId === group.id).map((item) => item.id);
             return (
@@ -8361,6 +8395,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               selectedProjectFacetView)) &&
           selectedProject && !projectOverviewPending && (
             <ProjectDetailPage
+              targetedUpdateId={route.kind === "project" ? route.updateId : undefined}
               issueData={data}
               documentPreview={pendingProjectDocument && <DocumentPagePlaceholder data={data} document={pendingProjectDocument.document}
                 onOpenSidebar={() => setMobileSidebarOpen(true)} onBack={pendingProjectDocument.dismiss} onProjectClick={pendingProjectDocument.dismiss}/>}

@@ -1,3 +1,5 @@
+import { agentEntityPath } from '@/components/agent/agent-entity-refs'
+import { parseAppRoute } from '@/lib/app-routes'
 import type { ComponentProps, ReactNode } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -216,4 +218,29 @@ describe('project overview workflow', () => {
     const history = await screen.findByRole('dialog', { name: 'Description history' })
     expect(within(history).getByText('Earlier milestone scope')).toBeInTheDocument()
   })
+})
+
+it('reveals the milestone addressed by a project link', () => {
+  const data = makeBootstrap()
+  const milestone = { id: 'project_milestone_1', name: 'Launch', description: '', projectId: project.id, createdAt: '', updatedAt: '' }
+  const before = location.href
+  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+  const reveal = vi.fn()
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: reveal })
+  onTestFinished(() => {
+    history.replaceState(null, '', before)
+    if (previous) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', previous)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  })
+  history.replaceState(null, '', agentEntityPath(data, { kind: 'milestone', milestone, project }))
+  expect(parseAppRoute(location.pathname)).toMatchObject({ kind: 'project', projectSlugId: project.slugId, tab: 'overview' })
+  const props = {
+    issueData: data, project: { ...project, milestones: [milestone], resources: [], customers: [] }, projects: [project], initiatives: [],
+    documents: [], projectStatuses: [project.status], projectUpdates: [], users: data.users, teams: data.teams, labels: [], labelGroups: [],
+    projectIssues: [], save: vi.fn(), onTabChange: vi.fn(), integrationConnections: [], viewer: data.viewer,
+  } as unknown as ComponentProps<typeof ProjectOverview>
+  render(<I18nProvider><ProjectOverview {...props}/></I18nProvider>)
+  const target = document.getElementById('milestone-' + milestone.id)
+  expect(target).toBeTruthy()
+  expect(reveal.mock.contexts).toContain(target)
 })

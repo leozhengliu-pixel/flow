@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core'
+import { workspaceSavedViewPath } from '@/lib/app-routes'
 import { userMentionPattern } from '@/components/agent/agent-answer-content'
 import { peekAgentRecord } from '@/components/agent/agent-entity-fetch'
 import {
@@ -63,7 +64,8 @@ export function mentionAttrsForEntity(data: BootstrapData | undefined, entity: A
     mentionType: kind,
     id: agentEntityKey(entity),
     label: agentEntityLabel(entity),
-    href: entity.kind === 'user' || !data ? '' : agentEntityPath(data, entity),
+    href: entity.kind === 'user' || !data ? '' : entity.kind === 'view'
+      ? workspaceSavedViewPath(data.workspace.urlKey, entity.view.id) : agentEntityPath(data, entity),
     title: entity.kind === 'issue' ? entity.issue.title : '',
   }
 }
@@ -73,7 +75,7 @@ export function mentionAttrsForTarget(data: BootstrapData, target: AgentEntityTa
   const entity = resolveMentionEntity(data, target)
   if (entity) {
     const attrs = mentionAttrsForEntity(data, entity)
-    return pathOverride && entity.kind === 'link' ? { ...attrs, href: pathOverride } : attrs
+    return pathOverride && (entity.kind === 'link' || (entity.kind === 'view' && pathOverride.startsWith(workspaceSavedViewPath(data.workspace.urlKey, '')))) ? { ...attrs, href: pathOverride } : attrs
   }
   return {
     mentionType: target.kind,
@@ -105,7 +107,7 @@ function escapeUrl(value: string) {
 /** What markdown and plain-text projections carry: people as `@name`, everything else as `[label](path)` (just the label without a path). */
 export function mentionMarkdown(attrs: Partial<MentionAttrs>) {
   const label = String(attrs.label ?? '')
-  if ((attrs.mentionType ?? 'user') === 'user') return `@${label}`
+  if (!attrs.href && (attrs.mentionType ?? 'user') === 'user') return `@${label}`
   return attrs.href ? `[${escapeLabel(label)}](${escapeUrl(String(attrs.href))})` : label
 }
 
@@ -189,6 +191,7 @@ export type MentionConversionOptions = {
    * that read as a bare reference (the URL, the identifier or the resource's title, which is what a person's editor keeps).
    */
   anyText?: boolean
+  preserveLinks?: boolean
 }
 
 export type MentionConversion = { content: JSONContent; changed: boolean; unresolved: AgentEntityTarget[] }
@@ -270,7 +273,8 @@ export function convertMentionLinks(content: JSONContent, data: BootstrapData | 
         const target = run.href ? linkMentionTarget(data, run.href, text, options.anyText) : undefined
         if (target) {
           if (needsFetch(target)) unresolved.push(target)
-          output.push(mentionNode(mentionAttrsForTarget(data, target, target.kind === 'review' ? undefined : relativeHref(run.href))))
+          const attrs = mentionAttrsForTarget(data, target, target.kind === 'review' ? undefined : relativeHref(run.href))
+          output.push(mentionNode(options.preserveLinks ? { ...attrs, href: run.href, label: text } : attrs))
           changed = true
           continue
         }

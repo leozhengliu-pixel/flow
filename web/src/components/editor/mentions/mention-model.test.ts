@@ -28,6 +28,16 @@ it('resolves people against the latest directory without rescanning an unchanged
 })
 
 describe('mention markdown and plain text', () => {
+  it.each(['pulse', 'initiativeProjects'] as const)('reloads a stored %s mention as the saved view', resource => {
+    const data = mentionFixture()
+    const view = { ...data.savedViews[0], resource, filters: [{ field: 'initiative', operator: 'is', values: [data.initiatives[0].id] }] }
+    data.savedViews = [view]
+    const markdown = mentionMarkdown(mentionAttrsForEntity(data, { kind: 'view', view }))
+    const href = markdown.slice(markdown.indexOf('](') + 2, -1)
+    expect(linkMentionTarget(data, href, view.name, true)).toMatchObject({ kind: 'view', id: view.id, label: view.name })
+    expect(href).toBe('/workspace/view/' + view.id)
+  })
+
   it('writes people as @name and every other resource as a link with its path', () => {
     expect(mentionMarkdown({ mentionType: 'user', label: 'Ada' })).toBe('@Ada')
     expect(mentionMarkdown({ mentionType: 'issue', label: 'TST-1', href: '/workspace/issue/TST-1/test-issue' })).toBe('[TST-1](/workspace/issue/TST-1/test-issue)')

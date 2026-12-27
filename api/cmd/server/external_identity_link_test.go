@@ -304,6 +304,13 @@ func TestSAMLSignInLinksExistingAccountWithoutDomainRestriction(t *testing.T) {
 	if rec.Code != http.StatusFound || !hasSessionCookie(rec) || len(identities) != 1 || identities[0].Provider != "saml" {
 		t.Fatalf("existing email-only SAML user was not linked: %d %s %#v", rec.Code, rec.Body.String(), identities)
 	}
+	req := samlAssertionRequest(samlsp.Attributes{"email": {"victim@example.com"}, "uid": {"victim-uid"}})
+	req.URL.RawQuery = "client_key=tab1"
+	rec = httptest.NewRecorder()
+	e.s.finishSAML(rec, req)
+	if rec.Code != http.StatusFound || !strings.HasSuffix(rec.Header().Get("Location"), "/auth/oidc/callback?client_key=tab1") {
+		t.Fatalf("SAML return route = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
 	// A new email is provisioned and then signs in again by its identity.
 	for i := 0; i < 2; i++ {
 		rec = samlAssertion(e, samlsp.Attributes{"email": {"saml.new@example.com"}, "uid": {"new-uid"}, "name": {"New"}})

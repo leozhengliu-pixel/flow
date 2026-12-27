@@ -9,7 +9,7 @@ import { activityActor, attributedActorAvatar, attributedActorName, sameActivity
 import { Composer } from '@/components/editor/composer'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
-import { hasAgentThread, useAgentCommentThreadIds, useStandaloneAgentSessions, type AgentThreadControls } from '@/components/agent/issue-agent-task-context'
+import { useActivityPage, hasAgentThread, useAgentCommentThreadIds, useStandaloneAgentSessions, type AgentThreadControls } from '@/components/agent/issue-agent-task-context'
 import { toast } from '@/lib/toast'
 import { useActivityHighlight, useActivityHighlightTarget, type ActivityHighlightTarget } from './activity-highlight'
 import { EmojiPicker, ReactionPills } from '@/components/reactions/emoji-picker'
@@ -85,6 +85,7 @@ export function ActivityTimeline({
   renderAgentSession?: (taskId: string) => ReactNode
 }) {
   const { t, locale } = useI18n()
+  const page = useActivityPage()
   const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
   const now = useCurrentTimeMs(30_000)
   const agentCommentIds = useAgentCommentThreadIds()
@@ -219,7 +220,7 @@ export function ActivityTimeline({
                     <header>
                       <Avatar id={item.user.id} name={attributedActorName(item.user, item.botActor)} avatarUrl={attributedActorAvatar(item.user, item.botActor)} />
                       <strong data-i18n-ignore>{attributedActorName(item.user, item.botActor)}</strong><ViaApp user={item.user} botActor={item.botActor} />
-                      <a href={`#comment-${item.id}`} title={format(new Date(item.createdAt), 'PPpp')}>
+                      <a href={`${page}#comment-${item.id}`} title={format(new Date(item.createdAt), 'PPpp')}>
                         <span>{activityTimeLabel(item.createdAt, now, locale)}</span>
                       </a>
                       {item.editedAt && <span>{t('(edited)')}</span>}
@@ -287,7 +288,7 @@ export function ActivityTimeline({
                       <header>
                         <Avatar id={reply.user.id} name={attributedActorName(reply.user, reply.botActor)} avatarUrl={attributedActorAvatar(reply.user, reply.botActor)} />
                         <strong data-i18n-ignore>{attributedActorName(reply.user, reply.botActor)}</strong><ViaApp user={reply.user} botActor={reply.botActor} />
-                        <a href={`#comment-${reply.id}`} title={format(new Date(reply.createdAt), 'PPpp')}>
+                        <a href={`${page}#comment-${reply.id}`} title={format(new Date(reply.createdAt), 'PPpp')}>
                           {activityTimeLabel(reply.createdAt, now, locale)}
                         </a>
                         {reply.editedAt && <span>{t('(edited)')}</span>}
@@ -389,6 +390,7 @@ const ACTORLESS_ACTIVITY = new Set(['issue.coding_session_archived'])
 const SYSTEM_AUTOMATIONS = new Set(['autoArchive', 'autoClose', 'autoCloseStale', 'autoCycle'])
 
 function ActivityRow({ event, description, context, now, longTime = false }: { event: ActivityEvent & Partial<IssueActivityEntry>; description: ActivityPart[]; context?: ActivityContext; now: number; longTime?: boolean }) {
+  const page = useActivityPage()
   const { t, locale, formatDate } = useI18n()
   const phone = usePhoneLayout()
   const desktop = useDesktopLayout()
@@ -419,9 +421,9 @@ function ActivityRow({ event, description, context, now, longTime = false }: { e
       {event.tooltip && <span className="activity-info" title={event.tooltip}><Info size={10}/></span>}
       <span className="activity-time">
         <span className="activity-dot">·</span>
-        <FlowTooltip side="top" label={absoluteTime}><a href={`#activity-${event.id}`} aria-label={absoluteTime} onClick={async click => {
+        <FlowTooltip side="top" label={absoluteTime}><a href={`${page}#activity-${event.id}`} aria-label={absoluteTime} onClick={async click => {
           click.preventDefault(); click.stopPropagation()
-          await navigator.clipboard.writeText(`${location.href.split('#')[0]}#activity-${event.id}`)
+          await navigator.clipboard.writeText(click.currentTarget.href)
           toast.success(t('Link to activity item copied to clipboard'))
         }}>
           <time dateTime={event.createdAt}>{longTime ? activityExpandedTimeLabel(event.createdAt, now, locale) : activityTimeLabel(event.createdAt, now, locale)}</time>
@@ -573,6 +575,7 @@ export function CommentMenu({
   onDelete: () => void
   onResolve?: () => void
 }) {
+  const page = useActivityPage()
   const { t } = useI18n()
   const following = thread ? thread.state === 'subscribed' || (thread.participating && thread.state !== 'muted') : false
   return (
@@ -583,7 +586,7 @@ export function CommentMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="comment-options" align="end">
-        <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(`${location.href.split('#')[0]}#comment-${id}`)}>
+        <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(new URL(`${page}#comment-${id}`, location.href).href)}>
           <Copy size={14} />
           Copy link to comment
         </DropdownMenuItem>

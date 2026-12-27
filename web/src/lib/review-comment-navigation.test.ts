@@ -1,3 +1,4 @@
+import { parseAppRoute, reviewPath } from "./app-routes";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -47,3 +48,11 @@ describe("ReviewCommentNavigation (LS-0535)", () => {
     ).toBe("/acme/review/r1/changes#comment-c1");
   });
 });
+
+it("keeps the query and file comment on the canonical Changes link", () => {
+  const path = reviewPath("acme", { slugId: "r1" }, "overview")
+  const link = getAnchoredCommentRedirectPath({ reviewPath: path, events, targetCommentHash: targetCommentHash("c1"), search: "page=1" })
+  const url = new URL(link, location.origin)
+  expect(parseAppRoute(url.pathname)).toMatchObject({ kind: "review", reviewSlug: "r1", tab: "changes" })
+  expect(url.search + url.hash).toBe("?page=1#comment-c1")
+})

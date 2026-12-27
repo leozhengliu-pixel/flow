@@ -1,4 +1,4 @@
-import { myIssuesPath, parseAppRoute, projectPath, teamHomePath, teamIssuesPath } from './app-routes'
+import { memberByProfile, myIssuesPath, parseAppRoute, projectPath, teamHomePath, teamIssuesPath } from './app-routes'
 import type { BootstrapData, Issue, Project } from '@/types/flow'
 import { isIssueInTriage } from '@/components/triage/triage-model'
 import { findBySlugRef } from './resource-slug'
@@ -132,7 +132,7 @@ function listCrumbs(data: BootstrapData, issue: Issue, href: string, route: Retu
     if (review) return [{ label: review.title, href, entity: true }]
   }
   if (route.kind === 'member-profile') {
-    const user = data.users.find(user => user.name === route.username || user.id === route.username)
+    const user = memberByProfile(data.users, route.username)
     if (user) return [{ label: user.displayName, href, entity: true }]
   }
   if (route.kind === 'release') {

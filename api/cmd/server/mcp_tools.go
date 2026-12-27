@@ -1782,10 +1782,10 @@ func extractMarkdownImages(markdown string) map[string]any {
 
 func searchFlowDocumentation(query string, page int) map[string]any {
 	docs := []map[string]string{
-		{"title": "Flow MCP", "url": "/docs/mcp", "content": "Connect MCP clients to /mcp for read-write access or /mcp/readonly for read-only access. Flow supports OAuth 2.1 with PKCE and scoped API keys."},
-		{"title": "Issues", "url": "/docs/issues", "content": "Issues belong to a team and can have status, priority, assignee, project, cycle, labels, due date, parent, relations, comments, and attachments."},
-		{"title": "Projects and initiatives", "url": "/docs/projects", "content": "Projects group issues, milestones, resources, updates, members, teams, and initiatives. Initiatives group projects for workspace-level planning."},
-		{"title": "Pulse", "url": "/docs/pulse", "content": "Pulse collects project and initiative updates into one feed (For me, Popular, Recent and custom feeds), explains why an update is shown, records what changed since the previous update, and sends daily or weekly summary notifications at 06:00 local time."},
+		{"title": "Flow MCP", "content": "Connect MCP clients to /mcp for read-write access or /mcp/readonly for read-only access. Flow supports OAuth 2.1 with PKCE and scoped API keys."},
+		{"title": "Issues", "content": "Issues belong to a team and can have status, priority, assignee, project, cycle, labels, due date, parent, relations, comments, and attachments."},
+		{"title": "Projects and initiatives", "content": "Projects group issues, milestones, resources, updates, members, teams, and initiatives. Initiatives group projects for workspace-level planning."},
+		{"title": "Pulse", "content": "Pulse collects project and initiative updates into one feed (For me, Popular, Recent and custom feeds), explains why an update is shown, records what changed since the previous update, and sends daily or weekly summary notifications at 06:00 local time."},
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
 	results := slices.DeleteFunc(docs, func(item map[string]string) bool {

@@ -238,6 +238,17 @@ describe('the @ menu', () => {
 })
 
 describe('loading content with references', () => {
+  it('saves the original link text and addresses when another paragraph changes', async () => {
+    const data = mentionFixture({ labels: ['one', 'two'].map(scope => ({ scope, name: 'Stage', id: scope, color: '#123456' })) })
+    const links = '[Stage](/workspace/issue-label/Stage) [the plan](' + location.origin + '/workspace/document/plan-abc?mode=read#intro)'
+    const onChange = vi.fn()
+    let editor: Editor | null = null
+    render(<Shell data={data}><IssueDescriptionEditor value={links + '\n\nNext'} onChange={onChange} editorRef={value => { editor = value }}/></Shell>)
+    await waitFor(() => expect(mentions(editor!)).toHaveLength(2))
+    act(() => { editor!.chain().focus('end').insertContent(' paragraph').run() })
+    expect(onChange.mock.lastCall?.[0].markdown).toBe(links + '\n\nNext paragraph')
+  })
+
   it('shows links to Flow resources in markdown as chips without saving a change', async () => {
     const onChange = vi.fn()
     const data = mentionFixture()

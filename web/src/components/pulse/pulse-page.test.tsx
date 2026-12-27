@@ -1,3 +1,5 @@
+import { parseAppRoute } from "@/lib/app-routes"
+import { pulseUpdateLink } from "./pulse-card-model"
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -976,4 +978,13 @@ describe('Pulse page', () => {
     expect(recordPulseSeen(base + 5_000, { force: true })).toBe(false)
     expect(markPulseSeen).toHaveBeenCalledTimes(2)
   })
+})
+
+it.each(['project', 'initiative'] as const)('opens the copied %s update on its activity tab', kind => {
+  const item = pulseItem('older', '2026-01-01', { kind })
+  item.update.id = kind + '_update_1798400000000000000_0123456789'
+  item.source.url = kind === 'project' ? '/workspace/project/plan/overview' : '/workspace/initiative/plan'
+  const url = new URL(pulseUpdateLink(item))
+  const route = parseAppRoute(url.pathname, url.search, url.hash)
+  expect(route).toMatchObject({ kind, tab: 'activity', [kind + 'SlugId']: 'plan', updateId: item.update.id })
 })

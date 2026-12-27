@@ -1194,3 +1194,15 @@ func (s *SQLiteStore) adoptWorkspaceRows(ctx context.Context, workspaceID, oldKe
 	}
 	return moved, nil
 }
+
+// WorkspaceAtPreviousKey resolves a unique former address while it remains unassigned.
+func (s *SQLiteStore) WorkspaceAtPreviousKey(ctx context.Context, previous string) string {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(workspace_id) FROM workspace_key_renames
+		WHERE old_key=? AND NOT EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=?)
+		HAVING COUNT(*)=1`, previous, previous).Scan(&id)
+	if err != nil {
+		return ""
+	}
+	return id
+}

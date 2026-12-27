@@ -129,6 +129,16 @@ func mcpProtocolRequest(t *testing.T, handler http.Handler, method, secret strin
 }
 
 func TestMCPReadToolInventoryAgainstWorkspaceData(t *testing.T) {
+	docs := searchFlowDocumentation("", 1)["results"].([]map[string]string)
+	if len(docs) == 0 {
+		t.Fatal("expected inline documentation")
+	}
+	for _, item := range docs {
+		if item["content"] == "" || item["title"] == "" || item["url"] != "" {
+			t.Fatalf("expected an inline answer for %q", item["title"])
+		}
+	}
+
 	repository, actor, ctx := newMCPToolTestContext(t)
 	service := &server{store: repository, uploadPath: t.TempDir()}
 	data := repository.Bootstrap()

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 func TestStaticFilesCacheHeaders(t *testing.T) {
@@ -180,5 +182,24 @@ func TestStaticFilesCompressTextAssetsOnly(t *testing.T) {
 	// 404s for missing assets stay plain.
 	if w := get("/assets/gone-1.js", "gzip"); w.Code != http.StatusNotFound {
 		t.Fatalf("missing asset status=%d", w.Code)
+	}
+}
+
+func TestNamedPageLinksWithFileExtensions(t *testing.T) {
+	handler := (&server{staticPath: securityStaticDir(t)}).withStaticFiles(http.NotFoundHandler())
+	data := domain.Bootstrap{}
+	data.Workspace.URLKey = "work"
+	names := newMentionResolver(&data, nil)
+	for _, address := range []string{
+		webhookEntityURL("/work", "users", map[string]any{"username": "lee.js"}),
+		names.labelAttrs(domain.IssueLabel{Name: "formats/json.png"}).Href,
+		names.labelAttrs(domain.IssueLabel{Name: "demo.css", ResourceType: "project"}).Href,
+		names.labelAttrs(domain.IssueLabel{Name: "data.json", ResourceType: "initiative"}).Href,
+	} {
+		page := httptest.NewRecorder()
+		handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, address, nil))
+		if page.Code != http.StatusOK || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") {
+			t.Errorf("page %q returned %d", address, page.Code)
+		}
 	}
 }

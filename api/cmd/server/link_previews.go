@@ -52,7 +52,12 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Only links to this Flow workspace can be previewed")
 		return
 	}
-	segments := strings.Split(strings.Trim(link.Path, "/"), "/")
+	path := link.EscapedPath()
+	prefix := strings.TrimRight(base.EscapedPath(), "/")
+	if prefix != "" && strings.HasPrefix(path, prefix+"/") {
+		path = strings.TrimPrefix(path, prefix)
+	}
+	segments := strings.Split(strings.Trim(path, "/"), "/")
 	if len(segments) < 3 || segments[0] == "" || segments[2] == "" {
 		writeError(w, http.StatusNotFound, "There is no preview for this link")
 		return
@@ -70,7 +75,10 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 	values.Set("workspace", workspace)
 	scopedURL.RawQuery = values.Encode()
 	scoped.URL = &scopedURL
-	canonical := base.Scheme + "://" + base.Host + "/" + url.PathEscape(workspace) + "/" + kind + "/" + url.PathEscape(ref)
+	canonical := base.Scheme + "://" + base.Host + prefix + "/" + url.PathEscape(workspace) + "/" + kind + "/" + url.PathEscape(ref)
+	if link.Fragment != "" {
+		canonical += "#" + link.EscapedFragment()
+	}
 
 	switch kind {
 	case "issue":

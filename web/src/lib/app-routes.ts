@@ -1,8 +1,12 @@
+import { isWorkspaceLabel, labelResourceType } from "./labels";
+import { findBySlugRef } from "./resource-slug";
 import type {
+  BootstrapData,
   CodeReview,
   Cycle,
   Initiative,
   Issue,
+  IssueLabel,
   Loop,
   Project,
   SavedView,
@@ -250,6 +254,8 @@ export type AppRoute =
       kind: "label";
       workspaceSlug: string;
       resourceName: string;
+      resourceId?: string;
+      groupId?: string;
       resourceType: "issue" | "project" | "initiative";
     }
   | { kind: "drafts"; workspaceSlug: string }
@@ -358,6 +364,7 @@ export type AppRoute =
       workspaceSlug: string;
       initiativeSlugId: string;
       tab: InitiativeRouteTab;
+      updateId?: string;
       viewId?: string;
     }
   | { kind: "team-projects"; workspaceSlug: string; teamKey: string }
@@ -381,6 +388,7 @@ export type AppRoute =
       workspaceSlug: string;
       projectSlugId: string;
       tab: ProjectRouteTab;
+      updateId?: string;
     }
   | {
       kind: "project-saved-view";
@@ -485,7 +493,28 @@ export function isProjectListRoute(route: AppRoute) {
     || route.kind === 'team-projects-saved-view'
 }
 
-export function parseAppRoute(pathname: string, search = ""): AppRoute {
+export function parseAppRoute(pathname: string, search = "", hash = "", data?: BootstrapData): AppRoute {
+  return withUpdateFragment(parsePath(pathname, search), hash, data);
+}
+
+export function withUpdateFragment(route: AppRoute, hash: string, data?: BootstrapData | null): AppRoute {
+  if (!hash || (route.kind !== "project" && route.kind !== "initiative") ||
+      (route.tab !== "overview" && route.tab !== "activity")) return route;
+  const prefix = route.kind + "_update_";
+  const updateId = hash.startsWith("#update-") ? safeDecode(hash.slice(8)) : hash.startsWith("#" + prefix) ? hash.slice(1) : "";
+  if (!updateId) return route;
+  const generated = updateId.startsWith(prefix) && /^\d{19}(?:_[0-9a-hjkmnp-tv-z]{10})?$/.test(updateId.slice(prefix.length));
+  if (!generated) {
+    if (!data || data.workspace.urlKey !== route.workspaceSlug) return route;
+    const updates = route.kind === "project"
+      ? data.projectUpdates[findBySlugRef(data.projects, route.projectSlugId)?.id ?? ""]
+      : data.initiativeUpdates[findBySlugRef(data.initiatives, route.initiativeSlugId)?.id ?? ""];
+    if (!updates?.some(item => item.id === updateId)) return route;
+  }
+  return { ...route, tab: "activity", updateId };
+}
+
+function parsePath(pathname: string, search: string): AppRoute {
   const segments = pathname
     .split("/")
     .filter(Boolean)
@@ -686,11 +715,15 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
     return { kind: "document", workspaceSlug, documentSlugId: third };
   if (section === "release-note" && third && segments.length === 3)
     return { kind: "release-note", workspaceSlug, releaseNoteId: third };
-  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third && segments.length === 3)
+  // Dot segments need a prefix to survive browser path normalization.
+  const dotLabel = third === "name" && (fourth === "~." || fourth === "~..");
+  if ((section === "issue-label" || section === "project-label" || section === "initiative-label") && third &&
+      (segments.length === 3 || (segments.length === 4 && (dotLabel || ((third === "id" || third === "group") && fourth)))))
     return {
       kind: "label",
       workspaceSlug,
-      resourceName: third,
+      resourceName: dotLabel ? fourth.slice(1) : third,
+      ...(fourth && !dotLabel ? third === "group" ? { groupId: fourth } : { resourceId: fourth } : {}),
       resourceType: section === "issue-label" ? "issue" : section === "project-label" ? "project" : "initiative",
     };
   if (section === "drafts" && segments.length === 2)
@@ -1019,7 +1052,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       integrationProvider: "jira",
       integrationSlug: "jira",
       jiraSyncMode: "edit",
-      jiraProjectId: decodeURIComponent(sixth),
+      jiraProjectId: sixth,
     };
   if (
     section === "settings" &&
@@ -1114,7 +1147,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       asksEmailIntakeMode: "new",
     };
   if (section === "settings" && third === "asks" && fourth === "email-intake" && fifth && fifth !== "new" && (segments.length === 5 || (segments.length === 6 && segments[5] === "edit")))
-    return { kind: "settings", workspaceSlug, page: "asks", asksEmailIntakeId: decodeURIComponent(fifth), ...(segments[5] === "edit" ? { asksEmailIntakeMode: "edit" as const } : {}) };
+    return { kind: "settings", workspaceSlug, page: "asks", asksEmailIntakeId: fifth, ...(segments[5] === "edit" ? { asksEmailIntakeMode: "edit" as const } : {}) };
   // Web forms are not supported; their links land on the Asks page.
   if (section === "settings" && third === "asks" && fourth === "web-forms")
     return { kind: "settings", workspaceSlug, page: "asks" };
@@ -1129,7 +1162,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       kind: "settings",
       workspaceSlug,
       page: "asks",
-      asksIntegrationId: decodeURIComponent(fourth),
+      asksIntegrationId: fourth,
     };
   if (
     section === "settings" &&
@@ -1792,6 +1825,11 @@ export function membersPath(workspaceSlug: string) {
 export function memberProfileHandle(user: Pick<User, "username" | "name">) {
   return user.username || user.name;
 }
+export function memberByProfile(users: User[], handle: string) {
+  return users.find(user => user.username === handle)
+    ?? users.find(user => user.id === handle)
+    ?? users.find(user => user.name === handle);
+}
 export function memberProfilePath(
   workspaceSlug: string,
   username: string,
@@ -1836,12 +1874,20 @@ export function customerPath(
 export function releaseNotePath(workspaceSlug: string, releaseNoteId: string) {
   return `${workspaceRootPath(workspaceSlug)}/release-note/${encode(releaseNoteId)}`;
 }
+export function labelGroupPath(workspaceSlug: string, resourceType: "issue" | "project" | "initiative", groupId: string) {
+  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/group/${encode(groupId)}`;
+}
 export function labelPath(
   workspaceSlug: string,
   resourceType: "issue" | "project" | "initiative",
   resourceName: string,
+  label?: Pick<IssueLabel, "id">,
+  labels: IssueLabel[] = [],
 ) {
-  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${encode(resourceName)}`;
+  const ref = label && labels.some(item =>
+    item.id !== label.id && labelResourceType(item) === resourceType && item.name === resourceName)
+    ? "id/" + encode(label.id) : resourceName === "." || resourceName === ".." ? "name/~" + resourceName : encode(resourceName);
+  return `${workspaceRootPath(workspaceSlug)}/${resourceType}-label/${ref}`;
 }
 export function documentPath(
   workspaceSlug: string,
@@ -2133,7 +2179,7 @@ export function integrationSettingsPath(
   workspaceSlug: string,
   providerOrSlug: IntegrationProvider | string,
 ) {
-  return `${workspaceRootPath(workspaceSlug)}/settings/integrations/${providerOrSlug}`;
+  return `${workspaceRootPath(workspaceSlug)}/settings/integrations/${encode(providerOrSlug)}`;
 }
 export function enabledIntegrationsSettingsPath(workspaceSlug: string) {
   return `${workspaceRootPath(workspaceSlug)}/settings/integrations/enabled`;
@@ -2378,8 +2424,21 @@ function slug(value: string) {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, "-")
       .replace(/^-+|-+$/g, "")
-      .slice(0, 80) || "issue"
+      .slice(0, 80)
+      .replace(/[\uD800-\uDBFF]$/, "") || "issue"
   );
 }
 export type IntegrationProvider = 'github'|'gitlab'|'jira';
 const INTEGRATION_PROVIDERS:IntegrationProvider[]=['github','gitlab','jira'];
+
+export function linkedLabel(labels: IssueLabel[], type: string, name: string, id?: string) {
+  if (id) return labels.find(item => item.id === id && labelResourceType(item) === type);
+  let found: IssueLabel | undefined;
+  const folded = name.toLowerCase();
+  for (const item of labels) {
+    if (labelResourceType(item) !== type || item.name.toLowerCase() !== folded) continue;
+    if (item.name === name && isWorkspaceLabel(item)) return item;
+    if (!found || (found.name !== name && (item.name === name || isWorkspaceLabel(item)))) found = item;
+  }
+  return found;
+}

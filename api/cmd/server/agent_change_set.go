@@ -279,7 +279,11 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 func agentChangePath(receipt map[string]any, workspace, entity string) string {
 	if link := receiptString(receipt, "url"); link != "" {
 		if parsed, err := url.Parse(link); err == nil && strings.HasPrefix(parsed.Path, "/") {
-			return parsed.Path
+			path := parsed.RequestURI()
+			if parsed.Fragment != "" {
+				path += "#" + parsed.EscapedFragment()
+			}
+			return path
 		}
 	}
 	if slug := receiptString(receipt, "slugId"); slug != "" && workspace != "" && (entity == "project" || entity == "initiative") {

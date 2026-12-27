@@ -1,5 +1,8 @@
+import { useRouteNavigation } from "@/hooks/use-route-navigation"
+import { targetCommentHash } from "@/lib/review-comment-navigation"
+import { parseAppRoute, reviewPath } from "@/lib/app-routes"
 import { render as renderUI, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import userEvent from "@testing-library/user-event";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -691,4 +694,41 @@ it('resolves reviewer rows without scanning the directory per choice', async () 
   expect(rows.map(row => row.querySelector('strong')?.textContent)).toEqual(users.map(user => user.displayName))
   expect(rows[0]).toHaveAttribute('aria-checked', 'true')
   expect(scans).not.toHaveBeenCalled()
+})
+
+it.each(['header', 'comment'])('copies the embedded review from its %s', async source => {
+  const user = userEvent.setup()
+  const before = location.href
+  try {
+    history.replaceState(null, '', '/workspace/inbox?notification=n')
+    renderDetail({ ...review, events: [...review.events, { id: 'note', type: 'commented', body: 'A note', actor: teammate, createdAt: review.createdAt }] })
+    if (source === 'comment') await user.click(screen.getByRole('button', { name: 'Comment actions' }))
+    await user.click(screen.getByRole('button', { name: source === 'comment' ? 'Copy link to comment' : 'Copy URL' }))
+    const link = new URL(await navigator.clipboard.readText())
+    expect(parseAppRoute(link.pathname)).toMatchObject({ kind: 'review', workspaceSlug: 'workspace', reviewSlug: review.slugId, tab: 'overview' })
+    expect(link.hash).toBe(source === 'comment' ? '#comment-note' : '')
+  } finally { history.replaceState(null, '', before) }
+})
+
+it('returns to the previous page with Back after opening a conversation comment from Changes', async () => {
+  const note = { id: 'note', type: 'commented' as const, body: 'A note', actor: teammate, createdAt: review.createdAt }
+  const item = { ...review, events: [...review.events, note] }
+  const data = makeBootstrap({ reviews: [item], users: [viewer, teammate], userSettings: {}, integrationConnections: [] })
+  function Page() {
+    const current = useLocation()
+    const navigate = useRouteNavigation()
+    const route = parseAppRoute(current.pathname)
+    if (route.kind !== 'review') return <p>Previous page</p>
+    return <ReviewsPage data={data} view="for-you" review={item} tab={route.tab} onNavigate={navigate} onReload={vi.fn()}/>
+  }
+  const before = location.href
+  try {
+    history.replaceState(null, '', '/workspace/inbox')
+    history.pushState(null, '', reviewPath('workspace', item, 'changes') + '?page=1#' + targetCommentHash(note.id))
+    renderUI(<BrowserRouter><I18nProvider><Page/></I18nProvider></BrowserRouter>)
+    await screen.findByText(note.body)
+    expect(location.search + location.hash).toBe('?page=1#comment-note')
+    history.back()
+    expect(await screen.findByText('Previous page')).toBeVisible()
+  } finally { history.replaceState(null, '', before) }
 })

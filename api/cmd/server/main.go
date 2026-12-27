@@ -1321,7 +1321,7 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 		// old chunk hash must see the failure instead of parsing HTML as JS.
 		// Decided by extension, not prefix, since "assets" can be a URL key.
 		// no-store: no cache may keep the 404 once the file is available.
-		if staticAssetExtensions[strings.ToLower(filepath.Ext(path))] {
+		if staticAssetExtensions[strings.ToLower(filepath.Ext(path))] && !namedPagePath(r.URL.EscapedPath()) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
@@ -1329,6 +1329,19 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(s.staticPath, "index.html"))
 	})
+}
+
+// Profiles and labels carry a user-chosen name in their last segment.
+func namedPagePath(path string) bool {
+	parts := strings.SplitN(strings.Trim(path, "/"), "/", 4)
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	switch parts[1] {
+	case "profiles", "issue-label", "project-label", "initiative-label":
+		return true
+	}
+	return false
 }
 
 var staticAssetExtensions = map[string]bool{
@@ -1339,8 +1352,9 @@ var staticAssetExtensions = map[string]bool{
 }
 
 func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
+	var account domain.AccountBootstrap
+	var err error
 	if s.authDisabled {
-		var account domain.AccountBootstrap
 		if s.store.BoundedMetadataEnabled() {
 			read, err := s.store.BeginAccountRead(r.Context())
 			if err != nil {
@@ -1352,16 +1366,24 @@ func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
 		} else {
 			account = s.store.Account()
 		}
-		account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
-		account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
-		account.ChatPlatform = chatPlatform()
-		writeJSON(w, http.StatusOK, account)
-		return
+	} else {
+		account, err = s.store.AccountForUser(r.Context(), authUser(r).ID)
 	}
-	account, err := s.store.AccountForUser(r.Context(), authUser(r).ID)
 	account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
 	account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
 	account.ChatPlatform = chatPlatform()
+	if previous := r.URL.Query().Get("previousKey"); previous != "" && err == nil {
+		id := s.store.WorkspaceAtPreviousKey(r.Context(), previous)
+		for _, item := range account.Workspaces {
+			if id != "" && item.Workspace.ID == id && item.Workspace.URLKey != previous {
+				writeJSON(w, http.StatusOK, struct {
+					domain.AccountBootstrap
+					RenamedWorkspaceID string `json:"renamedWorkspaceId"`
+				}{account, id})
+				return
+			}
+		}
+	}
 	respondMutation(w, err, http.StatusOK, account)
 }
 

@@ -2,7 +2,9 @@ package main
 
 import (
 	"io"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -46,6 +48,24 @@ func TestMentionedMemberOpensCommentFromInbox(t *testing.T) {
 	for _, notice := range inbox.Notifications {
 		if notice.Category != "mentions" || notice.CommentID != comment.ID || notice.RecipientID != person.ID {
 			continue
+		}
+		data := &domain.Bootstrap{Issues: []domain.Issue{issue}}
+		root := base + "/" + db.key
+		mail, mailErr := notificationSummary(data, root, notice)
+		chat, chatErr := chatPersonalSummary(chatLanguageEnglish, "UTC", data, root, notice)
+		if mailErr != nil || chatErr != nil {
+			t.Fatalf("mail: %v, chat: %v", mailErr, chatErr)
+		}
+		for _, link := range []string{mail.URL, chat.URL} {
+			page, err := url.Parse(link)
+			if err != nil || page.Fragment != "comment-"+comment.ID || !strings.HasPrefix(page.Path, "/"+db.key+"/issue/") {
+				t.Fatal("mention link does not name the comment")
+			}
+			identifier := strings.TrimPrefix(page.Path, "/"+db.key+"/issue/")
+			opened := authRequest[domain.Issue](t, reader, "GET", api+"/issue-records/"+url.PathEscape(identifier), nil, db.key, 200)
+			if opened.ID != issue.ID {
+				t.Fatal("mention link opened a different issue")
+			}
 		}
 		history := authRequest[store.IssueHistory](t, reader, "GET", api+"/issue-records/"+notice.IssueID+"/history", nil, db.key, 200)
 		if !slices.ContainsFunc(history.Comments, func(item domain.Comment) bool { return item.ID == notice.CommentID && item.Body == comment.Body }) {
