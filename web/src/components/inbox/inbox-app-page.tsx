@@ -57,7 +57,6 @@ interface InboxProjection extends InboxNotificationRowData {
   sourceType: 'comment' | 'activity'
   sourceId: string
   notificationType: string
-  priorityType?: string
   actorId: string
   snoozedUntil?: string
   projectId?: string
@@ -674,7 +673,6 @@ function projectInbox(data: BootstrapData, t: (source: string) => string): Inbox
         actor: notification.actor.displayName,
         actorAvatarUrl: notification.actor.avatarUrl,
         kind: documentNotificationKind(notification),
-        priorityType: notification.type === 'documentThreadResolved' ? notification.type : undefined,
         identifier: notification.type === 'documentReminder' ? t('Reminder') : t('Document'),
         title: document?.title || notification.title || t('Untitled document'),
         body: documentNotificationLine(notification, t),
@@ -734,7 +732,6 @@ function projectInbox(data: BootstrapData, t: (source: string) => string): Inbox
         issueId: '',
         sourceType: 'activity' as const,
         sourceId: notification.sourceId,
-        priorityType: notification.type === 'projectUpdateReminder' || notification.type === 'projectUpdateDueReminder' ? notification.type : undefined,
         notificationType: isUpdateHost || notification.type.includes('Update') ? 'project' : 'reminder',
         actorId: notification.actor.id,
         actor: notification.actor.displayName,
@@ -973,7 +970,12 @@ function notificationVisibleForDisplay(notification: InboxProjection, display: I
 function matchesInboxTab(notification: InboxProjection, tab: InboxTab) {
   if (tab === 'all') return true
   const rules = readPriorityInboxRuleState()
-  const priority = notificationTypeMatchesPriorityRules(notification.priorityType ?? notification.notificationType, notification.kind, rules)
+  const otherTypes = ['reaction', 'reactions', 'subscription', 'subscriptions', 'pulse', 'apps', 'integration', 'customerRequest', 'customerRequests', 'document', 'documents', 'loop', 'loops', 'system']
+  const priority = notificationTypeMatchesPriorityRules(notification.notificationType, notification.kind, rules)
+    || (!otherTypes.includes(notification.notificationType)
+      && !notificationTypeMatchesPriorityRules(notification.notificationType, notification.kind, rules)
+      && ['assignment', 'mention', 'comment', 'finished', 'project'].includes(notification.kind)
+      && (rules['assigned-to-you'] || rules['mentions'] || rules['replies'] || rules['project-updates']))
   return tab === 'priority' ? priority : !priority
 }
 

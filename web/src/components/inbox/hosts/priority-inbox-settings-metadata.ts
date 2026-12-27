@@ -45,7 +45,7 @@ export const PRIORITY_INBOX_RULE_GROUPS: PriorityInboxRuleGroup[] = [
     id: 'project-updates',
     title: 'Project updates',
     description: 'Updates from projects you follow',
-    notificationTypes: ['project'],
+    notificationTypes: ['project', 'reminder'],
     defaultEnabled: true,
   },
   {
@@ -94,14 +94,14 @@ export const PRIORITY_INBOX_RULE_GROUPS: PriorityInboxRuleGroup[] = [
     id: 'resolved-threads',
     title: 'Resolved threads',
     description: 'Threads resolved across entities',
-    notificationTypes: ['documentThreadResolved'],
+    notificationTypes: [],
     defaultEnabled: false,
   },
   {
     id: 'update-reminders',
     title: 'Update reminders',
     description: 'Reminders to post project or initiative updates',
-    notificationTypes: ['projectUpdateReminder', 'projectUpdateDueReminder'],
+    notificationTypes: ['reminder'],
     defaultEnabled: true,
   },
 ]
@@ -144,6 +144,12 @@ export function notificationTypeMatchesPriorityRules(
   kind: string,
   rules: PriorityInboxRuleState,
 ) {
-  const type = notificationType || kind
-  return PRIORITY_INBOX_RULE_GROUPS.some(group => rules[group.id] && group.notificationTypes.includes(type))
+  const enabledTypes = new Set<string>()
+  for (const group of PRIORITY_INBOX_RULE_GROUPS) {
+    if (!rules[group.id]) continue
+    for (const type of group.notificationTypes) enabledTypes.add(type)
+  }
+  if (enabledTypes.has(notificationType)) return true
+  if (enabledTypes.has(kind)) return true
+  return false
 }
