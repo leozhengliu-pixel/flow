@@ -344,15 +344,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   }
 
   // Optimistic row overrides retire once the synced issue carries the same update.
-  const [seenIssues, setSeenIssues] = useState(data.issues)
-  if (seenIssues !== data.issues) {
-    setSeenIssues(data.issues)
+  useResetOnChange([data.issues, issueRecords, rowOverrides], () => {
     if (rowOverrides.size) {
       const next = new Map(rowOverrides)
-      for (const issue of data.issues) if (next.get(issue.id)?.updatedAt === issue.updatedAt) next.delete(issue.id)
+      for (const issue of [...data.issues, ...issueRecords]) if (next.get(issue.id)?.updatedAt === issue.updatedAt || (next.get(issue.id)?.version ?? 0) < issue.version) next.delete(issue.id)
       if (next.size !== rowOverrides.size) setRowOverrides(next)
     }
-  }
+  })
 
   // A saved view's filters belong to the view (changed only through edit / "Save to this view").
   const persistFilters = (next: MyIssuesAppliedFilter[]) => { setFilters(next); if (!sourceView && !creatingView) writeValue(`${preferencesKey}:filters`, JSON.stringify(next)) }

@@ -1,12 +1,14 @@
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import type { ReactNode } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { backlog, started, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
+import * as issueList from '@/components/my-issues/my-issues-list'
+import { getCommandContext } from '@/components/command/command-context'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
 
 vi.mock('./issue-explorer-surface', () => ({
@@ -24,6 +26,30 @@ function dataWithGroups(first: number, second: number) {
 
 describe('complete issue grouping', () => {
   beforeEach(() => localStorage.clear())
+
+  it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    onTestFinished(() => { list.mockRestore() })
+    const props = () => list.mock.calls.at(-1)![0]
+    const row = () => props().groups.flatMap(group => group.issues)[0]
+    const data = { ...dataWithGroups(0, 1), teamSettings: {} }
+    data.issues[0].version = 1
+    let reject!: (error: Error) => void
+    const onUpdateIssue = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail })).mockRejectedValue(new Error('Second failure'))
+    const view = render(page(data, { onUpdateIssue }))
+    act(() => { props().onSelectIssue!(row().id, true, false) })
+    await act(async () => { props().onPropertyChange!(row(), 'priority', '1') })
+    expect(row().priority).toBe(1)
+    act(() => { props().onPropertyChange!(row(), 'priority', '3') })
+    const confirmed = { ...data.issues[0], version: 2, priority: 4, updatedAt: '2026-12-22T16:00:00Z' }
+    const refresh = () => view.rerender(page({ ...data, issues: [confirmed] }, { onUpdateIssue }))
+    if (timing === 'before') refresh()
+    await act(async () => { reject(new Error('First failure')) })
+    expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+    if (timing === 'after') refresh()
+    expect(getCommandContext()).toMatchObject({ source: 'selection', issues: [{ id: confirmed.id, version: 2 }] })
+    expect(row()).toMatchObject({ priority: 4, version: 2 })
+  })
 
   it('shows the desktop backlog introduction and creates in the scoped backlog', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
