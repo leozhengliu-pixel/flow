@@ -68,7 +68,7 @@ interface Generation {
   /** Last confirmed revision for local cleanup, even while an update awaits retry. */
   lastConfirmed?: string
   serverRevision?: string
-  edited?: boolean
+  savedWithoutRevision?: boolean
   /** Content the server refused for good, or gave up retrying; waits for different content. */
   parked?: string
   parkedForRetry?: boolean
@@ -155,11 +155,11 @@ export class DraftAutosave {
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
   get idle() { return !this.dirty && !this.generation.inflight && !this.generation.uncertainCreate }
-  /** An untouched mirror can adopt its first server revision on open. */
+  /** A clean mirror can adopt its first server revision on open. */
   seed(seed?: DraftSeed, serverRevision?: string) {
     if (seed?.id && seed.id === this.draftId && this.idle && serverRevision) {
       const previous = this.generation.serverRevision
-      if (previous ? isDraftOlder(previous, serverRevision) : !this.generation.edited) this.abandon()
+      if (previous ? isDraftOlder(previous, serverRevision) : !this.generation.savedWithoutRevision) this.abandon()
     }
     const generation = this.generation
     if (!seed?.id || discardedDraftIds.has(seed.id) || !this.pristine) return
@@ -182,7 +182,6 @@ export class DraftAutosave {
       this.pending = undefined
       return
     }
-    generation.edited = true
     this.pending = input
     this.debounce = setTimeout(() => this.flush(), DRAFT_AUTOSAVE_DELAY)
   }
@@ -322,6 +321,7 @@ export class DraftAutosave {
       const saved = await write()
       generation.id = saved.id
       generation.serverRevision = saved.updatedAt
+      generation.savedWithoutRevision = !saved.updatedAt
       generation.confirmed = fingerprint
       generation.lastConfirmed = fingerprint
       generation.parked = undefined
