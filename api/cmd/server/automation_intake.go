@@ -576,6 +576,7 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		read.Close()
 	}
 	if writeAuthorizationReadFailure(w, r, err) {
+		setCreateReceiptRefused(w, !store.MayHaveCommitted(err))
 		return
 	}
 	if prior.ID == "" {
