@@ -1,14 +1,17 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import * as sections from '@/lib/group-options'
 import { PropertyMenu } from './property-menu'
 
 it('keeps all projects mounted and reuses sections and unchanged rows on keyboard and pointer moves', async () => {
-  let renders = 0
-  const options = [{ id: '', label: 'No project' }, ...Array.from({ length: 2500 }, (_, i) => ({
-    id: `p${i}`, label: `Project ${i}`, get icon() { renders++; return null },
+  const partition = vi.spyOn(sections, 'projectOptionSections')
+  onTestFinished(() => { partition.mockRestore() })
+  const rendered: string[] = []
+  const options = [{ id: '', label: 'No project', get icon() { rendered.push(''); return null } }, ...Array.from({ length: 2500 }, (_, i) => ({
+    id: `p${i}`, label: `Project ${i}`, get icon() { rendered.push(this.id); return null },
   }))]
   const change = vi.fn()
   const create = vi.fn()
@@ -20,25 +23,17 @@ it('keeps all projects mounted and reuses sections and unchanged rows on keyboar
   const rows = mounted()
   expect.soft(rows.length).toBe(2502)
   expect.soft(list.textContent).toContain('Project 1000')
-  const checkMove = (move: () => void) => {
-    // Both project sections test membership of the last project when partitioning.
-    const membership = vi.spyOn(Set.prototype, 'has')
-    renders = 0
-    try {
-      move()
-      const checks = membership.mock.calls.filter(([id], i) => {
-        const set = membership.mock.contexts[i] as Set<string>
-        return id === 'p2499' && set.size === 1 && set.has('p42')
-      })
-      expect.soft(checks).toHaveLength(0)
-      expect.soft(renders).toBe(2)
-    } finally {
-      membership.mockRestore()
-    }
+  expect(partition).toHaveBeenCalledOnce()
+  const checkMove = (from: string, to: string, move: () => void) => {
+    partition.mockClear()
+    rendered.length = 0
+    move()
+    expect(partition).not.toHaveBeenCalled()
+    expect(rendered.sort()).toEqual([from, to].sort())
   }
-  checkMove(() => fireEvent.keyDown(input, { key: 'ArrowDown' }))
+  checkMove('p42', 'p43', () => fireEvent.keyDown(input, { key: 'ArrowDown' }))
   expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent('Project 43')
-  checkMove(() => fireEvent.pointerMove(rows[2], { pointerType: 'mouse' }))
+  checkMove('p43', 'p0', () => fireEvent.pointerMove(rows[2], { pointerType: 'mouse' }))
   expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent(/^Project 0$/)
   expect(Array.from(mounted()).slice(0, 3).map(row => row.textContent)).toEqual(['No project', 'Project 42', 'Project 0'])
   expect(screen.getByText('Projects in Test team')).toBeInTheDocument()
@@ -69,16 +64,19 @@ it('keeps all projects mounted and reuses sections and unchanged rows on keyboar
 it('keeps the focused project and uses the current selection callback across live project updates', async () => {
   const options = Array.from({ length: 61 }, (_, i) => ({ id: `p${i}`, label: `Project ${i}` }))
   const change = vi.fn()
-  const menu = (count: number, onChange: () => void) => <I18nProvider><PropertyMenu embedded label="Project" selectedId="" options={options.slice(0, count)} onChange={onChange}/></I18nProvider>
+  const initial = options.slice(0, 60)
+  const menu = (projects: typeof options, onChange: (id: string) => void) => <I18nProvider><PropertyMenu embedded label="Project" selectedId="" options={projects} onChange={onChange}/></I18nProvider>
   const user = userEvent.setup()
-  const { rerender } = render(menu(60, vi.fn()))
+  const { rerender } = render(menu(initial, vi.fn()))
   await user.click(screen.getByRole('textbox'))
   await user.tab()
   const first = screen.getByText('Project 0').closest('button')!
   expect(first).toHaveFocus()
-  rerender(menu(61, vi.fn()))
+  rerender(menu(options, vi.fn()))
   expect(first).toHaveFocus()
-  rerender(menu(60, change))
+  rerender(menu(initial, vi.fn()))
+  expect(first).toHaveFocus()
+  rerender(menu(initial, change))
   expect(first).toHaveFocus()
   await user.click(first)
   expect(change).toHaveBeenCalledWith('p0')
