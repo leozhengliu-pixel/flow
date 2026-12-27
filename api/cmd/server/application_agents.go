@@ -321,6 +321,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			var err error
 			resourceRead, err = s.store.BeginApplicationTaskContextRead(ctx, workspaceKey(r), userID, documentRecordCredential(r), store.ApplicationTaskContextRequest{
 				ResourceType: task.ResourceType, ResourceID: task.ResourceID, TeamID: task.TeamID, MetadataOnly: metadataReadRequest(r),
+				ActorIDs:              []string{task.CreatorID, task.AppUserID},
 				NeedProjectIssueCount: options.webhook && task.ResourceType == "project",
 			})
 			if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) {

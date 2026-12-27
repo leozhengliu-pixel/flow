@@ -1735,7 +1735,7 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		return domain.Bootstrap{}, false, err
 	}
 	data.DepartedMembers = nil
-	if isWorkspaceAdminRole(role) {
+	if isWorkspaceAdminRole(role) && ctx.Value(taskDirectoryKey{}) == nil {
 		data.Invitations, _ = s.ListInvitations(ctx, data.Workspace.ID)
 		data.DepartedMembers, _ = s.ListDepartedMembers(ctx, data.Workspace.ID, data.Workspace.URLKey)
 	} else {
@@ -1931,7 +1931,8 @@ func scanWorkspaceMember(row interface{ Scan(...any) error }) (domain.WorkspaceM
 }
 
 func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
-	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+` ORDER BY lower(u.display_name),u.id`, workspaceID)
+	selection, args := taskMemberSelection(ctx, workspaceID)
+	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+selection+` ORDER BY lower(u.display_name),u.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2000,7 +2001,8 @@ func (s *SQLiteStore) ListTeamMembersForUser(ctx context.Context, workspaceID, u
 }
 
 func (s *SQLiteStore) listTeamMembers(ctx context.Context, workspaceID, userID string) ([]domain.TeamMember, error) {
-	where, args := `m.workspace_id=?`, []any{workspaceID}
+	selection, args := taskMemberSelection(ctx, workspaceID)
+	where := `m.workspace_id=?` + selection
 	if userID != "" {
 		where += ` AND m.user_id=?`
 		args = append(args, userID)

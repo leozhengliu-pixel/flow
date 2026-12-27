@@ -208,6 +208,7 @@ dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskDeliveryLog
 dialect	./cmd/server	TestApplicationTaskDeliveryOwnership
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
+dialect	./cmd/server	TestApplicationTaskLargeDirectory
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationTaskRetriesChangedEpoch
 dialect	./cmd/server	TestApplicationTaskRetryCreated

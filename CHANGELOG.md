@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and document tasks load the people named in the task so large workspaces can deliver prompts to apps and workers.
 - Agent chats and loops report unreadable saved content. Scheduled loops recheck the schedule before retrying a delayed start.
 - Restoring an issue respects current customer request assignments and parent links, and removing an old relation keeps the current parent.
 - When loading more projects or sending a queued coding message fails, Flow waits a few seconds before it tries again. Scrolling or pressing Send tries at once.
