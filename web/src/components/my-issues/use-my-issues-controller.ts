@@ -19,6 +19,7 @@ export interface MyIssuesControllerAdapter {
   persistDisplay: (view: MyIssuesView, options: MyIssuesDisplayOptions) => Promise<void>
   persistFilters?: (view: MyIssuesView, filters: MyIssuesAppliedFilter[]) => Promise<void>
   executeBulk: (action: MyIssuesBulkAction, issueIds: string[], value?: string) => Promise<MyIssuesRowData[] | void>
+  estimateDrill?: (rows: MyIssuesRowData[], value: number) => Promise<Iterable<string>>
   optimisticBulk?: (action: MyIssuesBulkAction, issues: MyIssuesRowData[], value?: string) => MyIssuesRowData[]
 }
 
@@ -122,6 +123,9 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     setBulkLoading(true); setBulkError(undefined)
     if (adapter.optimisticBulk) setGroups(replaceIssues(groups, adapter.optimisticBulk(action, issues, value)))
     try {
+      if (drillRows && action === 'estimate' && value && adapter.estimateDrill) {
+        return visibleSelection.finishBulk(await adapter.estimateDrill(issues, Number(value)))
+      }
       const saved = await adapter.executeBulk(action, issues.map(issue => issue.id), value)
       if (saved) setGroups(current => replaceIssues(current, saved))
       visibleSelection.finishBulk()
