@@ -403,7 +403,7 @@ var routeReadModes = map[string]routeReadRule{
 
 	"GET /api/account/bootstrap":                             waitAccount,
 	"GET /api/account/connections":                           waitAccount,
-	"GET /api/account/data-exports":                          waitAccount,
+	"GET /api/account/data-exports":                          browserPeerSnapshot(`^$`),
 	"GET /api/account/data-exports/{id}/download":            waitAccount,
 	"GET /api/account/identities":                            waitAccount,
 	"GET /api/account/identities/link/enterprise/{id}/start": waitAccount,

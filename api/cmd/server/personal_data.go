@@ -79,7 +79,7 @@ func (s *server) listPersonalDataExports(w http.ResponseWriter, r *http.Request)
 	for _, item := range items {
 		result = append(result, personalDataExportView(item, now))
 	}
-	writeJSON(w, http.StatusOK, result)
+	s.writeIssueRead(w, r, result)
 }
 
 func (s *server) createPersonalDataExport(w http.ResponseWriter, r *http.Request) {

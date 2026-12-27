@@ -20,7 +20,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
 		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 59,
-		waitAccount.reason: 10, waitPublic.reason: 36,
+		waitAccount.reason: 9, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
 		"POST /api/issue-records/visibility":               "hot",
@@ -60,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
-		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
+		"account/data-exports", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}

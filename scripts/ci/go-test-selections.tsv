@@ -84,6 +84,7 @@ dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
+dialect	./cmd/server	TestAccountExportsDuringPeerLag
 dialect	./cmd/server	TestAccountFactorWithDifferentSignInMethod
 dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
