@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Undo and Restore recognize same-team agent edits made with an issue’s former identifier.
 - Issue lists read related records in fewer database queries and reuse records that already fit on the page.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - The command menu shows each label choice immediately and saves consecutive choices in order.

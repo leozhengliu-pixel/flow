@@ -855,3 +855,63 @@ func TestAgentTeamArgumentUndoRestore(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentTeamFormerIdentifierUndoRestore(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(key string) domain.Team {
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{"key": key, "name": key}, ws, http.StatusCreated)
+	}
+	from, to := create("SRC"), create("DST")
+	path := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, path, map[string]any{"teamId": from.ID, "title": "Before"}, ws, http.StatusCreated)
+	moved := authRequest[domain.Issue](t, f.admin, http.MethodPatch, path+"/"+issue.ID, map[string]any{"teamId": to.ID}, ws, http.StatusOK)
+	if moved.Identifier == issue.Identifier || !slices.Contains(moved.PreviousIdentifiers, issue.Identifier) {
+		t.Fatal("move did not keep the former identifier")
+	}
+
+	args := map[string]any{"id": issue.Identifier, "team": to.Key, "title": "After"}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := domain.AgentToolCall{Name: "save_issue", Arguments: raw}
+	capture := f.service.captureAgentToolChange(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), f.data, call)
+	if capture == nil || capture.before == nil || capture.before.teamID != to.ID {
+		t.Fatal("former identifier did not resolve to the current team")
+	}
+	if _, err := f.service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, call.Name, args); err != nil {
+		t.Fatal(err)
+	}
+	call.Change = finishAgentChange(ws, capture, nil)
+	if !call.Change.Undoable || call.Change.Label != moved.Identifier || !slices.Equal(call.Change.Fields, []string{"title"}) {
+		t.Fatalf("same-team edit: %+v", call.Change)
+	}
+
+	legacy := call
+	legacy.Change = &domain.AgentChange{Action: "updated", EntityType: "issue", EntityID: issue.ID, Label: moved.Identifier,
+		Undoable: true, Fields: call.Change.Fields, Before: call.Change.Before, After: call.Change.After}
+	if _, err := f.service.applyAgentChange(ctx, actor, legacy, true); err == nil || !strings.Contains(err.Error(), agentMoveNote) {
+		t.Fatalf("legacy card move check: %v", err)
+	}
+	for _, step := range []struct {
+		undo  bool
+		title string
+	}{{true, "Before"}, {false, "After"}} {
+		var stored domain.AgentToolCall
+		if err := jsonClone(call, &stored); err != nil {
+			t.Fatal(err)
+		}
+		change, err := f.service.applyAgentChange(ctx, actor, stored, step.undo)
+		if err != nil || (change.State == "undone") != step.undo {
+			t.Fatalf("undo=%v state=%q err=%v", step.undo, change.State, err)
+		}
+		call.Change = &change
+		got, err := repo.IssueRecord(ctx, ws, issue.ID)
+		if err != nil || got.Title != step.title || got.Team.ID != to.ID || got.Identifier != moved.Identifier {
+			t.Fatalf("undo=%v title=%q team=%s identifier=%s err=%v", step.undo, got.Title, got.Team.ID, got.Identifier, err)
+		}
+	}
+}
