@@ -47,6 +47,7 @@ export function IssueBoard(props: IssueBoardProps) {
 /** Drag-and-drop between a board's cards and columns (or row cells). */
 function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['canDrop'], onMove: IssueBoardProps['onMove']) {
   const { t } = useI18n()
+  const preview = useLabelPreview(undefined, false)
   const [draggingId, setDraggingId] = useState<string>()
   const [over, setOver] = useState<{ groupId: string; index: number }>()
   const sourceGroup = draggingId ? groups.find(group => group.issues.some(issue => issue.id === draggingId)) : undefined
@@ -69,7 +70,8 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
       }
       const sourceIndex = sourceGroup.issues.findIndex(item => item.id === issue.id)
       const targetIndex = sourceGroup.id === group.id && sourceIndex < index ? index - 1 : index
-      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(issue, sourceGroup.id, group.id, targetIndex)
+      const clearGroup = sourceGroup.id !== group.id && group.id.split('::')[0] === 'labelgroup-none'
+      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, sourceGroup.id, group.id, targetIndex)
     }
     setDraggingId(undefined); setOver(undefined)
   }

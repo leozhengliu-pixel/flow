@@ -1,4 +1,4 @@
-import { confirmedLabelEdits } from '@/lib/issue-label-choices'
+import { confirmedLabelEdits, useLabelPreview } from '@/lib/issue-label-choices'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
@@ -74,6 +74,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   onShowGroup?: (id: string) => void
   onMoveIssueRecord?: (issue: Issue, input: IssueUpdateInput) => Promise<unknown>
 }) {
+  const previewLabels = useLabelPreview(undefined, false)
   const translate = useOptionalTranslate()
   useIssueRowShortcuts(layout === 'list')
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
@@ -764,7 +765,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         if (labelGrouping) {
           // A single-select group swaps the issue's label from that group; a multi-select group adds the label.
           const grouping = query.groupBy === 'labels' ? 'label' : 'labelGroup'
-          const row = { labels: dragging.issue.labels } as unknown as MyIssuesRowData
+          const row = { labels: previewLabels(dragging.issue) } as unknown as MyIssuesRowData
           const update = groupMoveUpdate(row, grouping, `${grouping === 'label' ? 'label' : 'labelgroup'}-${group.value || 'none'}`, { data, labelGroupId: query.labelGroupId })
           const issue = dragging.issue; setDragging(undefined)
           if (update) void onMoveIssueRecord(issue, { ...update, ...(before ? { sortOrder: (before.sortOrder ?? 0) - .5 } : {}) }).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
