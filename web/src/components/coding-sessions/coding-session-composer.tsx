@@ -1,6 +1,6 @@
 import { retryAfter } from '@/lib/read-retry'
 import { localViewer, subscribeLocalViewer } from '@/lib/local-store-db'
-import { currentWriteSession } from '@/lib/api-client'
+import { ApiError, currentWriteSession } from '@/lib/api-client'
 import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from 'react'
 import { ChevronDown, CornerDownLeft, Link2, Reply, X } from 'lucide-react'
 import { AgentAttachIcon, AgentStopIcon, AgentSubmitIcon } from '@/components/agent/agent-icons'
@@ -43,6 +43,7 @@ function useCodingMessageQueue(workspace: string, sessionId: string, viewerMisma
   return {
     messages: owner.aborted || viewerMismatch ? [] : messages,
     add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
+    refuse: (id: string) => update(current => current.map(message => message.id === id ? { ...message, refused: true } : message)),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
 }
@@ -117,7 +118,7 @@ export type CodingComposerProps = {
   busy: boolean
   request?: ComposerRequest
   /** Sends a message (with its files); false when it failed and should stay. Flow infers the turn's write scope from the text. */
-  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void) => Promise<boolean>
+  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void, turn?: { idempotencyKey: string }) => Promise<boolean>
   onStop: () => void
   onApprove: (reject: boolean) => Promise<void>
 }
@@ -167,12 +168,20 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
     return () => clearTimeout(timer)
   }, [pause])
   const sendQueued = async (message: QueuedMessage) => {
-    const failed = (error: unknown) => setPause({ message, delay: Math.max(5000, retryAfter(error)) })
-    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed)) queue.remove(message.id)
+    const failed = (error: unknown) => {
+      const delay = retryAfter(error)
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 &&
+          ![408, 425, 429].includes(error.status) && !(error.status === 409 && delay > 0)) {
+        queue.refuse(message.id)
+        return
+      }
+      setPause({ message, delay: Math.max(5000, delay) })
+    }
+    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id })) queue.remove(message.id)
   }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {
-    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length || pause?.message === queue.messages[0]) return
+    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length || queue.messages[0].refused || pause?.message === queue.messages[0]) return
     flushing.current = true
     void sendQueued(queue.messages[0]).finally(() => { flushing.current = false })
   }, [viewer, data.viewer.id, generating, busy, canPrompt, request, queue.messages, pause]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
