@@ -55,24 +55,50 @@ const actions: { id: MyIssuesBulkAction; label: string; shortcut?: string }[] = 
 type Choice = { value: string; score: (query: string) => number; select: () => void; render: () => ReactNode }
 type Section = { heading?: string; items: Choice[] }
 
+// cmdk sorts matching nodes in place. Clearing search restores each hidden run
+// immediately before its next surviving sibling, leaving ranked matches in order.
+function restoreChoices(sections: Section[], search: string, labels: boolean): Section[] {
+  const [options, invite] = sections
+  if (!labels && invite && !invite.items[0].score(search)) {
+    // The hidden invite group precedes the matching ungrouped people.
+    const split = options.items.findLastIndex(item => item.score(search)) + 1
+    return [{ items: options.items.slice(split) }, invite, { items: options.items.slice(0, split) }]
+  }
+  const groups = sections.map(({ heading, items }) => {
+    let start = 0
+    const runs = items.flatMap((item, index) => {
+      const score = item.score(search)
+      if (!score) return []
+      const run = { score, items: items.slice(start, index + 1) }
+      start = index + 1
+      return [run]
+    }).sort((a, b) => b.score - a.score)
+    return { heading, score: runs[0]?.score ?? Infinity, items: runs.flatMap(run => run.items).concat(items.slice(start)) }
+  })
+  return groups.sort((a, b) => b.score - a.score)
+}
+
 // Search and move through the complete command model. Only the visible options join the DOM.
-function CommandWindow({ sections, query, input, label, shortcut, labels }: {
-  sections: Section[]; query: string; input: ReactNode; label: string; shortcut: KeyboardEventHandler<HTMLDivElement>; labels: boolean
+function CommandWindow({ sections, query, input, label, shortcut, labels, filtered }: {
+  sections: Section[]; query: string; input: ReactNode; label: string; shortcut: KeyboardEventHandler<HTMLDivElement>; labels: boolean; filtered: boolean
 }) {
   const list = useRef<VirtuosoHandle>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
-  const [cursor, setCursor] = useState<{ query: string; value: string }>()
+  // An unfiltered action keeps the parent command marked until the first move.
+  const [cursor, setCursor] = useState<{ query: string; value?: string; restore?: string }>({ query, value: filtered ? '' : undefined })
+  if (cursor.query !== query) setCursor({ query, value: '', restore: query ? undefined : cursor.query })
   const rows = useMemo(() => {
-    const groups = sections.map(({ heading, items }) => {
+    const source = cursor.restore ? restoreChoices(sections, cursor.restore, labels) : sections
+    const groups = source.map(({ heading, items }) => {
       const matches = items.map(item => ({ item, score: query ? item.score(query) : 1 })).filter(match => match.score > 0)
       if (query) matches.sort((a, b) => b.score - a.score)
       return { heading, matches }
     }).filter(group => group.matches.length)
     if (query && labels) groups.sort((a, b) => b.matches[0].score - a.matches[0].score)
     return groups.flatMap(({ heading, matches }) => matches.map(({ item }, i) => ({ item, heading: i === 0 ? heading : undefined })))
-  }, [labels, query, sections])
-  const index = cursor?.query === query ? Math.max(0, rows.findIndex(row => row.item.value === cursor.value)) : query ? 0 : -1
-  const move = (value: string) => setCursor({ query, value })
+  }, [cursor.restore, labels, query, sections])
+  const index = cursor.value === undefined ? -1 : Math.max(0, rows.findIndex(row => row.item.value === cursor.value))
+  const move = (value: string) => setCursor({ ...cursor, value })
   useLayoutEffect(() => { scroller?.scrollTo({ top: 0 }) }, [query, scroller])
   const keyDown: KeyboardEventHandler<HTMLDivElement> = event => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -110,7 +136,9 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [pendingAction, setPendingAction] = useState<MyIssuesBulkAction>()
-  // The labels step: its search (it lists "Group › Label" rows) and the label group whose own step is open.
+  const commandInput = useRef<HTMLInputElement>(null)
+  // Label commands clear the parent search. Other command pages inherit it.
+  const [filtered, setFiltered] = useState(false)
   const [labelQuery, setLabelQuery] = useState('')
   const [labelGroup, setLabelGroup] = useState<{ id: string; name: string }>()
   const [agentIssues, setAgentIssues] = useState<MyIssuesRowData[]>([])
@@ -134,7 +162,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const people = pendingAction && ['assign', 'subscribers', 'removeSubscribers'].includes(pendingAction)
   const title = pendingAction ? `Search ${actions.find(action => action.id === pendingAction)?.label}` : 'Command menu'
   const shortcut: KeyboardEventHandler<HTMLDivElement> = event => { if (pendingAction !== 'assign' || event.metaKey || event.ctrlKey || event.altKey || !/^\d$/.test(event.key)) return; const index = options.findIndex((_option, position) => assigneeShortcut(position) === event.key); if (index >= 0) { event.preventDefault(); onAction('assign', selectedIssues, options[index].id); setOpen(false) } }
-  const input = <div className={styles.commandInput}><Command.Input key={`${pendingAction ?? 'actions'}:${labelGroup?.id ?? ''}`} {...(pendingAction === 'labels' || windowed ? { value: labelQuery, onValueChange: setLabelQuery } : {})} aria-label={title} placeholder={pendingAction === 'assign' ? 'Assign to…' : pendingAction === 'estimate' ? 'Set estimate to…' : pendingAction ? 'Search...' : 'Type a command...'} autoFocus/>{!pendingAction && <><span>Ask Flow</span><kbd>Tab</kbd></>}</div>
+  const input = <div className={styles.commandInput}><Command.Input ref={commandInput} key={`${pendingAction ?? 'actions'}:${labelGroup?.id ?? ''}`} {...(pendingAction === 'labels' || windowed ? { value: labelQuery, onValueChange: setLabelQuery } : {})} aria-label={title} placeholder={pendingAction === 'assign' ? 'Assign to…' : pendingAction === 'estimate' ? 'Set estimate to…' : pendingAction ? 'Search...' : 'Type a command...'} autoFocus/>{!pendingAction && <><span>Ask Flow</span><kbd>Tab</kbd></>}</div>
   const personScore = (value: string, name: string, q: string) => {
     const person = directoryPerson(directory.users, value)
     return Number(person ? personMatchesQuery(person, q) : matchesSearch(q, [name], t))
@@ -145,7 +173,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
       return { value, score: q => people ? personScore(value, value, q) : defaultFilter(value, q, keywords), select: () => onSelect?.(value), render: () => item }
     }) }))
     if (first.length) sections.unshift({ items: first })
-    return <CommandWindow key={labelGroup?.id} sections={sections} query={labelQuery} label={title} input={input} shortcut={shortcut} labels={pendingAction === 'labels'}/>
+    return <CommandWindow key={labelGroup?.id} sections={sections} query={labelQuery} label={title} input={input} shortcut={shortcut} filtered={filtered} labels={pendingAction === 'labels'}/>
   }
   const labelItems = pendingAction === 'labels' && <LabelCommandItems renderSections={windowed ? renderWindow : undefined} labels={options.map(option => ({ id: option.id, name: option.label, color: option.color, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor }))} state={labelId => { const count = selectedIssues.filter(issue => issue.labels?.some(label => label.id === labelId)).length; return count > 0 && count === selectedIssues.length ? true : count > 0 ? 'mixed' : false }} query={labelQuery} groupId={labelGroup?.id} itemClassName={styles.commandItem} onOpenGroup={group => { setLabelGroup(group); setLabelQuery('') }} onToggle={labelId => { onAction('labels', selectedIssues, labelId); setOpen(false) }} onRemoveAll={() => { onAction('labels', selectedIssues, REMOVE_ALL_LABELS); setOpen(false) }}/>
   const select = (option: MyIssuesBulkActionOption) => { if (pendingAction) onAction(pendingAction, selectedIssues, option.id); setOpen(false) }
@@ -176,7 +204,12 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
           {input}
           <Command.List className={styles.commandList}><Command.Empty className={styles.commandEmpty}>No commands found</Command.Empty>{pendingAction === 'labels' ? labelItems
             : pendingAction ? <>{options.map(renderOption)}{invite && <Command.Group heading="New user">{invite}</Command.Group>}</>
-            : availableActions.map(action => <Command.Item key={action.id} value={action.label} keywords={translatedKeywords([action.label], t)} className={styles.commandItem} onSelect={() => { const options = actionOptions?.(action.id); if (options?.length) setPendingAction(action.id); else { onAction(action.id, selectedIssues); setOpen(false) } }}><span>{action.label}</span>{action.shortcut && <kbd>{action.shortcut}</kbd>}</Command.Item>)}</Command.List>
+            : availableActions.map(action => <Command.Item key={action.id} value={action.label} keywords={translatedKeywords([action.label], t)} className={styles.commandItem} onSelect={() => { const options = actionOptions?.(action.id); if (options?.length) {
+              const search = commandInput.current?.value ?? ''
+              setFiltered(Boolean(search))
+              setLabelQuery(action.id === 'labels' ? '' : search)
+              setPendingAction(action.id)
+            } else { onAction(action.id, selectedIssues); setOpen(false) } }}><span>{action.label}</span>{action.shortcut && <kbd>{action.shortcut}</kbd>}</Command.Item>)}</Command.List>
         </Command>}
       </>}</CommandPage>}
     </Dialog.Content></Dialog.Portal></Dialog.Root>

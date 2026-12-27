@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -17,7 +17,7 @@ const choices = Array.from({ length: 120 }, (_, i) => ({ id: 'id-' + i, label: '
 const issues = [{ id: 'issue', identifier: 'A-1', title: 'One', labels: [] }] as unknown as MyIssuesRowData[]
 beforeEach(() => { localStorage.setItem('flow:locale', 'en-US'); invite.mockClear() })
 
-async function open(action: MyIssuesBulkAction, options: MyIssuesBulkActionOption[] = choices) {
+async function open(action: MyIssuesBulkAction, options: MyIssuesBulkActionOption[] = choices, search = false) {
   const user = userEvent.setup()
   const edit = vi.fn()
   render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 368, itemHeight: 46 }}>
@@ -25,6 +25,7 @@ async function open(action: MyIssuesBulkAction, options: MyIssuesBulkActionOptio
   </VirtuosoMockContext.Provider></I18nProvider>)
   await user.click(document.querySelector<HTMLButtonElement>('[data-my-issues-bulk-bar] [aria-expanded]')!)
   const name = action === 'assign' ? 'Assign to...' : action === 'labels' ? 'Change or add labels...' : 'Add to project...'
+  if (search) await user.keyboard(name.slice(0, -3))
   await user.click(document.querySelector<HTMLElement>('[cmdk-item][data-value="' + name + '"]')!)
   return { user, edit }
 }
@@ -105,4 +106,67 @@ it('reaches grouped labels directly through path search', async () => {
   const { user, edit } = await open('labels', grouped)
   await user.keyboard('119{Enter}')
   expect(edit).toHaveBeenCalledExactlyOnceWith('labels', issues, 'id-119')
+})
+
+for (const action of ['labels', 'assign', 'project'] as const) {
+  it(`matches the unfiltered ${action} command on open, hover, clear and composition`, async () => {
+    const { user, edit } = await open(action)
+    const input = screen.getByRole('combobox')
+    const marked = () => document.querySelector('[cmdk-item][aria-selected=true]')
+    expect(marked()).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(edit).not.toHaveBeenCalled()
+    await user.keyboard('{ArrowDown}')
+    expect(marked()).toContainElement(screen.getByText('Choice 0'))
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(edit).not.toHaveBeenCalled()
+    await user.keyboard('{ArrowDown}')
+    expect(marked()).toContainElement(screen.getByText('Choice 1'))
+    await user.hover(screen.getByText('Choice 3'))
+    expect(marked()).toContainElement(screen.getByText('Choice 3'))
+    await user.keyboard('{ArrowDown}')
+    expect(marked()).toContainElement(screen.getByText('Choice 4'))
+    await user.keyboard('zzz')
+    expect(marked()).toBeNull()
+    await user.clear(input)
+    expect(marked()).toContainElement(screen.getByText('Choice 0'))
+    await user.keyboard('{End}{Home}{Enter}')
+    expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-0')
+  })
+
+  it(`wraps ArrowUp at the top of the ${action} command`, async () => {
+    const { user, edit } = await open(action)
+    await user.keyboard('{Home}{ArrowUp}{Enter}')
+    if (action === 'assign') expect(invite).toHaveBeenCalledOnce()
+    else expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-119')
+  })
+
+  it(`matches the ${action} command opened from a filtered action list`, async () => {
+    const { user, edit } = await open(action, choices, true)
+    if (action === 'labels') {
+      expect(document.querySelector('[cmdk-item][aria-selected=true]')).toContainElement(screen.getByText('Choice 0'))
+      await user.keyboard('{Enter}')
+      expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-0')
+    } else {
+      expect(screen.getByRole('combobox')).toHaveValue(action === 'assign' ? 'Assign to' : 'Add to project')
+      await user.clear(screen.getByRole('combobox'))
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-1')
+    }
+  })
+}
+
+it.each(['assign', 'project', 'labels'] as const)('keeps the first restored %s row marked when clearing a match', async action => {
+  const { user, edit } = await open(action)
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'Choice 117' } })
+  expect(document.querySelector('[cmdk-item][aria-selected=true]')).toContainElement(screen.getByText('Choice 117'))
+  await user.clear(input)
+  // The invite group follows the two restored people. In the other menus the
+  // highest ranked match (117) follows restored choices 108 through 116.
+  const first = action === 'assign' ? 118 : 108
+  expect(document.querySelector('[cmdk-item][aria-selected=true]')).toContainElement(screen.getByText('Choice ' + first))
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-' + (first + 1))
 })
