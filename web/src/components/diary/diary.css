@@ -1,10 +1,10 @@
-.secondary-page:has(> .diary-page) { overflow-y: auto; }
-
 .diary-page {
   display: flex;
   flex-direction: column;
   gap: 18px;
   max-width: 720px;
+  min-height: 0;
+  overflow-y: auto;
   margin: 0 auto;
   padding: 8px 4px 48px;
   color: var(--theme-text-primary);
