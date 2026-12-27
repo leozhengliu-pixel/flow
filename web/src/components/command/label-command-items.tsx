@@ -18,6 +18,8 @@ export interface LabelCommandLabel {
   groupColor?: string
 }
 
+export type LabelCommandSection = { heading?: string; items: React.ReactElement<React.ComponentProps<typeof Command.Item>>[] }
+
 /** Whether all (`true`), some (`'mixed'`) or none of the targeted issues carry a label. */
 export type LabelCommandState = boolean | 'mixed'
 
@@ -29,7 +31,7 @@ export { REMOVE_ALL_LABELS } from '@/lib/labels'
  * that opens a step of its own; a search of three characters (two for Chinese) also lists a group's labels as
  * "Group › Label". With `groupId` it renders that group's step: its labels, the current one ticked at the row end.
  */
-export function LabelCommandItems({ labels, state, query, groupId, itemClassName, onToggle, onOpenGroup, onRemoveAll }: {
+export function LabelCommandItems({ labels, state, query, groupId, itemClassName, onToggle, onOpenGroup, onRemoveAll, renderSections }: {
   labels: LabelCommandLabel[]
   state: (labelId: string) => LabelCommandState
   query: string
@@ -38,15 +40,17 @@ export function LabelCommandItems({ labels, state, query, groupId, itemClassName
   onToggle: (labelId: string) => void
   onOpenGroup: (group: { id: string; name: string }) => void
   onRemoveAll?: () => void
+  renderSections?: (sections: LabelCommandSection[]) => ReactNode
 }) {
   const { t } = useI18n()
   const rowClass = `label-command-row${itemClassName ? ` ${itemClassName}` : ''}`
   if (groupId) {
-    return <Command.Group>{labels.filter(label => label.groupId === groupId).map(label => <Command.Item key={label.id} value={`${label.name} ${label.id}`} className={rowClass} data-label-command="group-label" onSelect={() => onToggle(label.id)}>
+    const items = labels.filter(label => label.groupId === groupId).map(label => <Command.Item key={label.id} value={`${label.name} ${label.id}`} className={rowClass} data-label-command="group-label" onSelect={() => onToggle(label.id)}>
       <span className="label-command-icon" aria-hidden="true"><i className="label-command-dot" style={{ background: label.color }}/></span>
       <span className="label-command-copy"><span className="label-command-name" data-i18n-ignore>{label.name}</span></span>
       {state(label.id) === true && <span className="label-command-current" aria-label={t('Current')}><Check size={16}/></span>}
-    </Command.Item>)}</Command.Group>
+    </Command.Item>)
+    return renderSections ? renderSections([{ items }]) : <Command.Group>{items}</Command.Group>
   }
   const options: PropertyOption[] = labels.map(label => ({ id: label.id, label: label.name, color: label.color, scope: label.scope, groupId: label.groupId, groupLabel: label.groupLabel, groupColor: label.groupColor }))
   const selected = new Set(labels.filter(label => state(label.id)).map(label => label.id))
@@ -55,7 +59,7 @@ export function LabelCommandItems({ labels, state, query, groupId, itemClassName
   const paths = searching ? options.filter(option => option.groupId && option.groupLabel) : []
   const groupState = (entry: Extract<LabelMenuEntry, { type: 'group' }>): LabelCommandState => entry.group.options.some(option => state(option.id) === true) ? true : entry.group.checked ? 'mixed' : false
   const checkbox = (value: LabelCommandState | undefined) => <span className="label-command-check" aria-hidden="true">{value !== undefined && <span className="label-command-checkbox" data-checked={value === true ? 'true' : value === 'mixed' ? 'mixed' : 'false'}>{value === true ? <Check size={10} strokeWidth={3}/> : value === 'mixed' ? <Minus size={10} strokeWidth={3}/> : null}</span>}</span>
-  const row = (entry: LabelMenuEntry): ReactNode => {
+  const row = (entry: LabelMenuEntry) => {
     if (entry.type === 'group') {
       const value = groupState(entry)
       return <Command.Item key={`group:${entry.group.id}`} value={`${entry.group.label} group:${entry.group.id}`} className={rowClass} data-label-command="group" aria-checked={value === 'mixed' ? 'mixed' : Boolean(value)} onSelect={() => onOpenGroup({ id: entry.group.id, name: entry.group.label })}>
@@ -75,9 +79,15 @@ export function LabelCommandItems({ labels, state, query, groupId, itemClassName
     { id: 'team', heading: 'Team labels', entries: model.team },
     { id: 'workspace', heading: 'Workspace labels', entries: model.workspace },
   ].filter(section => section.entries.length > 0)
+  const remove = onRemoveAll && selected.size > 0 && <Command.Item key="remove" value="Remove all labels" keywords={[t('Remove all labels'), 'clear none']} className={rowClass} data-label-command="remove-all" onSelect={onRemoveAll}><span className="label-command-action-icon" aria-hidden="true"><X size={16}/></span><span className="label-command-name">{t('Remove all labels')}</span></Command.Item>
+  if (renderSections) return renderSections([
+    { items: [...(remove ? [remove] : []), ...model.selected.map(row)] },
+    ...sections.map(section => ({ heading: t(section.heading), items: section.entries.map(row) })),
+    { items: paths.map(option => labelRow(option, true)) },
+  ])
   return <>
     {(onRemoveAll && selected.size > 0 || model.selected.length > 0) && <Command.Group>
-      {onRemoveAll && selected.size > 0 && <Command.Item value="Remove all labels" keywords={[t('Remove all labels'), 'clear none']} className={rowClass} data-label-command="remove-all" onSelect={onRemoveAll}><span className="label-command-action-icon" aria-hidden="true"><X size={16}/></span><span className="label-command-name">{t('Remove all labels')}</span></Command.Item>}
+      {remove}
       {model.selected.map(row)}
     </Command.Group>}
     {sections.map(section => <Fragment key={section.id}><Command.Group className="label-command-group" heading={t(section.heading)}>{section.entries.map(row)}</Command.Group></Fragment>)}
