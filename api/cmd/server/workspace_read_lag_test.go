@@ -43,6 +43,7 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	if err := writer.MutateWorkspace(ctx, ws, "test.read_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.Workspace.Name = name
 		data.Projects = append(data.Projects, domain.Project{ID: "current-project", Name: "Current project", TeamIDs: []string{team}})
+		data.Favorites = append(data.Favorites, domain.Favorite{ID: "current-favorite", UserID: f.data.Viewer.ID, ResourceType: "project", ResourceID: "current-project", CreatedAt: time.Now().UTC()})
 		data.WorkspaceSettings.FeatureFlags["ai-agent"] = true
 		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: f.data.Viewer.ID, Name: "Read key", CreatedAt: time.Now().UTC()})
 		return nil
@@ -57,6 +58,14 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	session := domain.CodingSession{ID: task.CodingSessionID, WorkspaceKey: ws, AgentSessionID: task.ID,
 		IssueID: issue.ID, Source: domain.CodingSourceIssue, CreatorID: task.CreatorID, CreatedAt: now}
 	if _, _, err := writer.CreateCodingSession(t.Context(), session, task, ""); err != nil {
+		t.Fatal(err)
+	}
+	export, _, err := writer.CreatePersonalDataExport(t.Context(), f.data.Viewer.ID, now, personalDataExportWindow, personalDataExportLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := panelSnapshot(t, f, f.data.Viewer.ID)
+	if err := writer.AppendCodingSnapshotLog(t.Context(), ws, snapshot.ID, []byte("Building environment")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
@@ -92,6 +101,11 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 		{"/api/issue-records/project-summary?projectId=current-project", "", `"total":1`},
 		{"/api/coding/sessions", "", session.ID},
 		{"/api/coding/sessions/" + session.ID, "", session.ID},
+		{"/api/account/data-exports", "", export.ID},
+		{"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots", "", snapshot.ID},
+		{"/api/coding/snapshots/" + snapshot.ID + "/logs", "", "Building environment"},
+		{"/api/coding/environments/" + snapshot.EnvironmentID, "", snapshot.EnvironmentID},
+		{"/api/resource-preferences", "", "current-favorite"},
 		{"/api/agent/status", "", `"protocol"`},
 		{"/api/viewer", "", name},
 		{"/api/api-keys", "", keyID},

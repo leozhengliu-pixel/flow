@@ -84,6 +84,7 @@ dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
+dialect	./cmd/server	TestAccountExportsDuringPeerLag
 dialect	./cmd/server	TestAccountFactorWithDifferentSignInMethod
 dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
@@ -371,11 +372,14 @@ dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
+dialect	./cmd/server	TestCodingEnvironmentDuringPeerLag
 dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
+dialect	./cmd/server	TestCodingSnapshotLogsDuringPeerLag
+dialect	./cmd/server	TestCodingSnapshotsDuringPeerLag
 dialect	./cmd/server	TestCodingStatusDuringPeerLag
 dialect	./cmd/server	TestCodingTaskDetailDuringPeerLag
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
@@ -1251,6 +1255,7 @@ dialect	./cmd/server	TestRequestNeedsCopyOfItsOwnFirstProbe
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestResourceAuthorizationSQL
+dialect	./cmd/server	TestResourcePreferencesDuringPeerLag
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestResourceReadWhenEpochMoves
 dialect	./cmd/server	TestResourceRevocationDuringRead

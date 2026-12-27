@@ -232,7 +232,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "2404696e2c3fae5ed4ac4fd30a455556268b1d99b8b8377c83b780735a39deee",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
-		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
+		"../../cmd/server/personal_data.go":      "defcf6cd4b5bf9e110413cba89279810f647dc1202725148e3822bd19602d584",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
@@ -342,7 +342,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// scope filters, and finishes it like Query.
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
-		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
+		// Preferences borrow the bound directory reader and own the projected headers through delivery.
+		"snapshot_read.go": "58a7714468e98b8a08adca563a675358d627b2fb0d7666881d5f802dd001906b",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
 		"project_directory_query.go": "44c7952668aa4a3c6470a22a833ce156db9f8cf22ba04ae535caef5255540b7b",

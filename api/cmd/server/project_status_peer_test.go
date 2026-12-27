@@ -163,6 +163,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
+	snapshot := panelSnapshot(t, p.scalePlatformFixture, p.data.Viewer.ID)
 	newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -173,6 +174,11 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
+	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
+	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
+	mux.HandleFunc("GET /api/coding/snapshots/{id}/logs", p.peer.getCodingSnapshotLogs)
+	mux.HandleFunc("GET /api/coding/environments/{id}", p.peer.getCodingEnvironment)
+	mux.HandleFunc("GET /api/resource-preferences", p.peer.resourcePreferences)
 	mux.HandleFunc("GET /api/coding/status", p.peer.getCodingStatus)
 	base := p.peer.authenticate(mux)
 	routed := p.peer.withColdMetadataRouteMux(mux, base)
@@ -191,11 +197,25 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
 		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
+		"/api/account/data-exports",
+		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
+		"/api/coding/snapshots/" + snapshot.ID + "/logs",
+		"/api/coding/environments/" + snapshot.EnvironmentID,
+		"/api/resource-preferences",
 		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
 	} {
-		count(base, path)
+		installed := base
+		if path == "/api/resource-preferences" {
+			// The baseline has no routing mux to supply the legacy read scope.
+			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, scope := store.WithColdScope(r.Context(), "GET "+path)
+				defer scope.Close()
+				base.ServeHTTP(w, r.WithContext(ctx))
+			})
+		}
+		count(installed, path)
 		count(routed, path)
-		want, got := count(base, path), count(routed, path)
+		want, got := count(installed, path), count(routed, path)
 		t.Logf("%s: installed %d, browser %d statements", path, want, got)
 		if want == 0 || got != want {
 			t.Errorf("%s idle SQL count changed", path)
