@@ -167,7 +167,12 @@ func TestBulkLoopsNoReceivers(t *testing.T) {
 	var statements atomic.Int64
 	b := s.backgroundWork()
 	b.ctx = store.WithSQLStatementObserver(b.ctx, func(string) { statements.Add(1) })
-	if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, false); w.Code != 200 {
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "loop_run_records") || strings.Contains(query, "'loops'") && !strings.Contains(query, "workspace_cache_revisions") {
+			t.Error("separate loop statement during the request")
+		}
+	})
+	if w := f.batchRequest(ctx, s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, nil, false); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	bulkLoopRuns(t, s, f.data.Workspace.URLKey, all, 0)
