@@ -159,6 +159,27 @@ func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func
 	}
 }
 
+// ObserveMetadataWorkForTesting reports snapshot requests under the budget
+// mutex, before admission. Stop observing before reading the collected counts.
+func (s *SQLiteStore) ObserveMetadataWorkForTesting(visit func(held, requested int, refused bool)) func() {
+	if !testing.Testing() || s.metadataResidency == nil {
+		return func() {}
+	}
+	b := s.metadataResidency.work
+	observe := func(_ context.Context, bytes int, denied bool) { visit(b.used, bytes, denied) }
+	b.mu.Lock()
+	previous := b.observeAdmission
+	b.observeAdmission = &observe
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.observeAdmission == &observe {
+			b.observeAdmission = previous
+		}
+	}
+}
+
 func (s *SQLiteStore) MetadataWorkUsedForTesting() int {
 	if !testing.Testing() || s == nil || s.metadataResidency == nil {
 		return 0

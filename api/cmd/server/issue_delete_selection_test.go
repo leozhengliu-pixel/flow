@@ -239,19 +239,158 @@ func TestIssueDeleteSelectionRevoked(t *testing.T) {
 
 func selectionRows(t *testing.T, f parentRelationFixture, n int) []string {
 	t.Helper()
+	return selectionRowsWithContent(t, f, n, "", false)
+}
+
+func selectionRowsWithContent(t *testing.T, f parentRelationFixture, n int, description string, children bool) []string {
+	t.Helper()
 	issues := make([]domain.Issue, n)
 	ids := make([]string, n)
 	at := time.Now().UTC().Add(-time.Hour)
 	for i := range issues {
 		ids[i] = fmt.Sprintf("issue_%s_%05d", f.key, i+1)
 		issues[i] = domain.Issue{ID: ids[i], Number: i + 1, Identifier: fmt.Sprintf("%s-%d", f.data.Teams[0].Key, i+1), Title: "Selection", Version: 1, Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+		issues[i].Description = description
+		if children && i > 0 {
+			issues[i].ParentID = &ids[0]
+		}
 	}
-	for chunk := range slices.Chunk(issues, 1000) {
+	batch := 1000
+	if description != "" {
+		batch = 500 // Keep the fixture imports below 16 MiB each.
+	}
+	for chunk := range slices.Chunk(issues, batch) {
 		if err := f.repository.ImportIssues(t.Context(), f.key, chunk); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return ids
+}
+
+func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptest.ResponseRecorder {
+	t.Helper()
+	versions := domain.IssueVersions{}
+	for _, id := range ids {
+		versions[id] = 1
+	}
+	raw, err := json.Marshal(map[string]any{"issueIds": ids, "expectedVersions": versions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", deleteSelectionPath, bytes.NewReader(raw))
+	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, deleteSelectionPath).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	repo := f.repository
+	repo.MetadataWorkPeakForTesting()
+	var largest, held, request int
+	var refused bool
+	stop := repo.ObserveMetadataWorkForTesting(func(used, bytes int, denied bool) {
+		largest = max(largest, bytes)
+		if used+bytes > held+request {
+			held, request, refused = used, bytes, denied
+		}
+	})
+	f.host.Config.Handler.ServeHTTP(w, r)
+	stop()
+	peak := repo.MetadataWorkPeakForTesting()
+	t.Logf("issues=%d peak=%d largest=%d highest demand=%d+%d refused=%t limit=%d reserve=%d",
+		len(ids), peak, largest, held, request, refused, repo.MetadataWorkLimitForTesting(), repo.MetadataWriteReserveForTesting())
+	if largest == 0 || peak > repo.MetadataWorkLimitForTesting() {
+		t.Fatal("missing or invalid work count")
+	}
+	if w.Code == http.StatusNoContent {
+		// Allow a complete native issue image and fixed policy scratch in
+		// one request. The entire encoded Trash collection must not overlap it.
+		if largest > 2<<20+len(ids)*(32<<10) || peak > 24<<20+len(ids)*(176<<10) {
+			t.Fatal("selection work exceeded the row and image allowances")
+		}
+	}
+	return w
+}
+
+func TestIssueDeleteSelectionWork(t *testing.T) {
+	for _, n := range []int{100, 500, 1000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			f := selectionFixture(t)
+			w := selectionWork(t, f, selectionRows(t, f, n))
+			if w.Code != 204 {
+				t.Fatalf("delete status=%d: %.200s", w.Code, w.Body.String())
+			}
+		})
+	}
+	t.Run("children", func(t *testing.T) {
+		f := selectionFixture(t)
+		ids := selectionRowsWithContent(t, f, 1000, "", true)
+		if w := selectionWork(t, f, ids); w.Code != 204 {
+			t.Fatalf("delete family status=%d: %.200s", w.Code, w.Body.String())
+		}
+		if err := f.repository.ReloadWorkspace(t.Context(), f.key); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := f.repository.BootstrapFor(f.key)
+		if len(data.Trash) != len(ids) {
+			t.Fatalf("trash entries=%d", len(data.Trash))
+		}
+		for _, entry := range data.Trash {
+			if entry.ResourceID != ids[0] && (entry.Links == nil || entry.Links.DeletedWithIssueID != ids[0]) {
+				t.Fatal("missing parent link")
+			}
+		}
+	})
+}
+
+func TestIssueDeleteSelectionLongDescriptions(t *testing.T) {
+	f := selectionFixture(t)
+	ids := selectionRowsWithContent(t, f, 1000, strings.Repeat("x", 20000), false)
+	before := issueGoldenHead(t, f.repository, f.key)
+	w := selectionWork(t, f, ids)
+	if w.Code != 413 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "smaller selection") {
+		t.Fatalf("large selection status=%d: %.200s", w.Code, w.Body.String())
+	}
+	if issueGoldenHead(t, f.repository, f.key) != before {
+		t.Fatal("refused selection changed the event head")
+	}
+	f.stored(t, ids[0])
+	f.stored(t, ids[len(ids)-1])
+}
+
+func TestIssueDeleteSelectionConcurrentLimit(t *testing.T) {
+	f := selectionFixture(t)
+	ids := selectionRows(t, f, 2000)
+	start := make(chan struct{})
+	type result struct {
+		ids    []string
+		status int
+		retry  string
+	}
+	results := make(chan result, 2)
+	for part := range slices.Chunk(ids, 1000) {
+		go func() {
+			<-start
+			code, retry := authRequestStatusAndRetryAfter(t, f.admin, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": part}, f.key)
+			results <- result{part, code, retry}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a.status != 204 {
+		a, b = b, a
+	}
+	if a.status != 204 || b.status != 204 && (b.status != 503 || b.retry == "") {
+		t.Fatalf("concurrent selections returned %d and %d", a.status, b.status)
+	}
+	if b.status == 503 {
+		f.stored(t, b.ids[0])
+		authRequest[any](t, f.admin, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": b.ids}, f.key, 204)
+	}
+	if err := f.repository.ReloadWorkspace(t.Context(), f.key); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := f.repository.BootstrapFor(f.key)
+	if len(data.Trash) != len(ids) {
+		t.Fatalf("trash entries=%d", len(data.Trash))
+	}
 }
 
 func TestIssueDeleteSelectionLimit(t *testing.T) {
