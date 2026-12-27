@@ -116,6 +116,7 @@ type chatLinkTarget struct {
 	// team is the team key of cycle and team links; anchor the comment or
 	// update a link points at.
 	team, anchor string
+	viewPath     string
 }
 
 // chatLinkTarget parses a link to a page of this workspace.
@@ -155,6 +156,15 @@ func (s *server) chatLinkTarget(record domain.ChatIntegrationRecord, raw string)
 		}
 	default:
 		return chatLinkTarget{kind: "unknown"}, true
+	}
+	// A preview can describe the parent while its button opens the selected view.
+	if (target.kind == "team" || target.kind == "project" || target.kind == "initiative") && len(parts) >= 5 {
+		if parts[3] == "view" {
+			target.viewPath = "/view/" + url.PathEscape(parts[4])
+		}
+		if target.kind == "team" && len(parts) >= 6 && parts[3] == "projects" && parts[4] == "view" {
+			target.viewPath = "/projects/view/" + url.PathEscape(parts[5])
+		}
 	}
 	return target, true
 }
@@ -484,7 +494,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			} else if feed, ok := s.store.PulseFeed(record.WorkspaceKey); ok {
 				updates = feed.ProjectUpdates[project.ID]
 			}
-			link := base + "/project/" + url.PathEscape(firstNonEmpty(project.SlugID, project.ID)) + "/overview"
+			link := base + "/project/" + url.PathEscape(firstNonEmpty(project.SlugID, project.ID)) + firstNonEmpty(target.viewPath, "/overview")
 			if target.kind == "project_update" {
 				index := slices.IndexFunc(updates, func(update domain.ProjectUpdate) bool { return update.ID == target.anchor })
 				if index < 0 {
@@ -505,7 +515,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			}
 			health, template := chatHealthText(viewer.language, initiative.Health)
 			content := chatPreviewContent{
-				title: initiative.Name, link: base + "/initiative/" + url.PathEscape(firstNonEmpty(initiative.SlugID, initiative.ID)) + "/overview", template: template,
+				title: initiative.Name, link: base + "/initiative/" + url.PathEscape(firstNonEmpty(initiative.SlugID, initiative.ID)) + firstNonEmpty(target.viewPath, "/overview"), template: template,
 				fields: []chatPreviewField{
 					{chatT(viewer.language, "health"), health},
 					{chatT(viewer.language, "owner"), firstNonEmpty(chatPersonLabel(initiative.Owner, viewer.users), chatT(viewer.language, "no_owner"))},
@@ -566,7 +576,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			return neutral, "", nil
 		}
 		if target.kind == "team" {
-			content := chatPreviewContent{title: team.Name, link: base + "/team/" + url.PathEscape(team.Key) + "/active", template: "indigo",
+			content := chatPreviewContent{title: team.Name, link: base + "/team/" + url.PathEscape(team.Key) + firstNonEmpty(target.viewPath, "/active"), template: "indigo",
 				fields:  []chatPreviewField{{chatT(viewer.language, "team_key"), team.Key}},
 				summary: chatPreviewEscape(chatPreviewSnippet(teamSettings(&data, team.ID).Description, chatPreviewSummaryLimit))}
 			return chatPreviewAnswer(viewer.language, content), "", nil
