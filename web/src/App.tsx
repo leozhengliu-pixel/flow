@@ -2412,7 +2412,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
   }, []);
-  const settingsAnswer = useRef(0);
+  const settingsAnswer = useRef({ user: 0, workspace: 0 });
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2439,14 +2439,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (inboxUnread.receive(workspace, viewerId, event)) return;
       // An earlier settings refresh can finish after the local PATCH.
       const personalEdit = event.type === 'user_settings.updated' && event.aggregateId === viewerId;
-      const answerAtStart = settingsAnswer.current;
+      const answerAtStart = settingsAnswer.current.user;
       // A save can be timestamped before it takes the row lock. If its
       // answer crossed our read, start a new read after that answer.
-      const settledSettings = async () => {
+      const settledSettings = async <T,>(scope: 'user' | 'workspace', read: (key: string) => Promise<T>) => {
         for (;;) {
-          const answer = settingsAnswer.current;
-          const settings = await fetchUserSettings(workspace);
-          if (answer === settingsAnswer.current) return settings;
+          const answer = settingsAnswer.current[scope];
+          const settings = await read(workspace);
+          if (answer === settingsAnswer.current[scope]) return settings;
         }
       };
       if (event.type === 'workspace_preferences.updated' || personalEdit || /^(workspace_member|team_member|membership)\./.test(event.type)) {
@@ -2477,7 +2477,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (memberChange.status !== 'departed') return;
       }
       if (event.type === 'workspace_preferences.updated') {
-        const settings = await fetchWorkspacePreferences(workspace);
+        const settings = await settledSettings('workspace', fetchWorkspacePreferences);
         setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? { ...current, workspaceSettings: settings } : current);
         return;
       }
@@ -2694,8 +2694,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
-      const crossed = personalEdit && answerAtStart !== settingsAnswer.current;
-      const saved = crossed ? await settledSettings() : undefined;
+      const crossed = personalEdit && answerAtStart !== settingsAnswer.current.user;
+      const saved = crossed ? await settledSettings('user', fetchUserSettings) : undefined;
       const applies = (current: BootstrapData | null): current is BootstrapData =>
         current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
@@ -5200,7 +5200,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const sync = (event: Event) => {
       const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:UserSettings}>).detail;
       const shown = dataRef.current;
-      if (shown?.workspace.urlKey === workspaceKey && shown.viewer.id === settings.userId) settingsAnswer.current++;
+      if (shown?.workspace.urlKey === workspaceKey && shown.viewer.id === settings.userId) settingsAnswer.current.user++;
       const pending = settingsRead.current?.client;
       if (pending && syncScopeMatches(dataRef.current, pending) && pending.manifest.viewerId === settings.userId &&
           pending.manifest.core.workspace.urlKey === workspaceKey) void refreshViewerSettings(pending);
@@ -5209,6 +5209,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener('flow:user-settings-updated',sync);
     const syncWorkspace = (event: Event) => {
       const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:BootstrapData['workspaceSettings']}>).detail;
+      if (dataRef.current?.workspace.urlKey === workspaceKey) settingsAnswer.current.workspace++;
       dispatchData(current => current?.workspace.urlKey === workspaceKey ? { ...current, workspaceSettings: settings } : current);
     };
     window.addEventListener('flow:workspace-preferences-updated',syncWorkspace);

@@ -4,6 +4,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import App from './App'
 import * as sync from '@/lib/sync-client'
 import { I18nProvider } from '@/i18n/i18n'
+import { updateWorkspacePreferences } from '@/lib/api'
+import { fiscalMonth, fiscalMonthIndex, setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences'
 import { initializeTheme } from '@/lib/theme'
 import { resetUserSettingsOverrides } from '@/lib/user-settings-overrides'
 import { makeBootstrap, viewer } from '@/test/fixtures'
@@ -95,6 +97,38 @@ it('keeps the answered theme when an earlier settings refresh finishes last', as
     await pending
   })
   expect(document.documentElement.dataset.theme).toBe('dark')
+})
+
+it.each(['April', 'July'])('uses %s after a workspace refresh overlaps a preference save', async month => {
+  const settings = { userId: viewer.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings
+  const data = makeBootstrap({ userSettings: { [viewer.id]: settings } })
+  const initial = { ...data.workspaceSettings, fiscalMonth: 'January' }
+  const saved = { ...initial, fiscalMonth: 'April' }
+  let answer: ((value: Response) => void) | undefined
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspaceSettings: initial })
+    if (url === '/api/workspace/preferences') {
+      if (init.method === 'PATCH') return Response.json(saved)
+      if (!answer) return new Promise<Response>(resolve => { answer = resolve })
+      return Response.json({ ...saved, fiscalMonth: month })
+    }
+    return Response.json([])
+  })
+  onTestFinished(() => setWorkspaceRuntimePreferences({}))
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  const pending = receive({ type: 'workspace_preferences.updated', aggregateId: data.workspace.id })
+  await waitFor(() => expect(answer).toBeDefined())
+  await act(async () => { await updateWorkspacePreferences({ fiscalMonth: 'April' }, data.workspace.urlKey) })
+  expect(fiscalMonth()).toBe(fiscalMonthIndex('April'))
+  await act(async () => {
+    answer!(Response.json(initial))
+    await pending
+  })
+  expect(fiscalMonth()).toBe(fiscalMonthIndex(month))
 })
 
 it.each(['bootstrap', 'account'].flatMap(source =>
