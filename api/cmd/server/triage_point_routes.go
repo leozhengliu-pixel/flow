@@ -253,7 +253,7 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 			}
 			cancel()
 		}
-		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed) {
+		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed, attempt >= maxTriagePointRereads) {
 			return
 		}
 		// Close the stale point read first so work reservations never overlap.
@@ -280,7 +280,7 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request, current *triagePointRead, running, failed bool) (reread bool) {
+func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request, current *triagePointRead, running, failed, last bool) (reread bool) {
 	ctx := r.Context()
 	issue, point := current.issue, current.point
 	items, err := point.ActiveTriageSuggestions(ctx, issue.ID)
@@ -361,7 +361,9 @@ func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "This workspace feature is disabled")
 	} else if same, err := point.TriageCurrent(ctx); err != nil {
 		issueRecordsErrorFor(w, r, err)
-	} else if !same {
+	} else if !same && !last {
+		// Another edit moved the revision. Constant edits must not refuse a poll
+		// whose authority is still valid, so the last attempt answers.
 		return true
 	} else {
 		writeJSON(w, http.StatusOK, response)
