@@ -309,6 +309,16 @@ func inviteJoinOutcome(t *testing.T, f scalePlatformFixture, people []domain.Use
 	if name == "same person" && !reflect.DeepEqual(answers[0], answers[1]) {
 		t.Fatal("repeated join changed the membership")
 	}
+	if name == "commit reply lost" {
+		// Simulate the rescue interval after a durable commit without its numbering reply.
+		if config := platformDatabaseFixtureScaleDatabaseConfig(t); config.Driver != "sqlite" {
+			db := openOutageVerificationDB(t, config)
+			const age = "UPDATE domain_event_sequencing SET created_ms=0 WHERE workspace_id=?"
+			if _, err := db.ExecContext(ctx, pinnedRequestRebind(config.Driver, age), ws.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	changes, err := repo.WorkspaceChanges(ctx, ws.ID, cursor, 100)
 	if err != nil || changes.HasMore || changes.ResyncRequired {
 		t.Fatalf("change log: %v", err)
@@ -349,7 +359,7 @@ func inviteJoinOutcome(t *testing.T, f scalePlatformFixture, people []domain.Use
 			}
 		}
 	}
-	if name != "commit reply lost" && (count(saved) != joins || count(hooks) != joins || broadcasts != joins) {
+	if count(saved) != joins || name != "commit reply lost" && (count(hooks) != joins || broadcasts != joins) {
 		t.Fatalf("expected %d joins, saved=%d hooks=%d live=%d", joins, count(saved), count(hooks), len(live))
 	}
 	members, err := repo.ListMembers(ctx, ws.ID)
