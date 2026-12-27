@@ -2,6 +2,7 @@ import { supersedingEntityKey } from '@/lib/realtime-entity-sync'
 import type { RealtimeEvent } from '@/types/flow'
 import type { RealtimeAcknowledge } from '@/lib/shared-realtime'
 
+export const mixedIssueEdits = new WeakSet<RealtimeEvent>()
 const maxEvents = 256
 const maxBytes = 4 * 1024 * 1024
 
@@ -54,6 +55,7 @@ export class RealtimeEventQueue {
       const last = this.items.findLastIndex(item => item.event.aggregateId === event.aggregateId)
       const previous = this.items[last]
       if (previous && fullIssueReplacement(previous.event) && !olderReplacement(event, previous.event)) {
+        if (previous.event.actorId !== event.actorId || mixedIssueEdits.has(previous.event)) mixedIssueEdits.add(event)
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)

@@ -599,3 +599,12 @@ it.each(['pageshow', 'focus'])('catches up the hidden journal on %s', async even
   await advance(50)
   expect(disk.head()).toBe(head())
 })
+
+it.each(['issue', 'list'] as const)('honors an own edit merged with another actor on %s', async page => {
+  const { edit, reads, history, groups } = await pendingReads(page)
+  edit(viewer.id)
+  edit()
+  await advance(80)
+  await advance(80)
+  expect(reads(page === 'issue' ? history : groups)).toBe(2)
+})

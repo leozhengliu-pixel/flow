@@ -410,6 +410,7 @@ import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
+import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
@@ -2584,7 +2585,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
         if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
-          const foreignEdit = event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
+          const foreignEdit = !mixedIssueEdits.has(event) && event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
           window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }), { foreignEdit }));
         }
         setData((current) => {

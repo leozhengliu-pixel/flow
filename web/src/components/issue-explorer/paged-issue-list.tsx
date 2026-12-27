@@ -345,7 +345,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (refresh && foreign) {
       const due = Date.now() + 80
       edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now())))
-    } else if (refresh) { edits.current.cancel(); requestRefresh() }
+    } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh() }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, requestRefresh])
