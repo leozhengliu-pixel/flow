@@ -282,6 +282,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
   }, [readController, signature, retry, cache, updateGroups, workspaceKey, settle, readFailed])
+  const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue) => {
     const { selectedIds, onSelectIssue } = rowProps
     if (!selectedIds?.size || !onSelectIssue) return
@@ -289,9 +290,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const id = typeof target === 'string' ? target : target.id
       if (!selectedIds.has(id)) return
       if (loadedIssues.some(row => row.id === id)) {
-        if (typeof target === 'string') return
-        if (target.isSummary || target.needsDetailRefresh) return requestRefresh()
-        if (issueMayMatchQuery(target, query, data)) return
+        if (typeof target === 'string' || target.isSummary || target.needsDetailRefresh) {
+          // Only mounted pages will revalidate an incomplete update.
+          if (!query.projectId || [...mounted].some(row => row.id === id)) return typeof target === 'string' ? undefined : requestRefresh()
+        } else if (issueMayMatchQuery(target, query, data)) return
       }
       return onSelectIssue(id, false, false)
     }
@@ -712,7 +714,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
               if (!issue) return missingPage(group.value, pageIndex)
               const row = rowFor(issue, issuePageHierarchy(page!))
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
-              return <div className={boardStyles.pagedCard}><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><IssueBoardCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><IssueBoardCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
@@ -727,7 +729,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
+        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
     const listProps = { className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{hideGroupHeaders && listGroups.length === 1
@@ -788,7 +790,12 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput) 
 }
 
 /** Starts a stale page's re-fetch once one of its rows is rendered, and again whenever a refresh lands (`revision`). */
-function StalePageProbe({ stale, revision, run }: { stale: boolean; revision: number; run: () => void }) {
+function StalePageProbe({ id, mounted, stale, revision, run }: { id: string; mounted: Set<{ id: string }>; stale: boolean; revision: number; run: () => void }) {
+  useInsertionEffect(() => {
+    const row = { id }
+    mounted.add(row)
+    return () => { mounted.delete(row) }
+  }, [id, mounted])
   const runRef = useRef(run)
   useInsertionEffect(() => { runRef.current = run })
   useEffect(() => { if (stale) runRef.current() }, [stale, revision])
