@@ -43,7 +43,7 @@ function useCodingMessageQueue(workspace: string, sessionId: string, viewerMisma
   return {
     messages: owner.aborted || viewerMismatch ? [] : messages,
     add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
-    refuse: (id: string) => update(current => current.map(message => message.id === id ? { ...message, refused: true } : message)),
+    failed: (id: string, failures: number, refused: boolean) => update(current => current.map(message => message.id === id ? { ...message, failures, refused } : message)),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
 }
@@ -161,7 +161,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const authUrl = auth?.signalMetadata?.url && /^https?:\/\//i.test(auth.signalMetadata.url) ? auth.signalMetadata.url : undefined
   const provider = auth?.signalMetadata?.providerName || 'GitHub'
 
-  const [pause, setPause] = useState<{ message: QueuedMessage; delay: number }>()
+  const [pause, setPause] = useState<{ id: string; delay: number }>()
   useEffect(() => {
     if (!pause) return
     const timer = setTimeout(() => setPause(undefined), pause.delay)
@@ -170,20 +170,20 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const sendQueued = async (message: QueuedMessage) => {
     const failed = (error: unknown) => {
       const delay = retryAfter(error)
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500 &&
-          ![408, 425, 429].includes(error.status) && !(error.status === 409 && delay > 0)) {
-        queue.refuse(message.id)
-        return
-      }
-      setPause({ message, delay: Math.max(5000, delay) })
+      const failures = (message.failures ?? 0) + 1
+      const refused = message.refused || failures >= 6 || (error instanceof ApiError && error.status >= 400 && error.status < 500 &&
+          ![408, 425, 429].includes(error.status) && !(error.status === 409 && delay > 0))
+      queue.failed(message.id, failures, refused)
+      if (!refused) setPause({ id: message.id, delay: Math.max(5000, delay) })
     }
     if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id })) queue.remove(message.id)
   }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {
-    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length || queue.messages[0].refused || pause?.message === queue.messages[0]) return
+    const next = queue.messages.find(message => !message.refused)
+    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !next || pause?.id === next.id) return
     flushing.current = true
-    void sendQueued(queue.messages[0]).finally(() => { flushing.current = false })
+    void sendQueued(next).finally(() => { flushing.current = false })
   }, [viewer, data.viewer.id, generating, busy, canPrompt, request, queue.messages, pause]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
 
   const sendNow = async (text: string) => {
@@ -226,6 +226,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
       {queue.messages.map(message => <li key={message.id}>
         <Reply size={16} aria-hidden="true" className="cs-queue-icon"/>
         <span className="cs-queue-text" title={message.text} data-i18n-ignore>{message.text || message.files?.map(file => file.name).join(', ')}</span>
+        {message.refused && <span>{t('Not sent')}</span>}
         <span className="cs-queue-actions">
           <button type="button" className="cs-button is-ghost is-small" title={t('Send immediately (steer)')} disabled={busy || !canPrompt || viewer !== data.viewer.id} onClick={() => void sendQueued(message)}>{t('Send')}</button>
           <button type="button" className="coding-session-icon-button" aria-label={t('Remove from queue')} title={t('Remove from queue')} onClick={() => queue.remove(message.id)}><X size={14}/></button>

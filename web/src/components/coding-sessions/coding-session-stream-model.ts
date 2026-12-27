@@ -226,7 +226,7 @@ export function pendingElicitation(activities: readonly ApplicationActivity[]): 
 /** A stop request is pending: the latest prompt is a stop signal and the session has not stopped yet. */
 export const stopRequested = (session: Pick<CodingSession, 'state' | 'stopRequested'>) => session.state === 'stopping' || Boolean(session.stopRequested && (session.state === 'active' || session.state === 'pending'))
 
-export type QueuedMessage = { id: string; refused?: boolean; text: string; files?: AgentMessageAttachment[]; createdAt: string }
+export type QueuedMessage = { id: string; failures?: number; refused?: boolean; text: string; files?: AgentMessageAttachment[]; createdAt: string }
 
 /** The runner's report of earlier uncommitted changes it left out of a turn's commit. */
 const LEFTOVER_REPORT = /^Flow did not commit (\d+) path\(s\) that already had uncommitted changes before this turn/
