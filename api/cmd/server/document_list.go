@@ -14,6 +14,8 @@ import (
 	"flow/api/internal/store"
 )
 
+var documentListLoadHook func(string) // immediately before loading a body and its revisions
+
 func pinnedDocumentList(r *http.Request) bool {
 	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	return pinned && r.URL.Path == "/api/documents"
@@ -113,6 +115,9 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				load := read.LoadPageItem
 				if spool.passthrough {
 					load = read.Load
+				}
+				if documentListLoadHook != nil {
+					documentListLoadHook(entry.Document.ID)
 				}
 				value, err := load(r.Context(), entry.Ordinal)
 				if err != nil {

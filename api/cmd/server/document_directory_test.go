@@ -244,3 +244,65 @@ func TestDocumentDirectoryKeepsChildTeamLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentListHeaderFilters(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		workspace := f.data.Workspace.URLKey
+		admin, member := f.principals[1].user, f.principals[2].user
+		key := scaleKey(t, f.scalePlatformFixture, []string{"read"}, []string{f.public})
+		at := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.document_filters", "", nil, func(data *domain.Bootstrap) error {
+			private := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return strings.HasPrefix(team.ID, "m2-private-") })
+			data.Documents = []domain.Document{
+				{ID: "note", Icon: "diary", Creator: admin, TeamIDs: []string{f.public}},
+				{ID: "member", Icon: "Diary", Creator: member, TeamIDs: []string{f.public}},
+				{ID: "legacy", Icon: "Diary", TeamIDs: []string{f.public}},
+				{ID: "private", Icon: "Diary", Creator: admin, TeamIDs: []string{data.Teams[private].ID}},
+				{ID: "other-team", Icon: "Diary", Creator: admin, TeamIDs: []string{f.data.Teams[0].ID}, Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: member.ID, Role: "viewer"}}},
+				{ID: "archived", Icon: "Diary", Creator: admin, TeamIDs: []string{f.public}, ArchivedAt: &at},
+				{ID: "admin", Icon: "Diary", Creator: admin, TeamIDs: []string{f.public}, UpdatedAt: at.Add(time.Hour)},
+			}
+			for i := range data.Documents {
+				d := &data.Documents[i]
+				d.Title, d.Content, d.CreatedAt = d.ID, "body "+d.ID, at
+				if d.UpdatedAt.IsZero() {
+					d.UpdatedAt = at
+				}
+				d.Revisions = []domain.DocumentRevision{{ID: d.ID + "-revision", Content: "prior " + d.ID, Author: admin, CreatedAt: at}}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { documentListLoadHook = nil }()
+		check := func(viewer domain.User, token, query string, want ...string) {
+			t.Helper()
+			var loaded, got []string
+			documentListLoadHook = func(id string) { loaded = append(loaded, id) }
+			w := resourceAccessScaleRead(t, f.scalePlatformFixture, f.principalClients[viewer.ID], token, http.MethodGet, "/api/documents?"+query, workspace)
+			for _, d := range decodeRecorder[[]domain.Document](t, w, http.StatusOK) {
+				got = append(got, d.ID)
+				if d.Content != "body "+d.ID || len(d.Revisions) != 1 || d.Revisions[0].Content != "prior "+d.ID {
+					t.Fatalf("wrong body or history for %s", d.ID)
+				}
+			}
+			if !slices.Equal(got, want) || !slices.Equal(loaded, want) {
+				t.Fatalf("%s: returned %v, loaded %v, want %v", query, got, loaded, want)
+			}
+		}
+		creator := "creatorId=" + url.QueryEscape(" "+admin.ID+" ")
+		filter := creator + "&icon=Diary"
+		check(member, "", "creatorId="+url.QueryEscape(member.ID)+"&icon=Diary&includeMissingCreator=true", "member", "legacy")
+		check(member, "", filter, "admin", "other-team")
+		check(admin, "", "archived=false", "admin", "note", "member", "legacy", "private", "other-team")
+		check(admin, "", filter, "admin", "private", "other-team")
+		check(admin, "", filter+"&includeMissingCreator=true&archived=false", "admin", "legacy", "private", "other-team")
+		check(admin, "", filter+"&archived=true", "archived")
+		check(admin, "", filter+"&archived=all&q=body+admin", "admin")
+		check(admin, "", creator, "admin", "note", "private", "other-team")
+		check(admin, "", "icon=diary", "note")
+		check(domain.User{}, key, filter, "admin")
+		check(admin, "", "icon=unknown")
+	}
+}
