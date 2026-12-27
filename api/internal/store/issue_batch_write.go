@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,6 +23,8 @@ import (
 // batch without an actor, or a callback whose effects leave the update
 // closure. It wraps ErrBoundedMetadataCoverage.
 var ErrIssueBatchWriteRefused = fmt.Errorf("%w: issue batch writer refused the input", ErrBoundedMetadataCoverage)
+
+var ErrSeparateIssueEdits = errors.New("separate issue edits required")
 
 type issueBatchUpdateKey struct{}
 
@@ -396,6 +399,7 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 // payload and realtime value and the publication follow the legacy contract.
 func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	update, _ := issueBatchUpdateFromContext(ctx)
+	editLabels, update := update.EditsLabels(), update.LabelReferences()
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	renumber := issueRenumbering(ctx)
 	if s == nil || !s.BoundedMetadataEnabled() || !UsesIssueRecordMutations(ctx) || IsIssueDiscussionMutation(ctx) ||
@@ -523,6 +527,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
+		if editLabels {
+			if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+				return err
+			}
+		}
 		var baseStamp copyStamp
 		listening, probeErr := logicalWebhookRecipients(ctx, stored, "issue")
 		channelRead, _, connectionErr := (&SlackNotificationRead{owner: attempt.owner}).loadConnection(ctx, stored)
@@ -566,6 +575,17 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
+		}
+		var chat bool
+		if editLabels {
+			var stamp copyStamp
+			err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,EXISTS (SELECT 1 FROM chat_integrations c WHERE c.workspace_key=w.workspace_key AND LOWER(`+s.jsonText("c.payload", "connected")+`) IN ('true','1')) FROM workspace_states w WHERE workspace_key=`+recordJournalIdentity(tx, "?"), workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &chat)
+			if err != nil {
+				return errors.Join(ErrDatabaseUnavailable, err)
+			}
+			if stored.lacksCommit(stamp) || stamp != baseStamp {
+				return errMutationCopyStale
+			}
 		}
 		if err := s.checkIssueBatchVersions(ctx, tx, workspace, loaded); err != nil {
 			return err
@@ -674,6 +694,27 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
+		// Read unselected ancestors for inherited roles only. The epoch covers grant and parent changes.
+		for start := 0; editLabels && start < len(data.Issues); {
+			var parents []string
+			for _, issue := range data.Issues[start:] {
+				if id := issueParentID(issue); id != "" && loaded[id].ID == "" {
+					parents = append(parents, id)
+				}
+			}
+			if len(parents) == 0 {
+				break
+			}
+			start = len(data.Issues)
+			rows, err := attempt.rows.load(ctx, parents, false)
+			if err != nil {
+				return err
+			}
+			for id, row := range rows {
+				loaded[id] = row.issue
+				data.Issues = append(data.Issues, row.issue)
+			}
+		}
 		releaseCallbackEncoding, err := reserveIssueBatchCallbackEncoding(ctx, s, data, payload)
 		if err != nil {
 			return err
@@ -732,8 +773,30 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
+		checkAccess := func() error {
+			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); editLabels && expected != "" {
+				current, err := lockAuthzEpochRow(ctx, tx, baseStamp.workspaceID, authzEpochShared)
+				if err == nil && current != expected {
+					return ErrAuthForbidden
+				}
+				return err
+			}
+			return nil
+		}
+		if editLabels && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
+			read := &WebhookDeliveryRead{store: s}
+			defer read.Close()
+			if err := read.loadRoutingHooks(ctx, stored); err != nil {
+				return errors.Join(ErrDatabaseUnavailable, err)
+			}
+			if chat || slices.ContainsFunc(read.Data.Webhooks, func(h domain.Webhook) bool {
+				return len(h.ResourceTypes) == 0 || slices.Contains(h.ResourceTypes, "issues")
+			}) {
+				return ErrSeparateIssueEdits
+			}
+		}
 		if callbackErr != nil {
-			return callbackErr
+			return cmp.Or(checkAccess(), callbackErr)
 		}
 		if len(beforeCallback.Issues) > len(keys) {
 			if len(data.Issues) != len(beforeCallback.Issues) || !reflect.DeepEqual(data.Issues[len(keys):], beforeCallback.Issues[len(keys):]) {
@@ -918,6 +981,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer publication.Close()
+		if err := checkAccess(); err != nil {
+			return err
+		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{
 			ID: event.ID, Type: event.Type, AggregateID: aggregate, Payload: payloadRaw,
 			CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace,

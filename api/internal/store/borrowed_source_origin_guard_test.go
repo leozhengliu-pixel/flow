@@ -206,7 +206,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
-		"issue_field_history.go": "08cd07f3957a7e8010380e195120614066ee4c0d614d1174fe3649b5eed12879",
+		"issue_field_history.go": "5a11f60d956f1282d200d4b3f4b4d6c84eb377424ba0951a2751e822da8bdd72",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
 		"issue_query.go": "059ce859bb34fe089630c83913fb6764af0a332a60b60a09050c88f86e1f3fc2",
@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "acbd8514c0aaf0763066e278489bb0242d90485c105ed69d5abf71b89f2e59a8",
+		"../../cmd/server/main.go":               "6c96296b57d0a03e72b12cd99c44aaff2800c09c6aad34b9de12f8a0ed34459d",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -465,7 +465,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// source stays private until the connection has been returned.
 		"issue_read_snapshot.go": "37b3bd55ee1dea9933ade993b1308f92f788a85a32e84faf1d1e4d8e7835cbd8",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
+		"webhook_delivery_read.go": "84353a8f39683c68c417bfaf20886d31347d185077494892414b71976b93f53e",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.

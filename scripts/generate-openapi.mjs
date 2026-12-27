@@ -28,6 +28,7 @@ for (const entry of await readdir(serverDir, { withFileTypes: true })) {
 
 const contract = JSON.parse(execFileSync('go', ['run', './cmd/openapi-schema'], { cwd: apiDir, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, GOFLAGS: process.env.GOFLAGS ?? '' } }))
 
+contract.schemas.IssueUpdateInput.properties.clearLabels = { const: true, type: 'boolean' }
 const errorResponse = { $ref: '#/components/responses/Error' }
 const internalRoutes = new Set(contract.internalRoutes)
 const untypedRoutes = []

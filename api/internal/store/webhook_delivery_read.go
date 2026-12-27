@@ -323,8 +323,15 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 		return nil, true, err
 	}
 	r.release = append(r.release, receivers.Release)
+	if err := r.loadRoutingHooks(ctx, receivers); err != nil {
+		return nil, true, err
+	}
+	return r, true, nil
+}
+
+func (r *WebhookDeliveryRead) loadRoutingHooks(ctx context.Context, receivers *metadataLogicalSource) error {
 	index, _, _ := metadataLogicalField("webhooks")
-	err = receivers.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	return receivers.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var enabled, audit bool
 		var emptyURL bool
 		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
@@ -359,10 +366,6 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 		r.Data.Webhooks = append(r.Data.Webhooks, hook)
 		return nil
 	})
-	if err != nil {
-		return nil, true, err
-	}
-	return r, true, nil
 }
 
 func (r *WebhookDeliveryRead) reserve(ctx context.Context, cost uint64) error {

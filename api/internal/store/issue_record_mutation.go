@@ -53,6 +53,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		return s.updateIssueRows(ctx, workspace, id, expected, scope, mutate)
 	}
 	input, _ := scope.Payload.(domain.IssueUpdateInput)
+	editLabels, input := input.EditsLabels(), input.LabelReferences()
 	var points *documentPointIndex
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
@@ -561,7 +562,14 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
 		tx.beginIssueInbox()
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
+		query, args := `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, []any{workspace, id}
+		if editLabels && editor != nil {
+			// Check the directory after locking the issue, even for an empty inbox. A NULL row requests a fresh attempt.
+			stamp := editor.source.committedStamp()
+			query = "SELECT data FROM (" + query + ") inbox UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM (SELECT " + metadataStampColumns + " AS rev FROM workspace_states WHERE workspace_key=" + recordJournalIdentity(tx, "?") + ") w WHERE workspace_id=? AND rev=?)"
+			args = append(args, workspace, cacheKindMetadata, workspace, stamp.workspaceID, stamp.revision)
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -570,6 +578,10 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			if err := rows.Scan(&encoded); err != nil {
 				rows.Close()
 				return err
+			}
+			if editLabels && encoded == nil {
+				rows.Close()
+				return errMutationCopyStale
 			}
 			var notification domain.Notification
 			if err := json.Unmarshal(encoded, &notification); err != nil {
@@ -941,6 +953,9 @@ func (s *SQLiteStore) finishIssueUpdate(ctx context.Context, workspace, id strin
 }
 
 func issueUpdateEventFields(ctx context.Context, owner *ResourceRead, original, updated domain.Issue, input any, previous bool) (payload, before []byte, err error) {
+	if edit, ok := input.(domain.IssueUpdateInput); ok && edit.EditsLabels() {
+		input = domain.IssueUpdateInput{LabelIDs: new(labelIDs(updated.Labels)), ExpectedVersion: edit.ExpectedVersion}
+	}
 	if input != nil {
 		payload, err = encodeOwnedMetadataValue(ctx, owner, input)
 		if err != nil || !previous {

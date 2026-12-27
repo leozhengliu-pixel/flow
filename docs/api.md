@@ -335,6 +335,48 @@ the original choice of individual messages or a summary. Channel messages and
 loop starts share a 2 MiB snapshot limit. A larger snapshot, a full queue or a
 server restart can prevent delivery even though the edit was saved.
 
+## Editing issue labels
+
+Send `{"addedLabelIds":["bug"],"removedLabelIds":["question"]}` to
+`PATCH /api/issues/{id}`. Either array can be omitted. The internal route
+`POST /api/issues/batch` applies one edit to every selected issue, for example
+`{"issueIds":["a","b"],"update":{"addedLabelIds":["bug"]}}`.
+
+The server applies the edit to each issue under lock. Independent additions
+survive concurrent edits. Adding a label in a single-choice group replaces
+its sibling. Opposite choices and competing siblings follow commit order.
+Send `{"clearLabels":true}` alone to remove **all** current labels, including
+ones absent from the client's view. Existing `labelIds` requests still replace
+the full set.
+
+- Use only label choices and optional version checks. Do not mix them with
+  `labelIds`, other changes, or per-issue lists. Clear excludes both arrays.
+  Nulls, blank IDs, repeats across or within arrays, and two additions to
+  one single-choice group return 400.
+- Every issue must be editable and unarchived. Named labels must exist and
+  belong to the workspace, the issue's team or an ancestor team. Archived
+  labels and labels in archived groups can be removed and otherwise stay
+  attached. They cannot be added.
+- Omit versions to apply choices in commit order. To check the `labelIds`
+  field history, use `expectedVersion` in the edit or a complete top-level
+  `expectedVersions` map for a batch. One invalid target or conflict aborts
+  the batch. Repeating a choice that leaves the same set preserves order
+  and version and creates no history, notifications or event. A late retry
+  can reverse a newer edit. Refresh after an uncertain outcome.
+- Each changed PATCH emits one `issue.updated` with resolved `labelIds` in
+  v1 and the updated issue in v2. Activity includes displaced siblings.
+  Normal subscriber, cycle and SLA rules apply. Label loops match additions.
+  A batch skips a loop once if more than 25 issues match. A batch produces
+  no per-issue webhook deliveries. Only v1 supports the aggregate event.
+
+An enabled non-audit workspace or application webhook for issues (including
+all resources), or connected chat for cards or previews, requires one PATCH
+per issue. A valid batch then returns `409 SEPARATE_EDITS_REQUIRED` without
+saving anything. Writers without a receiver check also require separate
+edits. A failed check returns 503. Only retry as individual edits on the
+specific separate-edits response. Individual requests can succeed separately
+and can start more loop runs. Label-only webhooks do not require this fallback.
+
 ## Deleting a selection
 
 The web app sends one request to the internal route

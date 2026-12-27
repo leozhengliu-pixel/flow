@@ -896,7 +896,10 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 	// concurrent edit can introduce other references, which we omit unless
 	// this request already established their visibility.
 	before := page.Items[0]
-	references, err := s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
+	var references *issueReferenceProjection
+	if !input.EditsLabels() {
+		references, err = s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
+	}
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return nil
@@ -994,6 +997,14 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	if s.restartWrite(r, err) || deferAuthorizationRetry(r, err) {
 		return true
+	}
+	// Project the resolved labels once, including choices committed since admission.
+	if input.EditsLabels() && (err == nil || errors.Is(err, store.ErrIssueVersion)) {
+		var readErr error
+		if plan.references, readErr = s.loadIssueReferenceProjection(r.Context(), query, updated); readErr != nil {
+			issueRecordsErrorFor(w, r, readErr)
+			return true
+		}
 	}
 	if errors.Is(err, store.ErrIssueVersion) {
 		if updated.AgentSessionID == before.AgentSessionID {
@@ -1419,7 +1430,7 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 			return false
 		}
 	}
-	return true
+	return !input.EditsLabels()
 }
 
 // decorateAgentSessionStates sets Issue.AgentSessionState from the delegated
