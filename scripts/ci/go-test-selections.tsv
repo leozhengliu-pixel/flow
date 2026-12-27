@@ -577,6 +577,7 @@ dialect	./cmd/server	TestDocumentNoticeParentRetry
 dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
 dialect	./cmd/server	TestDocumentPanelsDuringPeerLag
+dialect	./cmd/server	TestDocumentPanelsWaitForInstallation
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount
@@ -1173,6 +1174,7 @@ dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseFeedDuringPeerLag
+dialect	./cmd/server	TestPulseFeedRetryUsesInstallation
 dialect	./cmd/server	TestPulseFeedWaitsForInstallation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseScheduleFencedPeers
@@ -1889,6 +1891,7 @@ dialect	./cmd/server	TestTrashRestoreAfterConcurrentKeyUse
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels
 dialect	./cmd/server	TestTrashRestoreFamilyLinks
+dialect	./cmd/server	TestTrashWindowBudgetDuringPeerLag
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageCandidatesForLongTitles

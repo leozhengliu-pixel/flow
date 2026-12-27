@@ -37,12 +37,21 @@ func TestDocumentPanelsDuringPeerLag(t *testing.T) {
 		t.Run(tc.tail, func(t *testing.T) {
 			p := newBrowserPeer(t)
 			clients, user := peerReaders(t, p)
+			installBrowserPrincipals(t, p)
 			seedDocumentPanels(t, p, user.ID)
 			handler := holdBrowserPeer(t, p)
 			path := "/api/documents/panel-doc/" + tc.tail
 			checkBrowserPeerPage(t, p, handler, clients[0], path, tc.want)
 			comparePeerDetails(t, p, handler, clients, path)
 			revokeBrowserPeerRead(t, p, clients[0], user, "/api/documents/{id}/"+tc.tail, path, func(w http.ResponseWriter, r *http.Request) { tc.handle(p.peer, w, r) }, tc.want)
+		})
+	}
+}
+
+func TestDocumentPanelsWaitForInstallation(t *testing.T) {
+	for tail, want := range map[string]string{"comments": "panel-comment", "permissions": "panel-grant"} {
+		t.Run(tail, func(t *testing.T) {
+			checkBrowserInstall(t, "/api/documents/panel-doc/"+tail, want)
 		})
 	}
 }

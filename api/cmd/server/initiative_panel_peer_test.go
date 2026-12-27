@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -124,17 +125,9 @@ func TestBrowserPanelsWaitForInstallation(t *testing.T) {
 	}
 }
 
-func checkBrowserInstall(t *testing.T, path, want string) {
+func seedBulkProjectChange(t *testing.T, p syncChangesPair) {
 	t.Helper()
-	p := newBrowserPeer(t)
-	path = strings.ReplaceAll(path, "{id}", p.data.Teams[0].ID)
 	key := p.data.Workspace.URLKey
-	handler := newHandler(p.peer)
-	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	installBrowserPrincipals(t, p)
-	seedInitiativePanel(t, p, p.data.Viewer)
 	// More than one record fence batch needs the installer's project build.
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.projects", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 250 {
@@ -145,6 +138,66 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 		t.Fatal(err)
 	}
 	p.assertBehind(t)
+}
+
+func TestPulseFeedRetryUsesInstallation(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	p := newBrowserPeer(t)
+	newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seedInitiativePanel(t, p, p.data.Viewer)
+	installBrowserPrincipals(t, p)
+	seedBulkProjectChange(t, p)
+	resume := startBrowserInstall(t, p.peer, p.data.Workspace.URLKey)
+	snapshots, waits, installed := 0, 0, 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/pulse/feed", func(w http.ResponseWriter, r *http.Request) {
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			snapshots++
+			if snapshots == 1 {
+				// Spend the ordinary policy retry before reading the feed.
+				if !p.peer.retryIssueRead(w, read.request.Context(), read) {
+					t.Fatal("policy retry refused")
+				}
+				return
+			}
+		} else {
+			installed++
+		}
+		p.peer.getPulseFeed(w, r)
+	})
+	handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, func() bool {
+			waits++
+			resume()
+			return false
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	w := browserPeerGET(t, p, observe, p.admin, "/api/pulse/feed?view=all&limit=30")
+	if snapshots != 2 || waits != 1 || installed != 1 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "panel-update-00") {
+		t.Fatalf("snapshots=%d waits=%d installed=%d status=%d", snapshots, waits, installed, w.Code)
+	}
+}
+
+func checkBrowserInstall(t *testing.T, path, want string) {
+	t.Helper()
+	p := newBrowserPeer(t)
+	path = strings.ReplaceAll(path, "{id}", p.data.Teams[0].ID)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	installBrowserPrincipals(t, p)
+	if strings.HasPrefix(path, "/api/documents/") {
+		seedDocumentPanels(t, p, p.data.Viewer.ID)
+	} else {
+		seedInitiativePanel(t, p, p.data.Viewer)
+	}
+	seedBulkProjectChange(t, p)
 	policies, bodies := 0, 0
 	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
 	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +213,7 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 				!strings.HasPrefix(q, "SELECT record_key,CAST(data AS BLOB) ") {
 				return
 			}
-			for _, field := range []string{"projects", "projectUpdates", "initiativeUpdates", "users", "savedViews", "trash", "integrationConnections", "pushSubscriptions", "webhooks", "issueTemplates", "projectTemplates"} {
+			for _, field := range []string{"documents", "projects", "projectUpdates", "initiativeUpdates", "users", "savedViews", "trash", "integrationConnections", "pushSubscriptions", "webhooks", "issueTemplates", "projectTemplates"} {
 				if slices.Contains(args, any(field)) {
 					bodies++
 				}

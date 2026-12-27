@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -59,4 +60,43 @@ func TestTrashListDuringPeerLag(t *testing.T) {
 	}
 	comparePeerDetails(t, p, handler, clients[:1], next)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/resource-windows/trash", path, p.peer.scaleTrash, "removed-00")
+}
+
+func TestTrashWindowBudgetDuringPeerLag(t *testing.T) {
+	scaleOptions(t)
+	p := newBrowserPeer(t)
+	key := p.data.Workspace.URLKey
+	newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	installBrowserPrincipals(t, p)
+	// The backing slice alone crosses the window allowance before any
+	// entry is projected. Use the identical generation for both reads.
+	rowWork := 3*int(reflect.TypeFor[domain.TrashEntry]().Size()) + 256
+	count := (128<<20)/rowWork + 1
+	if err := p.peer.store.EditInstalledMetadataFixtureForTesting(t.Context(), key, []string{"trash"}, func(data *domain.Bootstrap) {
+		data.Trash = make([]domain.TrashEntry, count)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/resource-windows/trash?collection=trash&limit=50"
+	installed, pinned := 0, 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/resource-windows/trash", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(issueReadSnapshotKey{}) != nil {
+			pinned++
+		} else {
+			installed++
+		}
+		p.peer.scaleTrash(w, r)
+	})
+	handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+	base := browserPeerGET(t, p, handler, p.admin, path)
+	defer holdRouteRefresh(t, p.peer, key)()
+	got := browserPeerGET(t, p, handler, p.admin, path)
+	if installed != 1 || pinned != 1 || base.Code != http.StatusNotFound || got.Code != base.Code ||
+		got.Body.String() != base.Body.String() || got.Header().Get("Retry-After") != "" {
+		t.Fatalf("rows=%d installed=%d pinned=%d statuses=%d/%d", count, installed, pinned, base.Code, got.Code)
+	}
 }
