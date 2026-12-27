@@ -124,7 +124,9 @@ Both forms accept `archived=false` (default), `true` (only archived) or `all`.
 On connections, `includeArchived=true` selects `all` if you omit `archived`.
 `filter` takes the filter tree used by saved views (`IssueFilter` in the
 OpenAPI document). A cursor is
-bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
+bound to the filter and ordering it was issued for. If the issues of a
+selected release change, the next page can return HTTP 400. Start again from
+the first page. `GET /api/issue-records/{id}`
 accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
 `is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
 nonempty checks also use the ID, even when a display name remains.

@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Administrators can load installed apps in a signed-in browser during a workspace refresh.
 - Pulse uses less memory to load pages in workspaces with long update histories.
-- As you scroll through up to 100 updates in Pulse, Popular and For me append newly ranked updates without moving open threads or clearing drafts.
+- In Pulse, Popular and For me add updates below the cards you’ve loaded. Select **New updates available** to catch up on up to 100 updates without losing open threads or unsent replies.
 - While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
 - A document's version history no longer appears empty while a server is still catching up with another server's changes.
 - During a workspace refresh, Pulse can load For me, Recent, Popular, saved views, filtered feeds and subscription menus. Large project changes can still make them wait.
@@ -17,7 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue suggestions can load during a refresh. Flow rechecks session duration, sign-in rules and Triage Intelligence before delivery. It can retry once after a team membership change and reload updated suggestions with their generation time and explanation.
 - During a refresh, browsers can load project tasks, project coding sessions, their activity and artifact lists. They can also show activity from standalone sessions such as agent chats. Administrators can open environment setup sessions and see their activity.
 - Coding settings, model choices, usage and AI credits can load during a refresh. Where coding is enabled, members can view environments, pending proposals and build history. Workspace administrators and environment owners can also read build logs.
-- Agent chat history, review lists, loop templates, team settings and recurring issues can load during a workspace refresh.
+- The list of earlier agent chats, review lists, loop templates, team settings and recurring issues can load during a workspace refresh.
 - During a refresh, you can check connected accounts, linked identities, passkeys, sessions, your signing key status, push subscriptions and export progress.
 - Browsers can load the integration and webhook lists and recent webhook deliveries during a refresh. Administrators can also read the unfiltered audit log.
 - During a refresh, browsers can check for missed list updates and catch up on issue edits where local storage is enabled. If permissions keep changing during a list check, Flow checks access again before asking the browser to retry.
@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The default sync manifest now reads the project and initiative revisions together.
 - A directory request counts once against your rate limit even if the server retries it after a permissions change.
 - Issue reads that already have a database connection can finish while a new workspace waits for one.
-- For MCP calls still running 30 seconds after the workspace check, server logs show the tool, stage and elapsed time. A later entry can report completion, failure or cancellation.
+- For MCP tool calls still running 30 seconds after the workspace check, server logs show the tool, stage and elapsed time. A later entry can report completion, failure or cancellation.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
 - Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.

@@ -123,10 +123,12 @@ Opening a summary shows **Your Pulse**:
   `GET /api/pulse/capabilities`.
 - Ranked pages from `GET /api/pulse/feed` can shift between requests.
   Changes to reactions and comments can move a Popular update across the cursor.
-  Following a project can add older updates to For me. To match the browser,
-  request the first 30, 60, 90 and then 100 entries without a cursor and
-  append updates with unseen IDs. Stop when `nextCursor` is absent or you
-  have displayed 100 updates. If a page adds nothing, try the next size once.
+  Following a project can add older updates to For me. For these two views the
+  browser requests the first 30, 60, 90 and then 100 entries without a cursor
+  and appends updates with unseen IDs. For me holds newer updates until you
+  select **New updates available**. If a page adds nothing and more results are
+  available, the browser tries the next size once. After HTTP 503, Retry
+  continues from the previous cursor with 30 entries.
 - Realtime: project and initiative update events reach every member who can
   see the project or initiative, and a `notification.created` event
   (`{ "id", "recipientId" }`) reaches only the recipient whenever a
