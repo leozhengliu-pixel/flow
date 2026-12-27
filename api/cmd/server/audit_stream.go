@@ -243,7 +243,7 @@ func (s *server) streamAuditLog(ctx context.Context, workspace string, now time.
 	for _, entry := range pending[:min(len(pending), auditStreamBatch)] {
 		if current, err := s.store.WebhookForDelivery(ctx, workspace, webhook.ID); err != nil {
 			return
-		} else if !sameAuditStream(current, webhook) {
+		} else if !sameAuditStream(current, webhook, false) {
 			_ = s.store.RefreshMetadataRecord(ctx, workspace, "webhooks", webhook.ID)
 			return
 		}
@@ -326,8 +326,9 @@ func (s *server) sendAuditEntry(ctx context.Context, target, secret, deliveryID 
 	return response.StatusCode, "", nil
 }
 
-func sameAuditStream(current, expected domain.Webhook) bool {
-	return current.AuditLog && current.Enabled && current.ID == expected.ID && current.URL == expected.URL &&
+// An address change applies to the next entry. Keep progress for a completed delivery.
+func sameAuditStream(current, expected domain.Webhook, delivered bool) bool {
+	return current.AuditLog && current.Enabled && current.ID == expected.ID && (delivered || current.URL == expected.URL) &&
 		current.SecretPrefix == expected.SecretPrefix && current.DeliveryAttempts == expected.DeliveryAttempts &&
 		current.AuditCursorSeq == expected.AuditCursorSeq && current.AuditCursorID == expected.AuditCursorID && timeValue(current.AuditCursorAt).Equal(timeValue(expected.AuditCursorAt))
 }
@@ -335,7 +336,7 @@ func sameAuditStream(current, expected domain.Webhook) bool {
 // recordAuditStreamProgress moves the cursor past an entry. A delivered entry
 // clears the failure state; a skipped one starts or continues it.
 func (s *server) recordAuditStreamProgress(owner, workspace string, webhook domain.Webhook, entry domain.AuditLogEntry, delivered bool, now time.Time) bool {
-	return s.mutateAuditStream(owner, workspace, webhook, func(item *domain.Webhook) {
+	return s.mutateAuditStream(owner, workspace, webhook, delivered, func(item *domain.Webhook) {
 		at := entry.CreatedAt
 		item.AuditCursorAt, item.AuditCursorID, item.AuditCursorSeq, item.DeliveryAttempts, item.NextAttemptAt = &at, entry.ID, entry.Seq, 0, nil
 		if delivered {
@@ -351,17 +352,17 @@ func (s *server) recordAuditStreamProgress(owner, workspace string, webhook doma
 }
 
 func (s *server) recordAuditStreamRetry(owner, workspace string, webhook domain.Webhook, attempts int, now time.Time) {
-	s.mutateAuditStream(owner, workspace, webhook, func(item *domain.Webhook) {
+	s.mutateAuditStream(owner, workspace, webhook, false, func(item *domain.Webhook) {
 		next := now.Add(auditStreamBaseBackoff << (attempts - 1))
 		item.DeliveryAttempts, item.NextAttemptAt = attempts, &next
 	})
 }
 
-func (s *server) mutateAuditStream(owner, workspace string, webhook domain.Webhook, apply func(*domain.Webhook)) bool {
+func (s *server) mutateAuditStream(owner, workspace string, webhook domain.Webhook, delivered bool, apply func(*domain.Webhook)) bool {
 	webhookID := webhook.ID
 	ctx := store.WithMetadataFields(context.Background(), "webhooks")
 	err := s.store.MutateWorkspaceScoped(ctx, workspace, "webhook.audit_stream_progress", webhookID, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "webhooks", ID: webhookID}}}, func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return sameAuditStream(item, webhook) })
+		index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return sameAuditStream(item, webhook, delivered) })
 		if index < 0 {
 			return errNotFound
 		}
