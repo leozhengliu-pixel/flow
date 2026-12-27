@@ -167,6 +167,27 @@ describe('issue writes from one tab', () => {
     expect(server.issues.get('issue-1')?.fields.priority).toBe(1)
   })
 
+  it.each([['patch', 'patch'], ['batch', 'batch'], ['patch', 'batch'], ['batch', 'patch']])('chains %s then %s priority edits across a title merge', async (first, second) => {
+    server.seed('one', { priority: 1 })
+    server.foreign('one', { title: 'New title' })
+    server.fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.expectedVersions?.one ?? body.expectedVersion).toBe(1)
+      const priority = body.update?.priority ?? body.priority
+      expect(priority).toBe(2)
+      server.foreign('one', { priority })
+      const merged = { id: 'one', version: 3, priority, title: 'New title' }
+      return Response.json(first === 'patch' ? merged : [merged])
+    })
+    const change = (kind: string, priority: number) => kind === 'patch' ? updateIssue('one', { priority, expectedVersion: 1 })
+      : batchUpdateIssues(['one'], { priority }, 'workspace', { one: 1 })
+    await Promise.all([change(first, 2), change(second, 3)])
+    expect(server.log[0].body).toMatchObject(second === 'patch' ? { expectedVersion: 3 } : { expectedVersions: { one: 3 } })
+    expect(server.issues.get('one')).toMatchObject({ version: 4, fields: { title: 'New title', priority: 3 } })
+    await expect(updateIssue('one', { expectedVersion: 1, title: 'Next title', priority: 4 })).rejects.toMatchObject({ status: 409 })
+    expect(server.log.at(-1)?.body.expectedVersion).toBe(1)
+  })
+
   it.each(['patch', 'batch'])('does not advance through a version gap in a merged %s answer', async kind => {
     server.seed('one', { priority: 1 })
     server.foreign('one', { priority: 4 })
