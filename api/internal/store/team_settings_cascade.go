@@ -53,8 +53,20 @@ type teamIssueCascade struct {
 func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, base *recordBase) error {
 	team := base.privateTeam
 	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, []string{team}, nil)
-	if err != nil || cascade == nil {
+	if err != nil {
 		return err
+	}
+	// Creates and moves take the sequence after issue locks. Recheck the
+	// team's IDs under that lock even when the first scan found none.
+	if _, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause()); err != nil {
+		return err
+	}
+	ids, err := queryStrings(ctx, tx, "SELECT id FROM issue_records WHERE workspace_key=? AND team_id=?", workspace, team)
+	if err != nil {
+		return err
+	}
+	if len(ids) != len(issues) || slices.ContainsFunc(ids, func(id string) bool { return cascade.base[id] == nil }) {
+		return ErrConcurrentWrite
 	}
 	members := map[string]bool{}
 	for _, member := range data.TeamMembers {
