@@ -39,6 +39,23 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 	return s.mutateBoundedScopedImage(ctx, workspace, "issue.deleted", payload, profile, callback)
 }
 
+// IssueDeleteAncestorLimit reports an incomplete chain after the authorization read reached its bound.
+func IssueDeleteAncestorLimit(issues []domain.Issue, issue domain.Issue) bool {
+	if len(issues) < 64 {
+		return false
+	}
+	for steps := 0; issue.ParentID != nil && *issue.ParentID != "" && steps < len(issues); steps++ {
+		index := slices.IndexFunc(issues, func(parent domain.Issue) bool { return parent.ID == *issue.ParentID })
+		if index < 0 {
+			return true
+		}
+		issue = issues[index]
+	}
+	return false
+}
+
+var ErrIssueDeleteAncestors = errors.New("Try a smaller selection to check inherited issue permissions")
+
 var (
 	errIssueDeleteScope   = errors.New("issue mutation scope exceeds 1000 records")
 	errIssueDeleteFamily  = errors.New("issue deletion requires a batch job")
@@ -132,8 +149,12 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 		return err
 	}
 	for _, issue := range policy.Data.Issues {
-		if slices.Contains(p.recordIDs, issue.ID) && p.authorize != nil && p.authorize(policy.Data, issue) {
-			p.deleting[issue.ID] = true
+		if slices.Contains(p.recordIDs, issue.ID) && p.authorize != nil {
+			if p.authorize(policy.Data, issue) {
+				p.deleting[issue.ID] = true
+			} else if len(p.recordIDs) > 1 && IssueDeleteAncestorLimit(policy.Data.Issues, issue) {
+				return ErrIssueDeleteAncestors
+			}
 		}
 		if len(p.deleting) == len(p.recordIDs) {
 			p.policy = policy.Data

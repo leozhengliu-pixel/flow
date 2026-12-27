@@ -370,3 +370,20 @@ func TestIssueDeleteSelectionInheritedAudience(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueDeleteSelectionAncestorLimit(t *testing.T) {
+	f := newParentRelationFixture(t)
+	ids := selectionRows(t, f, 63)
+	parent := f.issue(t, f.admin, "Parent", map[string]any{"teamId": f.open})
+	child := f.issue(t, f.admin, "Child", map[string]any{"teamId": f.open, "parentId": parent})
+	f.share(t, parent, "editor")
+	authRequest[domain.Issue](t, f.admin, "PATCH", f.host.URL+"/api/issue-records/"+child, map[string]any{"sortOrder": 10000}, f.key, 200)
+	send := func(ids []string, status int) {
+		t.Helper()
+		authRequest[any](t, f.person.client, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids}, f.key, status)
+	}
+	send(append(ids, child), 413)
+	f.stored(t, ids[0])
+	f.stored(t, child)
+	send([]string{child}, 204)
+}

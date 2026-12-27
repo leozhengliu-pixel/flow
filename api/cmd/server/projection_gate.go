@@ -323,6 +323,10 @@ func authorizationErrorCode(err error) string {
 // writeAuthorizationReadFailure leaves the caller's scope-denial response
 // in place when the read established that decision.
 func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err error) bool {
+	if errors.Is(err, store.ErrIssueDeleteAncestors) {
+		writeError(w, http.StatusRequestEntityTooLarge, store.ErrIssueDeleteAncestors.Error())
+		return true
+	}
 	if store.MayHaveCommitted(err) {
 		writeUnconfirmed(w, err)
 		return true

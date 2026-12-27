@@ -971,6 +971,7 @@ dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
+dialect	./cmd/server	TestIssueDeleteSelectionAncestorLimit
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
 dialect	./cmd/server	TestIssueDeleteSelectionInheritedAudience
