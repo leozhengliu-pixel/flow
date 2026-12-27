@@ -17,7 +17,7 @@ import * as resume from '@/lib/local-store-resume'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
-import { completed, makeBootstrap, makeIssue, started, teammate, viewer } from '@/test/fixtures'
+import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
 // Mount the first page in each populated group, including the board columns.
@@ -98,7 +98,8 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-async function openPage({ page, local, inbox }: typeof cases[number]) {
+type Probe = { holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
+async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
   const media = window.matchMedia
@@ -171,7 +172,6 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const actions = record + '/comment-actions'
   const graph = `/api/cycles/${cycle.id}/graph`
   const groups = records + '/groups'
-  const probe: { holdHistory?: Promise<void>; visible?: boolean; failGraph?: boolean } = {}
   let counts: Record<string, number> = {}
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
@@ -201,8 +201,10 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
     }
     if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(issue)
+    if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
     if (path === history) {
+      probe.historySignal = init.signal
       if (probe.holdHistory) await probe.holdHistory
       return Response.json({ comments, activities })
     }
@@ -519,6 +521,24 @@ it('bounds paged journal reads and advances from the last committed cursor', asy
   expect(after).toHaveLength(6)
 })
 
+it('shares the paged journal window with progress announcements but wakes for a project edit', async () => {
+  const { edit, send, after, disk, head } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  for (const state of [completed, started, completed]) {
+    edit(teammate.id, state)
+    await advance(100)
+    send('project.updated', { entity: project, progressHistory: true }, project.id, '')
+    await advance(100)
+  }
+  expect(after).toEqual(['40'])
+  await advance(370)
+  expect(after).toEqual(['40', '41'])
+  expect(disk.head()).toBe(head())
+  edit()
+  send('project.updated', { entity: project }, project.id)
+  await advance(50)
+  expect(disk.head()).toBe(head())
+})
+
 it('drops a pending paged journal wakeup when leaving the workspace', async () => {
   const { edit, after } = await openPage({ page: 'board', local: false, inbox: 'none' })
   edit()
@@ -583,6 +603,23 @@ it.each([true, false])('renews history after a permission event on another issue
   await advance(80)
   await advance(1200)
   expect(reads(history)).toBe(visible ? 2 : 1)
+})
+
+it('offers a retry when a visibility check interrupts the first history read and fails', async () => {
+  let release!: () => void
+  const { probe, send, reads, history } = await openPage({ page: 'issue', local: false, inbox: 'none' },
+    { holdHistory: new Promise<void>(resolve => { release = resolve }), failVisibility: true })
+  expect(probe.historySignal?.aborted).toBe(false)
+  send('issue.permissions_updated', {}, 'issue-2')
+  await advance(80)
+  expect(probe.historySignal?.aborted).toBe(true)
+  release()
+  await advance(100)
+  expect(document.body.textContent).toContain('Could not load issue history')
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(100)
+  expect(reads(history)).toBe(1)
+  expect(document.body.textContent).not.toContain('Could not load issue history')
 })
 
 it('advances the pending journal on navigation inside the workspace', async () => {

@@ -144,8 +144,32 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
   const issueEvent = { id: '41', type: 'issue.updated', actorId: teammate.id, aggregateId: edited.id, createdAt: updatedAt, payload: { entity: edited } }
   const worker = () => deliver({ id: '42', type: 'project.updated', aggregateId: project.id, createdAt: new Date().toISOString(),
     payload: { progressHistory: true, entity: { ...openProject, issueCount: 0 } } })
-  return { data, rows, server, complete, counts, history, summary, groups, records, badge, triage, points, deliver, issueEvent, worker }
+  return { data, rows, server, complete, counts, history, summary, groups, records, badge, triage, points, deliver, issueEvent, worker, stream }
 }
+
+it('refreshes inline history when paged status totals change without a worker announcement', async () => {
+  const { server, complete, counts, history, deliver, issueEvent } = await openPage('overview')
+  complete()
+  server.historyDone = server.done
+  await deliver(issueEvent)
+  await advance(4000)
+  expect(stats()).toHaveTextContent('Scope2000Started1899Completed101')
+  expect(chart()).toHaveTextContent('101')
+  expect(counts[history]).toBe(1)
+})
+
+it('refreshes the badge when the viewer edits the same issue before a notifying edit drains', async () => {
+  const { complete, counts, badge, stream, issueEvent } = await openPage('overview')
+  complete()
+  const own = { ...issueEvent, actorId: viewer.id, id: '42', payload: { entity: { ...issueEvent.payload.entity, version: 3, title: 'Updated' } } }
+  for (const event of [issueEvent, own]) {
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  }
+  await advance(80)
+  await advance(2000)
+  expect(counts[badge]).toBe(1)
+  expect(inbox()).toHaveTextContent('1')
+})
 
 it.each([
   { tab: 'issues', delay: 1000, triageAndEstimates: false },
@@ -193,7 +217,7 @@ it.each(['move in', 'move out', 'delete'])('refreshes the visible row and totals
 })
 
 it.each(['title', 'priority', 'estimate'] as const)('shows a remote %s edit with correct totals', async field => {
-  const { server, rows, deliver, issueEvent, counts, points, records, groups } = await openPage('issues', true)
+  const { server, rows, deliver, issueEvent, counts, points, records, groups, history } = await openPage('issues', true)
   const changes = { title: { title: 'Renamed' }, priority: { priority: 1, priorityLabel: 'Urgent' }, estimate: { estimate: 5 } }
   rows[0] = { ...rows[0], ...changes[field], version: 2, updatedAt: issueEvent.createdAt }
   if (field === 'estimate') {
@@ -211,6 +235,8 @@ it.each(['title', 'priority', 'estimate'] as const)('shows a remote %s edit with
   if (field === 'title') expect(screen.getByText('Renamed')).toBeVisible()
   if (field === 'priority') expect(screen.getByRole('combobox', { name: 'Urgent Priority' })).toBeVisible()
   expect(screen.getByLabelText(field === 'estimate' ? '1904 estimate points' : '1900 estimate points')).toBeVisible()
+  await advance(4000)
+  expect(counts[history]).toBeUndefined()
 })
 
 it('updates totals after the viewer saves a status without waiting for an echo', async () => {
