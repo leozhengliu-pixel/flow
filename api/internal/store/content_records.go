@@ -780,6 +780,7 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	batch, release := issueContentPage(ctx, tx, kind == "activity")
 	defer release()
 	if batch != nil {
+		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 		resources = slices.Values(sortedKeys(items))
 	}
 	for resource := range resources {

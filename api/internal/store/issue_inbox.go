@@ -12,6 +12,7 @@ import (
 )
 
 type sqlitePromotionRetryKey struct{}
+type issueContentPageKey struct{}
 
 // After SQLite rejects a read snapshot's promotion, acquire the journal's
 // writer reservation before reading on the next attempt.
@@ -146,6 +147,7 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	deletePage := tx.batchIssueJournal && !slices.ContainsFunc(part, func(k contentRecordKey) bool { return changes[k] >= 0 })
 	batch, release := issueContentPage(ctx, tx, !deletePage)
 	defer release()
+	ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 	for _, key := range part {
 		resource, id := key.resource, key.id
 		before := locked[key]
