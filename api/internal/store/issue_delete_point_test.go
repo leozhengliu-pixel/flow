@@ -481,7 +481,7 @@ func TestIssueDeleteSessionWithoutCoordinator(t *testing.T) {
 }
 
 func TestIssueDeleteDescendantScope(t *testing.T) {
-	for _, tc := range []struct{ stored, missing int }{{0, 0}, {1, 0}, {1, 1000}, {998, 1}, {999, 0}} {
+	for _, tc := range []struct{ stored, missing int }{{0, 0}, {1, 0}, {1, 1000}, {998, 1}, {999, 0}, {999, 25}} {
 		links := tc.stored
 		t.Run(fmt.Sprintf("links=%d/missing=%d", links, tc.missing), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -530,12 +530,23 @@ func TestIssueDeleteDescendantScope(t *testing.T) {
 					}
 					return stop
 				})
-			if !errors.Is(err, stop) {
-				t.Fatal(err)
-			}
 			wantHeaders := 2 + (links+tc.missing+issueMutationRowsBatchSize-1)/issueMutationRowsBatchSize
 			if headers != wantHeaders {
 				t.Errorf("issue header reads=%d, want %d", headers, wantHeaders)
+			}
+			if links+2 > 1000 {
+				if !errors.Is(err, errIssueDeleteScope) || len(locks) != 0 {
+					t.Fatalf("implicit child: locks=%v err=%v", locks, err)
+				}
+				err = f.DeleteIssueScoped(WithIssueRecordMutations(ctx, parent.ID, child.ID), ws, IssueDeleteSelection{ID: parent.ID}, map[string]string{"id": parent.ID}, nil,
+					func(*domain.Bootstrap, []string) error { return stop })
+				if !errors.Is(err, errIssueDeleteScope) || len(locks) != 0 {
+					t.Fatalf("explicit child: locks=%v err=%v", locks, err)
+				}
+				return
+			}
+			if !errors.Is(err, stop) {
+				t.Fatal(err)
 			}
 			ids := []string{child.ID, parent.ID}
 			for _, other := range batch {

@@ -193,6 +193,9 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			maps.Copy(records, found)
 		}
 		if !raw {
+			if len(records) > 1000 {
+				return errIssueDeleteScope
+			}
 			return nil
 		}
 		// Use the stored child representation even for explicit targets.
@@ -228,9 +231,6 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	}
 	if err := add(linked, false); err != nil {
 		return nil, err
-	}
-	if len(records) > 1000 {
-		return nil, errIssueDeleteScope
 	}
 	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001, simple)
 	if err != nil {
