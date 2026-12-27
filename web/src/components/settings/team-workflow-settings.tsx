@@ -471,15 +471,13 @@ function useTeamSettings(
   const [settings, setSettings] = useState(
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
   );
-  useResetOnChange([data.states, data.teamSettings, team.id], () =>
-    setSettings(
-      data.teamSettings?.[team.id] ??
-        defaultTeamSettings(team.id, data.states),
-    ),
-  );
+  const [persisted, setPersisted] = useState(settings);
+  useResetOnChange([data.states, data.teamSettings, team.id], () => {
+    const next = data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
+    setPersisted(next);
+    setSettings(next);
+  });
   const save = async (patch: Partial<TeamSettings>) => {
-    const persisted =
-      data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
     const changed = Object.fromEntries(
       Object.entries(patch).filter(
         ([key, value]) =>
@@ -492,6 +490,7 @@ function useTeamSettings(
     setSettings({ ...settings, ...changed });
     try {
       const next = await updateStructuredTeamSettings(team.id, changed);
+      setPersisted(next);
       setSettings(next);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {

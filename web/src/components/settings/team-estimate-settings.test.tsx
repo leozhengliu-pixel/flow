@@ -40,6 +40,17 @@ describe('team estimate settings', () => {
     expect(screen.queryByText('Allow zero estimates')).toBeNull()
   })
 
+  it('compares the next edit with the confirmed local scale before reload', async () => {
+    const user = userEvent.setup()
+    const team = mount({ parentTeamId: 'parent', inheritIssueEstimation: true, estimateType: 'fibonacci', estimateAllowZero: true })
+    api.updateStructuredTeamSettings.mockResolvedValueOnce({ teamId: team.id, estimateType: 'flow', estimateAllowZero: false, inheritIssueEstimation: false })
+    await user.click(screen.getByRole('checkbox', { name: 'Inherit estimate settings from parent team' }))
+    const zero = screen.getByRole('checkbox', { name: 'Allow zero estimates' })
+    expect(zero).not.toBeChecked()
+    await user.click(zero)
+    expect(api.updateStructuredTeamSettings).toHaveBeenNthCalledWith(2, team.id, { estimateAllowZero: true })
+  })
+
   it('offers the scales with their values as a muted hint and links the docs', async () => {
     const user = userEvent.setup()
     const team = mount({ estimateType: 'notUsed' })
