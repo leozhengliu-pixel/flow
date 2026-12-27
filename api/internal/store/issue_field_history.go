@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -148,6 +149,7 @@ func WithIssueBatchVersions(ctx context.Context, input domain.BatchIssueUpdateIn
 type IssueBatchConflict struct {
 	Current  []domain.Issue
 	StaleIDs []string
+	Access   AccessContext
 }
 
 func (*IssueBatchConflict) Error() string { return ErrIssueVersion.Error() }
@@ -183,10 +185,7 @@ func (s *SQLiteStore) checkIssueBatchVersions(ctx context.Context, tx *sqlTx, wo
 	conflict := &IssueBatchConflict{}
 	for _, id := range input.IssueIDs {
 		issue, expected, history := loaded[id], input.ExpectedVersions[id], histories[id]
-		var document int64
-		if issue.DocumentContent != nil {
-			document = issue.DocumentContent.Version
-		}
+		document := cmp.Or(issue.DocumentContent, &domain.DocumentContent{}).Version
 		if issue.Version != expected && (len(history) != 1 || history[0].ID != id || history[0].check(issue.Version, expected, fields) != nil) ||
 			input.Update.ExpectedDocumentVersion != nil && document != *input.Update.ExpectedDocumentVersion {
 			conflict.Current = append(conflict.Current, issue)
@@ -196,12 +195,20 @@ func (s *SQLiteStore) checkIssueBatchVersions(ctx context.Context, tx *sqlTx, wo
 	if len(conflict.Current) == 0 {
 		return nil
 	}
-	if s.BoundedMetadataEnabled() {
-		if err := s.KeepIssueResults(ctx, conflict.Current, nil); err != nil {
-			return err
+	if actor, ok := actorFromContext(ctx); ok {
+		read := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+		conflict.Access, err = s.ResolveAccess(read, workspace, actor.ID, nil)
+	}
+	if authority := writeAuthorityFrom(ctx); err == nil && authority != nil {
+		err = s.lockWriteAuthority(ctx, tx, authority, authzEpochShared)
+		if errors.Is(err, ErrResourceAccessChanged) {
+			return ErrAuthForbidden
 		}
 	}
-	return conflict
+	if err == nil && s.BoundedMetadataEnabled() {
+		err = s.KeepIssueResults(ctx, conflict.Current, nil)
+	}
+	return cmp.Or[error](err, conflict)
 }
 
 // All issue upsert paths call this before replacing their rows. The caller

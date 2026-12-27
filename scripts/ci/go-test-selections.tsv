@@ -253,6 +253,7 @@ dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
+dialect	./cmd/server	TestBatchVersionsRevoked
 dialect	./cmd/server	TestBatchVersionsStatements
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes

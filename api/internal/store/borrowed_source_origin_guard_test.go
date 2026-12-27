@@ -190,7 +190,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "3b6062fa6f91519202443937b8784870c13c4582a58b568a4595c7fbc71d924d",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
-		"issue_query.go":        "3c36ae2134c9620517526c5a6c37ef3a06b61959a98ba1b334f29d7f7af1dde1",
+		// Conflict policy uses the writer transaction only while the row locks are held.
+		"issue_field_history.go": "c6b538a753b2fa4abb3885260af09cad914c71a540fd455b2d97c7dce2ed5b1c",
+		"issue_query.go":         "3c36ae2134c9620517526c5a6c37ef3a06b61959a98ba1b334f29d7f7af1dde1",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -234,7 +236,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "a08269a9e463034749b05b59d9d3bdf4814050f324a20763841a7a3d3f7a3c5a",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "0b20ba07382b2bd7c2a14a97bd959bfd4ece86342ab0abe2cc7102c534af1c1c",
+		"../../cmd/server/main.go":               "97dcb33f61bfb1c34d20b2e54a70e8330a943e77b2dfaa83a5439f296b8f28d4",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -494,6 +496,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"general_bootstrap_read.go:ValidateDelivery:clear":                  1,
 		"bounded_issue_lifecycle.go:checkAccess:metadata":                   1,
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:metadata":            1,
+		"issue_field_history.go:checkIssueBatchVersions:sql":                1,
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:sql":                 1,
 		"read_snapshot.go:BeginWorkspaceRead:metadata":                      2,
 		"resource_access.go:resolveAccess:sql":                              1,

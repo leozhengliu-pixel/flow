@@ -5597,10 +5597,15 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 	var conflict *store.IssueBatchConflict
 	if errors.As(err, &conflict) {
-		metadata, query, readErr := s.issueRecordsQuery(r)
+		metadata := conflict.Access.IssueRolePolicy()
+		policy, _, readErr := s.store.ProjectDirectoryScope(conflict.Access)
+		query := store.IssueRecordQuery{Workspace: workspaceKey(r)}
+		query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, metadata, policy)
+		if s.authDisabled {
+			metadata, query, readErr = s.issueRecordsQuery(r)
+		}
 		if readErr == nil {
-			visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs)
-			if err != nil || len(visible) != len(conflict.StaleIDs) {
+			if visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs); err != nil || len(visible) != len(conflict.StaleIDs) {
 				writeError(w, http.StatusForbidden, "Cannot read the selected issues")
 				return
 			}
@@ -5608,6 +5613,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if readErr == nil {
 			conflict.Current, readErr = s.projectIssueRecordReferences(r, metadata, query, conflict.Current)
+		}
+		if readErr == nil && !s.authDisabled {
+			readErr = s.validateResourceReadAccess(r, conflict.Access)
 		}
 		if readErr != nil {
 			issueRecordsErrorFor(w, r, readErr)

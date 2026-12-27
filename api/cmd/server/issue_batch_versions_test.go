@@ -232,3 +232,32 @@ func TestBatchVersionsStatements(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchVersionsRevoked(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	s := f.reset(t, "warm")
+	viewer, id := f.principals[4].user, f.hidden.ID
+	r := f.literalRequest(viewer, nil, nil)
+	_, query, err := s.issueRecordsQuery(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{id}
+	if visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, ids); err != nil || !visible[id] {
+		t.Fatalf("expected private team access at admission: %v", err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	const title = "Revised private title"
+	peer := &server{store: f.repository}
+	if w := f.patch(peer, f.principals[1].user, nil, id, map[string]any{"title": title}, false); w.Code != http.StatusOK {
+		t.Fatalf("peer edit status=%d", w.Code)
+	}
+	versions := map[string]int64{id: f.hidden.Version}
+	update := map[string]any{"title": "Requested change"}
+	batchConflictRows(t, f.batchRequest(t.Context(), s, f.principals[1].user, nil, ids, update, versions, false), id)
+	w := f.batchRequest(r.Context(), s, viewer, nil, ids, update, versions, false)
+	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), id) || strings.Contains(w.Body.String(), title) ||
+		strings.Contains(w.Body.String(), "staleIds") || strings.Contains(w.Body.String(), "current") {
+		t.Fatalf("expected a refusal without issue data, status=%d", w.Code)
+	}
+}
