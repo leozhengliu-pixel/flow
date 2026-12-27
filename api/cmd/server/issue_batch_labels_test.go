@@ -817,3 +817,37 @@ func TestIssueLabelIntentDecodeAllocations(t *testing.T) {
 		}
 	}
 }
+
+func sharedLabelIssue(t *testing.T) (scaleIssueUpdateFixture, *server, domain.User, string) {
+	t.Helper()
+	f := scaleIssueUpdateSetup(t)
+	viewer, id := f.principals[4].user, f.hidden.ID
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		issue, _ := issueByID(data, id)
+		issue.Version = 1
+		issue.Permissions = []domain.IssuePermission{{ID: "share", IssueID: id, SubjectType: "user", SubjectID: viewer.ID, Role: "editor"}}
+		issue.Labels = []domain.IssueLabel{*labelByID(data, "triage-l-private")}
+	}
+	return f, f.reset(t, "installed"), viewer, id
+}
+
+// A direct grant keeps the issue editable, but replies must use the editor's current team visibility.
+func TestBatchLabelIntentReplyAccess(t *testing.T) {
+	f, s, viewer, id := sharedLabelIssue(t)
+	r := f.literalRequest(viewer, nil, nil)
+	_, query, err := s.issueRecordsQuery(r)
+	if err != nil || !slices.Contains(query.Access.VisibleTeamIDs, f.private) {
+		t.Fatalf("initial visibility: %v", err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	add := map[string]any{"addedLabelIds": []string{"triage-l-public"}}
+	for range 2 {
+		w := f.batchRequest(r.Context(), s, viewer, nil, []string{id}, add, nil, false)
+		checkBatchLabels(t, w, map[string][]string{id: {"triage-l-public"}}, 2)
+	}
+	w := f.batchRequest(r.Context(), s, viewer, nil, []string{id}, add, map[string]int64{id: 1}, false)
+	if row := batchConflictRows(t, w, id)[0]; !slices.Equal(issueLabelIDs(row.Labels), []string{"triage-l-public"}) {
+		t.Fatal("conflict projection differs")
+	}
+}

@@ -293,6 +293,7 @@ dialect	./cmd/server	TestBatchLabelIntentInheritedRole
 dialect	./cmd/server	TestBatchLabelIntentPeerSLA
 dialect	./cmd/server	TestBatchLabelIntentReceivers
 dialect	./cmd/server	TestBatchLabelIntentReceiversOnPeer
+dialect	./cmd/server	TestBatchLabelIntentReplyAccess
 dialect	./cmd/server	TestBatchLabelIntentRevoked
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic

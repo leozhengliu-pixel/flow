@@ -5524,6 +5524,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	editLabels := input.Update.EditsLabels()
 	var editors issueEditors
+	var labelQuery store.IssueRecordQuery
 	if editLabels {
 		if version := input.Update.ExpectedVersion; version != nil {
 			if input.ExpectedVersions != nil {
@@ -5539,6 +5540,12 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		editors, err = s.issueEditors(r)
 		if err == nil {
 			ctx, err = editors.bind(r)
+		}
+		if err == nil && !s.authDisabled {
+			view := editors.views[0]
+			policy, _, scopeErr := s.store.ProjectDirectoryScope(view)
+			err = scopeErr
+			labelQuery.Access, labelQuery.AllowedTeamIDs = s.issueRecordAccess(r, view.IssueRolePolicy(), policy)
 		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
@@ -5751,10 +5758,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
 	}
 	if err == nil && editLabels {
-		metadata, query, readErr := s.issueRecordsQuery(r)
-		err = readErr
-		if err == nil {
-			updated, err = s.projectIssueRecordReferences(r, metadata, query, updated)
+		labelQuery.Workspace = workspaceKey(r)
+		updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, labelQuery, updated)
+		if err == nil && !s.authDisabled {
+			err = s.validateResourceReadAccess(r, editors.views[0])
 		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
