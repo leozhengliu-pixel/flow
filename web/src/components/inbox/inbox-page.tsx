@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 
 import { InboxDetailError, InboxDetailLoading, InboxDetailPreview } from './inbox-detail-preview'
@@ -82,8 +83,45 @@ export function InboxPage(props: InboxPageProps) {
     onSelectedIdChange: props.onSelectedIdChange,
     persistence: props.adapter,
   })
+  // Keep the last complete issue in place while the list moves. Selection,
+  // read receipts and context requests still follow every arrow immediately.
   const selected = props.notifications.find(notification => notification.id === props.selectedId)
-  const detail = selected ? props.renderDetail(selected) : null
+  const [pendingDetail, setPendingDetail] = useState<{ from: string; to: string; pane: ReactNode }>()
+  const moving = pendingDetail && pendingDetail.to === selected?.id && selected.issueState &&
+    props.notifications.some(row => row.id === pendingDetail.from && row.issueState)
+  const recent = useRef(false)
+  useLayoutEffect(() => {
+    // Measure the pause after the selection paints. Mounting the first
+    // issue can itself take longer than the interval between key presses.
+    if (pendingDetail && !moving) { setPendingDetail(undefined); return }
+    if (!props.selectedId) return
+    recent.current = true
+    let timer = 0
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          recent.current = false
+          setPendingDetail(undefined)
+        }, 120)
+      })
+    })
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer) }
+  }, [props.selectedId, moving, pendingDetail])
+  useLayoutEffect(() => {
+    if (!moving) return
+    // Switch before shortcut handlers or a pointer interaction reaches the pane.
+    const finish = (event: Event) => {
+      if (event instanceof KeyboardEvent && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) return
+      if (event.type !== 'keydown' && !(event.target instanceof Element && event.target.closest('.flow-inbox-detail'))) return
+      flushSync(() => setPendingDetail(undefined))
+    }
+    const events = ['keydown', 'pointermove', 'pointerdown', 'focusin']
+    for (const type of events) window.addEventListener(type, finish, true)
+    return () => {
+      for (const type of events) window.removeEventListener(type, finish, true)
+    }
+  }, [moving])
+  const detail = selected && !moving ? props.renderDetail(selected) : null
   const mutationError = controller.error?.message ?? pageError
   const closeDetail = () => {
     const id = selected?.id
@@ -107,7 +145,7 @@ export function InboxPage(props: InboxPageProps) {
     }
   }
 
-  const preview = selected && detail ? (
+  const preview = moving ? pendingDetail.pane : selected && detail ? (
     <InboxDetailPreview
       notification={selected}
       pending={Boolean(controller.pending[selected.id])}
@@ -136,6 +174,13 @@ export function InboxPage(props: InboxPageProps) {
       {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : detail.content}
     </InboxDetailPreview>
   ) : undefined
+
+  const navigate = (next: InboxNotificationRowData) => {
+    setPendingDetail((moving || recent.current) && selected?.issueState && next.issueState && (moving || detail?.issue)
+      ? { from: moving ? pendingDetail.from : selected.id, to: next.id, pane: preview }
+      : undefined)
+    controller.actions.open(next)
+  }
 
   return (
     <div className="flow-framed-workspace flow-inbox-page-composition" ref={compositionRef}>
@@ -174,7 +219,8 @@ export function InboxPage(props: InboxPageProps) {
               hasMore={props.hasMore}
               loadingMore={props.loadingMore}
               onLoadMore={props.onLoadMore}
-              onOpen={controller.actions.open}
+              onOpen={row => { setPendingDetail(undefined); controller.actions.open(row) }}
+              onNavigate={navigate}
               onReadChange={(notification, read) => void controller.actions.setRead(notification, read).catch(() => undefined)}
               onDelete={notification => void controller.actions.delete(notification).catch(() => undefined)}
               onSnooze={(notification, preset) => void controller.actions.snooze(notification, preset).catch(() => undefined)}

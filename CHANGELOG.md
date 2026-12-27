@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Moving quickly through Inbox issues with the arrow keys keeps the current detail visible until the next issue opens.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - The status history of an issue includes the type of each status for members too.
 - After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.

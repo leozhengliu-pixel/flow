@@ -7,6 +7,7 @@ import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 import { InboxNotificationRow, type InboxNotificationRowData, type InboxNotificationRowProps } from './notification-row'
 
 export interface InboxNotificationListProps extends Pick<InboxNotificationRowProps, 'onOpen' | 'onReadChange' | 'onDelete' | 'onSnooze' | 'onFavoriteChange' | 'onCopyLink' | 'onCopyIdentifier' | 'pulseFrequency' | 'onPulseFrequencyChange'> {
+  onNavigate?: (notification: InboxNotificationRowData) => void
   notifications: InboxNotificationRowData[]
   filterHiddenCount?: number
   onClearFilters?: () => void
@@ -27,7 +28,7 @@ function InboxVirtualFooter({ context }: { context: InboxListContext }) {
   return <>{context.action}{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
 }
 
-export function InboxNotificationList({ notifications, selectedId = null, pending, fill, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
+export function InboxNotificationList({ notifications, onNavigate, selectedId = null, pending, fill, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
   const listRef = useRef<HTMLElement | null>(null)
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
@@ -69,7 +70,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     if (!target) return
     focusedRowRef.current = { id: target.id, index: next }
     // Directional navigation carries the active detail to the adjacent row.
-    if (next !== current) rowActions.onOpen(target)
+    if (next !== current) (onNavigate ?? rowActions.onOpen)(target)
     if (virtualized) {
       virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => focusRow(listRef.current, target.id)))
