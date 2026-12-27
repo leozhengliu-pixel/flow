@@ -446,7 +446,9 @@ the `admin` scope); they are part of the public contract (tag
 Keep any `webhookSecret` returned on creation or update. On [a signing warning](api.md#oauth-applications),
 use PUT with the returned application ID to confirm signing.
 
-Invalid manifests return `400` with `{"error": "...", "issues": [...]}`.
+If a manifest fails validation, creation and update return `400` with
+`{"error": "...", "issues": [...]}`. The validation endpoint returns `200`
+with `valid: false` and a list of `issues`.
 
 ### Pre-filled setup links
 
