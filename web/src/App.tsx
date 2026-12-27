@@ -7072,6 +7072,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "agent" && route.kind === "agent" && (
           <AgentPage
+            key={`${data.workspace.id}:${data.viewer.id}`}
             chatSlug={route.chatSlug}
             data={data}
             onNavigate={navigateTo}
@@ -8741,6 +8742,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <Suspense fallback={null}>
       {toolbarAgentSession && (
         <AgentChatPanel
+          key={`${data.workspace.id}:${data.viewer.id}`}
           data={data}
           initialSession={toolbarAgentSession}
           issues={toolbarAgentIssues}
@@ -8795,7 +8797,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
           return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
         })()}
-        key={floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}
+        key={`${data.workspace.id}:${data.viewer.id}:${floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}`}
         initialSession={floatingAgentSession}
         initialPrompt={floatingAgentRequest?.prompt}
         initialQuote={floatingAgentRequest?.quote}

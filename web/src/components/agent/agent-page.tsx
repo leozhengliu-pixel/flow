@@ -33,7 +33,7 @@ import { parseAgentAnswer, splitAgentSuggestions } from "./agent-answer-content"
 import { AgentWorkGroup } from "./agent-work-group";
 import { AgentQuestionPrompt } from "./agent-approval-question";
 import { formatAgentTime, shouldShowAgentTime } from "./agent-time";
-import { clearAgentDraft, readAgentDraft, writeAgentDraft } from "./agent-drafts";
+import { agentPageDraftKey, clearAgentDraft, readAgentDraft, writeAgentDraft } from "./agent-drafts";
 import styles from "./agent-page.module.css";
 import { AgentMentionInput, type AgentMention, type AgentSkillMention } from "./agent-mention-input";
 import { AttachmentRemoveButton } from '@/components/ui/attachment-remove-button'
@@ -130,7 +130,7 @@ export function AgentPage({
   }, []);
   useLiveAgentSessionsVersion();
   const historyRequested = new URLSearchParams(window.location.search).get("history") === "1";
-  const agentDraftKey = `flow:agent-draft:${data.workspace.id}`;
+  const agentDraftKey = agentPageDraftKey(data);
   const restoredAgentDraft = useRef(readAgentDraft(agentDraftKey));
   const restoreFrame = useRef(0);
   const [seenAgentSessions, setSeenAgentSessions] = useState(data.agentSessions);
