@@ -1,4 +1,4 @@
-import type { Cycle, Issue, TeamSettings } from '@/types/flow'
+import type { BootstrapData, Cycle, Issue, TeamSettings } from '@/types/flow'
 import { estimatePoints, teamUsesEstimates } from '@/lib/estimates'
 
 export interface CycleStats {
@@ -190,3 +190,9 @@ export function cycleStatusLabel(status: Cycle['status']) {
   return status[0].toUpperCase() + status.slice(1)
 }
 
+
+export function cycleMembers(data: Pick<BootstrapData, 'users' | 'teamMembers'>, teamId: string) {
+  const ids = new Set<string>()
+  for (const member of data.teamMembers) if (member.teamId === teamId) ids.add(member.userId)
+  return data.users.filter(user => ids.has(user.id))
+}
