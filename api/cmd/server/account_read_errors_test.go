@@ -151,9 +151,9 @@ func TestMigrationPreviewRetriesDirectoryRead(t *testing.T) {
 			}
 			return data.MigrationJobs
 		}
-		fault := refuseQuery(ctx, ".ListMembers")
+		fault := refuseQuery(ctx, ".SelectedMembers")
 		if status := preview(fault); status != 503 || !fault.fired.Load() || len(jobs()) != 0 {
-			t.Fatalf("refused preview returned %d with %d jobs", status, len(jobs()))
+			t.Fatalf("refused preview returned %d with %d jobs, fault fired=%t", status, len(jobs()), fault.fired.Load())
 		}
 		if status := preview(ctx); status != 201 {
 			t.Fatalf("preview retry returned %d", status)

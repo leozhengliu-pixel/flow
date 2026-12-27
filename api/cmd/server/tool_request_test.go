@@ -557,13 +557,13 @@ func TestSQLiteToolSlotBudget(t *testing.T) {
 
 func mcpSlowValues(t *testing.T, log *slowRequestLog) map[string]*common.AnyValue {
 	t.Helper()
-	log.rec.Close(t.Context())
+	log.export(t)
 	var batch logs.ExportLogsServiceRequest
 	if err := proto.Unmarshal(log.body.Bytes(), &batch); err != nil {
 		t.Fatal(err)
 	}
 	if len(batch.ResourceLogs) != 1 || len(batch.ResourceLogs[0].ScopeLogs) != 1 {
-		t.Fatal("expected one batch of slow events")
+		t.Fatalf("expected one batch of slow events, got %d resource logs in %d bytes", len(batch.ResourceLogs), log.body.Len())
 	}
 	records := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
 	if len(records) != 1 || records[0].EventName != "flow.request.slow" {

@@ -498,6 +498,7 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 			permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: id, Role: "viewer"})
 		}
 	})
+	s.store.SetDefaultViewerForTesting(t, db.users[0])
 	s.uploadPath = t.TempDir()
 	handler := db.handlerFor(t, s, false)
 	doc := requestJSON[domain.Document](t, handler, "POST", "/api/documents", map[string]string{"title": "Team notes"}, 201)
@@ -539,8 +540,9 @@ func TestProjectDisplayDefaultDirectory(t *testing.T) {
 }
 
 func TestUsernameDirectoryWrite(t *testing.T) {
-	for _, layout := range []string{"split", "inline"} {
+	for _, layout := range []string{"split", "split-settings", "inline"} {
 		t.Run(layout, func(t *testing.T) {
+			allSettings := layout != "split"
 			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 				data.Members = []domain.WorkspaceMember{}
 				if data.UserSettings == nil {
@@ -552,16 +554,18 @@ func TestUsernameDirectoryWrite(t *testing.T) {
 					if layout == "inline" {
 						data.Members = append(data.Members, domain.WorkspaceMember{User: data.Users[len(data.Users)-1], Role: "member", Status: "active"})
 					}
-					if i == 59 || layout == "inline" {
+					if i == 59 || allSettings {
 						data.UserSettings[id] = domain.UserSettings{UserID: id, Username: id}
 					}
 				}
 			})
 			user := db.users[0].ID
+			var users, members, settingsCount int
 			err := s.store.MutateMemberUsername(t.Context(), db.key, user, "updated", func(data *domain.Bootstrap) error {
+				users, members, settingsCount = len(data.Users), len(data.Members), len(data.UserSettings)
 				for i := range 60 {
 					id := fmt.Sprintf("user%02d", i)
-					if (i == 59 || layout == "inline") && data.UserSettings[id].Username != id {
+					if (i == 59 || allSettings) && data.UserSettings[id].Username != id {
 						return fmt.Errorf("missing username %s", id)
 					}
 					if !slices.ContainsFunc(data.Users, func(u domain.User) bool { return u.ID == id }) {
@@ -574,7 +578,7 @@ func TestUsernameDirectoryWrite(t *testing.T) {
 				return nil
 			})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("username write with callback users=%d members=%d settings=%d: %v", users, members, settingsCount, err)
 			}
 			saved := savedCollectionData(t, s.store, db.key)
 			if saved.UserSettings[user].Username != "updated" || saved.UserSettings["user59"].Username != "user59" {

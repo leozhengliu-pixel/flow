@@ -65,11 +65,11 @@ func TestMigrationReadsBeforeDelivery(t *testing.T) {
 				cause  error
 				status int
 			}{{syscall.ECONNRESET, 503}, {errors.New("invalid stored record"), 500}} {
-				fault := refuseQuery(ctx, ".ListMembers")
+				fault := refuseQuery(ctx, ".SelectedMembers")
 				fault.cause = failure.cause
 				w := request(fault)
 				if !fault.fired.Load() || w.Code != failure.status || w.Header().Get("Content-Disposition") != "" || invites() != before || len(sink.take()) != 0 {
-					t.Fatalf("%s with refused directory got %d", tc.name, w.Code)
+					t.Fatalf("%s with refused directory got %d, fault fired=%t", tc.name, w.Code, fault.fired.Load())
 				}
 			}
 			w := request(ctx)
