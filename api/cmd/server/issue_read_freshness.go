@@ -22,6 +22,7 @@ type issueReadRetry struct {
 	anchorRetry    bool
 	projectRetried bool
 	rate           *apiRateDecision
+	rateSubject    apiRateSubject
 }
 
 type issueReadAttempt struct {

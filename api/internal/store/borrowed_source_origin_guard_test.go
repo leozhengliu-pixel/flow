@@ -253,7 +253,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "ec5d26bb2cc691af1fa21636427af169505ff314c04b79e0925cb4b07b6dfc67",
+		"../../cmd/server/issue_record_authorization_read.go": "18ed71ebc4af56655344dc15e0879a9aba11af67608db4f44c74258c26d25c31",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "c360bd6388e29c52ee80502ff78ce943ed8eac1f290f9e9ff27b1f94bdc4fe35",
@@ -447,6 +447,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",
 		// Role lookup rejects a conflicting snapshot and returns owned JSON
 		// for up to two workspace users without retaining a reader.
+		// Manifest statuses share the workspace reader or a local read-only
+		// transaction. Only the two catalog statuses leave that snapshot.
 		"record_reads.go": "11971bf333dd06d98de040ade56c2cc94335a560d75bc3208fa13bd5653f9af3",
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
@@ -536,6 +538,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
+		"record_reads.go:ReadManifestStatuses:sql":                          1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
 		"review_list.go:readReviewListPage:sql":                             1,
 		"sync_requests.go:visitRequest:sql":                                 1,

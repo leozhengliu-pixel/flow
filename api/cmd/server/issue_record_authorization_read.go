@@ -82,10 +82,10 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		if create && writeRestartFrom(r) == nil {
 			r = r.WithContext(context.WithValue(r.Context(), writeRestartKey{}, &writeRestart{}))
 		}
-		// The installed project handler can retry in place, while a bootstrap
-		// restarts here. Neither needs a snapshot until a refresh starts.
+		// Keep the same rate decision across read attempts, including a
+		// switch between installed metadata and a SQL snapshot.
 		var installed issueReadRetry
-		if detail || bootstrapRoute || window {
+		if get {
 			r = r.WithContext(context.WithValue(r.Context(), installedReadKey{}, &installed))
 		}
 		var createWorkspaceID string

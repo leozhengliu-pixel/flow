@@ -453,9 +453,9 @@ func apiRateLimitedRoute(path string) bool {
 type readRateChargedKey struct{}
 
 func (retry *issueReadRetry) charge(w http.ResponseWriter, r *http.Request, limiter *apiRateLimiter, subject apiRateSubject) bool {
-	if retry.rate == nil {
+	if retry.rate == nil || retry.rateSubject != subject {
 		decision := limiter.check(r.Context(), r, subject)
-		retry.rate = &decision
+		retry.rate, retry.rateSubject = &decision, subject
 	}
 	return retry.rate.write(w)
 }

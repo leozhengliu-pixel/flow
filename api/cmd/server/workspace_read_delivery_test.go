@@ -35,6 +35,54 @@ func (b *malformedVisibilityBody) Read(p []byte) (int, error) {
 	return copy(p, "{"), io.EOF
 }
 
+func TestInstalledReadRetryRate(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	limits := defaultAPIRateLimitConfig()
+	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+	t.Run("directory", func(t *testing.T) {
+		s := &server{store: f.repository, apiRateLimiter: newAPIRateLimiter(limits, nil)}
+		mux := http.NewServeMux()
+		calls := 0
+		mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				publicDirectoryError(w, r, store.ErrResourceAccessChanged)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			w := serveWorkspaceReadRetry(s, mux, scaleSmallReadRequest(f, "/api/projects"))
+			if w.Code != want || calls != 2 || w.Header().Get("X-RateLimit-Requests-Remaining") != "0" {
+				t.Fatalf("calls=%d status=%d want=%d", calls, w.Code, want)
+			}
+		}
+	})
+	t.Run("different subject", func(t *testing.T) {
+		buckets := &scriptedBuckets{}
+		s := &server{store: f.repository, apiRateLimiter: newAPIRateLimiter(limits, buckets)}
+		user := domain.User{ID: "first"}
+		limited := s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if authUser(r).ID == "first" {
+				user.ID = "second"
+				if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+					t.Fatal("missing manifest retry")
+				}
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		handler := s.retryInstalledAuthorization(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			limited.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user)))
+		}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/sync/manifest?surface=resource-window"))
+		if w.Code != http.StatusNoContent || len(buckets.keys) != 2 || buckets.keys[0] == buckets.keys[1] {
+			t.Fatalf("status=%d charges=%d", w.Code, len(buckets.keys))
+		}
+	})
+}
+
 func TestWorkspaceReadAdmission(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
