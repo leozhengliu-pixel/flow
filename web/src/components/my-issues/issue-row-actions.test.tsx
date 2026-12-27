@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { toast } from '@/lib/toast'
+import type { TeamSettings } from '@/types/flow'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { IssueRowActionsProvider } from './issue-row-actions'
@@ -15,9 +16,9 @@ describe('row context menu', () => {
   it('offers estimates when the row inherits its scale', async () => {
     const issue = makeIssue()
     const data = makeBootstrap({ issues: [issue], teamSettings: {
-      [issue.team.id]: { estimateType: 'notUsed', inheritIssueEstimation: true, parentTeamId: 'parent' },
-      parent: { estimateType: 'fibonacci', estimateAllowZero: true },
-    } as import('@/types/flow').BootstrapData['teamSettings'] })
+      [issue.team.id]: { estimateType: 'notUsed', inheritIssueEstimation: true, parentTeamId: 'parent' } as TeamSettings,
+      parent: { estimateType: 'fibonacci', estimateAllowZero: true } as TeamSettings,
+    } })
     const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
     render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
       <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()} onContextAction={vi.fn()}/>

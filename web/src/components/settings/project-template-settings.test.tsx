@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BootstrapData, ProjectTemplate } from '@/types/flow'
+import type { BootstrapData, ProjectTemplate, TeamSettings } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
   createProjectTemplate: vi.fn(),
@@ -137,9 +137,9 @@ describe('project template editor', () => {
     const user = userEvent.setup()
     const base = fixture()
     const data = { ...base, teamSettings: {
-      [base.teams[0].id]: { estimateType: 'notUsed', parentTeamId: 'parent', inheritIssueEstimation: true },
-      parent: { estimateType: 'fibonacci', estimateAllowZero: true, estimateExtended: true },
-    } } as BootstrapData
+      [base.teams[0].id]: { estimateType: 'notUsed', parentTeamId: 'parent', inheritIssueEstimation: true } as TeamSettings,
+      parent: { estimateType: 'fibonacci', estimateAllowZero: true, estimateExtended: true } as TeamSettings,
+    } }
     render(settings(data, 'new'))
     await user.type(screen.getByPlaceholderText('Add a descriptive name…'), 'Estimated')
     await user.type(screen.getByPlaceholderText('Project name'), 'Estimated project')
