@@ -2808,6 +2808,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if event != nil {
+		if before != nil && (event.Type == "team.archived" || event.Type == "team.updated" || event.Type == "team.unarchived") {
+			if err := tx.queueEstimateChanges(ctx, workspaceKey, before.TeamSettings, target.TeamSettings); err != nil {
+				return err
+			}
+		}
 		previous, err := storedEventPreviousValues(ctx, tx, workspaceKey, event.Type, event.AggregateID, event.PreviousValues)
 		if err != nil {
 			return err

@@ -36,7 +36,7 @@ func estimateHistoryFixture(t *testing.T, inherit, compact bool) (scaleFixture, 
 func TestProjectProgressEstimateStatements(t *testing.T) {
 	var before int64
 	for _, inherit := range []bool{false, true} {
-		f, view, issue, _ := estimateHistoryFixture(t, inherit, false)
+		f, view, issue, parent := estimateHistoryFixture(t, inherit, false)
 		var statements, historyReads atomic.Int64
 		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 			statements.Add(1)
@@ -51,6 +51,104 @@ func TestProjectProgressEstimateStatements(t *testing.T) {
 			t.Fatalf("statements before=%d after=%d history reads=%d", before, got, historyReads.Load())
 		}
 		before = got
+
+		ws := f.data.Workspace.URLKey
+		runProjectProgressFixture(t, view, ws)
+		input := domain.TeamSettingsMutationInput{EstimateCountUnestimated: new(false)}
+		if err := view.MutateWorkspace(WithColdWork(ctx, "team fixture"), ws, "team.settings_updated", parent, input, func(data *domain.Bootstrap) error {
+			settings := data.TeamSettings[parent]
+			settings.EstimateCountUnestimated = input.EstimateCountUnestimated
+			data.TeamSettings[parent] = settings
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if inherit {
+			settleWorkflowProgress(t, view, ws, issue.Project.ID)
+		} else {
+			requireNoEstimateJob(t, view, ws)
+		}
+	}
+}
+
+func requireNoEstimateJob(t *testing.T, view *SQLiteStore, ws string) {
+	t.Helper()
+	var n int
+	if err := view.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?", ws, PostCommitProjectProgress).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unchanged effective estimate queued %d jobs: %v", n, err)
+	}
+}
+
+func TestProjectProgressEstimateTeamChanges(t *testing.T) {
+	for _, change := range []string{"detach", "omitted", "archive", "retire", "purge", "shared purge"} {
+		t.Run(change, func(t *testing.T) {
+			f, view, issue, parent := estimateHistoryFixture(t, true, false)
+			ws, ctx := f.data.Workspace.URLKey, WithColdWork(t.Context(), "team fixture")
+			if change == "shared purge" {
+				if err := f.MutateWorkspace(ctx, ws, "progress.seed", "", nil, func(data *domain.Bootstrap) error {
+					other := issue
+					other.ID, other.Identifier = "other", "MID-1"
+					other.Team = data.Teams[domain.TeamIndex(data, "middle")]
+					other.State.ID, other.State.TeamID = "mid-started", "middle"
+					data.States = append(data.States, other.State)
+					data.Issues = append(data.Issues, other)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				view = scaleIssuePersistenceView(t, f, true, true)
+			}
+			event, id := "team.settings_updated", "middle"
+			var payload any
+			switch change {
+			case "detach":
+				payload = domain.TeamSettingsMutationInput{ParentTeamID: new("")}
+			case "archive":
+				event, id = "team.archived", parent
+			case "retire":
+				ctx = WithMetadataFields(ctx, "teams", "teamSettings", "teamMembers", "users")
+				event, id = "team.updated", parent
+				payload = domain.TeamMutationInput{Retired: new(true), SubTeamAction: "detach"}
+			case "purge", "shared purge":
+				event = "team.deleted"
+			}
+			err := view.MutateWorkspace(ctx, ws, event, id, payload, func(data *domain.Bootstrap) error {
+				now := time.Now().UTC()
+				switch change {
+				case "archive":
+					data.Teams[domain.TeamIndex(data, parent)].ArchivedAt = &now
+				case "retire":
+					data.Teams[domain.TeamIndex(data, parent)].RetiredAt = &now
+				case "purge", "shared purge":
+					return ApplyTeamDeletion(data, id)
+				}
+				settings := data.TeamSettings["middle"]
+				if change != "omitted" {
+					settings.ParentTeamID = ""
+				}
+				settings.InheritIssueEstimation = false
+				data.TeamSettings["middle"] = settings
+				domain.RebuildTeamDirectory(data)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			settleWorkflowProgress(t, view, ws, issue.Project.ID)
+			points := storedProgress(t, view, ws, issue.Project.ID)
+			if len(points) < 2 || points[0].ScopeCount != 1 || points[0].ScopeEstimate != 0 {
+				t.Fatalf("expected one remaining issue worth zero, got %+v", points)
+			}
+			if change == "archive" {
+				if err := view.MutateWorkspace(ctx, ws, "team.unarchived", parent, nil, func(data *domain.Bootstrap) error {
+					data.Teams[domain.TeamIndex(data, parent)].ArchivedAt = nil
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				requireNoEstimateJob(t, view, ws)
+			}
+		})
 	}
 }
 
