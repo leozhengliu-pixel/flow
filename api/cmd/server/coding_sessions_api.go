@@ -229,7 +229,11 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		var connected bool
 		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == domain.CodeHostGitLab {
-			connected = read.CodingConnectionActive(r.Context(), viewer.workspace)
+			connected, ok = read.CodingConnectionActive(r.Context(), viewer.workspace)
+			if !ok {
+				writeProjectionBusy(w, busyDeadlineRetryAfter)
+				return
+			}
 		} else {
 			connected, _ = host.Connected(r.Context(), viewer.workspace)
 		}
