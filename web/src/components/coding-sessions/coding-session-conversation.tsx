@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUpRight, ChevronDown } from 'lucide-react'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { approveCodingSession, promptCodingSession, restartCodingSession, stopCodingSession } from '@/lib/coding-sessions-api'
@@ -119,6 +119,17 @@ function PromptText({ text }: { text: string }) {
   return <>{parts.map((part, index) => part.length > 2 && part.startsWith('`') && part.endsWith('`') ? <code key={index}>{part.slice(1, -1)}</code> : part)}</>
 }
 
+// A stream update rebuilds turn wrappers, but retains each unchanged activity.
+const CodingAnswer = memo(AgentAnswerText)
+const CodingPrompt = memo(function CodingPrompt({ activity, stop, name, avatarUrl }: { activity: ApplicationActivity; stop: boolean; name: string; avatarUrl?: string }) {
+  const { t } = useI18n()
+  return <div className="cs-prompt-row"><div className="coding-session-prompt">
+    <header><UserAvatar className="coding-session-prompt-avatar" name={name} avatarUrl={avatarUrl} userId={activity.actorId}/><strong data-i18n-ignore>{name}</strong><PromptTime at={activity.createdAt}/></header>
+    {stop ? <p><em>{t('Stop requested')}</em></p> : activity.body && <p data-i18n-ignore><PromptText text={activity.body}/></p>}
+    <AgentMessageAttachments attachments={activity.metadata?.attachments}/>
+  </div></div>
+})
+
 /** A choice question reads as plain text with its options as bullets (no answer buttons); the viewer types the answer. */
 function questionMarkdown(activity: ApplicationActivity): string {
   const options = activity.type === 'elicitation' && activity.signal === 'select' ? activity.signalMetadata?.options ?? [] : []
@@ -218,7 +229,7 @@ export function CodingSessionConversation({ session, data, onChange, onOpenChang
       case 'reasoning': return <CodingReasoning key={key} activity={item.activity}/>
       case 'thinking': return <div key={key} className="cs-action" data-loading role="status"><div className="cs-action-header"><span className="cs-action-label"><CodingShimmer>{session.state === 'pending' && CODING_PHASE_LABELS[session.phase] ? `${t(CODING_PHASE_LABELS[session.phase])}…` : t('Thinking…')}</CodingShimmer></span></div></div>
       case 'text': return <Fragment key={key}>
-        <AgentAnswerText className="coding-session-markdown cs-text" data={data} markdown={questionMarkdown(item.activity)}/>
+        <CodingAnswer className="coding-session-markdown cs-text" data={data} markdown={questionMarkdown(item.activity)}/>
         {item === lastResponse && pr && !allCommits.length && <CodingPullRequestCard session={session} pr={pr} reviews={data.reviews ?? []} workspace={data.workspace.urlKey}/>}
       </Fragment>
       case 'auth': return <CodingAuthLine key={key} activity={item.activity} data={data}/>
@@ -250,13 +261,7 @@ export function CodingSessionConversation({ session, data, onChange, onOpenChang
         const turnCommits = commits.get(turn.id)
         return <section key={turn.id} className="cs-turn" data-last={last || undefined}>
           {turn.showTime && turn.at && <CodingTimeMarker at={turn.at}/>}
-          {turn.prompt && <div className="cs-prompt-row">
-            <div className="coding-session-prompt">
-              <header><UserAvatar className="coding-session-prompt-avatar" name={userName(turn.prompt.activity.actorId)} avatarUrl={data.users.find(user => user.id === turn.prompt!.activity.actorId)?.avatarUrl} userId={turn.prompt!.activity.actorId}/><strong data-i18n-ignore>{userName(turn.prompt.activity.actorId)}</strong><PromptTime at={turn.prompt.activity.createdAt}/></header>
-              {turn.prompt.stop ? <p><em>{t('Stop requested')}</em></p> : turn.prompt.activity.body && <p data-i18n-ignore><PromptText text={turn.prompt.activity.body}/></p>}
-              <AgentMessageAttachments attachments={turn.prompt.activity.metadata?.attachments}/>
-            </div>
-          </div>}
+          {turn.prompt && <CodingPrompt activity={turn.prompt.activity} stop={turn.prompt.stop} name={userName(turn.prompt.activity.actorId)} avatarUrl={data.users.find(user => user.id === turn.prompt!.activity.actorId)?.avatarUrl}/>}
           {index === 0 && !turn.prompt && issuePrompt && issue && <div className="cs-prompt-row">
             <div className="coding-session-prompt">
               <header><UserAvatar className="coding-session-prompt-avatar" name={userName(session.creatorId)} avatarUrl={creator?.avatarUrl} userId={creator?.id}/><strong data-i18n-ignore>{userName(session.creatorId)}</strong><PromptTime at={session.createdAt}/></header>
