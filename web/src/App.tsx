@@ -403,7 +403,7 @@ import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
-import { pausePaging, readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
 import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
@@ -753,7 +753,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const page = await listIssueRecords({ filter: scope.filter, archived: 'all', limit: 500, cursor }, undefined, workspaceKey);
       items.push(...page.items);
       cursor = page.hasMore ? page.nextCursor : undefined;
-      if (cursor && !page.items.length) await pausePaging();
     } while (cursor);
     dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? mergeScopedIssues(current, items, scope.owns) : current);
   }, []);

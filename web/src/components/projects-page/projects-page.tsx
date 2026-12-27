@@ -399,7 +399,6 @@ export function ProjectsPage({
                 pages.push({ ...page, items, customerSummaries: summaries, customers })
               }
               after = page.hasMore ? page.nextCursor : undefined
-              if (automatic && after && !items.length) await pausePaging(controller.signal, scroller)
             } while (!append && after && pages.length < requestedDepth)
           } catch (error) {
             if (controller.signal.aborted || read.active()) throw error

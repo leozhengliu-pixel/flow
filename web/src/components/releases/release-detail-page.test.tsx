@@ -212,20 +212,3 @@ it('flushes the last release note edit queued behind a pending save', async () =
     } finally { flush.release(); view.unmount() }
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
-
-it('paces successive empty release issue pages', async () => {
-  const { listIssueRecords } = await import('@/lib/api')
-  vi.useFakeTimers()
-  try {
-    let count = 0
-    vi.mocked(listIssueRecords).mockImplementation(async () => {
-      const nextCursor = String(++count)
-      await new Promise(resolve => setTimeout(resolve, 100))
-      return { items: [], hasMore: true, nextCursor, total: -1 }
-    })
-    const data = makeBootstrap({ favorites: [], releasePipelines: [pipeline], releases: [release] })
-    render(<MemoryRouter><I18nProvider><ReleaseDetailPage data={data} pipeline={pipeline} release={{ ...release, issueIds: ['one'] }} tab="release-notes" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/></I18nProvider></MemoryRouter>)
-    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
-    expect(count).toBe(6)
-  } finally { vi.useRealTimers() }
-})

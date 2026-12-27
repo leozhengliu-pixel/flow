@@ -20,7 +20,7 @@ vi.mock('@/components/ui/virtual-column-list', async original => {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
-it.each(['503', 'empty', 'abort'])('paces project list appends after %s', async failure => {
+it.each(['503', 'abort'])('paces project list appends after %s', async failure => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.useFakeTimers()
   const data = makeBootstrap({ projects: [] })
@@ -31,8 +31,7 @@ it.each(['503', 'empty', 'abort'])('paces project list appends after %s', async 
       count++
       await new Promise(resolve => setTimeout(resolve, 100))
       if (failure === '503') throw Object.assign(new ApiError('Unavailable', 503), { retryAfterMs: 12_000 })
-      if (failure === 'abort') throw new DOMException('Aborted', 'AbortError')
-      return { items: [], hasMore: true, nextCursor: String(count), total: 200 }
+      throw new DOMException('Aborted', 'AbortError')
     })
   render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 400, itemHeight: 36 }}>
     <ProjectsPage projects={data.projects} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data}/>

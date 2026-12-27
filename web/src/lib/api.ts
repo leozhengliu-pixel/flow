@@ -1,4 +1,3 @@
-import { pausePaging } from '@/lib/read-retry'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
@@ -1538,7 +1537,6 @@ export async function listReviews(workspaceKey = currentWorkspaceKey()): Promise
       onResponse: (response) => { cursor = response.headers.get("X-Next-Cursor"); },
     });
     reviews.push(...page);
-    if (cursor && !page.length) await pausePaging();
   } while (cursor);
   return reviews;
 }

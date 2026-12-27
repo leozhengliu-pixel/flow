@@ -1,4 +1,3 @@
-import { pausePaging } from '@/lib/read-retry'
 import { ApiError, request } from '@/lib/api-client'
 import type { ProjectQueryPage } from '@/lib/api'
 import type { Initiative, InitiativeUpdate, ProjectRelation, ProjectUpdate } from '@/types/flow'
@@ -78,7 +77,6 @@ export async function readUpdateWindow<T extends ProjectUpdate | InitiativeUpdat
       chunks.push(chunk); bytes += chunk.byteLength
       if (bytes > 8 * 1024 * 1024) throw new ApiError('Update exceeds the window budget', 501)
       next = fragment.hasMore ? fragment.nextCursor : undefined
-      if (next && !chunk.length) await pausePaging(signal)
     } while (next)
     const raw = new Uint8Array(bytes)
     let offset = 0

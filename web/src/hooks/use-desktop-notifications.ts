@@ -1,4 +1,3 @@
-import { pausePaging } from '@/lib/read-retry'
 import { useEffect } from 'react'
 
 import { effectivePulseFrequency, isPulseSummaryNotification, pulseSummaryText, pulseSummaryTitle } from '@/components/inbox/pulse-summary-model'
@@ -46,7 +45,6 @@ export function useDesktopNotifications(data: BootstrapData | null) {
           if (page.notifications.length) await acknowledgeDesktopNotifications(page.notifications.map(item => item.id), workspaceKey)
           if (page.nextCursor === cursor) break
           cursor = page.hasMore ? page.nextCursor : undefined
-          if (cursor && !page.notifications.length) await pausePaging(abort.signal)
         } while (cursor && !abort.signal.aborted)
       } catch { /* Realtime activity or window focus retries. */ }
       finally {

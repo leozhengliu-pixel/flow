@@ -420,30 +420,6 @@ describe('usePagedInbox', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it.each(['reload', 'scroll'])('paces successive empty pages on %s', async mode => {
-    vi.useFakeTimers()
-    try {
-      if (mode === 'scroll') vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'start' }))
-      let count = 0
-      vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
-        count++
-        await new Promise(resolve => setTimeout(resolve, 100))
-        return list([], { nextCursor: String(count), hasMore: true })
-      })
-      renderInbox(pagedData())
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-      if (mode === 'scroll') fireEvent.scroll(row('Daily Pulse').closest('[role="list"]')!)
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
-      expect(count).toBe(8)
-      if (mode === 'scroll') {
-        const before = count
-        fireEvent.scroll(row('Daily Pulse').closest('[role="list"]')!)
-        await act(async () => {})
-        expect(count).toBe(before + 1)
-      }
-    } finally { vi.useRealTimers() }
-  })
-
   it('goes on past a first page without readable rows', async () => {
     vi.mocked(fetchInboxNotifications)
       .mockResolvedValueOnce(list([], { unreadCount: 1, nextCursor: 'cursor-1', hasMore: true }))
