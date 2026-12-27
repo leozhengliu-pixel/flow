@@ -246,7 +246,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "f4d44182e7e426a0072860208a4830700f0b29debc730be395f207aec767ade1",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
-		"../../cmd/server/personal_data.go":      "1facaae24b1712fbfb9f2a590ebe73c12a17ce88e9d89a68511e41870a0831ac",
+		"../../cmd/server/personal_data.go":      "5a8aa8c747c68547995b91b5d750c912707351bb96c4d878a7074e2dccdbd51a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.

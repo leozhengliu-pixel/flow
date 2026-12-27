@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"container/list"
 	"context"
@@ -680,7 +681,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 	}
 	text := func(body []byte) string {
 		var value string
-		_ = json.Unmarshal(body, &value)
+		err = cmp.Or(err, json.Unmarshal(body, &value))
 		return value
 	}
 	messages := make([]domain.AgentMessage, len(session.Messages))
@@ -721,7 +722,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 		message.Parts = parts
 	}
 	session.Messages = messages
-	return session, nil
+	return session, err
 }
 
 // offloadWorkspace names the workspace bodies are stored under; "" is the

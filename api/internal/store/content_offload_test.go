@@ -676,3 +676,24 @@ func TestInstalledSessionRowStoredIgnoresKeyOrder(t *testing.T) {
 		t.Fatal("the comparison leaked metadata work")
 	}
 }
+
+func TestTranscriptRejectsUnreadableText(t *testing.T) {
+	s, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const key = "agent-transcripts/session/text"
+	cache := s.db.content.cache
+	session := domain.AgentSession{Messages: []domain.AgentMessage{{Offloaded: domain.OffloadedContent{"content": {Key: key}}}}}
+	cache.put("test-workspace/"+key, []byte(`42`))
+	if _, err := s.LoadAgentSessionBodies(t.Context(), "test-workspace", session); err == nil {
+		t.Fatal("expected a text decoding error")
+	}
+	cache.remove("test-workspace/" + key)
+	cache.put("test-workspace/"+key, []byte(`"Recovered"`))
+	got, err := s.LoadAgentSessionBodies(t.Context(), "test-workspace", session)
+	if err != nil || len(got.Messages) != 1 || got.Messages[0].Content != "Recovered" || AgentSessionHasOffloaded(got) {
+		t.Fatal("expected recovered text", err)
+	}
+}

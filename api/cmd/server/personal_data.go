@@ -433,14 +433,13 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		if session.UserID != userID {
 			continue
 		}
-		loaded, err := s.store.LoadAgentSessionBodies(readCtx, key, session)
-		if err != nil {
+		if session, err = s.store.LoadAgentSessionBodies(readCtx, key, session); err != nil {
 			return err
 		}
-		if store.AgentSessionHasOffloaded(loaded) {
+		if store.AgentSessionHasOffloaded(session) {
 			return errors.New("chat body unavailable")
 		}
-		sessions = append(sessions, loaded)
+		sessions = append(sessions, session)
 	}
 	if err := out.add(dir+"agent-chats.json", map[string]any{
 		"conversations":   sessions,

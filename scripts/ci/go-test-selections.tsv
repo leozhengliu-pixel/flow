@@ -4632,6 +4632,7 @@ dialect	./internal/store	TestTimestampInputsOpaqueNativeRejectedBeforeCommit
 dialect	./internal/store	TestTimestampInputsProducerAndNativeIdentity
 dialect	./internal/store	TestTimestampInputsReplacedLocalNotAudited
 dialect	./internal/store	TestTimestampInputsRetryLimitAndFailureCleanup
+dialect	./internal/store	TestTranscriptRejectsUnreadableText
 dialect	./internal/store	TestTransformTimestampInputsClearedRegistries
 dialect	./internal/store	TestTransformTimestampInputsNativeIdentity
 dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards

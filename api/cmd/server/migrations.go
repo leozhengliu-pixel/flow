@@ -25,13 +25,11 @@ func migrationByID(data *domain.Bootstrap, id string) (*domain.MigrationJob, err
 func publicMigration(job domain.MigrationJob) domain.MigrationJob { job.Bundle = nil; return job }
 
 func migrationReadFailed(w http.ResponseWriter, data domain.Bootstrap, err error) bool {
-	if err == nil && data.Workspace.ID != "" {
-		return false
-	}
-	if !writeStoreReadUnavailable(w, err) {
+	failed := err != nil || data.Workspace.ID == ""
+	if failed && !writeStoreReadUnavailable(w, err) {
 		writeError(w, http.StatusInternalServerError, "Could not read migration data")
 	}
-	return true
+	return failed
 }
 
 // Invitations and remote changes may already be committed. Keep their IDs in the response.
