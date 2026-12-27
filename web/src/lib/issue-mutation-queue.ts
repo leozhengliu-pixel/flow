@@ -4,19 +4,10 @@ import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheC
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 
 /*
- * Issue writes are serialised per issue. An issue PATCH that carries
- * `expectedVersion` is a 409 when the stored version moved on, and every write
- * that changes an issue raises its version by exactly one. Without a queue, two
- * quick edits (a status then a priority, a shortcut while a picker's request is
- * in flight, a bulk edit next to a single one) both send the version the screen
- * showed, and the second is refused because of the first.
- *
- * The queue runs one write per issue at a time and remembers the run of
- * versions its own writes produced (`from` -> `to`). A queued write whose
- * expected version falls inside that run was based on a state only our own
- * writes have moved past, so it is sent with the newest version instead. Any
- * other expected version is sent as given: a change from another session still
- * answers 409.
+ * Writes run in order per issue. The server checks the fields of a
+ * versioned edit, so even a reply exactly one version ahead may be a
+ * repeat of the stored values after an unrelated edit. Only carry the
+ * returned version forward for the fields the server checked.
  *
  * A write can also change other issues as a side effect (closing the last
  * sub-issue closes its parent, closing a parent closes its sub-issues). The
@@ -25,7 +16,8 @@ import type { Issue, IssueUpdateInput } from '@/types/flow'
  * edit of the parent made before the realtime update arrives is not a 409.
  */
 
-type Lineage = { from: number; to: number; fields?: Map<string, number> }
+type Range = { from: number; to: number }
+type Lineage = Range & { fields: Map<string, Range>; lastChecked?: Range }
 const editFields = (input: IssueUpdateInput) => Object.entries(input).flatMap(([key, value]) => value == null || key.startsWith('expected') ? [] : [key])
 type Conflict = { version: number; error: ApiError<Issue> }
 type WaitingUpdate = { path: string; input: IssueUpdateInput; promise: Promise<Issue> }
@@ -69,7 +61,14 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
 function versionToSend(id: string, expected: number | undefined, input: IssueUpdateInput) {
   if (expected === undefined) return undefined
   const lineage = lineages.get(id)
-  return lineage && expected < lineage.to && editFields(input).every(key => expected >= (lineage.fields?.get(key) ?? lineage.from)) ? lineage.to : expected
+  if (!lineage) return expected
+  let version = Infinity
+  for (const key of editFields(input)) {
+    const range = lineage.fields.get(key) ?? lineage
+    if (expected < range.from) return expected
+    version = Math.min(version, range.to)
+  }
+  return Number.isFinite(version) && version > expected ? version : expected
 }
 
 function versionOf(value: unknown) {
@@ -89,23 +88,29 @@ function recordAffected(workspace: string, result: unknown) {
 }
 
 /** Records the version a successful write of this tab produced. */
-function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input: IssueUpdateInput = {}) {
+function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input?: IssueUpdateInput) {
   recordAffected(workspace, result)
   const version = versionOf(result)
   if (version === undefined) return
-  const lineage = lineages.get(id)
-  if (sent !== undefined) {
-    // Unchanged (a repeat of stored values keeps the version).
-    if (version <= sent) return
-    const prior: Lineage = lineage?.to === sent ? lineage : { from: sent, to: sent }
-    if (version === sent + 1) lineages.set(id, { ...prior, to: version })
-    else lineages.set(id, { from: version, to: version, fields: new Map(editFields(input).map(key => [key, prior.fields?.get(key) ?? prior.from])) })
-    return
+  const lineage: Lineage = lineages.get(id) ?? { from: version, to: version, fields: new Map<string, Range>() }
+  const extend = (prior: Range, base: number) => ({
+    from: prior.from <= base && base <= prior.to ? prior.from : base, to: version,
+  })
+  if (input) {
+    if (sent !== undefined && version <= sent) return
+    // An unconditional edit replaces its own fields even when queued behind a checked edit.
+    const base = sent ?? (lineage.lastChecked?.to === version - 1 ? lineage.lastChecked.from : version - 1)
+    lineage.lastChecked = sent !== undefined && version === sent + 1 ? { from: sent, to: version } : undefined
+    for (const key of editFields(input)) {
+      const prior = lineage.fields.get(key) ?? lineage
+      if (prior.to <= version) lineage.fields.set(key, extend(prior, base))
+    }
+  } else {
+    // Reactions and affected issues always advance by one.
+    if (lineage.to <= version) Object.assign(lineage, extend(lineage, version - 1))
+    for (const [key, prior] of lineage.fields) if (prior.to <= version) lineage.fields.set(key, extend(prior, version - 1))
   }
-  // A write without a version merges into the stored issue; one that changed
-  // it moved the version from `version - 1`.
-  if (lineage && version <= lineage.to) return
-  lineages.set(id, lineage && lineage.to === version - 1 ? { ...lineage, to: version } : { from: version - 1, to: version })
+  lineages.set(id, lineage)
 }
 
 function recordFailure(id: string, error: unknown) {
