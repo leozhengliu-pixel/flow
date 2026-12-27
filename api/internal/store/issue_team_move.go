@@ -227,16 +227,13 @@ func (r *issueHotInputs) selectIssueTeamMoveGroups(ctx context.Context, move *is
 // attached to issueIDs (moveIssueDocuments re-derives their team scope) and
 // remembers their ordinals; then the projects those documents name that are
 // not selected yet, with the fields InheritedDocumentTeams reads.
-func (r *issueHotInputs) selectIssueTeamMoveDocuments(ctx context.Context, move *issueTeamMove, issueIDs map[string]bool, projectFields []string) error {
+func (r *issueHotInputs) selectIssueTeamMoveDocuments(ctx context.Context, move *issueTeamMove, issueIDs map[string]bool, projectFields []string, cloneDocuments bool) error {
 	if err := r.discussionCollectionShape(ctx, "documents"); err != nil {
 		return err
 	}
 	index, _, _ := metadataLogicalField("documents")
-	if err := r.source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
-		matched, err := issueHotMatches(ctx, record, "IssueID", issueIDs)
-		if err != nil || !matched {
-			return err
-		}
+	frame := r.source.fields[index]
+	selectRow := func(ordinal int, record metadataLogicalNode) error {
 		if record.cost > (uint64(metadataWorkBytes())-4096)/8 {
 			return ErrMetadataWorkBudget
 		}
@@ -247,9 +244,30 @@ func (r *issueHotInputs) selectIssueTeamMoveDocuments(ctx context.Context, move 
 		if err != nil {
 			return err
 		}
+		if cloneDocuments {
+			value = cloneSnapshotValue(value)
+		}
 		r.data.Documents = append(r.data.Documents, value.Interface().(domain.Document))
-		move.documents = append(move.documents, int(ordinal.Int()))
+		move.documents = append(move.documents, ordinal)
 		return nil
+	}
+	var rows []metadataLogicalIndexed
+	var indexed bool
+	if cloneDocuments {
+		rows, indexed = frame.issueRows(issueIDs)
+	}
+	if indexed {
+		for _, row := range rows {
+			if err := selectRow(row.position, row.node); err != nil {
+				return err
+			}
+		}
+	} else if err := frame.Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+		matched, err := issueHotMatches(ctx, record, "IssueID", issueIDs)
+		if err != nil || !matched {
+			return err
+		}
+		return selectRow(int(ordinal.Int()), record)
 	}); err != nil {
 		return err
 	}
