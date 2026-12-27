@@ -783,6 +783,9 @@ func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) 
 		err = refresh.Err()
 	}
 	cancel()
+	if ctx.Err() == nil {
+		err = loopStartReadError(err)
+	}
 	if err == nil {
 		_, err = s.startLoopRun(ctx, e.workspace, e.start.loopID, e.start.trigger, "")
 	}

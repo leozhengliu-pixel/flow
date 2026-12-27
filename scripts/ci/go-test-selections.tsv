@@ -317,6 +317,7 @@ dialect	./cmd/server	TestBulkLoopsFailedCommit
 dialect	./cmd/server	TestBulkLoopsIssueReadRetry
 dialect	./cmd/server	TestBulkLoopsLimits
 dialect	./cmd/server	TestBulkLoopsNoReceivers
+dialect	./cmd/server	TestBulkLoopsRefreshRetry
 dialect	./cmd/server	TestBulkLoopsRetryDecision
 dialect	./cmd/server	TestBulkLoopsSelectedCascade
 dialect	./cmd/server	TestBulkLoopsSkipHistory

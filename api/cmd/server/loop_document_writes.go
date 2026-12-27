@@ -358,7 +358,7 @@ func (s *server) settleLoopDocumentClaim(workspace string, prepared *loopDocumen
 	changed, version := prepared.record.Changed, prepared.record.VersionAfter
 	if callErr != nil {
 		// The call failed; it may still have written the document.
-		if document, ok, err := s.loopFindDocument(context.Background(), workspace, prepared.claim.DocumentID); err != nil {
+		if document, ok, err := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, prepared.claim.DocumentID); err != nil {
 			return
 		} else if ok && document.Content != prepared.content {
 			changed, version = true, document.Version
@@ -385,7 +385,7 @@ func (s *server) verifyLoopDocumentWrite(workspace string, prepared *loopDocumen
 		if json.Unmarshal(result, &receipt) != nil || receipt.ID == "" {
 			return
 		}
-		if document, ok, _ := s.loopFindDocument(context.Background(), workspace, receipt.ID); ok {
+		if document, ok, _ := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, receipt.ID); ok {
 			record.ID, record.Title, record.VersionAfter, record.Changed = document.ID, document.Title, document.Version, true
 			record.TeamIDs = slices.Clone(document.TeamIDs)
 		}
@@ -394,7 +394,7 @@ func (s *server) verifyLoopDocumentWrite(workspace string, prepared *loopDocumen
 	if record.ID == "" {
 		return
 	}
-	if document, ok, err := s.loopFindDocument(context.Background(), workspace, record.ID); err != nil {
+	if document, ok, err := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, record.ID); err != nil {
 		prepared.claim = nil // Leave the stored claim pending for the next read.
 	} else if ok {
 		record.Title, record.VersionAfter, record.TeamIDs = document.Title, document.Version, slices.Clone(document.TeamIDs)

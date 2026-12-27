@@ -65,11 +65,11 @@ func (e *routedEvent) size() int {
 		t := e.start.trigger
 		return len(e.workspace) + len(e.workspaceID) + len(e.event.ID) + len(e.start.loopID) +
 			len(t.Kind) + len(t.EventType) + len(t.ActorID) + len(t.EntityType) + len(t.EntityID) +
-			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence)
+			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence) + len(t.bulkRunID)
 	}
 	retry := cap(e.bulkRetry) * int(reflect.TypeFor[waitingLoopStart]().Size())
 	for _, start := range e.bulkRetry[:cap(e.bulkRetry)] {
-		retry += (&routedEvent{start: &start}).size() + len(start.trigger.bulkRunID)
+		retry += (&routedEvent{start: &start}).size()
 	}
 	// Include the delivery ID and its map entry in the queue budget.
 	return retry + e.bulkBytes + len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)

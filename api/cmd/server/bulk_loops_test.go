@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +96,34 @@ func TestBulkLoopsIssueReadRetry(t *testing.T) {
 		t.Fatalf("missing issue: %v", err)
 	}
 	bulkLoopRuns(t, s, ws, loop, 1)
+}
+
+func TestBulkLoopsRefreshRetry(t *testing.T) {
+	f, s, ids, loop, _ := bulkLoopFixture(t, 1, nil)
+	ws, id := f.data.Workspace.URLKey, idgen.New("loop_run_")
+	e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, event: domain.DomainEvent{ID: "event", Type: "issue.updated"},
+		start: &waitingLoopStart{loopID: loop, queued: time.Now(), trigger: loopTrigger{bulkRunID: id, Kind: "event", EventType: "issue.updated", EntityType: "issue", EntityID: ids[0]}}}
+	size := e.size()
+	e.start.trigger.bulkRunID = ""
+	if charged := size - e.size(); charged != len(id) {
+		t.Fatalf("charged %d bytes for the run ID, want %d", charged, len(id))
+	}
+	e.start.trigger.bulkRunID = id
+	var slow sync.Once
+	ctx := store.WithSQLStatementObserver(t.Context(), func(string) {
+		if calledFrom(".RefreshInstalledMetadataSource") {
+			slow.Do(func() { time.Sleep(waitingEventsDrain + 100*time.Millisecond) })
+		}
+	})
+	if err := s.routeLoopStart(ctx, e, false); !errors.Is(err, store.ErrEventReceiversUnavailable) || e.failed != nil {
+		t.Fatalf("slow refresh ended the start: %v, %v", err, e.failed)
+	}
+	if err := s.routeLoopStart(ctx, e, false); err != nil || e.failed != nil {
+		t.Fatalf("retry: %v, %v", err, e.failed)
+	}
+	if run := bulkLoopRuns(t, s, ws, loop, 1)[0]; run.ID != id {
+		t.Fatalf("started run %s, want %s", run.ID, id)
+	}
 }
 
 func TestBulkLoopsLimits(t *testing.T) {
