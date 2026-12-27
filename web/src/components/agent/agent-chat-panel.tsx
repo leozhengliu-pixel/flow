@@ -34,6 +34,7 @@ import { EntityAgentThread, type EntityAgentThreadProps, type AgentContextEntity
 import { clearEntityThreadDraft } from './entity-thread-draft'
 import styles from './agent-chat-panel.module.css'
 import { conversationDraftKeyFor } from './agent-drafts'
+import { usePeopleDirectory } from '@/components/property/people-context'
 import { useMarkAgentSessionRead } from './agent-read-state'
 import { AgentChatMenu, AgentRenamePalette } from './agent-chat-actions'
 import { deleteAgentChat, useAgentChatHotkeys } from './agent-chat-commands'
@@ -196,7 +197,8 @@ export function AgentChatPanel({
     : current.filter(key => !pageContextKeys.includes(key)))
   const pageContextLabel = t(PAGE_CONTEXT_LABELS[pageContexts[0]?.type ?? 'issue'])
   const idsOf = (type: AgentMention['type']) => mentions.filter(item => item.type === type).map(item => item.id)
-  const draftKey = conversationDraftKeyFor(session?.id ?? `toolbar:${issues.map(issue => issue.id).join(',') || 'new'}`)
+  const { workspaceKey = '', viewerId = '' } = usePeopleDirectory()
+  const draftKey = `${workspaceKey}:${viewerId}:` + conversationDraftKeyFor(session?.id ?? `toolbar:${issues.map(issue => issue.id).join(',') || 'new'}`)
 
   // Opening (or a language change) clears the last error before the status is read again.
   const [statusFor, setStatusFor] = useState({ open, t })
