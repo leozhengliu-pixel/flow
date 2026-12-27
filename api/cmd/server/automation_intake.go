@@ -773,6 +773,9 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 		}
 		switch action.Type {
 		case "notify":
+			if run.ResourceType == "issue" && run.ResourceID != "" && issue == nil {
+				continue
+			}
 			recipient := action.Config["recipientId"]
 			if recipient == "" {
 				recipient = definition.CreatorID

@@ -2226,6 +2226,7 @@ dialect	./cmd/server	TestWorkflowRetryLegacyIssueByRunID
 dialect	./cmd/server	TestWorkflowRetryOccurrenceLimit
 dialect	./cmd/server	TestWorkflowRetryOrdinalReceipts
 dialect	./cmd/server	TestWorkflowRetryReadFailures
+dialect	./cmd/server	TestWorkflowRetrySkipsNoticeForRemovedIssue
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workflow retries skip notifications for removed issues and continue with the remaining actions.
 - Restoring an older Trash entry keeps the current project and its updates intact.
 - Workflows can create issues in a moved team after its parent copies the shared statuses.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.

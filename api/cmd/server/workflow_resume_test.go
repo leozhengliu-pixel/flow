@@ -694,3 +694,28 @@ func TestWorkflowLegacyManualRetryKeepsDueSchedule(t *testing.T) {
 		t.Fatalf("regular run at %v, history = %+v", due, runs)
 	}
 }
+
+func TestWorkflowRetrySkipsNoticeForRemovedIssue(t *testing.T) {
+	env := workflowCloseSetup(t)
+	first := env.priorRun("first", env.workflowID, "failed", 1, &env.past)
+	first.ResourceID = env.prefix + "removed"
+	first.Output["occurrenceId"] = first.ID
+	env.reset(t, workflowCloseCase{
+		actions: workflowCloseActions(workflowCloseAction("notify"),
+			workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", "Follow up")),
+		seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+			data.WorkflowRuns = []domain.WorkflowRun{first}
+		},
+	}, nil)
+	s := &server{store: env.repo}
+	run, err := s.runWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "issue", first.ResourceID, true, first.ID)
+	if err != nil || run.Status != "succeeded" || run.Output["issueId"] == "" {
+		t.Fatalf("expected the remaining action to run, got %+v, %v", run, err)
+	}
+	data := env.database.bootstrap(t)
+	for _, notice := range data.Notifications {
+		if notice.SourceID == env.workflowID {
+			t.Fatalf("unexpected workflow notice for %q", notice.IssueID)
+		}
+	}
+}
