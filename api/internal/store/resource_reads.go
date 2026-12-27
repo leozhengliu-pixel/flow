@@ -20,6 +20,26 @@ func (s *SQLiteStore) ResourceWindowRevision(ctx context.Context, workspace stri
 	return strconv.FormatInt(stamp.revision, 10), err
 }
 
+// TrashWindow uses the directory's header decoder and listing policy without
+// projecting other resource collections.
+func (r *IssueReadSnapshot) TrashWindow(ctx context.Context, workspace string, access AccessContext) (domain.Bootstrap, string, error) {
+	p := access.policy
+	stamp, epoch, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
+	if !ok || r.tx == nil || access.checkBinding(r.store) != nil || p.workspace != workspace || p.key != nil || epoch != p.epoch || stamp != p.stamp {
+		return domain.Bootstrap{}, "", ErrPeerSnapshotRequired
+	}
+	window := ResourceWindowRead{owner: r.work}
+	if err := r.work.recoverSnapshotSource(ctx, r.tx, p.workspace, stamp, []string{"workspace", "trash"}); err != nil {
+		return domain.Bootstrap{}, "", err
+	}
+	if err := window.readWindowFields(ctx, p.principal, []string{"trash"}, []string{"trash"}, nil); err != nil {
+		return domain.Bootstrap{}, "", err
+	}
+	data := domain.Bootstrap{Workspace: p.metadata.Workspace, Viewer: p.metadata.Viewer, ViewerRole: p.metadata.ViewerRole}
+	data.Trash = slices.DeleteFunc(window.Data.Trash, p.teams.trashHidden(data, true, nil))
+	return data, strconv.FormatInt(stamp.revision, 10), ctx.Err()
+}
+
 // ResourceWindowMetadata uses the resource windows immutable record snapshot and projection.
 // Only directory headers are copied; unrelated bodies and restore payloads stay
 // in the canonical records. Membership projection retains the legacy policy.

@@ -1881,6 +1881,7 @@ dialect	./cmd/server	TestTrashAsksForPresentTeam
 dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashIsolatesIssueHeaders
 dialect	./cmd/server	TestTrashKeepsDirectIssueShare
+dialect	./cmd/server	TestTrashListDuringPeerLag
 dialect	./cmd/server	TestTrashRestoreAfterConcurrentKeyUse
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels

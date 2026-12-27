@@ -177,6 +177,10 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 	if err := r.reserve(ctx, nextNode.cost*8+128<<10); err != nil {
 		return err
 	}
+	return r.readWindowFields(ctx, userID, fields, collections, &nextNode)
+}
+
+func (r *ResourceWindowRead) readWindowFields(ctx context.Context, userID string, fields, collections []string, nextNode *metadataLogicalNode) error {
 	target := reflect.ValueOf(&r.Data).Elem()
 	for _, name := range fields {
 		index, field, _ := metadataLogicalField(name)
@@ -265,6 +269,9 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		}
 	}
 	r.Data.Trash = slices.DeleteFunc(r.Data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == "" })
+	if nextNode == nil {
+		return ctx.Err()
+	}
 	next, err := nextNode.Value(ctx, int(nextNode.cost))
 	if err != nil {
 		return err

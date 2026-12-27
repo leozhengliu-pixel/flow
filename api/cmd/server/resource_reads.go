@@ -52,7 +52,14 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return domain.Bootstrap{}, "", access, false
 	}
-	data, revision, err := s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
+	var data domain.Bootstrap
+	var revision string
+	var err error
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == "trash" {
+		data, revision, err = read.TrashWindow(r.Context(), workspaceKey(r), access)
+	} else {
+		data, revision, err = s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
+	}
 	if deferAuthorizationRetry(r, err) {
 		return domain.Bootstrap{}, "", access, false
 	}
@@ -302,6 +309,9 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 }
 
 func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
+	if r.URL.Path == "/api/resource-windows/trash" && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		return s.validateIssueRead(w, r, nil)
+	}
 	if err := s.validateReadCredential(r); err != nil {
 		writeSyncError(w, err)
 		return false

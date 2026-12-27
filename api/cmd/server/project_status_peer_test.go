@@ -189,6 +189,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/workspace/audit-log", p.peer.listAuditLog)
 	mux.HandleFunc("GET /api/integrations", p.peer.listIntegrations)
 	mux.HandleFunc("GET /api/push-subscriptions", p.peer.listPushSubscriptions)
+	mux.HandleFunc("GET /api/resource-windows/trash", p.peer.scaleTrash)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -243,6 +244,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/workspace/audit-log",
 		"/api/integrations",
 		"/api/push-subscriptions",
+		"/api/resource-windows/trash?collection=trash&limit=50",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
