@@ -11,6 +11,7 @@ import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQu
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
+import { issueIndex } from './issue-index'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
@@ -377,15 +378,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
   }, [cache, invalidateSelection, requestRefresh, updateGroups])
-  const observedIssues = useRef(data.issues)
+  const details = issueIndex(data.issues)
+  const observedIssues = useRef(details)
   useEffect(() => {
-    if (observedIssues.current === data.issues) return
-    const oldRecords = new Map(observedIssues.current.map(issue => [issue.id, issue]))
-    observedIssues.current = data.issues
+    if (observedIssues.current === details) return
+    const oldRecords = observedIssues.current
+    observedIssues.current = details
     let foreign = true, refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
-      oldRecords.delete(issue.id)
       if (oldRecord === issue) continue
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       const previous = cache.update(issue)
@@ -409,7 +410,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(80, estimatesChanged); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, invalidateSelection, requestRefresh, rowProps.selectedIds])
+  }, [cache, data.issues, details, invalidateSelection, requestRefresh, rowProps.selectedIds])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return
