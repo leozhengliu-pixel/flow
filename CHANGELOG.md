@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Child teams use inherited estimate options for issue edits, project template issues and cycle graphs.
 - Opening a coding tool can move the issue to started even when the clipboard is unavailable.
 - The issue detail branch shortcut follows the preference to move work to started.
 - The issue row menu follows the start preference when copying a branch or prompt and when opening a coding tool.

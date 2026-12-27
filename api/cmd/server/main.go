@@ -6703,7 +6703,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		} else {
 			changes["estimateBefore"] = ""
 		}
-		if *input.Estimate < 0 || (*input.Estimate == 0 && !teamSettings(data, issue.Team.ID).EstimateAllowZero) {
+		if *input.Estimate < 0 || (*input.Estimate == 0 && !teamEstimateSettings(data, issue.Team.ID).EstimateAllowZero) {
 			issue.Estimate = nil
 		} else {
 			estimate := *input.Estimate

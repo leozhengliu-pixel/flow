@@ -566,6 +566,7 @@ dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
+dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
@@ -855,6 +856,7 @@ dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInboxProjectWritersKeepEdits
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
+dialect	./cmd/server	TestInheritedEstimateOptionsOnTemplateAndEdit
 dialect	./cmd/server	TestInitiativeDetailDuringPeerLag
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent

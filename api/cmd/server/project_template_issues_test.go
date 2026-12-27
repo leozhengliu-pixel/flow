@@ -337,3 +337,38 @@ func TestProjectTemplateIssueStateIsValidatedAndApplied(t *testing.T) {
 		t.Fatalf("an issue without a status must keep the team default, got %q", got)
 	}
 }
+
+func TestInheritedEstimateOptionsOnTemplateAndEdit(t *testing.T) {
+	f := newProjectTemplateFixture(t)
+	patch := func(team string, input map[string]any) {
+		t.Helper()
+		requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+team+"/settings", input, http.StatusOK)
+	}
+	patch(f.teamB.ID, map[string]any{"parentTeamId": f.teamA.ID, "estimateAllowZero": false, "estimateExtended": false})
+	patch(f.teamA.ID, map[string]any{"estimateType": "fibonacci", "estimateAllowZero": true, "estimateExtended": true})
+	template := requestJSON[domain.ProjectTemplate](t, f.handler, http.MethodPost, "/api/project-templates", map[string]any{
+		"name": "Inherited", "projectName": "Inherited estimates", "teamIds": []string{f.teamB.ID},
+		"issues": []map[string]any{{"id": "large", "title": "Large", "teamId": f.teamB.ID, "estimate": 21}},
+	}, http.StatusCreated)
+	project := requestJSON[domain.Project](t, f.handler, http.MethodPost, "/api/projects", map[string]any{"templateId": template.ID}, http.StatusCreated)
+	for _, issue := range f.stored(t).Issues {
+		if issue.Project == nil || issue.Project.ID != project.ID {
+			continue
+		}
+		if issue.Estimate == nil || *issue.Estimate != 21 {
+			t.Errorf("expected an extended estimate, got %v", issue.Estimate)
+		}
+		setZero := func() *float64 {
+			return requestJSON[domain.Issue](t, f.handler, http.MethodPatch, "/api/issues/"+issue.ID, map[string]any{"estimate": 0}, http.StatusOK).Estimate
+		}
+		if got := setZero(); got == nil || *got != 0 {
+			t.Errorf("expected a zero estimate, got %v", got)
+		}
+		patch(f.teamB.ID, map[string]any{"inheritIssueEstimation": false})
+		if got := setZero(); got != nil {
+			t.Errorf("expected the child's scale to clear zero, got %v", *got)
+		}
+		return
+	}
+	t.Fatal("missing template issue")
+}
