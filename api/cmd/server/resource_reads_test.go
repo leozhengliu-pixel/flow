@@ -54,7 +54,7 @@ func TestResourceWindowDocumentSelection(t *testing.T) {
 	}
 	for _, n := range []int{49, 50, 47, 48} {
 		id := fmt.Sprintf("%s-live-%d", prefix, n)
-		doc := domain.Document{ID: id, Creator: owner, Title: "Document", Content: "Current", Restricted: true, ProjectIDs: ids[:n:n],
+		doc := domain.Document{ID: id, Creator: owner, Title: "Document", Content: "Current", Restricted: true, ProjectIDs: ids[:n:n], InheritedTeamIDs: []string{public, private},
 			Permissions: []domain.DocumentPermission{{ID: id + "-reader", SubjectType: "user", SubjectID: member.ID, Role: "viewer"}},
 			Revisions:   []domain.DocumentRevision{{ID: id + "-version", DocumentID: id, Title: "Earlier", Content: "Previous", Author: owner}}}
 		documents = append(documents, doc)
@@ -76,6 +76,7 @@ func TestResourceWindowDocumentSelection(t *testing.T) {
 				doc.Creator, doc.Title, doc.Content = member, "Selected", "Deleted body"
 				if n == 51 {
 					doc.ProjectIDs = ids
+					doc.InheritedTeamIDs = []string{public, private}
 				}
 			}
 			deleted(ref, actor, doc)
@@ -111,6 +112,9 @@ func TestResourceWindowDocumentSelection(t *testing.T) {
 		mux.ServeHTTP(w, r)
 		if w.Code != status {
 			t.Errorf("%s returned %d, want %d", path, w.Code, status)
+		}
+		if status == http.StatusNotFound && strings.TrimSpace(w.Body.String()) != `{"error":"document not found"}` {
+			t.Errorf("unexpected missing document response for %s", path)
 		}
 		if viewer.ID != owner.ID && (strings.Contains(w.Body.String(), "Private plan") || strings.Contains(w.Body.String(), `"`+ids[49]+`"`)) {
 			t.Errorf("unexpected private project in %s", path)
@@ -158,6 +162,9 @@ func TestResourceWindowDocumentSelection(t *testing.T) {
 				if json.Unmarshal(item.Data, &got) != nil || got.ID != doc.ID || got.Content != doc.Content || !slices.Equal(got.ProjectIDs, want) {
 					t.Errorf("got %d project links, want %d in document order", len(got.ProjectIDs), len(want))
 				}
+				if viewer.ID == member.ID && (n == 50 || n == 48) && slices.Contains(got.InheritedTeamIDs, private) {
+					t.Error("unexpected private team on shared document")
+				}
 			}
 		})
 	}
@@ -171,7 +178,7 @@ func TestResourceWindowDocumentSelection(t *testing.T) {
 				got.ID != fmt.Sprintf("%s-%d", ref, n-1) || got.Content != "Deleted body" || got.DeletedAt == nil || entry.Links != nil {
 				t.Error("expected the first readable deleted document")
 			}
-			if n == 51 && !slices.Equal(got.ProjectIDs, visible) {
+			if n == 51 && (!slices.Equal(got.ProjectIDs, visible) || slices.Contains(got.InheritedTeamIDs, private)) {
 				t.Error("wrong deleted document project links")
 			}
 			call(t, denied, path, "", 404)

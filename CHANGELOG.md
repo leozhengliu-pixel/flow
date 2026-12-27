@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document history and sync support documents linked to many projects. Older links can open a deleted document when many Trash entries match.
 - Administrators can load installed apps in a signed-in browser during a workspace refresh.
 - Pulse uses less memory to load pages in workspaces with long update histories.
 - In Pulse, Popular and For me add updates below the cards you’ve loaded. Select **New updates available** to catch up on up to 100 updates without losing open threads or unsent replies.
