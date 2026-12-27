@@ -35,6 +35,17 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('reconciles an overflowing cycle queue in one refresh', async () => {
+  const query = { filter: { field: 'cycle', values: ['current'] } }
+  const issueIds = Array.from({ length: 2001 }, (_, i) => String(i))
+  renderHook(() => useScopedIssueRecords(data, query))
+  await advance(0)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issueIds } })) })
+  await advance(600)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(new URL(read.mock.calls[1][0], location.href).searchParams.get('filter')!)).toEqual(query.filter)
+})
+
 it('bounds cycle arrival reads at 20,000 rows and keeps query order and membership', async () => {
   const query = { teamId: 'team-1', archived: 'false' as const, filter: { field: 'cycle', values: ['current'] } }
   const matches = (issue: typeof data.issues[number]) => issue.cycleId === 'current' && !issue.archivedAt

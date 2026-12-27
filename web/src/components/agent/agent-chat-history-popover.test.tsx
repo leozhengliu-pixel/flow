@@ -173,6 +173,19 @@ describe('AgentChatHistoryPopover', () => {
     expect(input).toHaveFocus()
   })
 
+  it('keeps the last chat focused while ArrowDown loads older chats', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: sessions.slice(0, 2), nextCursor: 'more' }).mockResolvedValueOnce([sessions[2]])
+    renderPopover({ sessions: [] })
+    const last = await screen.findByText(sessions[1].title)
+    fireEvent.mouseMove(last)
+    const down = () => fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' })
+    down()
+    expect(last.closest('[role=option]')).toHaveAttribute('data-focused', 'true')
+    const older = await screen.findByText(sessions[2].title)
+    down()
+    expect(older.closest('[role=option]')).toHaveAttribute('data-focused', 'true')
+  })
+
   it('follows the mouse', async () => {
     const user = userEvent.setup()
     renderPopover()

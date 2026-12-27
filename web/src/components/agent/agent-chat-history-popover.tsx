@@ -184,6 +184,10 @@ function ChatHistoryDialog({
     if (step === 1) updateViewport(true);
     if (!rows.length) return;
     const index = rows.findIndex((session) => session.id === focusedId);
+    if (step === 1 && index === rows.length - 1 && progress.current.cursor && status !== "failed") {
+      if (status === "more") setStatus("loading");
+      return;
+    }
     const next = index < 0 ? (step === 1 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
     focusRow(rows[next].id, true);
   };
