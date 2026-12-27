@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
+- Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
+- Printing issue activity shows published comments and replies and keeps unsent text private.
+- Project previews keep new comments and reactions visible while earlier updates load.
+- Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.

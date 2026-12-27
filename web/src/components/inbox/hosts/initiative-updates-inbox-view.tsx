@@ -32,6 +32,7 @@ export function InitiativeUpdatesInboxView({
     <BaseUpdateInboxView
       surfaceId="LS-0320"
       entityKind="initiative"
+      entityId={initiative.id}
       entityName={initiative.name}
       entityColor={initiative.color}
       entityIcon={initiative.icon}
@@ -51,13 +52,7 @@ export function InitiativeUpdatesInboxView({
       viewer={viewer}
       promptMode={promptMode}
       onOpenEntity={onOpenInitiative}
-      onCreateUpdate={
-        onCreateUpdate
-          ? async input => {
-              await onCreateUpdate(input)
-            }
-          : undefined
-      }
+      onCreateUpdate={onCreateUpdate}
     />
   )
 }

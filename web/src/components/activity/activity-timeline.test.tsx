@@ -1,3 +1,4 @@
+import { Composer } from '@/components/editor/composer'
 import { Editor } from '@tiptap/core'
 import { editorViewport } from '@/test/editor-viewport'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -334,4 +335,44 @@ it('renders unopened replies only for the print and keeps the toggle collapsed',
     expect(container.querySelector('#comment-ans')).toBeNull()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
   } finally { vi.unstubAllGlobals() }
+})
+
+it.each([0, 1])('prints published text and retains hidden drafts while editing comment %i', async index => {
+  stubEditorEnvironment()
+  const user = userEvent.setup()
+  const root = { id: 'root', body: 'Published root', resolved: true, user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+  const reply = { ...root, id: 'answer', parentId: root.id, body: 'Published reply' }
+  const { container } = render(<I18nProvider><MemoryRouter>
+    <ActivityTimeline events={[]} comments={[root, reply]} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/>
+    <Composer initialValue="Unsent comment"/>
+  </MemoryRouter></I18nProvider>)
+  const toggle = screen.getByRole('button', { name: /resolved comments from/ })
+  let draft!: HTMLElement
+  let edit!: HTMLElement
+  try {
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Reply' }))
+    draft = container.querySelector<HTMLElement>('.comment-thread__composer [contenteditable=true]')!
+    await user.click(draft)
+    await user.keyboard('Unsent reply')
+    await user.click(screen.getAllByRole('button', { name: 'Comment options' })[index])
+    await user.click(await screen.findByText('Edit comment'))
+    edit = container.querySelector<HTMLElement>('.comment-card .composer [contenteditable=true]')!
+    await user.click(edit)
+    await user.keyboard('Unsent edit')
+    await user.click(toggle)
+    act(() => { window.dispatchEvent(new Event('beforeprint')) })
+    const forms = container.querySelectorAll('.composer')
+    expect(forms).toHaveLength(3)
+    for (const form of forms) expect(form).not.toBeVisible()
+    expect(container.querySelector('#comment-root .comment-body')).toHaveTextContent(root.body)
+    expect(container.querySelector('#comment-answer .comment-body')).toHaveTextContent(reply.body)
+  } finally {
+    act(() => { window.dispatchEvent(new Event('afterprint')) })
+    vi.unstubAllGlobals()
+  }
+  await user.click(toggle)
+  expect(draft).toHaveTextContent('Unsent reply')
+  expect(edit).toHaveTextContent('Unsent edit')
+  expect(screen.getByText('Unsent comment')).toBeVisible()
 })

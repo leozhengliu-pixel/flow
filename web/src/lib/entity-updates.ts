@@ -15,7 +15,7 @@ import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } fr
  * bootstrap copy and requests are ignored.
  */
 export type EntityUpdatesKind = 'project' | 'initiative'
-const FAILURE_EVENT = 'flow:project-history-failed'
+const failureEvent = (kind: EntityUpdatesKind) => `flow:${kind}-history-failed`
 const REQUEST_EVENT = 'flow:entity-updates-request'
 type Request = { kind: EntityUpdatesKind; ids: string[]; mode?: 'refresh' | 'team' }
 
@@ -35,23 +35,23 @@ export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (
   }, [key, kind, mode])
 }
 
-export function useProjectHistory(id?: string) {
+export function useProjectHistory(id?: string, kind: EntityUpdatesKind = 'project') {
   const data = useContext(ApplicationStoreContext)?.data
-  const missing = Boolean(id && data?.issueCollectionPaged && !data.projectUpdates?.[id])
+  const missing = Boolean(id && data?.issueCollectionPaged && !entityUpdates(data, kind, id))
   const [failed, setFailed] = useState<string>()
   const error = missing && failed === id
-  const reload = useCallback(() => setFailed(undefined), [])
+  const reload = useCallback(() => missing && !error ? requestEntityUpdates(kind, [id], 'refresh') : setFailed(undefined), [error, id, kind, missing])
   useEffect(() => {
     if (!missing) return
     const onFailure = (event: Event) => { if ((event as CustomEvent).detail === id) setFailed(id) }
-    window.addEventListener(FAILURE_EVENT, onFailure)
+    window.addEventListener(failureEvent(kind), onFailure)
     if (error) window.addEventListener('online', reload)
-    else requestEntityUpdates('project', [id])
+    else requestEntityUpdates(kind, [id])
     return () => {
-      window.removeEventListener(FAILURE_EVENT, onFailure)
+      window.removeEventListener(failureEvent(kind), onFailure)
       window.removeEventListener('online', reload)
     }
-  }, [error, id, missing, reload])
+  }, [error, id, kind, missing, reload])
   return { loading: missing && !error, error, reload }
 }
 
@@ -167,9 +167,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
           if (inflight.get(key) === 'team') timer ??= window.setTimeout(flush, 100)
           else flush(key)
         }).catch(() => {
-          if (next.kind === 'project' && !controller.signal.aborted && !superseded.has(key)) {
-            window.dispatchEvent(new CustomEvent(FAILURE_EVENT, { detail: next.id }))
-          }
+          if (!controller.signal.aborted && !superseded.has(key)) window.dispatchEvent(new CustomEvent(failureEvent(next.kind), { detail: next.id }))
         }).finally(() => {
           if (superseded.delete(key)) queue.push(next)
           else inflight.delete(key)
