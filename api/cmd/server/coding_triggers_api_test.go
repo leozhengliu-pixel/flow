@@ -563,7 +563,7 @@ func TestCodingTriggerErrorStatus(t *testing.T) {
 func TestReviewCodingSessionPrefersID(t *testing.T) {
 	f := newCodingTriggerFixture(t, githubEnvironment("e-web", "acme/web"))
 	if err := mutateTestWorkspace(t, f.repo, func(data *domain.Bootstrap) {
-		first := domain.CodeReview{ID: "earlier", SlugID: "target", Provider: "github", Number: 1, Title: "First", Status: "open",
+		first := domain.CodeReview{ID: "earlier", SlugID: "target", Provider: domain.CodeHostGitHub, Number: 1, Title: "First", Status: "open",
 			RepositoryOwner: "acme", RepositoryName: "web", HeadBranch: "first", BaseBranch: "main"}
 		exact := first
 		exact.ID, exact.SlugID, exact.HeadBranch, exact.Number = "target", "second", "second", 2

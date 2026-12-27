@@ -378,7 +378,7 @@ func codeReviewScope(ctx context.Context, provider, eventID string, event extern
 		haystack := []string{string(raw)}
 		for _, review := range data.Reviews {
 			if review.Provider == provider && review.ExternalID == event.ExternalID() || slices.ContainsFunc(review.Events, func(item domain.ReviewEvent) bool { return item.ID == eventID }) {
-				scope.IssueIDs = uniqueStrings(append(scope.IssueIDs, review.IssueIDs...))
+				scope.IssueIDs = append(scope.IssueIDs, review.IssueIDs...)
 				haystack = append(haystack, review.Title, review.Description, review.HeadBranch)
 			}
 		}
