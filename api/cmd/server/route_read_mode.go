@@ -296,7 +296,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/initiatives/{id}":                      browserPeerSnapshot(`^$`),
 	"GET /api/initiatives/{id}/history":              waitResources,
 	"GET /api/initiatives/{id}/relations":            waitResources,
-	"GET /api/initiatives/{id}/updates":              waitResources,
+	"GET /api/initiatives/{id}/updates":              browserPeerSnapshot(`^(window=1&(limit=20|update=[A-Za-z0-9_.-]+)(&cursor=[A-Za-z0-9_-]+)?)?$`),
 	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
 	"GET /api/issue-labels/{id}":                     waitResources,
 	"POST /api/issue-records/visibility":             earlyIssue,

@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 25, waitSettings.reason: 47,
+		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 47,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -64,6 +64,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"documents/{id}/permissions",
 		"initiatives/{id}",
 		"pulse/feed",
+		"initiatives/{id}/updates",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -97,6 +98,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/documents/{id}/permissions",
 		"GET /api/initiatives/{id}",
 		"GET /api/pulse/feed",
+		"GET /api/initiatives/{id}/updates",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -306,6 +308,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/pulse/feed?view=popular&limit=30", installedWait},
 		{"/api/pulse/feed?view=all&q=x&limit=30", installedWait},
 		{"/api/pulse/feed?view=created&limit=31", installedWait},
+		{"/api/initiatives/i/updates", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&limit=20&cursor=c", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&update=u", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&limit=10", installedWait},
+		{"/api/initiatives/i/updates?cursor=c", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

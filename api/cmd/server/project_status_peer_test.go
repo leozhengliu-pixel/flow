@@ -180,6 +180,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/documents/{id}/permissions", p.peer.listDocumentPermissions)
 	mux.HandleFunc("GET /api/initiatives/{id}", p.peer.getInitiativeRecord)
 	mux.HandleFunc("GET /api/pulse/feed", p.peer.getPulseFeed)
+	mux.HandleFunc("GET /api/initiatives/{id}/updates", p.peer.listInitiativeUpdates)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -224,6 +225,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/initiatives/panel-initiative",
 		"/api/pulse/feed?view=all&limit=30",
 		"/api/pulse/feed?view=created&limit=30",
+		"/api/initiatives/panel-initiative/updates",
+		"/api/initiatives/panel-initiative/updates?window=1&limit=20",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",

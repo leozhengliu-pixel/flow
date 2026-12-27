@@ -61,3 +61,22 @@ func TestPulseFeedDuringPeerLag(t *testing.T) {
 	}
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/pulse/feed", "/api/pulse/feed?view=created&limit=30", p.peer.getPulseFeed, "panel-update-00")
 }
+
+func TestInitiativeUpdatesDuringPeerLag(t *testing.T) {
+	scaleOptions(t)
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	seedInitiativePanel(t, p, user)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/initiatives/panel-initiative/updates"
+	const window = path + "?window=1&limit=20"
+	checkBrowserPeerPage(t, p, handler, clients[0], path, "reply-30")
+	comparePeerDetails(t, p, handler, clients, path)
+	first := decodeRecorder[scaleUpdatePage](t, checkBrowserPeerPage(t, p, handler, clients[0], window, "reply-00", "reply-20"), 200)
+	if first.Total != 31 || !first.HasMore || first.NextCursor == "" {
+		t.Fatal("missing initiative continuation")
+	}
+	checkBrowserPeerPage(t, p, handler, clients[0], window+"&cursor="+first.NextCursor, "reply-30", "reply-00")
+	checkBrowserPeerPage(t, p, handler, clients[0], path+"?window=1&update=panel-update-00", "base64-json")
+	revokeBrowserPeerRead(t, p, clients[0], user, "/api/initiatives/{id}/updates", window, p.peer.listInitiativeUpdates, "reply-00")
+}

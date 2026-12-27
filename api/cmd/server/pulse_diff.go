@@ -641,13 +641,17 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 			store.RedactUserTeams(&updates[i].User, func(id string) bool { return slices.Contains(teams, id) })
 		}
 	}
+	finish := func(w http.ResponseWriter) bool {
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			return s.validateIssueRead(w, r, read.Close)
+		}
+		return s.finishResourceSubview(w, r, access)
+	}
 	if r.URL.Query().Get("window") == "1" {
-		s.scaleUpdatePage(w, r, "initiatives", updates, func(w http.ResponseWriter) bool {
-			return s.finishResourceSubview(w, r, access)
-		})
+		s.scaleUpdatePage(w, r, "initiatives", updates, finish)
 		return
 	}
-	if s.finishResourceSubview(w, r, access) {
+	if finish(w) {
 		writeJSON(w, http.StatusOK, updates)
 	}
 }

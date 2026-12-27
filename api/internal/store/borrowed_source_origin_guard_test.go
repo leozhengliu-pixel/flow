@@ -354,8 +354,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Split deployments use the snapshot-aware reader even before a local install.
 		"directory_reads.go": "99d682306e3b5fff301985b675513628de2a950cc0bc4ac82a48cc4e96d4f362",
 		"../../cmd/server/internal_record_requirements.go": "2f992dd89f37ea70e71e320f246e64788717ee424572cf2ebd5122920374043b",
-		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
-		"resource_authorization_read.go": "db26a3e40b0a63ed571e9ac88f76c6f4a5fb56ce10dedfd6f0921200ae8aa6db",
+		"read_leaf_rows.go": "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
+		// Initiative updates check the source and linked team grants at the same stamp as detail.
+		"resource_authorization_read.go": "ee12eb78e854708ca64fd5e1283264e9f22cda2c272d3a9317a553d8e85932ad",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.

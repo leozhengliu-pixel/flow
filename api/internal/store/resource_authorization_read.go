@@ -79,6 +79,13 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 		return nil, err
 	}
 	read.owner.source = source
+	pinned := kind == "initiatives" && issueRecordSQLSnapshot(ctx)
+	if pinned {
+		if err = read.owner.bindInitiativeSnapshot(ctx, p); err != nil {
+			return nil, err
+		}
+		current = true
+	}
 	if current {
 		read.Allowed, err = read.installed(ctx, p, kind, ref)
 	} else {
@@ -109,7 +116,7 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 			}
 		}
 	}
-	if err == nil {
+	if err == nil && !pinned {
 		if s.db.journalReady.Load() {
 			var epoch string
 			epoch, err = s.AuthzEpoch(ctx, access.WorkspaceID)

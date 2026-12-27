@@ -231,10 +231,14 @@ func (s *server) updateWindowAccess(w http.ResponseWriter, r *http.Request, kind
 			return cursor, true
 		}
 	}
-	if access, ok := requestPointResourceAuthority(r, kind, r.PathValue("id")); ok && s.store.ValidateAccess(r.Context(), access) == nil {
+	access, ok := requestPointResourceAuthority(r, kind, r.PathValue("id"))
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == "initiatives" && ok {
+		return read.InitiativeWindowCursor(access), true
+	}
+	if ok && s.store.ValidateAccess(r.Context(), access) == nil {
 		return s.store.ScaleWindowCursor(access), true
 	}
-	access, ok := s.syncAccess(w, r)
+	access, ok = s.syncAccess(w, r)
 	return s.store.ScaleWindowCursor(access), ok
 }
 
