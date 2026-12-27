@@ -11,7 +11,7 @@ import {
   UserRoundPlus,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
 
 import {
@@ -20,6 +20,7 @@ import {
   createExport,
   executeMigration,
   exportDownloadUrl,
+  getImport,
   inviteMigrationUsers,
   migrationBundleDownloadUrl,
   migrationManifestDownloadUrl,
@@ -91,7 +92,9 @@ export function ImportExportSettings({
   const [includePrivate, setIncludePrivate] = useState(false);
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
   const inputRef = useRef<HTMLInputElement>(null);
-  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item);
+  const [answers, setAnswers] = useState<Record<string, ImportJob>>({});
+  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item)
+    .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item);
   const warnings = useMemo(
     () => (job ? importMappingWarnings(job, mapping, data) : []),
     [data, job, mapping],
@@ -99,9 +102,11 @@ export function ImportExportSettings({
   const queuedExports = data.exportJobs.some(
     (item) => item.status === "queued",
   );
-  const activeImports = data.importJobs.some(
+  const running = importJobs.filter(
     (item) => item.status === "running",
   );
+  const current = useEffectEvent(() => ({ running, onReload }));
+  const activeImports = running.map(item => item.id).join(",");
   useEffect(() => {
     if (!queuedExports) return;
     const timer = window.setTimeout(() => refreshAfterConfirmedWrite(onReload), 700);
@@ -109,9 +114,25 @@ export function ImportExportSettings({
   }, [data.exportJobs, onReload, queuedExports]);
   useEffect(() => {
     if (!activeImports) return;
-    const timer = window.setInterval(() => refreshAfterConfirmedWrite(onReload), 700);
-    return () => window.clearInterval(timer);
-  }, [activeImports, onReload]);
+    const controller = new AbortController(), jobs = activeImports.split(",");
+    let reloadAt = Infinity, timer = window.setTimeout(poll, 700);
+    async function poll() {
+      const id = jobs.shift();
+      const answer = id ? await getImport(id, controller.signal).catch(error => error?.status === 404 ? null : undefined) : undefined;
+      if (controller.signal.aborted) return;
+      if (answer === null) reloadAt = Math.min(reloadAt, Date.now() + 5000);
+      else if (id) jobs.push(id);
+      const fresh = answer && current().running.some(item => item.id === answer.id && answer.updatedAt >= item.updatedAt);
+      if (fresh) setAnswers(old => ({ ...old, [answer.id]: answer }));
+      if (fresh && answer.status !== "running") return refreshAfterConfirmedWrite(current().onReload);
+      if (Date.now() >= reloadAt) {
+        await Promise.resolve().then(current().onReload).catch(() => undefined);
+        reloadAt = Date.now() + 5000;
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, jobs.length ? 700 : reloadAt - Date.now());
+    }
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [activeImports, data.workspace.id, data.viewer.id]);
   const pick = async (file?: File) => {
     if (!file) return;
     setUploading(true);
