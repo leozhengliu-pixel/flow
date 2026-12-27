@@ -2700,6 +2700,7 @@ dialect	./internal/store	TestIssueBatchContentDifferential
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership
 dialect	./internal/store	TestIssueBatchInboxBudget
+dialect	./internal/store	TestIssueBatchInboxBudgetDemand
 dialect	./internal/store	TestIssueBatchInboxLockBorders
 dialect	./internal/store	TestIssueBatchInboxPages
 dialect	./internal/store	TestIssueBatchNotificationRetry

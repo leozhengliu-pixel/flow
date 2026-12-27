@@ -360,6 +360,80 @@ func TestIssueBatchInboxBudget(t *testing.T) {
 	}
 }
 
+func TestIssueBatchInboxBudgetDemand(t *testing.T) {
+	f, view, first, second := issueBatchTargetFixture(t)
+	ws, priority := f.data.Workspace.URLKey, 2
+	input := domain.BatchIssueUpdateInput{IssueIDs: []string{first.ID, second.ID}, Update: domain.IssueUpdateInput{Priority: &priority}}
+	ctx, write := WithInteractiveWrite(scaleResourceOutputContext(t), time.Time{}, view)
+	ctx = ContextWithIssueBatchUpdate(WithIssueRecordMutations(ctx, input.IssueIDs...), input.Update)
+
+	// Other work leaves 5,600 KiB at the inbox lock. The page fits, then
+	// the first row needs more than the remaining 80 KiB.
+	budget := view.metadataResidency.work
+	var demand *metadataWorkDemand
+	observe := func(ctx context.Context, bytes int, refused bool) {
+		if WriteAdmissionFrom(ctx) == write && refused && bytes >= 128<<10 && budget.limit-budget.used == 80<<10 {
+			demand = metadataWorkDemandFrom(ctx)
+		}
+	}
+	budget.mu.Lock()
+	budget.observeAdmission = &observe
+	budget.mu.Unlock()
+	defer func() {
+		budget.mu.Lock()
+		budget.observeAdmission = nil
+		budget.mu.Unlock()
+	}()
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	callbacks, inserts := 0, 0
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if len(args) < 2 || args[1] != "notification" {
+			return
+		}
+		switch {
+		case strings.HasPrefix(q, "SELECT id,data,record_version") && release == nil:
+			var err error
+			release, err = view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting() - view.MetadataWorkUsedForTesting() - (5600 << 10))
+			if err != nil {
+				t.Fatal(err)
+			}
+		case strings.HasPrefix(q, contentRecordUpsertPrefix):
+			inserts++
+			if release != nil {
+				release()
+				release = nil
+			}
+		}
+	})
+	err := view.MutateWorkspace(ctx, ws, "issue.batch_updated", "batch-budget", input, func(data *domain.Bootstrap) error {
+		callbacks++
+		at := time.Now().UTC()
+		for i := range data.Issues {
+			issue := &data.Issues[i]
+			issue.Priority, issue.UpdatedAt = priority, at
+			issue.Version++
+			data.Notifications = append(data.Notifications, domain.Notification{ID: "notice-" + issue.ID, IssueID: issue.ID, RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at})
+		}
+		return nil
+	})
+	if err != nil || callbacks != 1 || inserts != 2 || demand == nil {
+		t.Fatalf("callbacks=%d inserts=%d demand=%t err=%v", callbacks, inserts, demand != nil, err)
+	}
+	demand.mu.Lock()
+	need, readNeed := demand.need, demand.readNeed
+	demand.mu.Unlock()
+	stage, cause := write.Refusal()
+	_, waits := write.WorkWait()
+	if need != 0 || readNeed != 0 || cause != "" || waits != 0 {
+		t.Fatalf("need=%d readNeed=%d refusal=%s/%s waits=%d", need, readNeed, stage, cause, waits)
+	}
+}
+
 func TestIssueBatchInboxLockBorders(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws := f.data.Workspace.URLKey
