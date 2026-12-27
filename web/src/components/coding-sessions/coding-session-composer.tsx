@@ -1,3 +1,4 @@
+import { retryAfter } from '@/lib/read-retry'
 import { localViewer, subscribeLocalViewer } from '@/lib/local-store-db'
 import { currentWriteSession } from '@/lib/api-client'
 import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from 'react'
@@ -116,7 +117,7 @@ export type CodingComposerProps = {
   busy: boolean
   request?: ComposerRequest
   /** Sends a message (with its files); false when it failed and should stay. Flow infers the turn's write scope from the text. */
-  onSend: (text: string, files: AgentMessageAttachment[]) => Promise<boolean>
+  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void) => Promise<boolean>
   onStop: () => void
   onApprove: (reject: boolean) => Promise<void>
 }
@@ -159,15 +160,22 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const authUrl = auth?.signalMetadata?.url && /^https?:\/\//i.test(auth.signalMetadata.url) ? auth.signalMetadata.url : undefined
   const provider = auth?.signalMetadata?.providerName || 'GitHub'
 
+  const [pause, setPause] = useState<{ message: QueuedMessage; delay: number }>()
+  useEffect(() => {
+    if (!pause) return
+    const timer = setTimeout(() => setPause(undefined), pause.delay)
+    return () => clearTimeout(timer)
+  }, [pause])
   const sendQueued = async (message: QueuedMessage) => {
-    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [])) queue.remove(message.id)
+    const failed = (error: unknown) => setPause({ message, delay: Math.max(5000, retryAfter(error)) })
+    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed)) queue.remove(message.id)
   }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {
-    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length) return
+    if (viewer !== data.viewer.id || generating || busy || !canPrompt || request || flushing.current || !queue.messages.length || pause?.message === queue.messages[0]) return
     flushing.current = true
     void sendQueued(queue.messages[0]).finally(() => { flushing.current = false })
-  }, [viewer, data.viewer.id, generating, busy, canPrompt, request, queue.messages]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
+  }, [viewer, data.viewer.id, generating, busy, canPrompt, request, queue.messages, pause]) // eslint-disable-line react-hooks/exhaustive-deps -- flush on state changes only
 
   const sendNow = async (text: string) => {
     if (await onSend(text, attachments.ready)) { setValue(''); attachments.clear() }
