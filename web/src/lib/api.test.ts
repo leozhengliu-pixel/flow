@@ -7,6 +7,7 @@ import {
   fetchBootstrap,
   fetchInboxNotifications,
   fetchSyncManifest,
+  listDocuments,
   listIssueRecords,
   listIssues,
   listProjectRecords,
@@ -34,6 +35,18 @@ describe('API client contract', () => {
     window.history.replaceState({}, '', '/workspace/issues/all')
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('sends the document header filters only when requested', async () => {
+    fetchMock.mockResolvedValue(response([]))
+    await listDocuments({ archived: 'false', creatorId: 'u+1', icon: 'A&B', includeMissingCreator: true })
+    const url = new URL(fetchMock.mock.calls[0][0], window.location.origin)
+    expect(url.pathname).toBe('/api/documents')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      archived: 'false', creatorId: 'u+1', icon: 'A&B', includeMissingCreator: 'true',
+    })
+    await listDocuments({ archived: 'false' })
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/documents?archived=false')
+  })
 
   it('strips server-owned default favorite fields even from full runtime objects', async () => {
     fetchMock.mockResolvedValue(response({ items: [] }))

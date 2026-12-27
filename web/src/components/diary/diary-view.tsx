@@ -3,13 +3,14 @@
  */
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { createDocument, deleteDocument, listDocuments, updateDocument } from '@/lib/api'
 import { useI18n } from '@/i18n/i18n'
 import type { BootstrapData } from '@/types/flow'
 import {
+  DIARY_ICON,
   diaryCreatePayload,
   formatDiaryHeading,
   groupDiaryByWeek,
@@ -36,18 +37,23 @@ export function DiaryView({
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const latest = useRef<Record<string, string>>({})
 
-  const loadEntries = useCallback(async () => {
+  const diaryVersions = useMemo(() => JSON.stringify(data.documents
+    .filter(doc => !doc.archivedAt && isDiaryDocument(doc, data.viewer))
+    .map(doc => [doc.id, doc.version, doc.updatedAt]).sort()), [data.documents, data.viewer])
+  const loadEntries = useEffectEvent(async () => {
     try {
-      const docs = await listDocuments({ archived: 'false' })
+      const docs = await listDocuments({ archived: 'false', creatorId: data.viewer.id, icon: DIARY_ICON, includeMissingCreator: true })
       return docs.filter(doc => isDiaryDocument(doc, data.viewer)).map(toDiaryEntry)
     } catch {
       return data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry)
     }
-  }, [data.documents, data.viewer])
+  })
 
   useEffect(() => {
-    void loadEntries().then(setEntries)
-  }, [loadEntries])
+    let current = true
+    void loadEntries().then(items => { if (current) setEntries(items) })
+    return () => { current = false }
+  }, [data.workspace?.id, data.viewer.id, diaryVersions])
 
   const weeks = useMemo(() => groupDiaryByWeek(entries), [entries])
 

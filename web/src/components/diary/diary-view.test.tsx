@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
@@ -64,12 +64,49 @@ const view = () => <MentionShell data={mentionFixture()}><DiaryView data={bootst
 
 describe('DiaryView', () => {
   beforeEach(() => {
-    vi.mocked(listDocuments).mockResolvedValue([])
+    vi.mocked(listDocuments).mockClear().mockResolvedValue([])
     vi.mocked(updateDocument).mockReset()
     resetAgentRecordCache()
     stubEditorEnvironment()
   })
   afterEach(() => { vi.unstubAllGlobals() })
+
+  it('requests active entries for this viewer, including documents without a creator', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([{ ...entry('Legacy entry'), creator: { ...bootstrap().viewer, id: '' } }])
+    render(view())
+    expect(await screen.findByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('Legacy entry')
+    expect(listDocuments).toHaveBeenCalledWith({
+      archived: 'false', creatorId: 'u1', icon: 'Diary', includeMissingCreator: true,
+    })
+  })
+
+  it('reloads once per own entry change and keeps the current draft through refreshes', async () => {
+    const user = userEvent.setup()
+    const own = { ...entry(''), version: 1 }
+    const other = { ...entry(''), id: 'other', creator: { ...own.creator, id: 'u2' } }
+    const show = (...documents: FlowDocument[]) => (
+      <MentionShell data={mentionFixture()}><DiaryView data={{ ...bootstrap(), documents }} /></MentionShell>
+    )
+    vi.mocked(listDocuments).mockResolvedValue([own])
+    vi.mocked(updateDocument).mockResolvedValue({ ...own, content: 'Saved', version: 2 })
+    const { rerender } = render(show(own))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Saved')
+    await user.tab()
+    await waitFor(() => expect(updateDocument).toHaveBeenCalledTimes(1))
+    rerender(show({ ...own }, other, { ...own, id: 'note', icon: 'Note' }))
+    expect(listDocuments).toHaveBeenCalledTimes(1)
+    await user.click(box)
+    await user.keyboard('New ')
+    expect(box).toHaveTextContent('New Saved')
+    const changed = { ...own, version: 2, content: 'Saved' }
+    vi.mocked(listDocuments).mockResolvedValue([changed])
+    await act(async () => { rerender(show(changed, other)) })
+    rerender(show({ ...changed }, { ...other, version: 3 }))
+    expect(listDocuments).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('New Saved')
+  })
 
   it('renders empty state and creates an entry', async () => {
     const user = userEvent.setup()

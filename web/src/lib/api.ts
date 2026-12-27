@@ -1896,12 +1896,18 @@ export function listDocuments(
   filters: {
     q?: string;
     teamId?: string;
+    creatorId?: string;
+    icon?: string;
+    includeMissingCreator?: boolean;
     archived?: "true" | "false" | "all";
   } = {},
 ): Promise<FlowDocument[]> {
   const query = new URLSearchParams();
   if (filters.q) query.set("q", filters.q);
   if (filters.teamId) query.set("teamId", filters.teamId);
+  if (filters.creatorId) query.set("creatorId", filters.creatorId);
+  if (filters.icon) query.set("icon", filters.icon);
+  if (filters.includeMissingCreator) query.set("includeMissingCreator", "true");
   if (filters.archived) query.set("archived", filters.archived);
   return request(`/api/documents${query.size ? `?${query}` : ""}`);
 }
