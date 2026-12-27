@@ -3,7 +3,7 @@
  * inline code comment composer for one file of DiffView.
  */
 import { ArrowUp, ArrowUpToLine, MessageSquarePlus, Minus, X } from "lucide-react";
-import { type CSSProperties, Fragment, type ReactNode, type UIEvent, useMemo } from "react";
+import { Fragment, memo, type ReactNode, type UIEvent, useMemo } from "react";
 
 import { ReviewCode } from "@/components/reviews/review-code";
 import type { DiffHunk, DiffLine } from "@/lib/diff-computer";
@@ -45,7 +45,7 @@ export function DiffHunkHeader({ hunk, hidden }: { hunk: DiffHunk; hidden: numbe
   );
 }
 
-export function DiffLineCell({
+export const DiffLineCell = memo(function DiffLineCell({
   line,
   side,
   path,
@@ -55,12 +55,12 @@ export function DiffLineCell({
   onEdit,
   marks,
   part,
-  style,
+  gridRow,
 }: {
   line?: DiffLine;
   /** Only the line number (with its comment button) or only the code: a split side keeps its gutter fixed while the code scrolls. */
   part?: "gutter" | "code";
-  style?: CSSProperties;
+  gridRow?: number;
   side: "old" | "new" | "unified";
   /** Changed-word ranges of this line (see pairedWordRanges). */
   marks?: TextRange[];
@@ -82,7 +82,7 @@ export function DiffLineCell({
       data-line-old={line?.oldNumber}
       data-line-new={line?.newNumber}
       data-side={part ? side : undefined}
-      style={style}
+      style={gridRow ? { gridRow, gridColumn: part === "gutter" ? (side === "old" ? 1 : 3) : undefined } : undefined}
     >
       {part === "code" ? null : <span className="review-diff-number">
         {side === "unified" && line?.kind === "remove" ? <Minus className="review-diff-removed-mark" aria-label={`${t("Removed line")} ${line.oldNumber ?? ""}`} /> : (lineNumber ?? "")}
@@ -122,7 +122,7 @@ export function DiffLineCell({
       )}
     </div>
   );
-}
+});
 
 /** Inline code comment composer card shown under the commented line. */
 export function DiffInlineComposer({
@@ -185,9 +185,10 @@ function hiddenBefore(hunks: DiffHunk[], index: number) {
   return Math.max(0, hunk.newStart - (previous.newStart + previous.newCount));
 }
 
-export function DiffContentRows({
+export const DiffContentRows = memo(function DiffContentRows({
   path,
   mode,
+  layoutBlocks = false,
   lines,
   splitRows,
   hunks,
@@ -199,6 +200,7 @@ export function DiffContentRows({
 }: {
   path: string;
   mode: "split" | "unified";
+  layoutBlocks?: boolean;
   lines: DiffLine[];
   splitRows: Array<{ left?: DiffLine; right?: DiffLine }>;
   hunks?: DiffHunk[];
@@ -244,23 +246,46 @@ export function DiffContentRows({
       </div>
     );
   };
-  const unifiedRows = (rows: DiffLine[]) =>
-    rows.map((line, index) => (
-      <Fragment key={`${line.oldNumber ?? ""}-${line.newNumber ?? ""}-${index}`}>
-        <div className="review-diff-row">
-          <DiffLineCell line={line} side="unified" path={path} onComment={onComment} editable={editable} dirty={dirtyLines?.has(dirtyKey(line))} onEdit={onEdit} marks={wordMarks.get(line)} />
-        </div>
-        {after(line)}
-      </Fragment>
-    ));
+  // Keep block boundaries stable when a composer opens. Only plain runs have
+  // a fixed height. A thread or composer needs the browser's full layout.
+  const unifiedRows = (rows: DiffLine[]) => {
+    const blocks: ReactNode[] = [];
+    const blockSize = 128;
+    for (let start = 0; start < rows.length; start += blockSize) {
+      let annotated = false;
+      const cells = rows.slice(start, start + blockSize).map((line, index) => {
+        const annotation = after(line);
+        if (annotation) annotated = true;
+        return (
+          <Fragment key={`${line.oldNumber ?? ""}-${line.newNumber ?? ""}-${index}`}>
+            <div className="review-diff-row">
+              <DiffLineCell line={line} side="unified" path={path} onComment={onComment} editable={editable} dirty={dirtyLines?.has(dirtyKey(line))} onEdit={onEdit} marks={wordMarks.get(line)} />
+            </div>
+            {annotation}
+          </Fragment>
+        );
+      });
+      if (!layoutBlocks || annotated) {
+        blocks.push(...cells);
+        continue;
+      }
+      blocks.push(
+        <div key={start} className="review-diff-block" style={{ containIntrinsicBlockSize: `${cells.length}lh` }}>
+          {cells}
+        </div>,
+      );
+    }
+    return blocks;
+  };
   // Split: per run of rows, a grid of fixed gutters and two code columns that each scroll sideways on their own
   // (the rows share the grid's tracks, so a row stays as tall as its taller side). Threads break a run.
   const splitSegment = (rows: Array<{ left?: DiffLine; right?: DiffLine }>, key: string) => (
-    <div className="review-diff-split" key={key}>
+    <div className={layoutBlocks ? "review-diff-split review-diff-block" : "review-diff-split"} key={key}
+      style={layoutBlocks ? { containIntrinsicBlockSize: `${rows.length}lh` } : undefined}>
       {rows.map((row, index) => (
         <Fragment key={`gutter-${index}`}>
-          <DiffLineCell part="gutter" line={row.left} side="old" path={path} onComment={onComment} style={{ gridColumn: 1, gridRow: index + 1 }} />
-          <DiffLineCell part="gutter" line={row.right} side="new" path={path} onComment={onComment} dirty={dirtyLines?.has(dirtyKey(row.right))} style={{ gridColumn: 3, gridRow: index + 1 }} />
+          <DiffLineCell part="gutter" line={row.left} side="old" path={path} onComment={onComment} gridRow={index + 1} />
+          <DiffLineCell part="gutter" line={row.right} side="new" path={path} onComment={onComment} dirty={dirtyLines?.has(dirtyKey(row.right))} gridRow={index + 1} />
         </Fragment>
       ))}
       {(["old", "new"] as const).map((side) => (
@@ -278,7 +303,7 @@ export function DiffContentRows({
                 dirty={side === "new" ? dirtyLines?.has(dirtyKey(line)) : undefined}
                 onEdit={side === "new" ? onEdit : undefined}
                 marks={line ? wordMarks.get(line) : undefined}
-                style={{ gridRow: index + 1 }}
+                gridRow={index + 1}
               />
             );
           })}
@@ -347,4 +372,4 @@ export function DiffContentRows({
           : unifiedRows(lines)}
     </div>
   );
-}
+});
