@@ -183,6 +183,16 @@ it('lists an extra issue draft alongside the team draft', () => {
   localStorage.removeItem(prefix + 'extra:one')
 })
 
+it('lists an answer-only draft without showing answers', () => {
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', templateId: 'form', formValues: { steps: 'Private reply' } }))
+  try {
+    renderDrafts([])
+    expect(screen.queryByRole('button', { name: 'Edit draft' })).toBeInTheDocument()
+    expect(screen.queryByText('Private reply')).toBeNull()
+  } finally { localStorage.removeItem(key) }
+})
+
 it('discovers an unsynced issue draft from local storage', () => {
   localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
   renderDrafts([])

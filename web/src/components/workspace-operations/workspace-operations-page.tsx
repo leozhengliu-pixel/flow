@@ -13,6 +13,7 @@ import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
+import { hasFormAnswers } from '@/lib/template-form'
 import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
 import { forgetDraft, isDraftOlder, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
@@ -265,7 +266,7 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
     const description = value.description && typeof value.description === 'object' ? value.description as Record<string, unknown> : undefined
     const title = typeof value.title === 'string' ? value.title : ''
     const body = typeof description?.markdown === 'string' ? description.markdown : ''
-    if (!title.trim() && !body.trim()) continue
+    if (!title.trim() && !body.trim() && !hasFormAnswers(value.formValues)) continue
     const updatedAt = typeof value.updatedAt === 'string' ? value.updatedAt : new Date().toISOString()
     const remote = remoteByTeam.get(teamId)
     if (remote && Date.parse(remote.updatedAt) >= Date.parse(updatedAt)) continue

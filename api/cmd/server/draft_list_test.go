@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -21,6 +23,41 @@ func draftIDs(drafts []domain.Draft) []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func TestDraftFormAnswersPrivate(t *testing.T) {
+	for name, repo := range scaleServerTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			workspace, drafts := f.data.Workspace.URLKey, f.host.URL+"/api/drafts"
+			member, _ := resourceAccessScaleJoin(t, f, "Draft author", fmt.Sprintf("form-%d@example.test", time.Now().UnixNano()), "member")
+			answers := map[string]any{"steps": "FormAnswerNeedle", "devices": []any{"Phone", "Tablet"}}
+			input := map[string]any{"type": "issue", "title": "Support", "metadata": map[string]any{"templateId": "form", "formValues": answers}}
+			saved := authRequest[domain.Draft](t, member, http.MethodPost, drafts, input, workspace, http.StatusCreated)
+			if !reflect.DeepEqual(saved.Metadata["formValues"], answers) || saved.Body != "" {
+				t.Fatal("expected answers in draft metadata only")
+			}
+			answers["steps"] = "FormAnswerNeedle edited"
+			authRequest[domain.Draft](t, member, http.MethodPatch, drafts+"/"+saved.ID, input, workspace, http.StatusOK)
+			listed := authRequest[[]domain.Draft](t, member, http.MethodGet, drafts, nil, workspace, http.StatusOK)
+			if len(listed) != 1 || listed[0].ID != saved.ID || !reflect.DeepEqual(listed[0].Metadata["formValues"], answers) {
+				t.Fatal("expected the author's edited answers")
+			}
+			for _, path := range []string{"/api/drafts", "/api/bootstrap"} {
+				raw := authRequest[json.RawMessage](t, f.admin, http.MethodGet, f.host.URL+path, nil, workspace, http.StatusOK)
+				if bytes.Contains(raw, []byte("FormAnswerNeedle")) || bytes.Contains(raw, []byte(saved.ID)) {
+					t.Fatalf("unexpected member draft in %s", path)
+				}
+			}
+			for _, client := range []*http.Client{member, f.admin} {
+				search := authRequest[domain.SearchResponse](t, client, http.MethodGet, f.host.URL+"/api/search?q=FormAnswerNeedle", nil, workspace, http.StatusOK)
+				notifications := authRequest[json.RawMessage](t, client, http.MethodGet, f.host.URL+"/api/notifications", nil, workspace, http.StatusOK)
+				if len(search.Results) != 0 || bytes.Contains(notifications, []byte("FormAnswerNeedle")) {
+					t.Fatal("expected search and notifications to omit form answers")
+				}
+			}
+		})
+	}
 }
 
 func TestDraftDiscardRevision(t *testing.T) {

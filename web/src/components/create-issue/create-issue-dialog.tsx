@@ -119,6 +119,7 @@ interface StoredIssueDraft {
   dueDate: string
   labelIds: string[]
   templateId?: string
+  formValues?: TemplateFormValues
   recurrence?: string
   /** Legacy drafts: the first occurrence, now stored as dueDate. */
   recurrenceStart?: string
@@ -231,7 +232,13 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const resumeLocal = !!draftId?.startsWith('local:')
   const resumedServerDraft = !!serverDraftId && serverDraftId === draftId
   const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey, resumeLocal) : undefined, [draftKey, open, resumeLocal])
-  const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
+  const templateOptions = useMemo(() => issueTemplatesForTeam(data, teamId), [data, teamId])
+  const selectedTemplate = templateOptions.find(item => item.id === templateId) ?? data.issueTemplates.find(item => item.id === templateId)
+  const formTemplate = selectedTemplate?.templateType === 'customForm' && (selectedTemplate.formFields?.length ?? 0) > 0 ? selectedTemplate : undefined
+  const answers = useMemo(() => selectedTemplate
+    ? currentFormAnswers(formTemplate?.formFields ?? [], formValues) : formValues, [formTemplate, formValues, selectedTemplate])
+  const savedAnswers = templateId && hasFormAnswers(answers) ? answers : undefined
+  const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length || savedAnswers)
 
   useEffect(() => {
     if (!open || descriptionReady) return
@@ -263,7 +270,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         : draftKey
       const saved = writeStoredDraft(key, {
         title, description, stateId, priority, estimate, assigneeId, projectId,
-        projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
+        projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId, formValues: savedAnswers,
       }, key === draftKey ? localDraft.retire : previous?.retire)
       if (!saved) return
       if (previous && saved.key !== previous.key) previous.clear()
@@ -272,7 +279,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!previous || previous.key === draftKey || previous.key.startsWith(prefix + 'extra:')) return scheduleDraft(persist)
     scheduleDraft()
     persist()
-  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, resumedServerDraft, draftKey, localDraft, prefix, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, resumedServerDraft, draftKey, localDraft, prefix, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, savedAnswers, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -294,6 +301,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const requestedProject = initialProjectId ? data.projects.find(project => project.id === initialProjectId) : undefined
     const requestedMilestone = requestedProject?.milestones.find(milestone => milestone.id === initialProjectMilestoneId)
     const workflow = { states: data.states, teamSettings: data.teamSettings }
+    const restoredAnswers = draft?.formValues ?? remote?.formValues
+    setFormValues(restoredAnswers && hasFormAnswers(restoredAnswers) ? restoredAnswers : {})
     if (draft || remote) {
       const restored = draft ?? remote as StoredIssueDraft
       const restoredTeamId = restored.teamId || (remoteDraft?.metadata?.teamId as string | undefined) || fallbackTeamId
@@ -326,10 +335,13 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     }
   }, [data.drafts, data.projects, data.states, data.teamSettings, data.teams, data.viewer.id, draftId, draftKey, localDraft, fallbackTeamId, initialContext, initialExpanded, initialProjectId, initialProjectMilestoneId, initializationKey, open, requestedStateId, requestedTeamId, teamId])
 
+  const appliedInitialTemplate = useRef('')
   useEffect(() => {
-    if (!open || !initialTemplateId) return
+    if (!open || draftId || !initialTemplateId || appliedInitialTemplate.current === initialTemplateId) return
     const template = data.issueTemplates.find(item => item.id === initialTemplateId)
     if (!template) return
+    appliedInitialTemplate.current = initialTemplateId
+    setFormValues({})
     setTemplateId(template.id)
     setTitle(current => current || template.title || template.name)
     statusRequestRef.current = statusRequest(template.stateId)
@@ -338,8 +350,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setAssigneeId(template.assigneeId ?? (autoAssignRef.current ? data.viewer.id : ''))
     setProjectId(template.projectId ?? '')
     setLabelIds(template.labelIds)
-    if (template.body) applyTemplateBody(template.body)
-  }, [applyTemplateBody, data.issueTemplates, data.viewer.id, defaultState?.id, initialTemplateId, open])
+    if (template.body && !description) applyTemplateBody(template.body)
+  }, [applyTemplateBody, data.issueTemplates, data.viewer.id, defaultState?.id, description, draftId, initialTemplateId, open])
 
   // Every status change (team switch, template, draft, data refresh) settles on a status of
   // the team's workflow: a status it still has is kept, any other becomes the team default.
@@ -411,9 +423,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const scopes = new Set(labelTeamScopeIds(teamId, data.teams, data.teamSettings))
     return issueLabels.filter(label => !label.scope || label.scope === 'Workspace' || scopes.has(label.scope))
   }, [data.teamSettings, data.teams, issueLabels, teamId])
-  const templateOptions = useMemo(() => issueTemplatesForTeam(data, teamId), [data, teamId])
-  const selectedTemplate = templateOptions.find(item => item.id === templateId) ?? data.issueTemplates.find(item => item.id === templateId)
-  const formTemplate = selectedTemplate?.templateType === 'customForm' && (selectedTemplate.formFields?.length ?? 0) > 0 ? selectedTemplate : undefined
   const availableLabelIds = useMemo(() => new Set(availableLabels.map(label => label.id)), [availableLabels])
   const applyTemplate = (id: string) => {
     const previous = appliedTemplateRef.current
@@ -452,7 +461,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const isTeamMember = data.teamMembers.some(member => member.teamId === teamId && member.userId === data.viewer.id)
   const defaultTemplateId = (isTeamMember ? teamDefaults?.defaultIssueTemplateForMembersId : teamDefaults?.defaultIssueTemplateForNonMembersId) ?? ''
   useEffect(() => {
-    if (!open || initialTemplateId || initialContext?.templateId || templateId || title.trim() || description?.markdown?.trim()) return
+    if (!open || draftId || initialTemplateId || initialContext?.templateId || templateId || title.trim() || description?.markdown?.trim()) return
     if (defaultTemplateId && templateOptions.some(item => item.id === defaultTemplateId)) applyTemplate(defaultTemplateId)
     // Only re-evaluate when the dialog opens or the team changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -479,6 +488,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   }
 
   const resetBody = (focus = true) => {
+    setFormValues({})
     setTitle('')
     setDescription(null)
     titleEditorRef.current?.commands.clearContent()
@@ -512,7 +522,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (open) draftSession.current = currentWriteSession()
     return () => { draftSession.current = undefined }
   }, [open])
-  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
+  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId, formValues: savedAnswers }
   const fields = { ...metadata, formValues, files }
   const latest = useLatestRef(fields)
   const saveDraft = async () => {
@@ -561,7 +571,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const edited = () => latest.current.title !== title || latest.current.description !== description || latest.current.formValues !== formValues
     const cleanTitle = title.trim()
     if (formTemplate) {
-      const missing = missingRequiredFields(formTemplate.formFields ?? [], formValues, { title, priority, dueDate })
+      const missing = missingRequiredFields(formTemplate.formFields ?? [], answers, { title, priority, dueDate })
       setInvalidFields(new Set(missing))
       if (missing.length) { setError(t('Fill in the required fields')); return }
     }
@@ -586,7 +596,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       const issue = await onCreate({
         title: cleanTitle,
         teamId,
-        description: formTemplate ? templateFormDescription(formTemplate.formFields ?? [], formValues) : description?.markdown.trim() ?? '',
+        description: formTemplate ? templateFormDescription(formTemplate.formFields ?? [], answers) : description?.markdown.trim() ?? '',
         descriptionState: formTemplate ? undefined : description?.documentJSON,
         descriptionData: formTemplate ? undefined : description?.document as Record<string, unknown> | undefined,
         contentState: formTemplate ? undefined : description?.contentState,
@@ -649,7 +659,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [latest, clearLocalDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraft, stateId, teamId, templateId, title])
+  }, [latest, clearLocalDraft, answers, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraft, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
@@ -692,7 +702,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
-            <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('')}}/>
+            <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('');setFormValues({})}}/>
             {templateOptions.length > 0 && <PropertyMenu compact label="Template" ariaLabel="Choose a template" searchPlaceholder="Choose a template…" value={selectedTemplate?.name ?? 'Template'} valueIsEntityName={Boolean(selectedTemplate)} selectedId={templateId} triggerClassName={styles.team} trigger={<><TemplateGlyph name="page" size={13}/><span data-i18n-ignore={selectedTemplate ? true : undefined}>{selectedTemplate?.name ?? 'Template'}</span></>} options={[{ id: '', label: 'No template', icon: <TemplateGlyph name="page"/> }, ...templateOptions.map(item => ({ id: item.id, label: item.name, description: item.description, groupLabel: isWorkspaceIssueTemplate(item) ? 'Workspace' : data.teams.find(team => team.id === (item.visibilityTeamId || item.teamId))?.name, icon: <TemplateGlyph name="page"/>, i18nIgnore: true }))]} onChange={id => applyTemplate(id)}/>}
             <span className={styles.breadcrumb}>›</span><Dialog.Title>New issue</Dialog.Title>
             {serverDraftId ? <button type="button" className={styles.saveDraft} aria-label="Discard draft" disabled={saving} onClick={() => setDiscardConfirmOpen(true)}><Trash2/></button> : hasDraftContent && <button type="button" className={styles.saveDraft} aria-label="Save draft" disabled={saving} onClick={() => void saveDraft()}>{saving ? 'Saving...' : 'Save as draft'}</button>}
@@ -703,7 +713,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
           <div className={styles.document}>
             <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => editDescription(editor => { if (titleEditorRef.current?.isFocused) focusEditorStart(editor) })} onSubmit={() => void submit()} immediatelyRender className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
             {formTemplate
-              ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={formValues} onChange={setFormValues} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
+              ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={answers} onChange={setFormValues} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
               : descriptionReady
                 ? <IssueDescriptionEditor users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className={styles.descriptionField} editorRef={setDescriptionEditor} loadingFallback={descriptionPreview}/>
                 : descriptionPreview}
@@ -882,7 +892,7 @@ import { TRIAGE_STATUS } from '@/components/triage/triage-model'
 import { issueTemplatesForTeam, isWorkspaceIssueTemplate } from '@/lib/issue-templates'
 import { TemplateGlyph } from '@/components/settings/template-glyphs'
 import { TemplateFormFill } from './template-form-fields'
-import { missingRequiredFields, templateFormDescription, type TemplateFormValues } from '@/lib/template-form'
+import { currentFormAnswers, hasFormAnswers, missingRequiredFields, templateFormDescription, type TemplateFormValues } from '@/lib/template-form'
 
 /** Links a newly created issue to the issue it was created from ("Create related"). */
 async function relateCreatedIssue(created: Issue, related: NonNullable<MyIssuesCreateContext['related']>, workspace: string) {
