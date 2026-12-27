@@ -774,6 +774,16 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 			}
 			return true
 		}
+		if entry == nil {
+			// A source that is behind supplied only the header, without versions.
+			read.Close()
+			_, current, _, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, false)
+			defer closeRead()
+			if !ok {
+				return true
+			}
+			selected = current
+		}
 		doc = selected
 	} else {
 		_, selected, _, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, false)

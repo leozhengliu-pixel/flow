@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -246,6 +247,25 @@ func TestDocumentHistoryDuringPeerLag(t *testing.T) {
 				}, "panel-revision")
 			})
 		}
+	}
+}
+
+// A server that is behind, with no refresh running, still lists the versions.
+func TestHistorySummaryBehindPeer(t *testing.T) {
+	for _, restricted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("restricted=%t", restricted), func(t *testing.T) {
+			p := newBrowserPeer(t)
+			clients, user := peerReaders(t, p)
+			installBrowserPrincipals(t, p)
+			seedHistoryDocument(t, p, user.ID, restricted)
+			handler := newHandler(p.peer)
+			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			path := historyList + "?projection=summary&limit=200"
+			checkBrowserPeerPage(t, p, handler, clients[0], path, "panel-revision", "Earlier content")
+			comparePeerDetails(t, p, handler, clients, path)
+		})
 	}
 }
 

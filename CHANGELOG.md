@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Pulse uses less memory to load pages in workspaces with long update histories.
 - As you scroll through up to 100 updates in Pulse, Popular and For me append newly ranked updates without moving open threads or clearing drafts.
 - While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
+- A document's version history no longer appears empty while a server is still catching up with another server's changes.
 - During a workspace refresh, Pulse can load For me, Recent, Popular, saved views, filtered feeds and subscription menus. Large project changes can still make them wait.
 - During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. Flow rechecks access before returning similar issues.
 - Issue suggestions can load during a refresh. Flow rechecks session duration, sign-in rules and Triage Intelligence before delivery. It can retry once after a team membership change and reload updated suggestions with their generation time and explanation.
