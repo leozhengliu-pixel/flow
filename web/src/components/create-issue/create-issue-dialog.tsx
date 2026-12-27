@@ -345,6 +345,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!open || draftId || !initialTemplateId || appliedInitialTemplate.current === initialTemplateId) return
     const template = data.issueTemplates.find(item => item.id === initialTemplateId)
     if (!template) return
+    const linkedTeamId = issueTemplateOwnerTeamId(template) || template.teamId
+    if (linkedTeamId && linkedTeamId !== teamId && issueTeams(data).some(team => team.id === linkedTeamId)) {
+      setTeamId(linkedTeamId)
+      setCycleId('')
+    }
     appliedInitialTemplate.current = initialTemplateId
     setFormValues({})
     setTemplateId(template.id)
@@ -356,7 +361,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setProjectId(template.projectId ?? '')
     setLabelIds(template.labelIds)
     if (template.body && !description) applyTemplateBody(template.body)
-  }, [applyTemplateBody, data.issueTemplates, data.viewer.id, defaultState?.id, description, draftId, initialTemplateId, open])
+  }, [applyTemplateBody, data, defaultState?.id, description, draftId, initialTemplateId, open, teamId])
 
   // Every status change (team switch, template, draft, data refresh) settles on a status of
   // the team's workflow: a status it still has is kept, any other becomes the team default.
@@ -894,7 +899,7 @@ function escapeHtml(value: string) { return value.replace(/[&<>"']/g, character 
 function escapeAttribute(value: string) { return escapeHtml(value) }
 import { useCreateMotion } from '@/components/ui/motion';
 import { TRIAGE_STATUS } from '@/components/triage/triage-model'
-import { issueTemplatesForTeam, isWorkspaceIssueTemplate } from '@/lib/issue-templates'
+import { issueTemplateOwnerTeamId, issueTemplatesForTeam, isWorkspaceIssueTemplate } from '@/lib/issue-templates'
 import { TemplateGlyph } from '@/components/settings/template-glyphs'
 import { TemplateFormFill } from './template-form-fields'
 import { currentFormAnswers, hasFormAnswers, missingRequiredFields, templateFormDescription, type TemplateFormValues } from '@/lib/template-form'

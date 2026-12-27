@@ -7,6 +7,7 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
 import { Shell } from '@/components/settings/mention-field-shell'
@@ -657,6 +658,17 @@ describe('new issue: templates, drafts and loading', () => {
     await submit(user)
     await waitFor(() => expect(onCreate).toHaveBeenCalled())
     expect(onCreate.mock.calls[0][0]).toMatchObject({ teamId: 'team-other', stateId: 'oth-doing' })
+  })
+
+  it('submits the team and workflow from a copied template link', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const linked = template({ title: 'Release', scope: 'team', teamId: 'team-other', stateId: 'oth-doing' })
+    const data = workspace({ issueTemplates: [linked] })
+    const link = new URL(issueTemplateCreateUrl(data, linked))
+    const { onCreate } = mount({ initialTemplateId: link.searchParams.get('template')! }, data)
+    await settle()
+    await submit(user, ' notes')
+    expect(onCreate.mock.calls[0][0]).toMatchObject({ templateId: linked.id, teamId: 'team-other', stateId: 'oth-doing' })
   })
 
   it('a template opened from a link with a foreign status falls back to the team default', async () => {
