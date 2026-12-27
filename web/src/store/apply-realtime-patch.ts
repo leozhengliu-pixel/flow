@@ -44,7 +44,7 @@ function eventIssues(event: RealtimeEvent): Issue[] {
 }
 
 /** Ids the viewer must drop: deleted issues (with trashed sub-issues) and rows the viewer can no longer see. */
-function removedIssueIds(event: RealtimeEvent): string[] {
+export function removedIssueIds(event: RealtimeEvent): string[] {
   const ids = stringIds(event.payload?.removedIssueIds)
   if (event.type === 'issue.deleted') ids.push(...(event.aggregateId ? [event.aggregateId] : []), ...stringIds(event.payload?.issueIds))
   return ids

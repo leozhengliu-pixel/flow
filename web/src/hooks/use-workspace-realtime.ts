@@ -7,7 +7,7 @@ import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
 import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, usesServerInboxCount } from '@/lib/inbox-unread'
 import { saveRealtimeCursor } from '@/lib/realtime-cache'
-import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
+import { canApplyRealtimePatch, removedIssueIds } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
@@ -140,6 +140,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             if (force || event.type === 'issue.deleted') {
               // A resync names the last event folded into it, so the event announced on arrival is named instead.
               const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id, appliedEventId: event.type === 'resync' ? event.id : undefined }
+              if (event.type === 'issue.deleted') detail.removedIssueIds = removedIssueIds(event)
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }

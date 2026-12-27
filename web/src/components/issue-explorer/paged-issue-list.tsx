@@ -36,15 +36,19 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 const PAGE_SIZE = 100
 type Group = IssueListGroup
 /** One load of the list (groups and first page) and the page fetches made under it. */
-type ListRequest = { signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
+type ListRequest = { removals: Set<Set<string>>; signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
-async function fetchIssuePage(query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true, part = readParts()) {
-  const page = await part(JSON.stringify(query), () => listIssueRecords(query, signal, workspaceKey))
+async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true, part = readParts()): Promise<{ page: IssuePageBlock; removed: Set<string> }> {
+  const { page, removed } = await part(JSON.stringify(query), async () => {
+    const removed = new Set<string>()
+    request.removals.add(removed)
+    return { page: await listIssueRecords(query, signal, workspaceKey).catch(error => { request.removals.delete(removed); throw error }), removed }
+  })
   const projected = query.nested ? nestedIssuePage(page) : page
   const related = includeHierarchy ? await readIssueHierarchy(projected.items, workspaceKey, signal, false, part) : []
-  return related.length ? { ...projected, related } : projected
+  return { page: related.length ? { ...projected, related } : projected, removed }
 }
 
 /** One loaded identifier per team key and digit count: the column is sized from these. */
@@ -110,7 +114,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }, delay)
   }, [setRetry])
   const settle = useCallback((request: ListRequest) => {
-    if (listRequestBusy(request) || request.abort.signal.aborted || !request.outdated) return
+    if (listRequestBusy(request) || request.abort.signal.aborted) return
+    if (!request.pageParts.size) request.removals.clear()
+    if (!request.outdated) return
     request.outdated = false
     requestRefresh(80, false)
   }, [requestRefresh])
@@ -211,7 +217,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     setError(error instanceof Error ? error.message : String(error))
   }, [cache, updateGroups, setLoading, setError])
   useEffect(() => {
-    const request: ListRequest = { signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
+    const request: ListRequest = { removals: new Set(), signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
     active.current = request
     reloadQueued.current = false
     pointsPending.current = false
@@ -230,7 +236,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (readRefused(error)) readFailed(request, error)
       throw error
     }
-    const firstPage = (value: string, part: ReadPart) => fetchIssuePage({ ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, true, part).catch(checkRefusal)
+    const firstPage = (value: string, part: ReadPart) => fetchIssuePage(request, { ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, true, part).catch(checkRefusal)
     const separateTotal = totalRef.current && (initialQuery.nested || initialQuery.groupBy === 'labels' || initialQuery.groupBy === 'customer' || initialQuery.groupBy === 'labelGroup')
     let haveCounts = false
     void retryRead(request.abort.signal, async part => {
@@ -249,11 +255,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const groups = sortPagedGroups(serverGroups, initialQuery.groupBy, dataRef.current, orderRef.current.groupOrder, orderRef.current.layout === 'board').map(group => {
         const before = previous?.get(group.value)
         const loaded = before ? Math.min(before.loaded, group.count) : 0
-        return { ...group, loaded, hasMore: before ? before.hasMore && loaded < group.count : group.count > 0 }
+        return { ...group, loaded, hasMore: loaded < group.count && (!loaded || !!before?.hasMore) }
       })
       const count = (totals?.groups ?? groups).reduce((total, group) => total + group.count, 0)
       if (refreshing) {
-        cache.retainGroups(new Set(groups.map(group => group.value)))
+        cache.retainGroups(new Set(groups.filter(group => group.loaded).map(group => group.value)))
         staleKeys.current = new Set(cache.pageKeys())
         request.ready = true
         recordsRef.current?.(cache.records(), true)
@@ -272,7 +278,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (request.abort.signal.aborted) return
       setError(undefined)
       cache.clear(); staleKeys.current.clear()
-      if (first && page) { cache.put(first.value, 0, page); first.loaded = page.items.length; first.hasMore = page.hasMore }
+      if (first && page) { first.loaded = cache.put(first.value, 0, page.page, undefined, page.removed, dataRef.current.issues).items.length; first.hasMore = page.page.hasMore }
       request.ready = true
       recordsRef.current?.(cache.records())
       updateGroups(groups)
@@ -289,12 +295,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
   }, [readController, signature, retry, cache, updateGroups, workspaceKey, settle, readFailed])
-  const invalidateSelection = useLatestRef((target?: string | Issue) => {
+  const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps
     if (!selectedIds?.size || !onSelectIssue) return
     if (target) {
       const id = typeof target === 'string' ? target : target.id
       if (!selectedIds.has(id)) return
+      if (removed) return pruneIssue(id)
       const previous = loadedIssues.find(row => row.id === id) ?? (typeof target !== 'string' && groupSelection.current.records.get(id))
       if (previous) {
         if (typeof target === 'string') return
@@ -321,9 +328,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
+      // A removal applies to every outstanding page, including a group being selected.
+      for (const id of detail.removedIssueIds ?? []) {
+        active.current?.removals.forEach(removed => removed.add(id))
+        groupSelection.current.records.delete(id)
+        invalidateSelection.current(id, true)
+      }
       if (detail.force) edits.current.cancel()
-      else if (detail.issueIds) detail.issueIds.forEach(invalidateSelection.current)
-      else if (!detail.labelIds?.length || queryUsesLabels(queryRef.current)) invalidateSelection.current(detail.issue ?? detail.issueId)
+      else if (detail.issueIds) detail.issueIds.forEach(id => { if (!detail.removedIssueIds?.includes(id)) invalidateSelection.current(id) })
+      else if (!detail.removedIssueIds?.length && (!detail.labelIds?.length || queryUsesLabels(queryRef.current))) invalidateSelection.current(detail.issue ?? detail.issueId)
       if (detail.labelIds?.length) {
         const deleted = new Set(detail.labelIds)
         for (const issue of cache.records()) {
@@ -418,10 +431,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (!signal.aborted) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
     }
     const query = { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }
-    void retryRead(signal, part => fetchIssuePage(query, signal, workspaceKey, true, part), showError).then(page => {
+    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, true, part), showError).then(({ page, removed }) => {
       if (signal.aborted) return
       clearError()
-      cache.put(group, pageIndex, page, cursor)
+      request.removals.delete(removed)
+      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
       recordsRef.current?.(cache.records())
       const end = cache.start(group, pageIndex) + page.items.length
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: Math.max(item.loaded, end), hasMore: end >= item.loaded ? page.hasMore : item.hasMore } : item))
@@ -444,7 +458,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const cursor = cache.cursors.get(key)
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage({ ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, true, part)).then(page => {
+    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, true, part)).then(({ page, removed }) => {
       if (request.abort.signal.aborted) return
       request.pageParts.delete(key)
       staleKeys.current.delete(key)
@@ -454,7 +468,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         request.pageFailures = 0
       }
       const previousLength = cache.get(group, pageIndex)?.items.length
-      cache.put(group, pageIndex, page, cursor)
+      request.removals.delete(removed)
+      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
       // A page that changed length moves every later page: those are fetched again, in order, as they are reached.
       const resized = previousLength !== page.items.length
       if (resized) cache.truncateAfter(group, pageIndex)
@@ -639,18 +654,22 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (request.pending.has(selection)) return
     request.pending.add(selection)
     const ids = new Set<string>()
-    const pages: { page: Awaited<ReturnType<typeof fetchIssuePage>>; cursor?: string }[] = []
+    const pages: (Awaited<ReturnType<typeof fetchIssuePage>> & { cursor?: string })[] = []
     let cursor: string | undefined
     try {
       do {
-        const page = await fetchIssuePage({ ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, false)
-        pages.push({ page, cursor })
-        page.items.forEach(issue => ids.add(issue.id))
+        const { page, removed } = await fetchIssuePage(request, { ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, false)
+        pages.push({ page, cursor, removed })
         cursor = page.hasMore ? page.nextCursor : undefined
       } while (cursor)
       if (!request.abort.signal.aborted) {
-        pages.forEach(({ page, cursor }, index) => cache.put(group.value, index, page, cursor))
-        pages.forEach(({ page }) => page.items.forEach(issue => groupSelection.current.records.set(issue.id, issue)))
+        pages.forEach(({ page, cursor, removed }, index) => {
+          const saved = cache.put(group.value, index, page, cursor, removed, dataRef.current.issues)
+          for (const issue of saved.items) {
+            ids.add(issue.id)
+            groupSelection.current.records.set(issue.id, issue)
+          }
+        })
         onLoadedIssuesChange?.([...new Map([...cache.records(), ...groupSelection.current.records.values()].map(issue => [issue.id, issue])).values()])
         updateGroups(current => current.map(item => item.value === group.value ? { ...item, loaded: ids.size, hasMore: false } : item))
         if (rowProps.onSelectIssues) rowProps.onSelectIssues([...ids])
@@ -659,6 +678,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     } catch (error) {
       if (!request.abort.signal.aborted) setError(String(error instanceof Error ? error.message : error))
     } finally {
+      for (const { removed } of pages) request.removals.delete(removed)
       request.pending.delete(selection)
       settle(request)
     }

@@ -171,6 +171,18 @@ describe('server-backed issue groups', () => {
       return { data, server, update: (patch: Partial<BootstrapData>, active = query) => rerender(view(patch, active)) }
     }
 
+    it('removes an unsubscribed row from Subscribed sorted by priority', async () => {
+      const subscribed = { ...row, subscriberIds: [viewer.id] }
+      const { update, server } = await mount({ filter: { field: 'subscribers', values: [viewer.id] } }, 'list', [subscribed, other])
+      expect(screen.getByText(row.title)).toBeVisible()
+      server.visible = [other]
+      update({ issues: [{ ...subscribed, subscriberIds: [], version: 2 }, other] })
+      await advance(80)
+      expect(screen.queryByText(row.title)).toBeNull()
+      expect(screen.getByText(other.title)).toBeVisible()
+      expect(listIssueRecords).toHaveBeenCalledTimes(2)
+    })
+
     it('includes a following estimate edit in the scheduled full refresh', async () => {
       const { update, server } = await mount()
       const first = foreign(row, { priority: 1, estimate: 4 })
@@ -366,6 +378,96 @@ describe('server-backed issue groups', () => {
     expect(done).toHaveTextContent('4')
     expect(vi.mocked(listIssueRecordGroups).mock.calls.filter(([query]) => 'aggregate' in query)).toHaveLength(1)
   })
+  it('checks a late first page against newer detail rows and accepts ties', async () => {
+    const newer = makeIssue({ version: 3, title: 'New detail', state: backlog })
+    const tie = makeIssue({ version: 2, title: 'Equal detail', id: 'tie', state: backlog })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    let finish!: (value: Awaited<ReturnType<typeof listIssueRecords>>) => void
+    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view([]))
+    rerender(view([newer, tie]))
+    await act(async () => finish({ items: [{ ...newer, version: 2, title: 'Old page' }, { ...tie, title: 'Equal page' }], hasMore: false, total: 2 }))
+    expect(screen.getByText('Equal page')).toBeVisible()
+    expect(screen.getByText('New detail')).toBeVisible()
+  })
+
+  it('selects the newest row and excludes a removal during the group read', async () => {
+    const issue = makeIssue({ version: 2, state: backlog })
+    const gone = makeIssue({ id: 'gone', state: backlog })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const records = vi.fn(), select = vi.fn()
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    const page = { items: [issue, gone], hasMore: false, total: 2 }
+    let finish!: (value: typeof page) => void
+    vi.mocked(listIssueRecords).mockResolvedValueOnce(page).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onGroupCollapsedChange={vi.fn()}
+      onSelectIssue={vi.fn()} onSelectIssues={select} onLoadedIssuesChange={records} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: [gone.id], issueIds: [gone.id] } })) })
+    await act(async () => finish({ ...page, items: [{ ...issue, version: 1 }, gone] }))
+    expect.soft(select).toHaveBeenCalledWith([issue.id])
+    expect(records).toHaveBeenLastCalledWith([expect.objectContaining({ id: issue.id, version: 2 })])
+  })
+
+  it('reloads a group restored before its pending selection finishes', async () => {
+    const row = makeIssue({ title: 'Backlog issue', state: backlog })
+    const other = makeIssue({ id: 'other', title: 'Other issue', state: started })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }, { value: started.id, count: 1 }] })
+    const page = { items: [row], hasMore: false, total: 1 }
+    let finish!: (value: typeof page) => void
+    let reads = 0
+    vi.mocked(listIssueRecords).mockImplementation(async query => {
+      if (query?.groupValue === started.id) return { ...page, items: [other] }
+      if (++reads === 2) return new Promise(resolve => { finish = resolve })
+      return reads === 1 ? page : { ...page, items: [{ ...row, title: 'Restored issue' }] }
+    })
+    const select = vi.fn()
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onGroupCollapsedChange={vi.fn()}
+      onSelectIssue={vi.fn()} onSelectIssues={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await screen.findByText(other.title)
+    fireEvent.contextMenu(screen.getByText('Backlog').closest('header')!)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    const invalidate = (removedIssueIds?: string[]) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: data.workspace.urlKey, issueIds: [row.id], removedIssueIds },
+    }))
+    vi.useFakeTimers()
+    try {
+      await act(async () => { invalidate([row.id]); invalidate(); finish(page) })
+      expect(select).toHaveBeenCalledWith([])
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+      expect(screen.getByText(other.title)).toBeVisible()
+      expect(reads).toBe(3)
+      expect(screen.getByText('Restored issue')).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('accepts a restored row on a selection page requested after the removal', async () => {
+    const first = makeIssue({ id: 'first', state: backlog })
+    const restored = makeIssue({ id: 'restored', state: backlog })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    const page = { items: [first], hasMore: true, nextCursor: 'next', total: 2 }
+    let finish!: (value: typeof page) => void
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ ...page, hasMore: false })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue({ items: [restored], hasMore: false, total: 2 })
+    const select = vi.fn()
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onGroupCollapsedChange={vi.fn()}
+      onSelectIssue={vi.fn()} onSelectIssues={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: [restored.id] } }))
+      finish(page)
+    })
+    expect(select).toHaveBeenCalledWith([first.id, restored.id])
+  })
+
   it('submits one selection update for distinct issues across group pages', async () => {
     const data = makeBootstrap({ issues: [], favorites: [], issueCollectionPaged: true })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 101 }] })
