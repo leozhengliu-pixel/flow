@@ -1,3 +1,4 @@
+import { inboxOwnsKey } from './inbox-shortcuts'
 import { cloneElement, forwardRef, Fragment, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
@@ -150,10 +151,8 @@ export function InboxFilterBuilder({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'f') return
-      const target = event.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) return
+      if (!inboxOwnsKey(event.target, true)) return
       event.preventDefault()
-      if (target?.closest('[role="dialog"], [role="menu"]')) return
       setOpen(false)
       setCommandOpen(true)
     }

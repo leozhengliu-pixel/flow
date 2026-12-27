@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Inbox links follow navigation and retain the notification on reload after a failed lookup or deletion.
 - Unread-first Inbox keeps opened rows in place for continued keyboard navigation.
 - Inbox keeps navigation available and queues row actions while read receipts are pending.
-- Inbox shortcuts follow the focused notification as you move through long lists.
+- Inbox shortcuts follow the focused notification and leave keys to open menus, dialogs and editors.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Editing labels on selected issues checks each issue’s version and applies the changes together.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.

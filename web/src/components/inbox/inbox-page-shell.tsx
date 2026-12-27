@@ -1,3 +1,4 @@
+import { inboxOwnsKey } from './inbox-shortcuts'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Select from '@radix-ui/react-select'
 import type { ButtonHTMLAttributes, CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react'
@@ -309,7 +310,7 @@ function NotificationActionsMenu({
   })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'u' || !event.altKey || event.metaKey || event.ctrlKey || isEditableTarget(event.target)) return
+      if (event.defaultPrevented || event.key.toLowerCase() !== 'u' || !event.altKey || event.metaKey || event.ctrlKey || !inboxOwnsKey(event.target)) return
       if (!onMarkAllRead) return
       event.preventDefault()
       onMarkAllRead()
@@ -464,7 +465,7 @@ function DisplayOptionsMenu({
   useEffect(() => {
     // The reference app: ⇧V shows display options.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || isEditableTarget(event.target)) return
+      if (event.defaultPrevented || !event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || !inboxOwnsKey(event.target, true)) return
       event.preventDefault()
       setOpen(current => !current)
     }
@@ -615,19 +616,12 @@ function CheckboxItem({
 function useInboxShortcut(key: string, action: (event: KeyboardEvent) => boolean | void) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== key.toLowerCase() || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return
+      if (event.defaultPrevented || event.key.toLowerCase() !== key.toLowerCase() || event.metaKey || event.ctrlKey || event.altKey || !inboxOwnsKey(event.target)) return
       if (action(event)) event.preventDefault()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [action, key])
-}
-
-function isEditableTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false
-  // Keys typed inside an embedded review page belong to its own shortcuts.
-  if (target.closest('[data-embedded-review]')) return true
-  return target.isContentEditable || target.matches('input, textarea, select, [role="textbox"], [role="searchbox"]')
 }
 
 interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {

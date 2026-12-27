@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
+import { batchNotifications, fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { inboxUnread } from '@/lib/inbox-unread'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { CodeReview, Notification, NotificationList } from '@/types/flow'
@@ -890,4 +890,31 @@ it('restores a linked notification after a failed deletion and reload', async ()
   await userEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }))
   await userEvent.click(row('Bravo'))
   expect(location.search).toBe('?notification=n-2')
+})
+
+it.each(['Display', 'Snooze', 'dialog', 'editor', 'outside'])('leaves list shortcuts with %s', async surface => {
+  showRead()
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  if (surface === 'Display') await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+  else if (surface === 'Snooze') {
+    press('h')
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'An hour from now' })).toHaveFocus())
+  } else if (surface === 'dialog') {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    screen.getByTestId('issue-detail').append(dialog)
+    press('Delete')
+    dialog.tabIndex = 0
+    dialog.focus()
+  } else if (surface === 'editor') {
+    const editor = document.createElement('textarea')
+    screen.getByTestId('issue-detail').append(editor)
+    editor.focus()
+  } else row('Alpha').blur()
+  fireEvent.keyDown(document.activeElement!, { key: 'Backspace', shiftKey: true })
+  fireEvent.keyDown(document.activeElement!, { key: 'u', altKey: true })
+  expect(batchNotifications).not.toHaveBeenCalled()
+  expect(writes).not.toHaveBeenCalled()
 })
