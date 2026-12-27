@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -47,11 +47,14 @@ function list(notifications: Notification[]): NotificationList {
 
 function renderInbox() {
   const noop = vi.fn(async () => undefined)
-  return render(
+  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews: [], comments: {}, userSettings: {} })
+  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage data={makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews: [], comments: {}, userSettings: {} })} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
-    </TooltipProvider></I18nProvider>,
+      <InboxAppPage activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+    </TooltipProvider></I18nProvider>
   )
+  const view = render(element('all'))
+  return { ...view, change: (...args: Parameters<typeof element>) => view.rerender(element(...args)) }
 }
 
 const row = (text: string) => screen.getAllByRole('link').find(item => item.textContent?.includes(text))!
@@ -67,7 +70,7 @@ beforeEach(() => {
   localStorage.setItem('flow.inbox.display-options', JSON.stringify({ ordering: 'newest', showSnoozed: false, showRead: false, showUnreadFirst: false, priorityInbox: false, unreadGrouping: 'none' }))
   window.history.replaceState(null, '', '/workspace/inbox')
   inboxUnread.set(0, '')
-  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(unread))
+  vi.mocked(fetchInboxNotifications).mockReset().mockResolvedValue(list(unread))
   vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 3 } as Awaited<ReturnType<typeof listIssueRecords>>)
   vi.mocked(fetchPulseSummary).mockResolvedValue({ title: 'Daily Pulse', generatedAt: READ_AT, text: '', ai: false, sections: [] })
   vi.mocked(fetchPulseCapabilities).mockResolvedValue({ aiSummaries: false, audio: false })
@@ -119,4 +122,118 @@ describe('inbox with unreads only', () => {
     expect(queryRow('Alpha')).toBeUndefined()
     expect(titles()).toEqual(['Bravo', 'Charlie'])
   })
+})
+
+function priorityOn() {
+  const options = JSON.parse(localStorage.getItem('flow.inbox.display-options')!)
+  localStorage.setItem('flow.inbox.display-options', JSON.stringify({ ...options, priorityInbox: true }))
+}
+
+const other = notification('integration', '', READ_AT, { type: 'integration', category: 'integrations' })
+const page = (items: Notification[], nextCursor: string) => ({ ...list(items), hasMore: true, nextCursor })
+
+describe('filling the filtered Inbox', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('continues through hidden and short pages, counts loaded unreads and navigates both ways', async () => {
+    priorityOn()
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.querySelectorAll('[role=listitem]').length * 60
+    })
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(page(Array.from({ length: 50 }, (_, i) => ({ ...other, id: String(i) })), 'first'))
+      .mockResolvedValueOnce(page([unread[0], other], 'second'))
+      .mockResolvedValueOnce(page([unread[2]], 'third'))
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(3))
+    expect(await screen.findByText('2 unread notifications')).toBeInTheDocument()
+    expect(titles()).toEqual(['Alpha', 'Charlie'])
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.map(([query]) => query))
+      .toEqual(['?limit=50', '?limit=50&cursor=first', '?limit=50&cursor=second'])
+    fireEvent.keyDown(row('Alpha'), { key: 'ArrowDown' })
+    await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie'))
+    fireEvent.keyDown(row('Charlie'), { key: 'ArrowUp' })
+    await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Alpha'))
+  })
+
+  it('stops after five pages without a match and resumes on a scroll gesture', async () => {
+    let calls = 0
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+      if (++calls === 6) return list([unread[1]])
+      return page(calls === 2 ? [] : [{ ...unread[0], id: String(calls), readAt: READ_AT }], String(calls))
+    })
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(5))
+    expect(screen.queryByText('No unreads')).toBeNull()
+    fireEvent.wheel(screen.getByRole('list'), { deltaY: 10 })
+    expect(await screen.findByText('Bravo')).toBeInTheDocument()
+    expect(calls).toBe(6)
+  })
+
+  it('keeps one page in flight for a type filter and stops on close', async () => {
+    const filter = [{ id: 'type', property: 'notificationType', operator: 'is', values: [{ value: 'mention', valueLabel: 'Mention' }] }]
+    window.history.replaceState(null, '', '?filter=' + encodeURIComponent(btoa(JSON.stringify(filter))))
+    let finish!: (result: NotificationList) => void
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page(unread, '1'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('No notifications matching the filters')).toBeNull()
+    fireEvent.scroll(screen.getByRole('list'))
+    view.unmount()
+    await act(async () => finish(page([], '2')))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+
+  it('only shows the empty state after the last page', async () => {
+    priorityOn()
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], '1')).mockResolvedValueOnce(list([other]))
+    renderInbox()
+    expect(await screen.findByText('No unreads')).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+it.each(['tab', 'filter', 'workspace'])('uses the current %s when a pending page lands', async change => {
+  priorityOn()
+  let finish!: (result: NotificationList) => void
+  const first = change === 'filter' ? { ...unread[0], readAt: READ_AT } : other
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([first], '1'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(list([unread[1]]))
+  const view = renderInbox()
+  await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+  if (change === 'filter') fireEvent.click(screen.getByLabelText('Show read'))
+  else if (change === 'tab') view.change('other')
+  else view.change('all', 'second')
+  await act(async () => finish(page([unread[2]], '2')))
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(change === 'workspace' ? 3 : 2)
+  if (change === 'workspace') expect(titles()).toEqual(['Bravo'])
+  if (change === 'tab') expect(queryRow('Charlie')).toBeUndefined()
+  if (change === 'filter') expect(titles()).toEqual(['Alpha', 'Charlie'])
+})
+
+it('does not start a queued read after closing', async () => {
+  renderInbox().unmount()
+  await act(async () => {})
+  expect(fetchInboxNotifications).not.toHaveBeenCalled()
+})
+
+it('resets the five-page allowance on new visible rows and waits on failure', async () => {
+  let calls = 0
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200)
+  vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+    if (++calls === 8) throw new Error('offline')
+    return page(calls === 4 ? [unread[0]] : [{ ...unread[1], readAt: READ_AT }], String(calls))
+  })
+  try {
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(8))
+    expect(titles()).toEqual(['Alpha'])
+    expect(calls).toBe(8)
+  } finally {
+    vi.restoreAllMocks()
+  }
 })
