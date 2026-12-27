@@ -137,6 +137,12 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err := read.overlayProjectDirectory(ctx, tx, query.Workspace); err != nil {
 		return nil, err
 	}
+	// The page and its display values now own their copies. On earlier
+	// failures the deferred Close releases the source with the page.
+	if read.owner.source != nil {
+		read.owner.source.Release()
+		read.owner.source = nil
+	}
 	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
 	counts := telemetry.Begin(ctx, telemetry.ProjectListIssueCounts)
 	err = refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items)
@@ -168,11 +174,25 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			return err
 		}
 		read.owner.source = source
+		if source == nil {
+			derived := telemetry.Begin(ctx, telemetry.ProjectListDerived)
+			read.owner.deltaOnly = true
+			err = read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, directoryProjects)
+			read.owner.deltaOnly = false
+			if err == nil {
+				defer derived.End()
+			} else if !errors.Is(err, ErrPeerSnapshotRequired) {
+				return err
+			}
+		} else {
+			defer telemetry.Begin(ctx, telemetry.ProjectListInstalled).End()
+		}
 	} else {
 		s.mu.RLock()
 		installed := s.workspaces[query.Workspace]
 		known, exact := s.copyRevisionLocked(query.Workspace)
 		if exact && (copyStamp{known.workspaceID, known.revision}) == stamp {
+			defer telemetry.Begin(ctx, telemetry.ProjectListInstalled).End()
 			read.Page = filterProjectDirectory(installed.Projects, query)
 			s.mu.RUnlock()
 			return ctx.Err()
@@ -180,6 +200,7 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 		s.mu.RUnlock()
 	}
 	if read.owner.source == nil {
+		defer telemetry.Begin(ctx, telemetry.ProjectListFullReads).End()
 		var shape sql.NullString
 		if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL,
 			`SELECT `+s.jsonText("data", "_flowCollections.projects")+` FROM workspace_states WHERE workspace_key=?`, []any{query.Workspace}, &shape); err != nil {
