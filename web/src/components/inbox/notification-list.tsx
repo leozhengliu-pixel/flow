@@ -59,7 +59,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     }
     focusedRowRef.current = { id: next.id, index }
     if (virtualized) virtuosoRef.current?.scrollToIndex({ index, align: 'center' })
-    window.requestAnimationFrame(() => focusRow(listRef.current, next.id))
+    focusRow(listRef.current, next.id)
   }, [notifications, virtualized])
 
   const moveFocus = (direction: -1 | 1, notification: InboxNotificationRowData) => {
@@ -71,13 +71,23 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     focusedRowRef.current = { id: target.id, index: next }
     // Directional navigation carries the active detail to the adjacent row.
     if (next !== current) rowActions.onOpen(target)
-    if (virtualized) {
-      virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => focusRow(listRef.current, target.id)))
-    } else focusRow(listRef.current, target.id)
+    focusRow(listRef.current, target.id)
+    if (virtualized) virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
   }
 
-  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id}>
+  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id}
+    ref={node => {
+      // An offscreen destination takes focus as soon as its row mounts.
+      if (node && focusedRowRef.current?.id === notification.id && !node.contains(document.activeElement)) {
+        node.querySelector<HTMLElement>('[role="link"]')?.focus()
+      }
+    }}
+    onKeyDownCapture={event => {
+      if (focusedRowRef.current && focusedRowRef.current.id !== notification.id) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }}>
     <InboxNotificationRow
       {...rowActions}
       notification={notification}

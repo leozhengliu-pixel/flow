@@ -159,3 +159,55 @@ it('keeps the snooze draft across the list boundary', async () => {
   expect(input).toHaveFocus()
   expect(input).toHaveValue('in 2')
 })
+
+function renderLongInbox(count = 100) {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...notification, id: String(i) }))
+  const actions = { onOpen: vi.fn(), onDelete: vi.fn(), onReadChange: vi.fn(), onSnooze: vi.fn(), onFavoriteChange: vi.fn() }
+  const list = (size: number) => <VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 60 }}>
+    <InboxNotificationList notifications={rows.slice(0, size)} {...actions}/>
+  </VirtuosoMockContext.Provider>
+  const { rerender } = render(list(count))
+  return { rows, ...actions, loadMore: () => rerender(list(100)) }
+}
+
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key, altKey: key === 'f' })
+
+it('targets the adjacent row with every shortcut before the next frame', async () => {
+  const { rows, onOpen, onDelete, onReadChange, onSnooze, onFavoriteChange } = renderLongInbox()
+  const links = await screen.findAllByRole('link')
+  const frame = controlAnimationFrames()
+  links[1].focus()
+  press('ArrowDown')
+  press('Backspace')
+  expect(onDelete).toHaveBeenCalledWith(rows[2])
+  expect(links[2]).toHaveFocus()
+  press('Delete')
+  expect(onDelete).toHaveBeenLastCalledWith(rows[2])
+  press('u')
+  expect(onReadChange).toHaveBeenCalledWith(rows[2], true)
+  press('f')
+  expect(onFavoriteChange).toHaveBeenCalledWith(rows[2], true)
+  for (const key of ['Enter', ' ']) {
+    onOpen.mockClear()
+    press(key)
+    expect(onOpen).toHaveBeenCalledWith(rows[2])
+  }
+  press('ArrowUp')
+  press('h')
+  frame()
+  frame()
+  expect(screen.getByRole('menuitem', { name: 'An hour from now' })).toHaveFocus()
+  fireEvent.click(document.activeElement!)
+  expect(onSnooze).toHaveBeenCalledWith(rows[1], 'hour')
+})
+
+it('does not act on the old row when the adjacent row is still outside the window', async () => {
+  const { rows, onOpen, onDelete } = renderLongInbox()
+  const links = await screen.findAllByRole('link')
+  controlAnimationFrames()
+  links.at(-1)!.focus()
+  press('ArrowDown')
+  press('Backspace')
+  expect(onOpen).toHaveBeenCalledWith(rows[links.length])
+  expect(onDelete).not.toHaveBeenCalledWith(rows[links.length - 1])
+})
