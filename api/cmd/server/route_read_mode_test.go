@@ -76,7 +76,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	defer repo.Close()
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
-	holdRouteRefresh(t, svc, "workspace")
+	release := holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -272,6 +272,13 @@ func TestRouteReadModeVariants(t *testing.T) {
 	check(project, "", installedWait)
 	check(httptest.NewRequest(http.MethodGet, "/api/projects", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodHead, "/api/projects", nil), "workspace", installedWait)
+	release()
+	check(project, "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/issue-records", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id/progress-history", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id", nil), "workspace", installedWait)
+	check(state, "workspace", installedWait)
+	holdRouteRefresh(t, svc, "workspace")
 	svc.authDisabled = true
 	check(inbox, "workspace", installedWait)
 	for _, name := range []string{"teams", "users", "workflow-states", "issue-labels", "labels", "initiatives"} {

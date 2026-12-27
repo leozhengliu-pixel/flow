@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,10 +131,14 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				})
 				// The control uses the installed rule with the same authenticated
 				// route, cold scope and handler. Run serially and restore the entry.
-				authMux := mux
+				auth := s.authenticate(mux)
 				if control {
 					if tc.handle == nil {
-						authMux = http.NewServeMux()
+						installed := auth
+						auth = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							ctx := context.WithValue(r.Context(), coldAuthorizationMuxKey{}, http.NewServeMux())
+							installed.ServeHTTP(w, r.WithContext(ctx))
+						})
 					} else {
 						saved := routeReadModes[tc.pattern]
 						routeReadModes[tc.pattern] = waitResources
@@ -141,7 +146,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 					}
 				}
 				w := httptest.NewRecorder()
-				s.withColdMetadataRouteMux(authMux, s.authenticate(mux)).ServeHTTP(w, req)
+				s.withColdMetadataRouteMux(mux, auth).ServeHTTP(w, req)
 				if calls != 1 || w.Code != http.StatusOK || count.Load() == 0 {
 					t.Fatalf("control=%t calls=%d status=%d statements=%d", control, calls, w.Code, count.Load())
 				}
@@ -157,7 +162,6 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 }
 
 func TestPeerSnapshotRefreshRace(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	p := newSyncChangesPair(t)
 	ws := p.data.Workspace
 	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", p.data.Teams[0].ID)
@@ -168,40 +172,48 @@ func TestPeerSnapshotRefreshRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.assertBehind(t)
-	for _, tc := range []struct {
-		name   string
-		client *http.Client
-		want   int
-	}{
-		{"member", p.admin, http.StatusOK}, {"removed", member, http.StatusForbidden},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var started atomic.Bool
-			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-				// The installed path has been selected, but its first comparison
-				// with SQL has not yet finished.
-				if strings.Contains(q, "LEFT JOIN workspace_record_journal_heads j") && started.CompareAndSwap(false, true) {
-					holdRouteRefresh(t, p.peer, ws.URLKey)
-				}
-			})
-			mux := http.NewServeMux()
-			mux.HandleFunc("GET /api/viewer", func(w http.ResponseWriter, r *http.Request) {
-				if tc.want != http.StatusOK || r.Context().Value(issueReadSnapshotKey{}) == nil {
-					t.Error("unexpected dispatch or installed policy")
-				}
-				p.peer.getViewer(w, r)
-			})
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/viewer", nil)
-			req.Header.Set("X-Workspace-Key", ws.URLKey)
-			for _, cookie := range tc.client.Jar.Cookies(req.URL) {
-				req.AddCookie(cookie)
+	if _, err := p.peer.coordinator.CacheIncr(t.Context(), p.peer.workspaceVersionKey(ws.URLKey)); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
+			for _, tc := range []struct {
+				name   string
+				client *http.Client
+				want   int
+			}{
+				{"member", p.admin, http.StatusOK}, {"removed", member, http.StatusForbidden},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var started atomic.Bool
+					ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+						// The installed path has been selected, but its first comparison
+						// with SQL has not yet finished.
+						if strings.Contains(q, "LEFT JOIN workspace_record_journal_heads j") && started.CompareAndSwap(false, true) {
+							holdRouteRefresh(t, p.peer, ws.URLKey)
+						}
+					})
+					mux := http.NewServeMux()
+					mux.HandleFunc("GET /api/viewer", func(w http.ResponseWriter, r *http.Request) {
+						if tc.want != http.StatusOK || r.Context().Value(issueReadSnapshotKey{}) == nil {
+							t.Error("unexpected dispatch or installed policy")
+						}
+						p.peer.getViewer(w, r)
+					})
+					req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/viewer", nil)
+					req.Header.Set("X-Workspace-Key", ws.URLKey)
+					for _, cookie := range tc.client.Jar.Cookies(req.URL) {
+						req.AddCookie(cookie)
+					}
+					w := httptest.NewRecorder()
+					p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)).ServeHTTP(w, req)
+					if !started.Load() || w.Code != tc.want {
+						t.Fatalf("started=%t status=%d want=%d", started.Load(), w.Code, tc.want)
+					}
+					p.assertBehind(t)
+				})
 			}
-			w := httptest.NewRecorder()
-			p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)).ServeHTTP(w, req)
-			if !started.Load() || w.Code != tc.want {
-				t.Fatalf("started=%t status=%d want=%d", started.Load(), w.Code, tc.want)
-			}
-			p.assertBehind(t)
 		})
 	}
 }
