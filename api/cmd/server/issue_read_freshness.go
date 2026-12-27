@@ -74,6 +74,9 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 	}
 	retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
 	original, folded := r.Context().Value(searchCheckpointAttemptKey{}).(string)
+	if r.URL.Path == "/api/sync/changes" {
+		original, folded = r.Context().Value(checkpointReadAttemptKey{}).(string)
+	}
 	if again || folded {
 		if id, _ := read.Authority(); id == "" || again && (retry.anchorRetry || id != retry.workspaceID) || folded && id != original {
 			writeError(w, http.StatusForbidden, "Workspace access required")
@@ -81,7 +84,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		}
 	}
 	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r) ||
-		r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/resource-windows/members") {
+		r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/sync/changes" || r.URL.Path == "/api/resource-windows/members") {
 		outer.read.workspaceID, _ = read.Authority()
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
@@ -376,7 +379,8 @@ func (s *server) authorizeAfterDocumentCheckpoints(w http.ResponseWriter, r *htt
 		writeSyncError(w, err)
 		return false
 	}
-	req := read.request.WithContext(context.WithValue(live, checkpointReadAttemptKey{}, true))
+	original, _ := read.Authority()
+	req := read.request.WithContext(context.WithValue(live, checkpointReadAttemptKey{}, original))
 	if !s.authDisabled {
 		if err := s.issueReadCredentialValid(live, req); err != nil {
 			issueRecordsErrorFor(w, req, err)

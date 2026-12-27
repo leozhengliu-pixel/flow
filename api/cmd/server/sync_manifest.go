@@ -207,7 +207,7 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
 		writeError(w, http.StatusServiceUnavailable, "Sync response exceeds the page budget")
 		return
 	}
-	if (r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/resource-windows/members") && !s.validateIssueRead(w, r, release) {
+	if (r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/sync/changes" || r.URL.Path == "/api/resource-windows/members") && !s.validateIssueRead(w, r, release) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

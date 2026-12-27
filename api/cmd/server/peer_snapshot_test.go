@@ -74,6 +74,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/pulse/capabilities", "", s.getPulseCapabilities},
 		{"GET /api/pulse/unread", "", s.getPulseUnread},
 		{"GET /api/sync/manifest", "", s.syncManifest},
+		{"GET /api/sync/changes", "/api/sync/changes?surface=resource-window&after=0&settings=1", s.syncChanges},
 		{"GET /api/viewer", "", s.getViewer},
 		{"GET /api/agent/status", "", s.agentStatus},
 		{"GET /api/api-keys", "", s.listAPIKeys},

@@ -42,6 +42,7 @@ func (s *server) peerSnapshot(r *http.Request, workspace string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.loading[workspace] != nil || ctx.Value(peerReadProbe{}) != nil || ctx.Value(issueReadRetryKey{}) != nil ||
+		r.URL.Path == "/api/sync/changes" && ctx.Value(checkpointReadAttemptKey{}) != nil ||
 		ctx.Value(searchCheckpointAttemptKey{}) != nil || ctx.Value(realtimeSessionKey{}) != nil || restart != nil && restart.count > 0
 }
 
@@ -66,6 +67,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	if pattern == "GET /api/account/settings" && inferredAccountWorkspace(r) {
 		// The account selection already supplies the workspace identity.
 		rule = routeReadRule{mode: snapshotOnly}
+	}
+	if pattern == "GET /api/sync/changes" && scaleSyncRequest(r) {
+		rule = windowChangesSnapshot
 	}
 	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
 		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
@@ -425,10 +429,12 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /scim/v2/{workspace}/ServiceProviderConfig":                waitPublic,
 }
 
+var windowChangesSnapshot = browserPeerSnapshot(`^surface=resource-window&after=[0-9]+&settings=1$`)
+
 func syncChangesWaitReason(_ *server, r *http.Request) string {
 	args := r.URL.Query()
-	if scaleSyncRequest(r) || args.Get("surface") == "local-store" && args.Get("mode") == "issues" {
-		return "resource windows and local issue pages have separate authorization and cursors"
+	if args.Get("surface") == "local-store" && args.Get("mode") == "issues" {
+		return "local issue pages have separate authorization and cursors"
 	}
 	return ""
 }

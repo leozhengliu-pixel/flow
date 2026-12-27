@@ -886,7 +886,8 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 		onlySettings, own := s.store.WorkspaceSettingsChanges(r.Context(), access.WorkspaceID, access.PrincipalID, after, head)
 		page.ResyncRequired, page.ViewerSettingsChanged = !onlySettings, own
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	// The pinned page rechecks live access after encoding and releasing its SQL reader.
+	if pinnedSyncChanges(r.Context()) || s.validateResourceWindowAccess(w, r, access) {
 		s.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
 	}
 	return true
