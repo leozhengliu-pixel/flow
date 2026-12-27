@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Creating, editing or deleting a meeting no longer loads every issue and discussion in the workspace.
 - Agent comment tools skip unrelated issues and comments when writing to documents, project updates and initiative updates.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
-- Project pages make fewer requests after an issue changes status and refresh the chart when progress history is ready.
+- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
@@ -22,7 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent tasks on projects, documents and coding environments skip unrelated issue details and report a busy server when read capacity runs out.
 - Syncing a review and reporting a deploy preview skip unrelated issues and comments.
 - Opening a review, posting a comment, and resolving a thread skip unrelated issues and comments. Submitting a review does the same when the review fits the record budget.
-- Delivery history, cycle capacity, workspace templates and team templates now load fewer unrelated records.
+- Cycle capacity, workspace templates and team templates now load fewer unrelated records. Delivery history also loads fewer records for signed-in users, but a team-limited API key still reads the whole workspace.
 - Editing a review no longer loads unrelated issues and comments.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
