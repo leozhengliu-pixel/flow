@@ -38,10 +38,7 @@ const desktopAckPattern = "POST /api/desktop-notifications/ack"
 var personalPointWrite = &routeWriteRule{target: func(_ *server, r *http.Request) string { return authUser(r).ID }, grant: personalSettingsGrant, restarts: 1}
 
 var routeWriteModes = map[string]*routeWriteRule{
-	desktopAckPattern: {
-		target: func(_ *server, r *http.Request) string { return authUser(r).ID },
-		grant:  personalSettingsGrant, restarts: 1,
-	},
+	desktopAckPattern:               personalPointWrite,
 	"PATCH /api/account/settings":   {target: personalSettingsTarget, grant: personalSettingsGrant, restarts: 1},
 	"POST /api/documents":           {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
 	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
@@ -79,6 +76,7 @@ type writeAdmission struct {
 	key                    *domain.APIKey // Nil for a browser session.
 	installed              bool           // The handler fell back to the installed workspace.
 	issueUpdate            *issueUpdatePlan
+	recent                 struct{ Type, ID string }
 	projectAccess          store.AccessContext
 
 	// The viewer's policy and records a grant read, for its handler.
@@ -120,6 +118,11 @@ func (s *server) writeAdmissionFor(r *http.Request, workspace string) *writeAdmi
 	admitted := &writeAdmission{rule: rule, workspace: workspace}
 	if !admitted.bindCredential(r) {
 		return nil
+	}
+	if recentPointRequest(r) {
+		peekRequestJSON(r, &admitted.recent)
+	} else if presencePointRequest(r) {
+		peekRequestJSON(r, &struct{}{})
 	}
 	if admitted.target = rule.target(s, r); admitted.target == "" {
 		return nil
@@ -179,6 +182,11 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	if !installed && workspaceID != "" && pinned == workspaceID {
 		allowed, err = admitted.rule.grant(s, r, admitted)
 		installed = admitted.installed
+	}
+	if allowed && recentPointRequest(r) {
+		var point *store.PointAuthorization
+		point, allowed, err = s.store.BeginRecentAuthorization(r.Context(), admitted.workspace, admitted.actor, nil, strings.TrimSpace(admitted.recent.Type), strings.TrimSpace(admitted.recent.ID))
+		point.Close()
 	}
 	var authority *store.WriteAuthority
 	if allowed && err == nil {

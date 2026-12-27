@@ -224,10 +224,7 @@ func recentPointRequest(r *http.Request) bool {
 }
 
 func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-	}
+	var input struct{ Type, ID string }
 	if !decodeJSON(w, r, &input) {
 		return
 	}
@@ -242,13 +239,7 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "Resource is outside your workspace")
 			return
 		}
-		credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-		ctx := store.WithProjectResourceSession(r.Context(), credential.sessionToken, allowedAuthenticationMethodPolicy)
-		if err = s.store.RecordRecent(ctx, workspaceID, authUser(r).ID, input.Type, input.ID); errors.Is(err, store.ErrResourceAccessChanged) {
-			issueRecordsErrorFor(w, r, err)
-			return
-		}
-		respondMutation(w, err, http.StatusNoContent, nil)
+		respondMutation(w, s.store.RecordRecent(r.Context(), workspaceID, authUser(r).ID, input.Type, input.ID), http.StatusNoContent, nil)
 		return
 	}
 	data, query, err := s.issueRecordsQuery(r)
@@ -286,6 +277,9 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (string, bool, error) {
+	if a := writeAdmissionFrom(r.Context()); a != nil && a.rule == personalPointWrite {
+		return a.workspaceID, kind == strings.TrimSpace(a.recent.Type) && id == strings.TrimSpace(a.recent.ID), nil
+	}
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
 	for attempt := 1; ; attempt++ {
 		workspace, visible, err := s.checkRecentResource(r, kind, id)

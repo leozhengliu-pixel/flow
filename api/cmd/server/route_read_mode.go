@@ -52,7 +52,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 			return waitForInstall("application grants require current team and registration directories")
 		}
 	}
-	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: &routeWriteRule{}}).bindCredential(r)) {
+	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r)) {
 		return waitForInstall("personal snapshots require a browser session")
 	}
 	if rule.waitIf != nil {
