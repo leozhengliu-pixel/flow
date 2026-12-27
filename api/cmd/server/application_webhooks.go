@@ -444,6 +444,11 @@ func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace str
 }
 
 func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry, periodic bool) {
+	partial := false
+	if periodic && keys == nil {
+		partial = s.store.LoadMissingWorkspaces(ctx) != nil
+		keys = s.store.WorkspaceKeys()
+	}
 	if ctx.Err() != nil || len(keys) == 0 {
 		return
 	}
@@ -462,6 +467,7 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 		return
 	}
 	defer registry.close()
+	registry.partial = registry.partial || partial
 	var failed []string
 	for _, key := range keys {
 		if ctx.Err() != nil {

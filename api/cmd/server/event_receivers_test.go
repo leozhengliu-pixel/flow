@@ -1769,13 +1769,27 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 	config := metadataPrepareDatabase(t)
 	writer := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, writer)
+	key := "hook-scheduler"
+	now := time.Now().UTC()
+	app := domain.OAuthApplication{ID: "app_shared", ClientID: "flow_client_shared", Name: "Shared", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
+	installed := f.data.Workspace.URLKey
+	local := app
+	local.ID, local.ClientID = "app_local", "flow_client_local"
+	preserved := domain.Webhook{ID: "remote_hook", ManagedBy: "application", ApplicationClientID: app.ClientID, URL: "https://example.test/old", Enabled: true, CreatedAt: now}
+	if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), installed, "test.app", local.ID, nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = append(data.OAuthApplications, local)
+		data.Webhooks = append(data.Webhooks, preserved)
+		for _, client := range []string{local.ClientID, app.ClientID} {
+			data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: "grant_" + client, ClientID: client, UserID: f.data.Viewer.ID, CreatedAt: now})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	peer := openScaleServerTestStore(t, config)
 	peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
 	s := &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}
 	cleanupTestServer(t, s)
-	key := "hook-scheduler"
-	now := time.Now().UTC()
-	app := domain.OAuthApplication{ID: "app_shared", ClientID: "flow_client_shared", Name: "Shared", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
 	writes := 0
 	peer.SetWebhookSink(func(workspace string, event domain.DomainEvent) {
 		if workspace == key && event.Type == "webhook.updated" {
@@ -1797,6 +1811,12 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 		}
 		if err := s.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), now.Add(time.Duration(i)*time.Minute)); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
+		}
+		if got, err := peer.WebhookForDelivery(t.Context(), installed, managedWebhookID(installed, local.ClientID)); err != nil || got.URL != local.WebhookURL {
+			t.Fatalf("minute %d local hook url=%q err=%v", i, got.URL, err)
+		}
+		if got, err := peer.WebhookForDelivery(t.Context(), installed, preserved.ID); err != nil || i == 0 && got.URL != preserved.URL || i > 0 && got.URL != app.WebhookURL {
+			t.Fatalf("minute %d remote hook url=%q err=%v", i, got.URL, err)
 		}
 		if peer.HasWorkspace(key) != (i > 0) || writes != min(i, 1) {
 			t.Fatalf("minute %d installed=%t writes=%d", i, peer.HasWorkspace(key), writes)
