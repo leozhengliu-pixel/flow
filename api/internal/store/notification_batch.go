@@ -216,12 +216,13 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 		table += " FORCE INDEX (PRIMARY)"
 	}
 	filter := " WHERE workspace_key=? AND kind='notification' AND owner_id=? AND "
-	lockPage := "SELECT " + columns + " FROM " + table + filter
+	lockColumns := columns
 	if strings.HasPrefix(input.Action, "deleteRead") {
-		lockPage += s.jsonText("n.data", "readAt") + " IS NOT NULL AND "
+		lockColumns += " AND " + s.jsonText("n.data", "readAt") + " IS NOT NULL"
 	}
-	// Remember only unread targets. A retry may revisit a page, but
-	// must not read a new occurrence or a new key in the covered range.
+	lockPage := "SELECT " + lockColumns + " FROM " + table + filter
+	// A read row can become unread before we lock it. Remember its occurrence
+	// too, so a retry still excludes new occurrences and keys in this range.
 	observed := map[contentRecordKey]notificationOccurrence{}
 	var through contentRecordKey
 	var work *ResourceRead
@@ -229,7 +230,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 		work = &ResourceRead{store: s}
 		defer work.Close()
 	}
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	err := mutationAttempts(withCriticalAdmission(ctx), fullMutationAttempts, func(ctx context.Context) error {
 		updated = 0
 		// The ordered page locks protect the SQL rows. SQLite reserves its
 		// writer through the transaction, and neither path edits the image.
@@ -302,7 +303,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 						continue
 					}
 					through = n.contentRecordKey
-					if n.needed && !leaveOut[n.id] {
+					if !leaveOut[n.id] {
 						observed[through] = n.occurrence
 						cost += 192 + uint64(len(n.resource)+len(n.id)+len(n.occurrence.created)+len(n.occurrence.activity)+len(n.occurrence.count))
 					}
@@ -322,7 +323,9 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 				}
 				return !n.needed
 			}
-			targets = slices.DeleteFunc(targets, skip)
+			if s.dialect == "sqlite" {
+				targets = slices.DeleteFunc(targets, skip)
+			}
 			if len(targets) > 0 {
 				keys, values := notificationPageKeys(targets, s.dialect)
 				// SQLite either promotes this snapshot or retries. On the
