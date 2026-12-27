@@ -65,6 +65,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - All issues and My issues build project options when the picker opens, load relation counts during search, reuse list entries after checkbox changes and select a whole group in one update.
 - Issue discussions and Pulse summaries now fetch push devices only for potential recipients.
 - On MySQL, issue lists and group counts load faster in large workspaces with shared issues and few sub-issues.
+- Teams can reorder shared issue statuses on the first edit and keep editing without reloading. Large status changes now explain why they couldn't be saved and what to do next.
 - Project progress charts refresh once when the same event is announced on arrival and again when applied.
 - Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.

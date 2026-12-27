@@ -2141,6 +2141,11 @@ dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowScheduledRetryByOccurrence
 dialect	./cmd/server	TestWorkflowScheduledRetryResumes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
+dialect	./cmd/server	TestWorkflowStateCopyConcurrentCreate
+dialect	./cmd/server	TestWorkflowStateCopyLimit
+dialect	./cmd/server	TestWorkflowStateFirstDefault
+dialect	./cmd/server	TestWorkflowStateFirstReorder
+dialect	./cmd/server	TestWorkflowStateTwoEditors
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
 dialect	./cmd/server	TestWorkspaceCacheExpiry
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries

@@ -1,23 +1,27 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 import { WorkflowStateDeleteDialog } from './workflow-state-delete-dialog'
-import { deleteWorkflowState, fetchWorkflowStates, listIssueRecordGroups, updateWorkflowState } from '@/lib/api'
+import { toast } from '@/lib/toast'
+import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
+import { loadChineseDictionary } from '@/i18n/translate'
+import { ApiError, reorderWorkflowStates, deleteWorkflowState, fetchWorkflowStates, listIssueRecordGroups, updateWorkflowState } from '@/lib/api'
 import { makeBootstrap, backlog, started, completed } from '@/test/fixtures'
 import type { WorkflowState } from '@/types/flow'
 
-vi.mock('@/lib/api',async importOriginal=>({...await importOriginal<typeof import('@/lib/api')>(),deleteWorkflowState:vi.fn(),fetchWorkflowStates:vi.fn(),listIssueRecordGroups:vi.fn(),updateWorkflowState:vi.fn()}))
+vi.mock('@/lib/api',async importOriginal=>({...await importOriginal<typeof import('@/lib/api')>(),reorderWorkflowStates:vi.fn(),deleteWorkflowState:vi.fn(),fetchWorkflowStates:vi.fn(),listIssueRecordGroups:vi.fn(),updateWorkflowState:vi.fn()}))
 const staged:WorkflowState={...started,id:'state-staged',name:'Staged',teamId:'team-1',position:2}
 const stateList=[{...backlog,default:true,teamId:'team-1'},{...started,teamId:'team-1'},staged,{...completed,teamId:'team-1'},{...completed,id:'state-canceled',name:'Canceled',type:'canceled' as const,teamId:'team-1'},{...completed,id:'duplicate',name:'Duplicate',type:'canceled' as const,reserved:true,teamId:'team-1'}]
 beforeEach(()=>{
   vi.clearAllMocks();localStorage.clear()
-  vi.mocked(fetchWorkflowStates).mockResolvedValue(stateList)
+  vi.mocked(fetchWorkflowStates).mockReset().mockResolvedValue(stateList)
+  vi.mocked(reorderWorkflowStates).mockReset()
   vi.mocked(listIssueRecordGroups).mockResolvedValue({groups:[{value:staged.id,count:75675}]})
   vi.mocked(deleteWorkflowState).mockResolvedValue(undefined)
   vi.mocked(updateWorkflowState).mockResolvedValue(stateList[0])
 })
-function setup(){const data=makeBootstrap({issues:[],issueCollectionPaged:true,states:stateList});render(<I18nProvider><TeamWorkflowSettings data={data} team={data.teams[0]} section="statuses" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)}
+function setup(states:WorkflowState[]=stateList){const data=makeBootstrap({issues:[],issueCollectionPaged:true,states});render(<I18nProvider><TeamWorkflowSettings data={data} team={data.teams[0]} section="statuses" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)}
 async function openDelete(){const title=await screen.findByText('Staged');const row=title.closest('.issue-state-row')!;fireEvent.click(within(row as HTMLElement).getByRole('button',{name:'Open menu'}));fireEvent.click(await screen.findByRole('option',{name:'Delete'}));return screen.findByRole('dialog',{name:'Delete issue status'})}
 async function chooseReplacement(){fireEvent.click(screen.getByRole('combobox',{name:'Replacement status'}));fireEvent.click(await screen.findByRole('option',{name:'In progress'}))}
 
@@ -99,5 +103,149 @@ describe('workflow status deletion',()=>{
     const duplicateRow=duplicates.map(item=>item.closest('.issue-state-row')).find(Boolean) as HTMLElement
     expect(within(duplicateRow).queryByRole('button',{name:'Open menu'})).not.toBeInTheDocument()
     expect(deleteWorkflowState).not.toHaveBeenCalled()
+  })
+})
+
+describe('first workflow reorder', () => {
+  const shared = stateList.map(state => ({ ...state, teamId: undefined }))
+  const order = [shared[0], shared[2], shared[1], ...shared.slice(3)]
+  async function moveUp() {
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(shared).mockImplementation(() => new Promise(() => {}))
+    setup(shared)
+    await screen.findByText(/75675/)
+    fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowUp', altKey: true })
+    expect(reorderWorkflowStates).toHaveBeenCalledWith('team-1', order.map(state => state.id))
+  }
+
+  const copied = (states: WorkflowState[]) => states.map((state, position) => ({ ...state, position, teamId: 'team-1', id: 'team-1_' + state.id }))
+  const stagedFirst = () => Boolean(screen.getByText('Staged').compareDocumentPosition(screen.getByText('In progress')) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const moveDown = () => fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowDown', altKey: true })
+  function pendingStates() {
+    let resolve!: (states: WorkflowState[]) => void, reject!: (error: Error) => void
+    const promise = new Promise<WorkflowState[]>((done, fail) => { resolve = done; reject = fail })
+    return { promise, resolve, reject }
+  }
+
+  it.each(['during', 'after'])('keeps the second of two quick moves when a late reload arrives %s the save', async timing => {
+    const first = pendingStates(), second = pendingStates(), late = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await moveUp()
+    vi.mocked(fetchWorkflowStates).mockReturnValueOnce(late.promise)
+    await act(async () => first.resolve(copied(order)))
+    expect(fetchWorkflowStates).toHaveBeenCalledTimes(2)
+    moveDown()
+    expect(stagedFirst()).toBe(false)
+    if (timing === 'after') await act(async () => second.resolve(copied(shared)))
+    await act(async () => late.resolve(copied(order)))
+    expect(stagedFirst()).toBe(false)
+    if (timing === 'during') await act(async () => second.resolve(copied(shared)))
+    expect(stagedFirst()).toBe(false)
+  })
+
+  it('restores the last confirmed order after two refusals', async () => {
+    const first = pendingStates(), second = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await moveUp()
+    moveDown()
+    await act(async () => first.reject(new Error('First refusal')))
+    expect(reorderWorkflowStates).toHaveBeenCalledTimes(2)
+    await act(async () => second.reject(new Error('Second refusal')))
+    expect(stagedFirst()).toBe(false)
+  })
+
+  it('keeps the confirmed first move and copied IDs when the second save fails', async () => {
+    const first = pendingStates(), second = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await moveUp()
+    moveDown()
+    await act(async () => first.resolve(copied(order)))
+    expect(stagedFirst()).toBe(false)
+    await act(async () => second.reject(new Error('Second refusal')))
+    expect(stagedFirst()).toBe(true)
+    expect(screen.getByText(/75675/).closest('a')?.href).toContain('team-1_' + staged.id)
+  })
+
+  it('keeps text entered during the first reorder and saves it with the copied ID', async () => {
+    const first = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise)
+    await moveUp()
+    fireEvent.click(within(screen.getByText('Staged').closest('.issue-state-row') as HTMLElement).getByRole('button', { name: 'Open menu' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Edit' }))
+    const input = screen.getByRole('textbox', { name: 'Name' })
+    fireEvent.change(input, { target: { value: 'Reviewed' } })
+    await act(async () => first.resolve(copied(order)))
+    expect(screen.queryByDisplayValue('Reviewed')).toBe(input)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(updateWorkflowState).toHaveBeenCalledWith('team-1', 'team-1_' + staged.id, expect.objectContaining({ name: 'Reviewed' }))
+  })
+
+  it('reloads the saved order after a conflict with another editor', async () => {
+    const first = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise).mockResolvedValueOnce(copied(shared))
+    await moveUp()
+    moveDown()
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(copied(order))
+    await act(async () => first.reject(new ApiError('This item changed in another session', 409, 'VERSION_CONFLICT')))
+    expect(reorderWorkflowStates).toHaveBeenCalledTimes(1)
+    expect(fetchWorkflowStates).toHaveBeenCalledTimes(2)
+    expect(stagedFirst()).toBe(true)
+  })
+
+  it('uses the returned team IDs for a rename before refresh finishes', async () => {
+    const saved = order.map((state, position) => ({ ...state, position, teamId: 'team-1', id: 'team-1_' + state.id }))
+    vi.mocked(reorderWorkflowStates).mockResolvedValueOnce(saved)
+    await moveUp()
+    await waitFor(() => expect(screen.getByText(/75675/).closest('a')?.href).toContain(saved[1].id))
+    const row = screen.getByText('Staged').closest('.issue-state-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open menu' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Reviewed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(updateWorkflowState).toHaveBeenCalledWith('team-1', saved[1].id, expect.objectContaining({ name: 'Reviewed' }))
+  })
+
+  it('uses both team IDs after changing a shared default in the delete dialog', async () => {
+    const initial = shared.map(state => ({ ...state, default: state.id === staged.id }))
+    const saved = initial.map(state => ({ ...state, id: 'team-1_' + state.id, teamId: 'team-1', default: state.id === started.id }))
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(initial).mockResolvedValue(saved)
+    vi.mocked(updateWorkflowState).mockResolvedValueOnce(saved[1])
+    setup(initial)
+    await screen.findByText(/75675/)
+    await openDelete()
+    await chooseReplacement()
+    fireEvent.click(screen.getByRole('button', { name: 'Set replacement as default' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete status' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Delete status' }))
+    expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
+  })
+
+  it('shows a move at once and keeps the newer of two moves', async () => {
+    const answers: Array<(states: WorkflowState[]) => void> = []
+    vi.mocked(reorderWorkflowStates).mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    await moveUp()
+    expect(stagedFirst()).toBe(true)
+    fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowDown', altKey: true })
+    expect(stagedFirst()).toBe(false)
+    expect(reorderWorkflowStates).toHaveBeenCalledTimes(1)
+    await act(async () => answers[0](copied(order)))
+    expect(stagedFirst()).toBe(false)
+    expect(reorderWorkflowStates).toHaveBeenLastCalledWith('team-1', copied(shared).map(state => state.id))
+    expect(fetchWorkflowStates).toHaveBeenCalledTimes(1)
+    await act(async () => answers[1](copied(shared)))
+    expect(stagedFirst()).toBe(false)
+    expect(screen.getByText(/75675/).closest('a')?.href).toContain('team-1_' + staged.id)
+    vi.mocked(reorderWorkflowStates).mockReset()
+  })
+
+  const refusal = 'This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.'
+  it.each([['en-US', refusal], ['zh-CN', '此次更改超出了配置的事务大小限制，未做任何更改。管理员可以为此次更改临时调高 server.database.maxTransactionBytes。']])('keeps the old order and explains the limit in %s', async (locale, message) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    await loadChineseDictionary()
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    vi.mocked(reorderWorkflowStates).mockRejectedValueOnce(new Error(refusal))
+    await moveUp()
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message))
+    expect(screen.getByText('In progress').compareDocumentPosition(screen.getByText('Staged')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    error.mockRestore()
   })
 })

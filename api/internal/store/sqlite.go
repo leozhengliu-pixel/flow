@@ -2685,6 +2685,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			_, loaded := base.issues[issue.ID]
 			return !loaded
 		})
+		base.checkNumber = base.checkNumber || base.issues != nil && event != nil && strings.HasPrefix(event.Type, "workflow_state")
 		if err := s.lockReplacedRecords(ctx, tx, workspaceKey, base, issues != nil, kinds); err != nil {
 			return err
 		}
