@@ -13,13 +13,27 @@ import (
 
 // InternalProjectLookup preserves MCP's ordered friendly-name match without
 // projecting the workspace's project collection for a single-record read.
-func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessContext, ref, slugRef string) (string, []string, error) {
+// With issueHeaders, copy only improving matches or the first twelve visible
+// choices in lookup order. The caller applies its issue and key projection
+// to those owned headers before resolving the filter.
+func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessContext, ref, slugRef string, issueHeaders *[]domain.Project) (string, []string, error) {
 	if err := access.checkBinding(s); err != nil {
 		return "", nil, err
 	}
 	p := access.policy
-	allowed := func(project domain.Project) bool {
-		return p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
+	if issueHeaders != nil {
+		teams := visibleIssueTeams(p.metadata, p.principal, p.metadata.ViewerRole)
+		scope := *p
+		scope.pointContent = func(id string) bool { return slices.Contains(teams, id) }
+		p = &scope
+	}
+	allowed := func(row documentProjectRow, project domain.Project) bool {
+		ok := p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
+		if ok && issueHeaders != nil {
+			*issueHeaders = append(*issueHeaders, domain.Project{ID: row.id, Name: row.name, SlugID: row.slug,
+				PreviousSlugIDs: slices.Clone(row.previous), TeamIDs: slices.Clone(project.TeamIDs)})
+		}
+		return ok
 	}
 	if !s.BoundedMetadataEnabled() {
 		s.mu.RLock()
@@ -29,10 +43,13 @@ func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessCo
 		if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
 			return "", nil, nil
 		}
-		return lookupProjectRef(ctx, ref, slugRef, len(source.Projects), func(i int) documentProjectRow {
+		row := func(i int) documentProjectRow {
 			item := &source.Projects[i]
 			return documentProjectRow{id: item.ID, name: item.Name, slug: item.SlugID, previous: item.PreviousSlugIDs}
-		}, func(i int) (bool, error) { return allowed(source.Projects[i]), nil })
+		}
+		return lookupProjectRef(ctx, ref, slugRef, len(source.Projects), row, func(i int) (bool, error) {
+			return allowed(row(i), source.Projects[i]), nil
+		})
 	}
 	read := &ResourceRead{store: s}
 	defer read.Close()
@@ -49,7 +66,7 @@ func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessCo
 	}, func(i int) (bool, error) {
 		var ok bool
 		err := read.withHeader(ctx, index.rows[i].node, []string{"TeamIDs"}, func(value reflect.Value) error {
-			ok = allowed(value.Interface().(domain.Project))
+			ok = allowed(index.rows[i], value.Interface().(domain.Project))
 			return nil
 		})
 		return ok, err

@@ -5,11 +5,34 @@ import (
 	"database/sql"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
 )
+
+// IssueFilterLabels keeps every matching scope in catalog order. The caller
+// applies the viewer and key restrictions before using the IDs.
+func (s *SQLiteStore) IssueFilterLabels(ctx context.Context, workspace, ref string) ([]domain.IssueLabel, error) {
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	read := &ResourceRead{store: s, source: source}
+	defer read.Close()
+	var labels []domain.IssueLabel
+	err = read.visitNative(ctx, "labels", func(_ int, node metadataLogicalNode) error {
+		return read.withHeader(ctx, node, []string{"ID", "Name", "Scope"}, func(value reflect.Value) error {
+			item := value.Interface().(domain.IssueLabel)
+			if strings.EqualFold(strings.TrimSpace(item.ID), ref) || strings.EqualFold(strings.TrimSpace(item.Name), ref) {
+				labels = append(labels, item)
+			}
+			return nil
+		})
+	})
+	return labels, err
+}
 
 // IssueAccessMetadata copies only the policy and team graph needed by bounded
 // issue queries. Document bodies, projects and the people directory stay out of

@@ -10,9 +10,10 @@
         "resident-state"
       ],
       "temperature": "cold",
-      "temperatureReason": "MCP project detail and milestone lookup.",
+      "temperatureReason": "MCP project detail, milestone lookup and issue list project filters.",
       "callers": [
-        "server/server.internalProjectTool"
+        "server/server.internalProjectTool",
+        "server/server.mcpWorkspaceDataForTool"
       ]
     },
     "withLegacyProjectSource": {

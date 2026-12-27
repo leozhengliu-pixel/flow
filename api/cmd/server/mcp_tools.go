@@ -614,6 +614,33 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		fields = append(fields, "releasePipelines")
 	}
 	fields = internalIssueToolFields(name, args, fields)
+	if name == "list_issues" && s.store.BoundedMetadataEnabled() && slices.Contains(fields, "labels") {
+		data.Labels, err = s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, stringArg(args, "label"))
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "labels" })
+	}
+	// A selected key also uses the visible project set to filter suggestions.
+	if name == "list_issues" && slices.Contains(fields, "projects") &&
+		!(apiKeyTeamRestrictionSelected(actor.APIKey) && slices.Contains(fields, "issueSuggestions")) {
+		policy, err := s.store.ResolveProjectDirectoryAccess(ctx, actor.WorkspaceKey, userID, &actor.APIKey)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		ref := stringArg(args, "project")
+		id, choices, err := s.store.InternalProjectLookup(ctx, policy, ref, mcpSlugRef(ref, "project"), &data.Projects)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if err := s.store.ValidateAccess(ctx, policy); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		// An unavailable index still needs the ordinary catalog.
+		if id != "" || choices != nil {
+			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" })
+		}
+	}
 	if len(fields) > 0 {
 		catalog, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, actor.WorkspaceKey, fields...)
 		if err != nil {
@@ -623,9 +650,14 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}
 		data.Users, data.Members = catalog.Users, catalog.Members
-		data.Labels = catalog.Labels
+		if slices.Contains(fields, "labels") {
+			data.Labels = catalog.Labels
+		}
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
-		data.Projects, data.Releases = catalog.Projects, catalog.Releases
+		if slices.Contains(fields, "projects") {
+			data.Projects = catalog.Projects
+		}
+		data.Releases = catalog.Releases
 		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
@@ -1854,12 +1886,16 @@ const (
 	mcpMaxUserQueries = 250
 )
 
+func mcpUserReference(query string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
+}
+
 // mcpResolveUser resolves one person reference: "me", a user ID, an email ("Name <email>" too), a name or display
 // name (in either order, "Zhang Wei" for Wei Zhang), or an email's local part. A name several people share is
 // ambiguous rather than the first match.
 func mcpResolveUser(data domain.Bootstrap, query string) mcpUserMatch {
 	match := mcpUserMatch{Query: query, Status: mcpUserNotFound}
-	ref := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
+	ref := mcpUserReference(query)
 	if lt, gt := strings.LastIndex(ref, "<"), strings.LastIndex(ref, ">"); lt >= 0 && gt > lt && strings.Contains(ref[lt:gt], "@") {
 		ref = strings.TrimSpace(ref[lt+1 : gt])
 	}
