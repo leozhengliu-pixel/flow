@@ -1,8 +1,10 @@
-import type { BootstrapData, SearchResult } from '@/types/flow'
-import { customerPath, documentPath, initiativePath, issuePath, memberProfilePath, projectPath, projectSavedViewPath, releasePath, releasePipelinesPath, savedViewPathId, teamProjectsSavedViewPath, teamSavedViewPath, projectsSavedViewPath, workspaceSavedViewPath } from './app-routes'
+import type { BootstrapData, SavedView, SearchResult } from '@/types/flow'
+import { customerPath, documentPath, initiativePath, issuePath, memberProfilePath, projectPath, projectSavedViewPath, pulseViewPath, releasePath, releasePipelinesPath, savedViewPathId, teamProjectsSavedViewPath, teamSavedViewPath, projectsSavedViewPath, workspaceSavedViewPath } from './app-routes'
 
 export function searchResultLink(data: BootstrapData, result: SearchResult): string {
   const workspace=data.workspace.urlKey
+  const saved = result.type === 'view' && data.savedViews.find(item => item.id === result.id)
+  if (saved) return savedViewLink(data, saved)
   if(result.url?.startsWith(`/${encodeURIComponent(workspace)}/`) && !result.url.includes('\\')) {
     const parsed = new URL(result.url, 'https://flow.invalid')
     // Browsers normalize literal and encoded dot segments before navigating.
@@ -23,9 +25,29 @@ export function searchResultLink(data: BootstrapData, result: SearchResult): str
     const release=data.releases.find(item=>item.id===result.id),pipeline=data.releasePipelines.find(item=>item.id===release?.pipelineId)
     return release&&pipeline?releasePath(workspace,pipeline.slugId,release.slugId):releasePipelinesPath(workspace)
   }
-  const view=data.savedViews.find(item=>item.id===result.id)
-  if(!view)return workspaceSavedViewPath(workspace,result.id)
-  const team=data.teams.find(item=>item.id===view.teamId),project=data.projects.find(item=>item.id===view.projectId),id=savedViewPathId(view)
-  if(view.resource==='projects')return team?teamProjectsSavedViewPath(workspace,team.key,id):projectsSavedViewPath(workspace,id)
-  return project?projectSavedViewPath(workspace,project.slugId,id):team?teamSavedViewPath(workspace,team.key,id):workspaceSavedViewPath(workspace,id)
+  return workspaceSavedViewPath(workspace, result.slugId || result.id)
+}
+
+export function savedViewLink(data: BootstrapData, view: SavedView) {
+  const workspace = data.workspace.urlKey
+  const id = savedViewPathId(view)
+  if (view.resource === 'pulse') return pulseViewPath(workspace, view.id)
+  if (view.resource === 'initiativeProjects') {
+    for (const filter of view.filters) {
+      if (!filter || typeof filter !== 'object' || !('field' in filter) || filter.field !== 'initiative') continue
+      if (!('values' in filter) || !Array.isArray(filter.values)) continue
+      const parent = filter.values[0]
+      if (typeof parent === 'string' && parent) {
+        const initiative = data.initiatives.find(item => item.id === parent)
+        return initiativePath(workspace, initiative ?? { slugId: parent }, 'view', id)
+      }
+    }
+  }
+  const team = view.teamId && data.teams.find(item => item.id === view.teamId)
+  if (view.resource === 'projects') return team ? teamProjectsSavedViewPath(workspace, team.key, id) : projectsSavedViewPath(workspace, id)
+  if (view.projectId) {
+    const project = data.projects.find(item => item.id === view.projectId)
+    return projectSavedViewPath(workspace, project?.slugId || view.projectId, id)
+  }
+  return team ? teamSavedViewPath(workspace, team.key, id) : workspaceSavedViewPath(workspace, id)
 }

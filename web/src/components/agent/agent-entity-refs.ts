@@ -1,3 +1,4 @@
+import { savedViewLink } from '@/lib/search-result-link'
 import {
   customerPath,
   cyclePath,
@@ -10,9 +11,7 @@ import {
   projectPath,
   releasePath,
   reviewPath,
-  savedViewPathId,
   teamHomePath,
-  workspaceSavedViewPath,
 } from '@/lib/app-routes'
 import { findBySlugRef } from '@/lib/resource-slug'
 import type {
@@ -199,7 +198,7 @@ export function agentEntityPath(data: BootstrapData, entity: AgentEntity): strin
     case 'milestone': return `${projectPath(workspace, entity.project)}#milestone-${entity.milestone.id}`
     case 'customer': return customerPath(workspace, entity.customer)
     case 'release': return releasePath(workspace, entity.pipeline?.slugId ?? entity.release.pipelineId ?? '', entity.release.slugId)
-    case 'view': return workspaceSavedViewPath(workspace, savedViewPathId(entity.view))
+    case 'view': return savedViewLink(data, entity.view)
     case 'review': return reviewPath(workspace, entity.review)
     case 'link': return entity.href
   }
