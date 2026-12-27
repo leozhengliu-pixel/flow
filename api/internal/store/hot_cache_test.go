@@ -339,3 +339,27 @@ func TestHotCacheIgnoresStaleIssueCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestHotCacheReadsAliasFromStorage(t *testing.T) {
+	repo := openCachedStore(t)
+	data := repo.Bootstrap()
+	issue, ws := data.Issues[0], data.Workspace.URLKey
+	const alias = "PRIOR-901"
+	if _, err := repo.db.ExecContext(t.Context(), "INSERT INTO issue_identifier_aliases(workspace_key,issue_id,identifier) VALUES(?,?,?)", ws, issue.ID, alias); err != nil {
+		t.Fatal(err)
+	}
+	previous := issue
+	previous.Title = "Earlier snapshot"
+	values, err := repo.issueRecordColumns(ws, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := repo.hotCache()
+	if err := cache.CacheSet(t.Context(), cache.CacheKey(ws, "issue", alias), values[len(values)-1].([]byte), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.IssueRecord(t.Context(), ws, alias)
+	if err != nil || got.Title != issue.Title || got.ID != issue.ID {
+		t.Fatalf("alias returned %q %q, %v", got.ID, got.Title, err)
+	}
+}

@@ -437,7 +437,7 @@ func reviewActivityScope(ctx context.Context, edit *reviewInput, match func(doma
 				scope.Resources = append(scope.Resources, review.IssueIDs...)
 				if edit != nil {
 					scope.Retires = retiredRecords("reviews", review.ID)
-					scope.IssueIDs = append(scope.IssueIDs, review.IssueIDs...)
+					scope.IssueIDs = uniqueStrings(append(scope.IssueIDs, review.IssueIDs...))
 					break
 				}
 			}

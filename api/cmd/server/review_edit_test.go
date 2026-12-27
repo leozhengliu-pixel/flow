@@ -534,3 +534,31 @@ func TestReviewOpenVisibility(t *testing.T) {
 		t.Error("peer lost stored links, decisions, comments or thread state")
 	}
 }
+
+func TestReviewEditCountsLinksOnce(t *testing.T) {
+	repo, err := store.OpenSQLiteTestFixture(t.TempDir() + "/reviews.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	data := repo.Bootstrap()
+	links := []string{data.Issues[0].ID}
+	for i := range 10000 {
+		links = append(links, fmt.Sprintf("retired-link-%d", i))
+	}
+	if err := mutateTestWorkspace(t, repo, func(data *domain.Bootstrap) {
+		data.Reviews = []domain.CodeReview{{ID: "linked", IssueIDs: links}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := reviewInput{IssueIDs: &links}
+	ctx := reviewActivityScope(workspaceFixtureContext(t.Context()), &input, func(r domain.CodeReview) bool { return r.ID == "linked" })
+	seen := -1
+	err = repo.MutateWorkspace(ctx, data.Workspace.URLKey, "review.updated", "linked", input, func(data *domain.Bootstrap) error {
+		seen = len(data.Issues)
+		return store.ErrNoMutation
+	})
+	if err != nil || seen != 1 {
+		t.Fatalf("expected one linked issue, saw %d: %v", seen, err)
+	}
+}

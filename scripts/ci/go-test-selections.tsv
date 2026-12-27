@@ -1299,9 +1299,11 @@ dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
+dialect	./cmd/server	TestReviewCodingSessionPrefersID
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
+dialect	./cmd/server	TestReviewEditCountsLinksOnce
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
@@ -2635,6 +2637,7 @@ dialect	./internal/store	TestHistoryBoundedMemoryAndErrors
 dialect	./internal/store	TestHistoryDatabaseDifferential
 dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHotCacheErasedAttachmentCreator
+dialect	./internal/store	TestHotCacheReadsAliasFromStorage
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestIdentityWriterIsolation
 dialect	./internal/store	TestIdentityWritersLockEpochLast

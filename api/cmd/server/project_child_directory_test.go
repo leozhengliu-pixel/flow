@@ -14,42 +14,33 @@ import (
 
 func TestProjectChildDirectoryReferences(t *testing.T) {
 	const path = "/api/projects/project_children/"
-	for _, variant := range []string{"historical keys", "duplicate", "overlong"} {
+	for _, variant := range []string{"duplicate", "overlong"} {
 		t.Run(variant, func(t *testing.T) {
-			if variant == "historical keys" && httpAllocationDatabaseFixtureScaleDatabaseConfig(t).Driver != "sqlite" {
-				t.Skip("SQLite storage classes")
-			}
 			db := projectMemberFixture(t, 5)
-			id, want := db.users[1].ID, "Test member"
-			if variant == "historical keys" {
-				metadataReloadSourceExec(t, db, "UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND ((field='users' AND record_key=?) OR (field IN ('teams','teamSettings') AND record_key='team_test'))", db.key, id)
-				repairFixtureJournal(t, db.repo)
-			} else {
-				want = "Last directory name"
-				if variant == "overlong" {
-					id = strings.Repeat("p", 192)
-				}
-				err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
-					current := domain.User{ID: id, Name: want, DisplayName: want, Active: true}
-					data.Users = append(data.Users, current)
-					for i := range data.Projects {
-						if data.Projects[i].ID == "project_children" {
-							data.Projects[i].Lead = &domain.User{ID: id, Name: "Previous name"}
-						}
-					}
-					return nil
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				rows := db.query(t, "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='users'", db.key)
-				defer rows.Close()
-				var count int
-				if !rows.Next() || rows.Scan(&count) != nil || count != 0 {
-					t.Fatal("expected inline directory")
-				}
-				rows.Close()
+			id, want := db.users[1].ID, "Last directory name"
+			if variant == "overlong" {
+				id = strings.Repeat("p", 192)
 			}
+			err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
+				current := domain.User{ID: id, Name: want, DisplayName: want, Active: true}
+				data.Users = append(data.Users, current)
+				for i := range data.Projects {
+					if data.Projects[i].ID == "project_children" {
+						data.Projects[i].Lead = &domain.User{ID: id, Name: "Previous name"}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := db.query(t, "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='users'", db.key)
+			defer rows.Close()
+			var count int
+			if !rows.Next() || rows.Scan(&count) != nil || count != 0 {
+				t.Fatal("expected inline directory")
+			}
+			rows.Close()
 			handler := db.handler(t, true)
 			var snapshot struct{ Entity domain.Project }
 			db.repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {

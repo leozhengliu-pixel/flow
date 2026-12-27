@@ -310,6 +310,9 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 		selected, _, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "reviews")
 	}
 	review, lookupErr := reviewByID(selected, ref)
+	if lookupErr == nil && review.ID != ref {
+		review = selected.Reviews[reviewIndex(selected, ref)]
+	}
 	linked := len(review.IssueIDs) != 0
 	if err == nil && linked && !s.authDisabled {
 		review.IssueIDs, err = s.store.VisibleReviewIssueIDs(r.Context(), workspace, actor.ID, documentRecordCredential(r), review.IssueIDs)
