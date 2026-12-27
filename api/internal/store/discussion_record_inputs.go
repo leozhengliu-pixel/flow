@@ -503,21 +503,41 @@ func (r *discussionWriteInputs) recordRows(ctx context.Context, where string, ar
 	return rows.Err()
 }
 
+// Keep the entire audience in one statement, including large discussions.
+func (s *SQLiteStore) pushRecipientPredicate(ids []string) (string, []any, error) {
+	list, args, err := textListSelection(s.dialect, ids)
+	user := s.writeNameSQL("userId")
+	if s.dialect == "mysql" && len(ids) == 1 {
+		// Skip JSON parsing when the ID bytes are absent. An escaped ID
+		// still needs the exact comparison.
+		user = "CASE WHEN LOCATE(CAST(? AS BINARY),data)>0 OR LOCATE(CHAR(92),data)>0 THEN " + user + " END"
+		args = append([]any{ids[0]}, args...)
+	} else if s.dialect == "postgres" && len(ids) == 1 && !strings.ContainsRune(ids[0], '\uFFFD') {
+		// Check for the ID or a JSON escape before decoding. flow_utf8 can
+		// supply a replacement character that is absent from the stored bytes.
+		user = "CASE WHEN POSITION(convert_to(?,'UTF8') IN data)>0 OR POSITION(decode('5c','hex') IN data)>0 THEN " + user + " END"
+		args = append([]any{ids[0]}, args...)
+	}
+	return "field='pushSubscriptions' AND " + recordJournalIdentitySQL(s.dialect, user) + " IN (" + list + ")", args, err
+}
+
 func (r *discussionWriteInputs) loadNotifications(ctx context.Context, recipients map[string]bool) error {
 	a, data, issueID := r.small, r.data, r.write.IssueID
 	text := a.store.jsonText
-	for _, id := range sortedKeys(recipients) {
+	ids := sortedKeys(recipients)
+	for _, id := range ids {
 		if _, ok := data.NotificationPreferences[id]; !ok {
 			data.NotificationPreferences[id] = defaultNotificationPreferences(id)
 		}
 	}
 	if r.split["pushSubscriptions"] {
-		for _, id := range sortedKeys(recipients) {
-			if !data.NotificationPreferences[id].Desktop.Enabled {
-				continue
+		ids = slices.DeleteFunc(ids, func(id string) bool { return !data.NotificationPreferences[id].Desktop.Enabled })
+		if len(ids) > 0 {
+			where, args, err := a.store.pushRecipientPredicate(ids)
+			if err != nil {
+				return err
 			}
-			// One pass over the workspace's subscriptions covers everyone.
-			if err := r.recordRows(ctx, `field='pushSubscriptions'`, nil, func(_, _ string, raw []byte) error {
+			if err := r.recordRows(ctx, where, args, func(_, _ string, raw []byte) error {
 				var item domain.PushSubscription
 				if err := unmarshalMetadataRecord(raw, &item); err != nil {
 					return err
@@ -529,7 +549,6 @@ func (r *discussionWriteInputs) loadNotifications(ctx context.Context, recipient
 			}); err != nil {
 				return err
 			}
-			break
 		}
 	}
 	// A breached SLA makes the assignee's digest email immediate.

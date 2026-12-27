@@ -188,10 +188,21 @@ func TestStandaloneCommentChangedInputs(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
 		t.Skip("SQLite journal snapshots")
 	}
-	for _, change := range []string{"role", "private", "removed", "preferences", "push", "sla", "project", "label", "state", "user", "timezone", "unsubscribe"} {
+	for _, change := range []string{"role", "private", "removed", "preferences", "push", "remove device", "disable device", "sla", "project", "label", "state", "user", "timezone", "unsubscribe"} {
 		t.Run(change, func(t *testing.T) {
 			f, d, target := commentRestartFixture(t, true)
 			recipient := target.Assignee.ID
+			if change == "remove device" || change == "disable device" {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "comment device"), f.ws, "test.device", "", nil, func(data *domain.Bootstrap) error {
+					data.PushSubscriptions = []domain.PushSubscription{{ID: "push", UserID: recipient, Enabled: true}}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.view.ReloadWorkspaceFromSQLForTesting(t.Context(), f.ws); err != nil {
+					t.Fatal(err)
+				}
+			}
 			write := func(phase string) {
 				if phase != "commit" {
 					return
@@ -219,6 +230,10 @@ func TestStandaloneCommentChangedInputs(t *testing.T) {
 							data.NotificationPreferences[recipient] = domain.NotificationPreferences{UserID: recipient, EmailFormat: "digest"}
 						case "push":
 							data.PushSubscriptions = append(data.PushSubscriptions, domain.PushSubscription{ID: "push", UserID: recipient, Enabled: true})
+						case "remove device":
+							data.PushSubscriptions = nil
+						case "disable device":
+							data.PushSubscriptions[0].Enabled = false
 						case "sla":
 							data.IssueSLAs = append(data.IssueSLAs, domain.IssueSLA{ID: "sla", IssueID: target.ID, Status: "breached"})
 						case "project":

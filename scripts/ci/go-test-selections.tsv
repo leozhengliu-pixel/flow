@@ -792,6 +792,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
 dialect	./cmd/server	TestIssueCommentCreationHTTPDeletedTarget
 dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
+dialect	./cmd/server	TestIssueCommentPushDeliveries
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueCreateHiddenTeamStateAnswersLikeUnknown
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
@@ -2404,6 +2405,7 @@ dialect	./internal/store	TestDiscussionInputsOwnership
 dialect	./internal/store	TestDiscussionMetadataAtomicPublication
 dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
+dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows
 dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize
 dialect	./internal/store	TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite
@@ -3626,6 +3628,7 @@ dialect	./internal/store	TestPulseOutputLifetime
 dialect	./internal/store	TestPulsePolicyLockOrder
 dialect	./internal/store	TestPulsePruneConstantAllocation
 dialect	./internal/store	TestPulsePruneRegistryDifferential
+dialect	./internal/store	TestPulsePushRecipients
 dialect	./internal/store	TestPulseRecordYields
 dialect	./internal/store	TestPulseScheduleEpoch
 dialect	./internal/store	TestPulseScheduleGeneration
