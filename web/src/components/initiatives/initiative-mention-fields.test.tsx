@@ -102,7 +102,7 @@ describe('initiative activity composer', () => {
     announceSessionChange(viewer.id)
     onTestFinished(() => { history.replaceState(null, '', original); announceSessionChange() })
     const user = userEvent.setup()
-    writeComposerDraft({ ...first, userId: viewer.id, body: 'Mirror', updatedAt: '2026-08-01' }, data.workspace.id)
+    writeComposerDraft({ ...first, type: 'initiative_update', userId: viewer.id, body: 'Mirror', updatedAt: '2026-08-01' }, data.workspace.id)
     const field = () => screen.getByLabelText('Initiative update')
     const page = render(activity([]))
     await user.click(field())
