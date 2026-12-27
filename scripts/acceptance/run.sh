@@ -16,6 +16,7 @@ diagnostic_spool_bytes=
 read_slots=
 db_memory=2g
 startup_interrupt=false
+peer_refresh=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) profile=${2:?profile}; shift ;;
@@ -30,9 +31,10 @@ while [[ $# -gt 0 ]]; do
     --read-slots) read_slots=${2:?slots}; shift ;;
     --memory) db_memory=${2:?database memory}; shift ;;
     --startup-interrupt) startup_interrupt=true ;;
+    --peer-refresh) peer_refresh=true ;;
     --help)
       printf '%s\n' 'run.sh [--profile full|ci|authorization|budget] [--db mysql|postgres] [--paged default|true]' \
-        '       [--journey all|document-save|directory-budget|startup] [--memory 2g] [--startup-interrupt]' \
+        '       [--journey all|document-save|directory-budget|startup] [--memory 2g] [--startup-interrupt] [--peer-refresh]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
         '       [--diagnostic-image local-image] [--diagnostic-spool-bytes bytes] [--read-slots slots]'
       exit 0 ;;
@@ -45,6 +47,11 @@ done
 [[ ( $profile != authorization && $profile != budget ) || $journey == all || $journey == directory-budget ]] || exit 2
 [[ $db_memory =~ ^[1-9][0-9]*[mg]$ ]] || exit 2
 if $startup_interrupt; then [[ $journey == startup ]] || exit 2; fi
+fixture=$journey
+if $peer_refresh; then
+  [[ $profile == ci && $journey == all && ${dialects[*]} == mysql && ${arms[*]} == default && $(uname -s) == Linux ]] || exit 2
+  fixture=refresh
+fi
 [[ -z $read_slots || $read_slots =~ ^[1-9][0-9]?$ ]] || exit 2
 for dialect in "${dialects[@]}"; do [[ $dialect == mysql || $dialect == postgres ]] || exit 2; done
 for arm in "${arms[@]}"; do [[ $arm == default || $arm == true ]] || exit 2; done
@@ -68,6 +75,7 @@ if [[ -z ${FLOW_HEAVY_HELD:-} && ${GITHUB_ACTIONS:-} != true ]]; then
   if [[ -n $diagnostic_spool_bytes ]]; then args+=(--diagnostic-spool-bytes "$diagnostic_spool_bytes"); fi
   if [[ -n $read_slots ]]; then args+=(--read-slots "$read_slots"); fi
   if $startup_interrupt; then args+=(--startup-interrupt); fi
+  if $peer_refresh; then args+=(--peer-refresh); fi
   exec "$HOME/.flow-local/heavy.sh" "$0" "${args[@]}"
 fi
 
@@ -126,6 +134,12 @@ stop_api() {
 }
 
 stop_db() {
+  local file
+  for file in "$logs"/*.cid; do
+    [[ -s $file ]] || continue
+    logged "remove ${file##*/}" docker rm -f -v "$(cat "$file")" >/dev/null || result=1
+    rm -f "$file"
+  done
   if [[ -n $db ]]; then
     logged "remove $db" docker rm -f -v "$db" >/dev/null || result=1
     db=
@@ -388,7 +402,7 @@ run_arm() {
   fi
   if [[ $journey == document-save ]]; then db_args+=(-e FLOW_SLOW_MUTATION_MS=1); fi
   if [[ -n $read_slots ]]; then db_args+=(-e "FLOW_METADATA_READ_CONCURRENCY=$read_slots"); fi
-  env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" ACCEPTANCE_JOURNEY="$journey" \
+  env ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_OTLP_PREFIX="$otlp_prefix" ACCEPTANCE_OTLP_BIND="$otlp_bind" ACCEPTANCE_JOURNEY="$fixture" \
     "$scratch/acceptance" -test.run '^TestAcceptanceGateway$' -test.timeout 0 > "$gateway_dir/gateway.log" 2>&1 &
   gateway_pid=$!
   if ! logged 'wait for gateway listeners' ready 15 test -s "$gateway_dir/ports.json"; then
@@ -465,6 +479,13 @@ EOF
   sleep 6
   logged "collect $label server log" docker logs "$api" > "$gateway_dir/server.log" 2>&1 || return
   logged "summarize $label evidence" node "$repo/scripts/acceptance/evidence.mjs" "$summary_mode" "$gateway_dir" "$run" || result=1
+  if $peer_refresh; then
+    stop_api
+    logged 'browser during peer installation' timeout -k 5s 225s env \
+      ACCEPTANCE_URL="$base" ACCEPTANCE_GATEWAY_DIR="$gateway_dir" ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_ARTIFACTS="$run" \
+      FLOW_DATABASE_URL="$container_dsn" node "$repo/scripts/acceptance/refresh.mjs" \
+      "$image" "$network" "$db" "$addr" "$otlp_bind" "$logs" || result=1
+  fi
   return 0
 }
 
@@ -493,7 +514,7 @@ for dialect in "${dialects[@]}"; do
   container_dsn="$dialect://flow:$password@$db:$port/flow$suffix"
   mkdir -m 700 "$logs/$dialect"
   if ! logged "generate $dialect legacy rows" env FLOW_DATABASE_DRIVER="$dialect" FLOW_DATABASE_URL="$host_dsn" \
-    ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_PROFILE="$profile" GOMAXPROCS=2 GOMEMLIMIT=850MiB \
+    ACCEPTANCE_SEED_DIR="$logs/$dialect" ACCEPTANCE_PROFILE="$profile" ACCEPTANCE_JOURNEY="$fixture" GOMAXPROCS=2 GOMEMLIMIT=850MiB \
     "$scratch/acceptance" -test.run '^TestAcceptanceSeed$' -test.timeout 40m -test.v > "$logs/$dialect/seed.log" 2>&1; then
     node "$repo/scripts/acceptance/evidence.mjs" seed "$logs/$dialect" "$evidence" "$dialect" || true
     exit 1

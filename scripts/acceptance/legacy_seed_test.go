@@ -225,6 +225,8 @@ func TestAcceptanceSeed(t *testing.T) {
 	data.Cycles, data.Projects, data.Users = cycles, projects, actors
 	world := newLoadRigWorld(data, fixture, issueCount)
 	world.projects = nil // Assign each issue to a project owned by its own team.
+	refresh := os.Getenv("ACCEPTANCE_JOURNEY") == "refresh"
+	var releaseIssues []string
 	for start := 0; start < issueCount; start += 1000 {
 		issues := make([]domain.Issue, 0, 1000)
 		var items []store.LoadRigContent
@@ -235,6 +237,18 @@ func TestAcceptanceSeed(t *testing.T) {
 			withinTeam := i / len(teamIDs)
 			states := world.states[issue.Team.ID]
 			issue.State = states[(withinTeam+i%len(teamIDs))%len(states)]
+			if refresh && i%len(teamIDs) == 0 && withinTeam >= 10 && withinTeam < 90 {
+				releaseIssues = append(releaseIssues, issue.ID)
+				issue.Title = fmt.Sprintf("Inspect harbor signal relay %02d", withinTeam)
+				issue.Description = "Verify the harbor signal relay before departure."
+				issue.Assignee = &admin
+				for _, state := range states {
+					if state.Type == "started" {
+						issue.State = state
+						break
+					}
+				}
+			}
 			if profile == "authorization" && i == len(teamIDs) {
 				for _, state := range states {
 					if state.Type == "backlog" {
@@ -290,6 +304,10 @@ func TestAcceptanceSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if refresh {
+		seedRefresh(t, repo, admin, projects[0], releaseIssues, now)
+		userCount++ // Installed inspection app.
+	}
 	seed := map[string]any{
 		"workspace": workspace, "workspaceId": data.Workspace.ID, "alternate": acceptanceAlternate, "ownerId": admin.ID,
 		"teams": fixture.Teams, "teamNames": []string{"Harbor Team 01", "Harbor Team 02"},
@@ -314,6 +332,45 @@ func TestAcceptanceSeed(t *testing.T) {
 		}
 	}
 	if err := loadRigWriteJSON(filepath.Join(out, "sessions.json"), sessions, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedRefresh(t *testing.T, repo *store.SQLiteStore, admin domain.User, project domain.Project, issues []string, now time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	pipeline := domain.ReleasePipeline{ID: "seed-pipeline", SlugID: "harbor", Name: "Harbor", Type: "scheduled",
+		TeamIDs: project.TeamIDs, Stages: []string{"Testing"}, StageStatuses: map[string]string{"Testing": "inProgress"}, PathFilters: []string{}, CreatedAt: now, UpdatedAt: now}
+	release := domain.Release{ID: "seed-release", SlugID: "signals", Name: "Signals", PipelineID: pipeline.ID,
+		Status: "inProgress", Stage: "Testing", IssueIDs: issues,
+		SubscriberIDs: []string{admin.ID}, Resources: []domain.ReleaseResource{}, ProjectIDs: []string{project.ID}, Creator: admin, CreatedAt: now, UpdatedAt: now}
+	favorites := []domain.Favorite{
+		{ID: "seed-release-link", UserID: admin.ID, ResourceType: "release", ResourceID: release.ID, CreatedAt: now},
+		{ID: "seed-project-link", UserID: admin.ID, ResourceType: "project", ResourceID: project.ID, Position: 1, CreatedAt: now},
+	}
+	for _, field := range []struct {
+		name string
+		rows any
+	}{{"releasePipelines", []domain.ReleasePipeline{pipeline}}, {"releases", []domain.Release{release}}, {"favorites", favorites}} {
+		if err := repo.AppendAcceptanceRows(ctx, acceptanceWorkspace, field.name, field.rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Project Activity opens its task directory only for workspaces with an app user.
+	app, err := repo.InstallApplication(ctx, acceptanceWorkspace, domain.ApplicationInstallation{
+		ClientID: "seed-inspections", Name: "Inspections", InstalledBy: admin.ID, Scopes: []string{"read"}, TeamIDs: project.TeamIDs, Active: true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "seed-inspection", WorkspaceKey: acceptanceWorkspace,
+		ResourceType: "project", ResourceID: project.ID, TeamID: project.TeamIDs[0], CreatorID: admin.ID, AppUserID: app.UserID, Prompt: "Check signals"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendAgentActivity(ctx, acceptanceWorkspace, task.ID, task.Version, domain.AgentActivity{
+		ActorID: app.UserID, Type: "response", Body: "Signals checked",
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
