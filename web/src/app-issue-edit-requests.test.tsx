@@ -171,6 +171,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const actions = record + '/comment-actions'
   const graph = `/api/cycles/${cycle.id}/graph`
   const groups = records + '/groups'
+  const probe: { holdHistory?: Promise<void>; visible?: boolean } = {}
   let counts: Record<string, number> = {}
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
@@ -199,8 +200,12 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
     }
-    if (path === records + '/' + issue.identifier || path === record) return Response.json(issue)
-    if (path === history) return Response.json({ comments, activities })
+    if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(issue)
+    if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
+    if (path === history) {
+      if (probe.holdHistory) await probe.holdHistory
+      return Response.json({ comments, activities })
+    }
     if (path === actions) return Response.json([])
     if (url === badge) return Response.json({ unreadCount })
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
@@ -221,7 +226,12 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[route]}><Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link><I18nProvider><App /></I18nProvider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[route]}>
+      <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
+      <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
+      <Link to={route}>Return to page</Link>
+      <I18nProvider><App /></I18nProvider>
+    </MemoryRouter>)
   })
   await advance(3000)
   if (page === 'closed') fireEvent.click(screen.getByLabelText('Close cycle details'))
@@ -313,7 +323,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const revoke = () => act(() => {
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, force: true, issueId: issue.id } }))
   })
-  return { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { probe, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -529,4 +539,42 @@ it.each(['issue', 'list', 'cycle'] as const)('leaves no queued reads in the old 
   await advance(1500)
   expect(workspace()).toBe('other')
   expect(previous()).toEqual(before)
+})
+
+async function pendingReads(page: 'issue' | 'list') {
+  const app = await openPage({ page, local: false, inbox: 'none' })
+  for (let i = 0; i < 2; i++) {
+    app.edit()
+    await advance(80)
+    await advance(120)
+  }
+  return app
+}
+
+it.each(['queued', 'running'])('renews %s issue history on return', async stage => {
+  const { probe, history, reads } = await pendingReads('issue')
+  let release = () => {}
+  if (stage === 'running') {
+    probe.holdHistory = new Promise<void>(resolve => { release = resolve })
+    await advance(620)
+  }
+  const before = stage === 'running' ? 2 : 1
+  expect(reads(history)).toBe(before)
+  fireEvent.click(screen.getByText('Local list'))
+  await advance(200)
+  release()
+  await advance(1000)
+  expect(reads(history)).toBe(before)
+  fireEvent.click(screen.getByText('Return to page'))
+  await advance(300)
+  expect(reads(history)).toBe(before + 1)
+})
+
+it.each([true, false])('renews history after a permission event on another issue only if visible (%s)', async visible => {
+  const { probe, send, reads, history } = await pendingReads('issue')
+  probe.visible = visible
+  send('issue.permissions_updated', {}, 'issue-2')
+  await advance(80)
+  await advance(1200)
+  expect(reads(history)).toBe(visible ? 2 : 1)
 })

@@ -1949,6 +1949,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
   const historyRefreshSequence = useRef(0);
+  const initialHistory = useRef<AbortController | undefined>(undefined);
   const issueVisit = useRef<IssueVisit | undefined>(undefined);
   useEffect(() => () => issueVisit.current?.abort(), [openLocalWorkspace, session?.user.id]);
   const recordIdentifier = route.kind === 'issue' ? route.identifier : '';
@@ -2022,6 +2023,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const scope = historyLocalWorkspaceId ? { workspaceId: historyLocalWorkspaceId, workspaceKey: workspace, viewerId } : undefined;
     const controller=new AbortController();
     const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
+    initialHistory.current = controller;
     const sequence=++historyRefreshSequence.current;
     const warmHistory = scope && issueVisit.current?.takeHistory(id, scope, syncClient);
     if (!warmHistory) setIssueHistoryState({key,loading:true,error:false});
@@ -2058,14 +2060,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectOverviewPending = route.kind === "project" && route.tab === "overview" && projectBodyPending;
   useEffect(() => {
     let active:AbortController|undefined;
-    const refresh = async (event: Event) => {
-      const issueId = (event as CustomEvent<string>).detail;
+    let lastForce: string | undefined;
+    const refresh = async (issueId: string, verifyWorkspace?: string) => {
       active?.abort();
       const controller=new AbortController();active=controller;
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
       const sequence = ++historyRefreshSequence.current;
+      if (verifyWorkspace) {
+        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal);
+        if (signal.aborted || !visible.ids.includes(issueId)) return;
+      }
       const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true);
       if (signal.aborted || sequence !== historyRefreshSequence.current) return;
+      active = undefined;
       dispatchData(current => current && current.workspace.urlKey === data?.workspace.urlKey && current.viewer.id===data?.viewer.id && syncScopeMatches(current,syncClient) ? { ...current,
         comments: { ...current.comments, [issueId]: context.comments }, activities: { ...current.activities, [issueId]: context.activities },
         issueHistoryCursors: { ...current.issueHistoryCursors, [issueId]: { commentsCursor: context.commentsCursor, activitiesCursor: context.activitiesCursor } },
@@ -2076,17 +2083,27 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const edits = accessReadWindow(910);
     const listener = (event: Event) => {
       if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId) return;
-      const read = () => { void refresh(event).catch(() => undefined) };
+      const read = () => { void refresh(historyIssueId).catch(() => undefined) };
       if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
       else { edits.cancel(); read(); }
     };
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
-      if (detail.workspaceKey === data?.workspace.urlKey && (detail.force || detail.issueId === historyIssueId)) { edits.cancel(); active?.abort(); }
+      if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
+      if (detail.eventId && detail.eventId === lastForce) return;
+      lastForce = detail.eventId;
+      edits.cancel(); active?.abort(); initialHistory.current?.abort();
+      if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     window.addEventListener('flow-issue-history-changed', listener);
     return () => {
+      if (historyIssueId && (active || edits.pending())) dispatchData(current => {
+        if (!current || current.workspace.urlKey !== data?.workspace.urlKey || current.viewer.id !== data?.viewer.id) return current;
+        const issueHistoryCursors = { ...current.issueHistoryCursors };
+        delete issueHistoryCursors[historyIssueId];
+        return { ...current, issueHistoryCursors };
+      });
       edits.cancel(); active?.abort();
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
       window.removeEventListener('flow-issue-history-changed', listener);

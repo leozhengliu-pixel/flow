@@ -58,6 +58,7 @@ export function accessReadWindow(span = 5000) {
     read()
   }
   return {
+    pending() { return Boolean(waiting) },
     changed(read: () => void) { if (timer) waiting = read; else start(read) },
     cancel() { clearTimeout(timer); timer = waiting = undefined },
   }
