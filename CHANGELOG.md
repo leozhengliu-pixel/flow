@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.

@@ -1,9 +1,10 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { VirtuosoMockContext } from 'react-virtuoso'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { toast } from '@/lib/toast'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap } from '@/test/fixtures'
+import { makeBootstrap, project } from '@/test/fixtures'
 import { deleteWorkspaceLabel } from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -155,4 +156,93 @@ it('only lists active destination groups from the same label resource', async ()
   expect(screen.queryByRole('menuitem', { name: 'Strategy type' })).not.toBeInTheDocument()
   expect(screen.queryByRole('menuitem', { name: 'Archived group' })).not.toBeInTheDocument()
   expect(screen.queryByRole('menuitem', { name: 'Project group' })).not.toBeInTheDocument()
+})
+
+function directory(grouped = false) {
+  const labels = Array.from({ length: 200 }, (_, i) => ({
+    id: 'id' + i, name: 'Tag ' + String(i).padStart(3, '0'), color: '#aabbcc', groupId: grouped ? 'group' : undefined, resourceType: 'project' as const,
+  }))
+  return makeBootstrap({
+    labels, labelGroups: grouped ? [{ id: 'group', name: 'Group', createdAt: '2026-01-01', color: '#aabbcc', resourceType: 'project' }] : [],
+  })
+}
+
+function directoryPage(data: ReturnType<typeof directory>) {
+  return <I18nProvider><VirtuosoMockContext.Provider value={{ itemHeight: 44, viewportHeight: 440 }}>
+    <div className="settings-main"><DomainLabelsSettings resourceType="project" data={data} onReload={vi.fn()}/></div>
+  </VirtuosoMockContext.Provider></I18nProvider>
+}
+
+it('windows a large label group, keeps the editor and menu, and selects across the window', async ({ onTestFinished }) => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  render(directoryPage(directory(true)))
+  const rows = () => screen.queryAllByTestId('domain-label-row')
+  const scroll = (scrollTop: number) => fireEvent.scroll(document.querySelector('.settings-main')!, { target: { scrollTop } })
+  expect(rows().length).toBeGreaterThan(0)
+  expect(rows().length).toBeLessThan(40)
+  const user = userEvent.setup()
+  await user.click(screen.getByLabelText('Collapse Group'))
+  expect(rows()).toHaveLength(0)
+  await user.click(screen.getByLabelText('Expand Group'))
+  const menu = screen.getByLabelText('Open Tag 004 menu')
+  await user.click(menu)
+  scroll(4400)
+  expect(screen.getByDisplayValue('Tag 100')).toBeVisible()
+  expect(menu).toBeInTheDocument()
+  expect(screen.getByRole('menu')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(menu).toHaveFocus())
+  scroll(0)
+  await user.click(within(rows()[3]).getByLabelText('Select label'))
+  await user.click(screen.getByDisplayValue('Tag 004'))
+  const editor = screen.getByDisplayValue('Tag 004')
+  scroll(4400)
+  expect(editor).toHaveFocus()
+  const distant = screen.getByDisplayValue('Tag 100').closest<HTMLElement>('.domain-labels-row')!
+  fireEvent.click(within(distant).getByLabelText('Select label'), { shiftKey: true })
+  expect(document.querySelector('.domain-label-bulk strong')).toHaveTextContent('98')
+  const filter = screen.getByPlaceholderText(/Filter by name/)
+  fireEvent.change(filter, { target: { value: 'Tag 081' } })
+  expect(rows()).toHaveLength(1)
+  expect(within(rows()[0]).getByLabelText('Select label')).toBeChecked()
+  fireEvent.change(filter, { target: { value: 'missing' } })
+  expect(rows()).toHaveLength(0)
+})
+
+it('reveals a linked label outside the initial window without stealing focus back', ({ onTestFinished }) => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const url = location.href
+  history.replaceState(null, '', '?labelId=id120')
+  onTestFinished(() => { vi.unstubAllGlobals(); history.replaceState(null, '', url) })
+  render(directoryPage(directory()))
+  expect(screen.getByDisplayValue('Tag 120')).toHaveFocus()
+  const filter = screen.getByPlaceholderText(/Filter by name/)
+  act(() => filter.focus())
+  fireEvent.change(filter, { target: { value: 'Tag 033' } })
+  expect(screen.queryByDisplayValue('Tag 120')).toBeNull()
+  fireEvent.change(filter, { target: { value: '' } })
+  expect(screen.getByDisplayValue('Tag 120')).toBeVisible()
+  expect(filter).toHaveFocus()
+})
+
+it('indexes each project and rule once across sorting, filtering and unrelated updates', ({ onTestFinished }) => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const projectIds = vi.fn(() => ['id120', 'id120'])
+  const ruleIds = vi.fn(() => ['id120'])
+  const data = directory()
+  data.projects = [{ ...project, get labelIds() { return projectIds() } }]
+  data.triageRoutingRules = [{ id: 'rule', name: 'Route', teamId: 'team-1', position: 0, enabled: true,
+    conditions: { labelId: 'id120' }, get labelIds() { return ruleIds() }, responsibilityId: 'r', createdAt: '', updatedAt: '' }]
+  const { rerender } = render(directoryPage(data))
+  expect(projectIds).toHaveBeenCalledTimes(1)
+  expect(ruleIds).toHaveBeenCalledTimes(1)
+  expect(screen.queryByDisplayValue('Tag 120')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Order by Projects' }))
+  expect(within(screen.getAllByTestId('domain-label-row')[0]).getByDisplayValue('Tag 120')).toBeVisible()
+  fireEvent.change(screen.getByPlaceholderText(/Filter by name/), { target: { value: 'Tag 120' } })
+  rerender(directoryPage({ ...data }))
+  expect(projectIds).toHaveBeenCalledTimes(1)
+  expect(ruleIds).toHaveBeenCalledTimes(1)
 })
