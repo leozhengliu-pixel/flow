@@ -1066,8 +1066,14 @@ func (s *SQLiteStore) BuiltinAgentUserID(ctx context.Context, workspaceKey strin
 // IsCodingAnchor reports whether an AgentTask anchors a coding session (the
 // application worker never delivers those: the coding session drives them).
 func (s *SQLiteStore) IsCodingAnchor(ctx context.Context, workspaceKey, agentSessionID string) bool {
+	found, _ := s.CodingAnchorExists(ctx, workspaceKey, agentSessionID)
+	return found
+}
+
+func (s *SQLiteStore) CodingAnchorExists(ctx context.Context, workspaceKey, agentSessionID string) (bool, error) {
 	var count int
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID).Scan(&count) == nil && count > 0
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID).Scan(&count)
+	return count > 0, err
 }
 
 // codingAnchorPhase is the phase of the coding session task anchors ("" when
