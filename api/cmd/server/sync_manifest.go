@@ -209,6 +209,7 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
 		return
 	}
 	if err != nil || len(raw)+1 > budget {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Sync response exceeds the page budget")
 		return
 	}

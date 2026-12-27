@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Sync clients get a retry delay when a response exceeds the page size limit.
 - Workflow retries skip notifications for removed issues and continue with the remaining actions.
 - Restoring an older Trash entry keeps the current project and its updates intact.
 - Workflows can create issues in a moved team after its parent copies the shared statuses.
