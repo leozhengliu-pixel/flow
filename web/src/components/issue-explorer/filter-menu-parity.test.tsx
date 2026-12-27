@@ -7,6 +7,9 @@ import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu
 import { MyIssuesPhoneFilterIcon } from '@/components/my-issues/my-issues-phone-filter-icons'
 import type { MyIssuesFilterKey, MyIssuesFilterOption } from '@/components/my-issues/my-issues-surface'
 import type { SavedView, Team, User } from '@/types/flow'
+import * as api from '@/lib/api'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { explorerPropertyOptions } from './issue-explorer-model'
 import { dateFilterMenu } from './issue-date-filter'
 import { SavedViewMenu } from './saved-view-editor'
 
@@ -26,6 +29,22 @@ function expectNoBareText(row: HTMLElement) {
   const bare = [...row.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
   expect(bare, row.textContent ?? '').toHaveLength(0)
 }
+
+it('requests no pages on Relations hover and shows scoped counts in search', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [] })
+  const relations = explorerPropertyOptions(data).relations
+  const list = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [makeIssue({ parentId: 'parent' })], hasMore: false, total: 1 })
+  try {
+    render(<I18nProvider><MyIssuesFilterMenu open trigger={<button>Filter</button>} availableFields={['relations']} issueCountScope={{ data, query: {} }} options={() => relations} onOpenChange={vi.fn()} onToggle={vi.fn()}/></I18nProvider>)
+    fireEvent.mouseMove(screen.getByRole('option', { name: /^Relations/ }))
+    const menu = await screen.findByRole('listbox', { name: 'Relations' })
+    expect(within(menu).getByRole('option', { name: 'Sub-issues' })).toBeInTheDocument()
+    expect.soft(list).toHaveBeenCalledTimes(0)
+    fireEvent.change(screen.getByPlaceholderText('Add Filter…'), { target: { value: 'Sub-issues' } })
+    expect(await screen.findByText('1 issue')).toBeInTheDocument()
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally { list.mockRestore() }
+})
 
 describe("saved view '…' menu", () => {
   it("matches the reference app's items, order, icons and wrapped labels (no Share view)", async () => {

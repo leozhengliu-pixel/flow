@@ -98,6 +98,22 @@ describe('server-backed issue groups', () => {
     expect(done).toHaveTextContent('4')
     expect(vi.mocked(listIssueRecordGroups).mock.calls.filter(([query]) => 'aggregate' in query)).toHaveLength(1)
   })
+  it('submits one selection update for distinct issues across group pages', async () => {
+    const data = makeBootstrap({ issues: [], favorites: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 101 }] })
+    vi.mocked(listIssueRecords).mockImplementation(async query => ({
+      items: Array.from({ length: query?.cursor ? 2 : 100 }, (_, i) => makeIssue({ id: String(query?.cursor ? 99 + i : i), state: backlog })),
+      hasMore: !query?.cursor, nextCursor: query?.cursor ? undefined : 'last', total: -1,
+    }))
+    const callbacks = { onSelectIssue: vi.fn(), onSelectIssues: vi.fn() }
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} {...callbacks} onGroupCollapsedChange={vi.fn()} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    const updates = () => callbacks.onSelectIssue.mock.calls.length + callbacks.onSelectIssues.mock.calls.length
+    await waitFor(() => expect(updates()).toBeGreaterThan(0))
+    expect(updates()).toBe(1)
+    expect([...callbacks.onSelectIssues.mock.calls[0][0]]).toEqual(Array.from({ length: 101 }, (_, i) => String(i)))
+  })
   it('selects all cursor pages in a group, not just the loaded viewport', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 101 }] })
     vi.mocked(listIssueRecords).mockImplementation(async query => ({ items: Array.from({ length: query?.cursor ? 1 : 100 }, (_, index) => makeIssue({ id: `issue-${query?.cursor ? 100 : index}`, title: `Issue ${query?.cursor ? 100 : index}` })), hasMore: !query?.cursor, nextCursor: query?.cursor ? undefined : 'last-page', total: -1 }))
