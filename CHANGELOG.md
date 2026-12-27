@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk issue deletion counts stored comments, trash entries and events toward its memory limit.
 - Issue deletion events include viewers who inherit access through a grandparent issue.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - The command menu shows each label choice immediately and saves consecutive choices in order.

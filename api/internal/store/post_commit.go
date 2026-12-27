@@ -65,6 +65,7 @@ type PostCommitPlan struct {
 	DeleteRoot              string
 	ExtraDeletes            []*issueDeleteEvent
 	encodeDelete            func(*issueDeleteEvent, any) error
+	issueTrash              func(*domain.Bootstrap, any, domain.TrashLinks, func() error) error
 	Revocations             []domain.WebhookDelivery
 	projectDisplay          projectDisplayReceipt
 	event                   string

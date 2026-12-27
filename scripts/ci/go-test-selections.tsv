@@ -983,6 +983,7 @@ dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
 dialect	./cmd/server	TestIssueDeleteSelectionAncestorLimit
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionConcurrentLimit
+dialect	./cmd/server	TestIssueDeleteSelectionContentPeak
 dialect	./cmd/server	TestIssueDeleteSelectionEventWork
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
 dialect	./cmd/server	TestIssueDeleteSelectionGrandparentAudience

@@ -244,6 +244,29 @@ func selectionRows(t *testing.T, f parentRelationFixture, n int) []string {
 
 func selectionRowsWithContent(t *testing.T, f parentRelationFixture, n int, description string, children bool) []string {
 	t.Helper()
+	return selectionContentRows(t, f, n, description, children, 0, 1, 1)
+}
+
+func selectionContentRows(t *testing.T, f parentRelationFixture, n int, description string, children bool, people, subscribers, comments int) []string {
+	t.Helper()
+	var users []domain.User
+	if people > 0 {
+		f.repository.SeedAgentBudgetMembersForTesting(t, f.key, f.data.Workspace.ID, people-1)
+		members, err := f.repository.ListMembers(t.Context(), f.data.Workspace.ID)
+		if err != nil || len(members) != people {
+			t.Fatalf("members=%d err=%v", len(members), err)
+		}
+		for _, member := range members {
+			users = append(users, member.User)
+		}
+	}
+	viewers := []string{f.data.Viewer.ID}
+	for _, user := range users {
+		if user.ID != f.data.Viewer.ID && len(viewers) < subscribers {
+			viewers = append(viewers, user.ID)
+		}
+	}
+	label := domain.IssueLabel{ID: "selection-label", Name: "Review", Color: "#123abc"}
 	issues := make([]domain.Issue, n)
 	ids := make([]string, n)
 	at := time.Now().UTC().Add(-time.Hour)
@@ -251,9 +274,38 @@ func selectionRowsWithContent(t *testing.T, f parentRelationFixture, n int, desc
 		ids[i] = fmt.Sprintf("issue_%s_%05d", f.key, i+1)
 		issues[i] = domain.Issue{ID: ids[i], Number: i + 1, Identifier: fmt.Sprintf("%s-%d", f.data.Teams[0].Key, i+1), Title: "Selection", Version: 1, Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
 		issues[i].Description = description
+		issues[i].SubscriberIDs = slices.Clone(viewers[:subscribers])
+		issues[i].Labels = []domain.IssueLabel{label}
 		if children && i > 0 {
 			issues[i].ParentID = &ids[0]
 		}
+		if people > 0 && i%10 == 1 {
+			issues[i].ParentID = &ids[i-1]
+			issues[i-1].SubIssueIDs = []string{ids[i]}
+		}
+		if people > 0 && i%10 == 2 {
+			rel := domain.IssueRelation{ID: "link-" + ids[i], IssueID: ids[i], RelatedIssueID: ids[i-1], Type: "related"}
+			issues[i].Relations = []domain.IssueRelation{rel}
+			rel.IssueID, rel.RelatedIssueID = rel.RelatedIssueID, rel.IssueID
+			issues[i-1].Relations = []domain.IssueRelation{rel}
+		}
+	}
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "selection.fixture", "", nil, func(data *domain.Bootstrap) error {
+		if users != nil {
+			data.Users = users
+		}
+		data.Labels = append(data.Labels, label)
+		if data.Comments == nil {
+			data.Comments = map[string][]domain.Comment{}
+		}
+		for _, id := range ids {
+			for j := range comments {
+				data.Comments[id] = append(data.Comments[id], domain.Comment{ID: fmt.Sprintf("%s-comment-%d", id, j), Body: "Ready for review", Version: 1, User: f.data.Viewer, CreatedAt: at.Add(time.Duration(j) * time.Second)})
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	batch := 1000
 	if description != "" {
@@ -264,10 +316,13 @@ func selectionRowsWithContent(t *testing.T, f parentRelationFixture, n int, desc
 			t.Fatal(err)
 		}
 	}
+	if got, _, err := f.repository.IssueContent(t.Context(), f.key, ids[n-1]); err != nil || len(got) != comments {
+		t.Fatalf("fixture comments=%d err=%v", len(got), err)
+	}
 	return ids
 }
 
-func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptest.ResponseRecorder {
+func selectionWork(t *testing.T, f parentRelationFixture, ids []string) (*httptest.ResponseRecorder, int) {
 	t.Helper()
 	versions := domain.IssueVersions{}
 	for _, id := range ids {
@@ -291,9 +346,12 @@ func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptes
 			held, request, refused = used, bytes, denied
 		}
 	})
-	f.host.Config.Handler.ServeHTTP(w, r)
+	var statements atomic.Int64
+	ctx := store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) })
+	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 	stop()
 	peak := repo.MetadataWorkPeakForTesting()
+	t.Logf("statements=%d", statements.Load())
 	t.Logf("issues=%d peak=%d largest=%d highest demand=%d+%d refused=%t limit=%d reserve=%d",
 		len(ids), peak, largest, held, request, refused, repo.MetadataWorkLimitForTesting(), repo.MetadataWriteReserveForTesting())
 	if largest == 0 || peak > repo.MetadataWorkLimitForTesting() {
@@ -307,7 +365,7 @@ func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptes
 			t.Fatal("selection work exceeded the row and image allowances")
 		}
 	}
-	return w
+	return w, peak
 }
 
 func TestIssueDeleteSelectionEventWork(t *testing.T) {
@@ -347,7 +405,7 @@ func TestIssueDeleteSelectionWork(t *testing.T) {
 	for _, n := range []int{100, 500, 1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			f := selectionFixture(t)
-			w := selectionWork(t, f, selectionRows(t, f, n))
+			w, _ := selectionWork(t, f, selectionRows(t, f, n))
 			if w.Code != 204 {
 				t.Fatalf("delete status=%d: %.200s", w.Code, w.Body.String())
 			}
@@ -356,7 +414,7 @@ func TestIssueDeleteSelectionWork(t *testing.T) {
 	t.Run("children", func(t *testing.T) {
 		f := selectionFixture(t)
 		ids := selectionRowsWithContent(t, f, 1000, "", true)
-		if w := selectionWork(t, f, ids); w.Code != 204 {
+		if w, _ := selectionWork(t, f, ids); w.Code != 204 {
 			t.Fatalf("delete family status=%d: %.200s", w.Code, w.Body.String())
 		}
 		if err := f.repository.ReloadWorkspace(t.Context(), f.key); err != nil {
@@ -367,6 +425,10 @@ func TestIssueDeleteSelectionWork(t *testing.T) {
 			t.Fatalf("trash entries=%d", len(data.Trash))
 		}
 		for _, entry := range data.Trash {
+			var saved deletedIssuePayload
+			if json.Unmarshal(entry.Payload, &saved) != nil || len(saved.Comments) != 1 || len(saved.Issue.Labels) != 1 || !slices.Equal(saved.Issue.SubscriberIDs, []string{f.data.Viewer.ID}) {
+				t.Fatalf("incomplete trash entry for %s", entry.ResourceID)
+			}
 			if entry.ResourceID != ids[0] && (entry.Links == nil || entry.Links.DeletedWithIssueID != ids[0]) {
 				t.Fatal("missing parent link")
 			}
@@ -374,11 +436,30 @@ func TestIssueDeleteSelectionWork(t *testing.T) {
 	})
 }
 
+func TestIssueDeleteSelectionContentPeak(t *testing.T) {
+	var table strings.Builder
+	table.WriteString("1,000 issues with three comments each\nPeople  Subscribers  Peak MiB  Status\n")
+	for _, people := range []int{1000, 5000} {
+		for _, subscribers := range []int{0, 1, 5} {
+			t.Run(fmt.Sprintf("people%d/subscribers%d", people, subscribers), func(t *testing.T) {
+				f := selectionFixture(t)
+				ids := selectionContentRows(t, f, 1000, "", false, people, subscribers, 3)
+				w, peak := selectionWork(t, f, ids)
+				fmt.Fprintf(&table, "%6d  %11d  %8.2f  %6d\n", people, subscribers, float64(peak)/(1<<20), w.Code)
+				if w.Code != 204 {
+					t.Fatalf("delete status=%d: %.200s", w.Code, w.Body.String())
+				}
+			})
+		}
+	}
+	t.Logf("\n%s", table.String())
+}
+
 func TestIssueDeleteSelectionLongDescriptions(t *testing.T) {
 	f := selectionFixture(t)
 	ids := selectionRowsWithContent(t, f, 1000, strings.Repeat("x", 20000), false)
 	before := issueGoldenHead(t, f.repository, f.key)
-	w := selectionWork(t, f, ids)
+	w, _ := selectionWork(t, f, ids)
 	if w.Code != 413 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "smaller selection") {
 		t.Fatalf("large selection status=%d: %.200s", w.Code, w.Body.String())
 	}

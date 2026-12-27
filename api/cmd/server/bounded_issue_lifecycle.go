@@ -88,13 +88,13 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			access = deletedIssueAccessEntries(data, append([]string{id}, descendants...))
 		}
 		for index := len(descendants) - 1; index >= 0; index-- {
-			documentID, err := trashIssue(data, descendants[index], id, children[descendants[index]])
+			documentID, err := trashIssue(postCommit, data, descendants[index], id, children[descendants[index]])
 			if err != nil {
 				return err
 			}
 			trashed, documentIDs = append(trashed, descendants[index]), append(documentIDs, documentID)
 		}
-		documentID, err := trashIssue(data, id, "", children[id])
+		documentID, err := trashIssue(postCommit, data, id, "", children[id])
 		if err != nil {
 			return err
 		}

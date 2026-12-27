@@ -587,7 +587,14 @@ func (r *ResourceRead) issueDeleteRealtime(ctx context.Context, id string, raw j
 	return publication.RealtimePayload, nil
 }
 
-func (*issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
+func (p *PostCommitPlan) CaptureIssueTrash(data *domain.Bootstrap, value any, links domain.TrashLinks, save func() error) error {
+	if p.issueTrash == nil {
+		return save()
+	}
+	return p.issueTrash(data, value, links, save)
+}
+
+func (p *issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
 	if plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan); plan != nil {
 		plan.encodeDelete = func(event *issueDeleteEvent, payload any) error {
 			raw, release, err := owner.store.encodeMetadataMutationPayload(ctx, payload)
@@ -599,10 +606,30 @@ func (*issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRea
 			event.realtime, err = owner.issueDeleteRealtime(ctx, event.AggregateID, raw)
 			return err
 		}
-		owner.release = append(owner.release, func() { plan.encodeDelete, plan.ExtraDeletes = nil, nil })
+		// Each trash entry is encoded separately. Keep its payload and captured
+		// links, releasing encoder scratch before starting the next issue.
+		plan.issueTrash = func(data *domain.Bootstrap, value any, links domain.TrashLinks, save func() error) error {
+			_, release, err := owner.store.reserveMetadataAggregatePayload(ctx, []any{value, links})
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err := save(); err != nil {
+				return err
+			}
+			size, err := bootstrapNativeBytes(ctx, reflect.ValueOf(data.Trash[0]), 0)
+			if err != nil {
+				return err
+			}
+			return owner.reserve(ctx, size+128)
+		}
+		owner.release = append(owner.release, func() { plan.encodeDelete, plan.issueTrash, plan.ExtraDeletes = nil, nil, nil })
+	} else if err := (&boundedDiscussionAttempt{owner: owner}).reserveContent(ctx, data, payload); err != nil {
+		return err
 	}
-	// The callback retains encoded issue preimages and captured links as trash.
-	return (&boundedDiscussionAttempt{owner: owner}).reserveCallback(ctx, data, payload)
+	// Prepending retains both backing arrays during growth. Content reads
+	// already own the issue history and existing notifications.
+	return owner.reserve(ctx, uint64(len(p.deleting))*(2*uint64(reflect.TypeFor[domain.TrashEntry]().Size())+1024)+64<<10)
 }
 
 func (p *issueDeleteImage) validate(before, after domain.Bootstrap) error {

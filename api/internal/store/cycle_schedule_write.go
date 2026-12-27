@@ -678,6 +678,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer beforeImage.Release()
+		if deleting {
+			// The framed preimage now owns independent copies of the content.
+			attempt.content.Close()
+		}
 		prepared := beforeImage
 		if !pointDocument {
 			display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
@@ -753,6 +757,33 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
 			index, _, _ := metadataLogicalField(name)
+			if deleting && len(keys) > 1 && (name == "issues" || name == "comments" || name == "activities") {
+				// Discovery covers the containers. Decode one issue or discussion
+				// at a time and keep only its native storage charged.
+				parts := &bootstrapBodyProjection{owner: attempt.owner}
+				attempt.owner.release = append(attempt.owner.release, parts.releaseLeases)
+				out := reflect.ValueOf(&attempt.data).Elem().Field(index)
+				if name == "issues" {
+					out.Set(reflect.MakeSlice(out.Type(), len(order), len(order)))
+				} else {
+					out.Set(reflect.MakeMapWithSize(out.Type(), len(keys)))
+				}
+				if err := prepared.fields[index].Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+					value, err := parts.decode(ctx, node)
+					if err != nil {
+						return err
+					}
+					if name == "issues" {
+						out.Index(int(key.Int())).Set(value)
+					} else {
+						out.SetMapIndex(key, value)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				continue
+			}
 			value, err := attempt.value(ctx, prepared.fields[index])
 			if err != nil {
 				return err
@@ -1085,7 +1116,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if noticesOnly {
 			traceMark(ctx, "records")
 		} else {
-			persistData, err := attempt.persistenceInputs(ctx, requested)
+			// Only surviving issues and content need the directory for compression.
+			persistData := attempt.data
+			if !deleting || len(persistData.Issues)+len(persistData.Comments)+len(persistData.Activities) != 0 {
+				persistData, err = attempt.persistenceInputs(ctx, requested)
+			}
 			if err != nil {
 				return err
 			}
