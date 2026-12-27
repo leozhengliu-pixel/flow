@@ -352,6 +352,8 @@ func requestErrorCode(err error) string {
 	}
 	var handlerErr *internalHandlerError
 	switch {
+	case err == errPublicReadTimeout:
+		return "timeout"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline"
 	case errors.Is(err, context.Canceled):

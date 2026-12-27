@@ -290,6 +290,22 @@ func validMCPRequestID(id any) bool {
 	}
 }
 
+func publicMCPToolContext(ctx context.Context, grant *agentRunGrant, tool flowMCPTool) (context.Context, context.CancelFunc) {
+	if grant == nil {
+		ctx = context.WithValue(ctx, publicToolSlotKey{}, true)
+		if tool.Access == "read" && slices.Contains([]string{
+			"get_agent_skill", "get_customer", "get_diff", "get_diff_threads", "get_initiative", "get_issue", "get_issue_status", "get_project",
+			"get_status_updates", "get_team", "get_user", "get_workspace", "list_agent_skills", "list_comment_actions", "list_comments", "list_customers",
+			"list_cycles", "list_diffs", "list_initiative_labels", "list_initiatives", "list_issue_history", "list_issue_labels", "list_issue_statuses", "list_issues",
+			"list_milestones", "list_notifications", "list_project_activity", "list_project_labels", "list_projects", "list_release_notes", "list_release_pipelines", "list_releases",
+			"list_teams", "list_templates", "list_users", "list_views", "search_issues",
+		}, tool.Name) {
+			return context.WithTimeoutCause(ctx, time.Minute, errPublicReadTimeout)
+		}
+	}
+	return ctx, func() {}
+}
+
 func mcpToolAllowed(tool flowMCPTool, key domain.APIKey, readonly bool, args map[string]any) bool {
 	if key.Actor == "app" {
 		if key.ID != "" && key.SecretHash != "" && tool.Name == "save_status_update" && stringArg(args, "type") == "initiative" && !apiKeyHasScope(key, "initiative:write") {

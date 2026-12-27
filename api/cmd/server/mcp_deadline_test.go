@@ -5,29 +5,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 func publicToolLimitFixture(t *testing.T) (*server, mcpActor) {
 	t.Helper()
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "tool.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
-	data := repo.Bootstrap()
+	repo, actor, _ := newMCPToolTestContext(t)
 	view, err := repo.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := mcpActor{WorkspaceKey: data.Workspace.URLKey, User: data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
 	return &server{store: view, uploadPath: t.TempDir()}, actor
 }
 
@@ -104,6 +94,51 @@ func TestPublicMCPSlotDeadline(t *testing.T) {
 		saved := mcpSuccessfulReceipt(t, create(t.Context()))
 		if saved["id"] == nil || writes != 1 || len(s.toolCalls().slots) != 0 {
 			t.Fatalf("same-key retry: writes=%d slots=%d", writes, len(s.toolCalls().slots))
+		}
+	})
+}
+
+func TestPublicMCPDeadlineScope(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, name := range []string{
+			"get_document", "list_document_history", "get_document_permissions", "list_documents", "search_documents",
+			"count_issues", "search_documentation", "extract_images", "list_agent_sessions", "get_agent_session", "save_document",
+			transcribeMediaTool, webSearchToolName, fetchURLToolName, readFileTool, attachSessionFileTool,
+			chatGroupRequestTool, loopQuestionTool, "external_search", "list_future_tool",
+		} {
+			// Read access alone never puts a tool on the list.
+			ctx, cancel := publicMCPToolContext(t.Context(), nil, flowMCPTool{Name: name, Access: "read"})
+			if _, ok := ctx.Deadline(); ok {
+				t.Errorf("%s received a read deadline", name)
+			}
+			cancel()
+		}
+		for _, name := range []string{"list_issues", "get_issue", "search_issues", "get_project"} {
+			tool, ok := flowToolByName(name)
+			if !ok {
+				t.Fatal(name)
+			}
+			ctx, cancel := publicMCPToolContext(t.Context(), nil, tool)
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != time.Minute {
+				t.Errorf("%s missing one-minute deadline", name)
+			}
+			limiter := newToolCallLimiter(1)
+			limiter.slots <- struct{}{}
+			if _, _, err := limiter.acquire(ctx); err != errToolSlotBusy || len(limiter.slots) != 1 {
+				t.Fatalf("full slot for %s: %v", name, err)
+			}
+			cancel()
+			ctx, cancel = publicMCPToolContext(t.Context(), &agentRunGrant{}, tool)
+			if _, ok := ctx.Deadline(); ok || ctx.Value(publicToolSlotKey{}) != nil {
+				t.Errorf("agent run received a public limit for %s", name)
+			}
+			cancel()
+			tool.Access = "write"
+			ctx, cancel = publicMCPToolContext(t.Context(), nil, tool)
+			if _, ok := ctx.Deadline(); ok {
+				t.Errorf("write received a deadline for %s", name)
+			}
+			cancel()
 		}
 	})
 }

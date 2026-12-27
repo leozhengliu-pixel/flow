@@ -49,6 +49,9 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		// already released its output and did not run a mutation.
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
+	if context.Cause(ctx) == errPublicReadTimeout {
+		err = errPublicReadTimeout
+	}
 	if err != nil {
 		logToolFailure(ctx, name, started, err)
 	}

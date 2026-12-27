@@ -618,6 +618,8 @@ func (s *server) checkMCPCreateReplay(ctx context.Context, actor mcpActor, tool 
 }
 
 func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id any, ctx context.Context, actor mcpActor, tool flowMCPTool, args map[string]any) {
+	ctx, cancel := publicMCPToolContext(ctx, actor.Run, tool)
+	defer cancel()
 	ctx = store.WithToolWriteOutcome(ctx)
 	var key string
 	argumentsHash := ""
