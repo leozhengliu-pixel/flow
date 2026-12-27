@@ -1006,6 +1006,14 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !rule.probe && !s.requireCurrentWorkspace(w, r, key) {
 			return false
 		}
+		if anchor, ok := r.Context().Value(installedAnchorKey{}).(*store.IssueReadSnapshot); ok {
+			attempt, err := anchor.InstalledAttempt(r.Context())
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return false
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), installedAnchorKey{}, attempt))
+		}
 	}
 	// Authorization and handlers share the visible issue's canonical ID.
 	if err := s.resolveIssuePathReference(r); writeAuthorizationReadFailure(w, r, err) {

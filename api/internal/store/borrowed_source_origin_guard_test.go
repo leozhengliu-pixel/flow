@@ -432,7 +432,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Document detail pins a matching generation only for this transaction.
 		// Cancellation and transaction teardown share one release. An unmatched
 		// source stays private until the connection has been returned.
-		"issue_read_snapshot.go": "0e174bfbcc01d9b59e3d9aeddd3e107bab72a916e273f270044925b264bbed38",
+		"issue_read_snapshot.go": "52f7eb56ee279baa4a9ffbef30ba19b28fc0b4540049becee00b85ea0d88702e",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

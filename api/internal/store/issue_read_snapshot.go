@@ -476,6 +476,14 @@ func (r *IssueReadSnapshot) closeTransaction() error {
 	return err
 }
 
+func (r *IssueReadSnapshot) InstalledAttempt(ctx context.Context) (*IssueReadSnapshot, error) {
+	epoch, err := r.store.AuthzEpoch(ctx, r.workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrAuthForbidden
+	}
+	return &IssueReadSnapshot{store: r.store, live: ctx, workspaceID: r.workspaceID, epoch: epoch}, err
+}
+
 func (r *IssueReadSnapshot) Validate() error {
 	// Keep this live point read after the request's credential and policy
 	// checks. A long snapshot in the main pool need not delay delivery.

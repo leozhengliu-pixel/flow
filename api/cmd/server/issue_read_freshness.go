@@ -117,7 +117,6 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 		live, err := r.Context(), error(nil)
 		switch {
 		case !pinned:
-			// The installed pass keeps the original epoch, never its transaction.
 			read = &issueReadAttempt{IssueReadSnapshot: anchor, request: *r}
 		case read.detached != nil:
 			live = read.detached
@@ -135,7 +134,7 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 		}
 		if !s.authDisabled {
 			if err := s.issueReadCredentialValid(live, r); err != nil {
-				if r.Pattern != "GET /api/agent-tasks" {
+				if r.Pattern != "GET /api/agent-tasks" && r.Pattern != "GET /api/agent-tasks/{id}" {
 					issueRecordsErrorFor(w, r, err)
 				} else if !writeAuthCheckFailure(w, err) {
 					writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
