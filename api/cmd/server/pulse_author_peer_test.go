@@ -56,7 +56,7 @@ func TestPulseAuthorsAfterPeerRename(t *testing.T) {
 			}
 		}
 	}
-	lists := func(h http.Handler) {
+	checkServer := func(h http.Handler) {
 		t.Helper()
 		for _, path := range []string{"/api/projects/" + project + "/updates", "/api/initiatives/" + initiative + "/updates"} {
 			items := decodeRecorder[[]update](t, browserPeerGET(t, p, h, p.admin, path), http.StatusOK)
@@ -65,18 +65,24 @@ func TestPulseAuthorsAfterPeerRename(t *testing.T) {
 			}
 			check(items[0])
 		}
+		for _, q := range []string{"orchard", "maplehandle"} {
+			feed := decodeRecorder[struct{ Items []struct{ Update update } }](t, browserPeerGET(t, p, h, p.admin, "/api/pulse/feed?view=all&q="+q), http.StatusOK)
+			if len(feed.Items) != 2 {
+				t.Errorf("search for %s returned %d updates", q, len(feed.Items))
+			}
+			for _, item := range feed.Items {
+				check(item.Update)
+			}
+		}
 	}
-	lists(p.host.Config.Handler)
-	for _, q := range []string{"orchard", "maplehandle"} {
-		feed := decodeRecorder[struct{ Items []struct{ Update update } }](t, browserPeerGET(t, p, p.host.Config.Handler, p.admin, "/api/pulse/feed?view=all&q="+q), http.StatusOK)
-		if len(feed.Items) != 2 {
-			t.Errorf("search for %s returned %d updates", q, len(feed.Items))
-		}
-		for _, item := range feed.Items {
-			check(item.Update)
-		}
+	checkServer(p.host.Config.Handler)
+	peer := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	installBrowserPrincipals(t, p)
-	lists(holdBrowserPeer(t, p))
-	p.assertBehind(t)
+	if state, err := p.peer.store.WorkspacePeerState(t.Context(), ws); err != nil || !state.Current {
+		t.Fatalf("peer current=%t, error %v", state.Current, err)
+	}
+	checkServer(peer)
 }

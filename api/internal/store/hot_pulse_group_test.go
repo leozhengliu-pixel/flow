@@ -766,7 +766,15 @@ func TestPulseUpdateDirectoryAuthors(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	defer read.Close()
+	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
+		t.Fatal("directory index", ok, err)
+	}
 	entry := read.Snapshot.Recent[0]
+	read.onAuthor = func() { t.Fatal("body match projected a directory user") }
+	if match, err := read.MatchSearch(ctx, entry, "progress"); err != nil || !match {
+		t.Fatal("body match", match, err)
+	}
+	read.onAuthor = nil
 	for q, want := range map[string]bool{"oldhandle": false, "old author": false, "newhandle": true, "new author": true, "progress": true} {
 		if got, err := read.MatchSearch(ctx, entry, q); err != nil || got != want {
 			t.Errorf("search %q = %t, want %t, error %v", q, got, want, err)
@@ -789,5 +797,155 @@ func TestPulseUpdateDirectoryAuthors(t *testing.T) {
 	}
 	if err := read.VisitUpdateBodies(ctx, "project", "p", nil, true, func(_ int, v any) error { check(v.(domain.ProjectUpdate)); return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPulseAuthorIndexFallback(t *testing.T) {
+	stored := domain.User{ID: "writer", DisplayName: "Stored"}
+	data := domain.Bootstrap{
+		Workspace:      domain.Workspace{ID: "workspace", URLKey: "profile"},
+		Users:          []domain.User{{ID: stored.ID, DisplayName: "Current"}},
+		ProjectUpdates: map[string][]domain.ProjectUpdate{"p": {{ID: "update", User: stored, Comments: []domain.Comment{{User: stored}}}}},
+	}
+	ctx := t.Context()
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	for _, incomplete := range []bool{false, true} {
+		read, ok, err := view.BeginPulseSourceRead(ctx, "profile")
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		defer read.Close()
+		entries, err := read.LoadFeedPage(ctx, "all", nil, time.Time{}, "")
+		if err != nil || len(entries) != 1 {
+			t.Fatal("feed", len(entries), err)
+		}
+		frame := read.field("users")
+		if incomplete {
+			index, ok, err := metadataAggregateUserIndexOf(ctx, frame)
+			if err != nil || !ok || len(index.users[stored.ID]) != 1 {
+				t.Fatal("directory index", ok, err)
+			}
+			index.complete = false
+			frame.source.storeUserIndex(frame, index)
+		}
+		if matched, err := read.MatchSearch(ctx, entries[0], "stored"); err != nil || !matched {
+			t.Fatal("expected stored author", incomplete, err)
+		}
+		if err := read.LoadUpdates(ctx, "project", "p", nil); err != nil {
+			t.Fatal(err)
+		}
+		updates := read.Snapshot.ProjectUpdates["p"]
+		if len(updates) != 1 || updates[0].User.DisplayName != "Stored" || updates[0].Comments[0].User.DisplayName != "Stored" {
+			t.Fatal("expected stored attribution")
+		}
+		if idx, present := frame.source.userIndex(frame); present != incomplete || idx.complete {
+			t.Fatal("read populated a directory index")
+		}
+	}
+}
+
+func TestPulseAuthorProjectionCount(t *testing.T) {
+	ctx := t.Context()
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "profile"}, ProjectUpdates: map[string][]domain.ProjectUpdate{}}
+	for i := range 20 {
+		id := fmt.Sprint(i)
+		data.Users = append(data.Users, domain.User{ID: id, Name: "writer" + id, DisplayName: "Current " + id, AvatarURL: "picture" + id})
+	}
+	user := func(i int) domain.User { return domain.User{ID: data.Users[i%20].ID, DisplayName: "Stored"} }
+	for i := range 50000 {
+		u := domain.ProjectUpdate{ID: fmt.Sprint(i), ProjectID: "other", Body: "Report", User: user(i)}
+		if i == 49999 {
+			u.User = domain.DeletedUserIdentity(u.User.ID)
+		}
+		if i < 1000 {
+			u.ProjectID = "p"
+			for j := range 5 {
+				u.Comments = append(u.Comments, domain.Comment{User: user(i + j + 1)})
+			}
+		}
+		data.ProjectUpdates[u.ProjectID] = append(data.ProjectUpdates[u.ProjectID], u)
+	}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	read, ok, err := view.BeginPulseSourceRead(ctx, "profile")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer read.Close()
+	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
+		t.Fatal("directory index", ok, err)
+	}
+	projections := 0
+	read.onAuthor = func() { projections++ }
+	held, pages := view.MetadataWorkUsedForTesting(), len(read.releases)
+	visited := 0
+	err = read.VisitUpdateBodies(ctx, "project", "p", nil, true, func(i int, v any) error {
+		u := v.(domain.ProjectUpdate)
+		if u.User.DisplayName != data.Users[i%20].DisplayName || len(u.Comments) != 5 {
+			t.Fatalf("update %d", i)
+		}
+		for j, c := range u.Comments {
+			if c.User.AvatarURL != data.Users[(i+j+1)%20].AvatarURL {
+				t.Fatalf("reply %d/%d", i, j)
+			}
+		}
+		visited++
+		return nil
+	})
+	if err != nil || visited != 1000 || projections != 20 || len(read.releases) != pages || view.MetadataWorkUsedForTesting() != held {
+		t.Fatalf("visited %d, projected %d, extra reservations %d, error %v", visited, projections, len(read.releases)-pages, err)
+	}
+	entries, err := read.LoadFeedPage(ctx, "all", nil, time.Time{}, "")
+	if err != nil || len(entries) != 50000 {
+		t.Fatal("feed", len(entries), err)
+	}
+	held, pages = view.MetadataWorkUsedForTesting(), len(read.releases)
+	for _, entry := range entries {
+		want := entry.UpdateID != "49999"
+		if match, err := read.MatchSearch(ctx, entry, "current "+entry.AuthorID+"\nwriter"+entry.AuthorID); err != nil || match != want {
+			t.Fatalf("search update %s matched=%t, error %v", entry.UpdateID, match, err)
+		}
+	}
+	if projections != 20 || len(read.releases) != pages || view.MetadataWorkUsedForTesting() != held {
+		t.Fatalf("search projected %d more authors, extra reservations %d", projections-20, len(read.releases)-pages)
+	}
+	if err := read.LoadUpdates(ctx, "project", "p", []string{"0"}); err != nil || len(read.releases) != pages+1 {
+		t.Fatalf("one selected update retained %d reservations, error %v", len(read.releases)-pages, err)
+	}
+	read.Close()
+	if view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("read retained work")
+	}
+}
+
+func TestPulseAuthorCacheLimit(t *testing.T) {
+	ctx := t.Context()
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "profile"}}
+	for i := range 257 {
+		data.Users = append(data.Users, domain.User{ID: fmt.Sprint(i), DisplayName: "Current"})
+	}
+	data.ProjectUpdates = map[string][]domain.ProjectUpdate{"p": {{ID: "last", User: domain.User{ID: "256"}}}}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	read, ok, err := view.BeginPulseSourceRead(ctx, "profile")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer read.Close()
+	if _, ok, err := metadataAggregateUserIndexOf(ctx, read.field("users")); err != nil || !ok {
+		t.Fatal("directory index", ok, err)
+	}
+	pages := len(read.releases)
+	for _, user := range data.Users {
+		if a, err := read.author(ctx, user.ID); err != nil || a == nil || a.DisplayName != "Current" {
+			t.Fatal("projection", user.ID, err)
+		}
+	}
+	if len(read.authors) != 256 || read.authors["256"] != nil || len(read.releases) != pages {
+		t.Fatal("unexpected cache or retained projections", len(read.authors), len(read.releases)-pages)
+	}
+	if err := read.LoadUpdates(ctx, "project", "p", nil); err != nil {
+		t.Fatal(err)
+	}
+	if read.Snapshot.ProjectUpdates["p"][0].User.DisplayName != "Current" || read.authors["256"] != nil || len(read.releases) != pages+1 {
+		t.Fatal("expected only the update to be retained")
 	}
 }
