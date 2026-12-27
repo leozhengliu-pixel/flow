@@ -270,6 +270,9 @@ dialect	./cmd/server	TestBootstrapProjectBarrierSummary
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBootstrapWithoutWorkspaceEnforcesSessionDuration
 dialect	./cmd/server	TestBorrowedQueryServerFields
+dialect	./cmd/server	TestBrowserPeerIdleStatements
+dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
+dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
@@ -375,6 +378,7 @@ dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
+dialect	./cmd/server	TestCodingStatusDuringPeerLag
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
@@ -653,6 +657,7 @@ dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestFilteredSemanticSearchWaitsDuringPeerLag
 dialect	./cmd/server	TestFinishedErasureStaysFinished
 dialect	./cmd/server	TestFirstDocumentOfAnOldWorkspaceRow
 dialect	./cmd/server	TestFirstStoredSettings
@@ -759,6 +764,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPDeletedTarget
 dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
+dialect	./cmd/server	TestIssueContextDuringPeerLag
 dialect	./cmd/server	TestIssueCreateHiddenTeamStateAnswersLikeUnknown
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
 dialect	./cmd/server	TestIssueCreateRetryRate
@@ -802,6 +808,7 @@ dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueRecordAuthorizationDifferential
 dialect	./cmd/server	TestIssueReferenceDeletion
+dialect	./cmd/server	TestIssueRelatedDuringPeerLag
 dialect	./cmd/server	TestIssueRelationRoutesDifferential
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
@@ -1076,6 +1083,7 @@ dialect	./cmd/server	TestProjectFramePeerScopeChange
 dialect	./cmd/server	TestProjectFrameProofFallbacks
 dialect	./cmd/server	TestProjectFrameReplayLag
 dialect	./cmd/server	TestProjectFrameUnrelatedWriteProgress
+dialect	./cmd/server	TestProjectHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectInstallReceiptGap
 dialect	./cmd/server	TestProjectInstallReceiptRename
 dialect	./cmd/server	TestProjectListCustomerAccess
@@ -1108,6 +1116,7 @@ dialect	./cmd/server	TestProjectUpdateReminderMaintenanceSettles
 dialect	./cmd/server	TestProjectUpdateReminderMemberDate
 dialect	./cmd/server	TestProjectUpdateReminderPersonalArchive
 dialect	./cmd/server	TestProjectUpdateReminderReadRows
+dialect	./cmd/server	TestProjectUpdatesDuringPeerLag
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
@@ -1668,6 +1677,8 @@ dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
+dialect	./cmd/server	TestSemanticSearchCheckpointDuringPeerLag
+dialect	./cmd/server	TestSemanticSearchDuringPeerLag
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionCommentAfterAPIKeyWriteOnSQLite
 dialect	./cmd/server	TestSessionDurationAcrossWorkspaces

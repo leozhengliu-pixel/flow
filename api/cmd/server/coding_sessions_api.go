@@ -227,7 +227,12 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 		if !exists {
 			continue
 		}
-		connected, _ := host.Connected(r.Context(), viewer.workspace)
+		var connected bool
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == domain.CodeHostGitLab {
+			connected = read.CodingConnectionActive(r.Context(), viewer.workspace)
+		} else {
+			connected, _ = host.Connected(r.Context(), viewer.workspace)
+		}
 		hostName := "gitlab.com"
 		if kind == domain.CodeHostGitHub {
 			hostName = config.GitHubApp.Host
@@ -253,7 +258,7 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 	if strategy == "" {
 		strategy = "archive"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.writeIssueRead(w, r, map[string]any{
 		"enabled": s.codingEnabled() && viewer.data.WorkspaceSettings.FeatureFlags[coding.FeatureFlag], "provider": s.coding.sandbox.Name(), "snapshotStrategy": strategy,
 		"regions": regions, "sizes": sizes, "codeHosts": hosts, "debugTerminal": config.DebugTerminal, "browserTesting": config.BrowserEnabled, "preflight": preflight,
 	})

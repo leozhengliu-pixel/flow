@@ -78,6 +78,12 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/coding/sessions", "", s.listCodingSessions},
 		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + session.ID, s.getCodingSession},
 		{"GET /api/workspaces/{workspaceKey}/access-status", "/api/workspaces/" + f.key + "/access-status", s.workspaceAccessStatus},
+		{"GET /api/issue-records/{id}/context", "/api/issue-records/" + issue + "/context", s.getIssueRecordContext},
+		{"GET /api/issue-records/{id}/related", "/api/issue-records/" + issue + "/related", s.getIssueRecordRelated},
+		{"GET /api/search/semantic", "/api/search/semantic?q=Rest&sort=relevance&includeArchived=false&limit=40", s.semanticSearch},
+		{"GET /api/projects/{id}/updates", "/api/projects/" + project + "/updates", s.listProjectUpdates},
+		{"GET /api/projects/{id}/history", "/api/projects/" + project + "/history?limit=200", s.projectHistory},
+		{"GET /api/coding/status", "", s.getCodingStatus},
 		// Compare admission only for streams, batched projections and writes.
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", nil},
 		{"GET /api/issue-records/bootstrap", "", nil},
@@ -90,6 +96,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 			if target == "" {
 				target = path
 			}
+			checkPeerRouteModes(t, s, f.key, tc.pattern, method, target)
 			run := func(control bool) int64 {
 				t.Helper()
 				var count atomic.Int64
@@ -159,6 +166,60 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle(pattern, http.NotFoundHandler())
+	ctx := context.WithValue(t.Context(), coldAuthorizationMuxKey{}, mux)
+	ctx = context.WithValue(ctx, authUserContextKey{}, domain.User{ID: "viewer", Active: true})
+	ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: "viewer", sessionToken: "cookie"})
+	req := httptest.NewRequestWithContext(ctx, method, target, nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+	if req.URL.Path != "/api/realtime/events" {
+		req.Header.Set("X-Workspace-Key", key)
+	}
+	if req.URL.Path == "/api/issue-records/bootstrap" {
+		req.Header.Set("X-Flow-Projection", "issue-detail")
+		req.Header.Set("X-Client-ID", "browser")
+	}
+	retry := context.WithValue(ctx, issueReadRetryKey{}, issueReadRetry{workspaceID: "original"})
+	check := func(phase string, r *http.Request, want bool) {
+		t.Helper()
+		var got bool
+		switch pattern {
+		case "GET /api/realtime/events":
+			got = s.realtimeSessionRead(r, key)
+		case "GET /api/issue-records/bootstrap":
+			got = s.sessionBootstrapUsesSQL(r, key)
+		case "POST /api/recent", "POST /api/realtime/presence":
+			got = s.routeWriteRule(r) == personalPointWrite
+		default:
+			rule := s.readMode(r, key)
+			got = rule.mode == snapshotOnly
+			if rule.probe != !want {
+				t.Errorf("%s: unexpected installed probe %t", phase, rule.probe)
+			}
+		}
+		if got != want {
+			t.Errorf("%s: snapshot=%t, want %t", phase, got, want)
+		}
+	}
+	check("idle", req, false)
+	release := holdRouteRefresh(t, s, key)
+	check("loading", req, true)
+	release()
+	check("idle after refresh", req, false)
+	switch pattern {
+	case "POST /api/recent", "POST /api/realtime/presence":
+		retry = context.WithValue(ctx, writeRestartKey{}, &writeRestart{})
+	case "GET /api/realtime/events":
+		retry = context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{})
+	case "GET /api/search/semantic":
+		check("after checkpoint", req.WithContext(context.WithValue(ctx, searchCheckpointAttemptKey{}, "original")), true)
+	}
+	check("retry", req.WithContext(retry), true)
 }
 
 func TestPeerSnapshotRefreshRace(t *testing.T) {

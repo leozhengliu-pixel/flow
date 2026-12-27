@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -90,6 +92,36 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		}
 	}
 	return rule
+}
+
+var browserResourceID = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// URLSearchParams leaves * literal and encodes ~.
+var browserQueryEscapes = strings.NewReplacer("%2A", "*", "~", "%7E")
+
+func browserPeerSnapshot(query string) routeReadRule {
+	form := regexp.MustCompile(query)
+	return routeReadRule{mode: snapshotOnly, cookie: true, early: true, waitIf: func(_ *server, r *http.Request) string {
+		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
+		if key := r.Header.Get("X-Workspace-Key"); key == "" || workspaceKey(r) != key || !browserPeerQuery(r, pattern, form) {
+			return waitResources.reason
+		}
+		return ""
+	}}
+}
+
+func browserPeerQuery(r *http.Request, pattern string, form *regexp.Regexp) bool {
+	parts, ok := scaleEscapedRouteParts(r, strings.TrimPrefix(pattern, "GET "))
+	if !ok || r.URL.RawPath != "" || r.URL.ForceQuery || len(parts) > 3 && (len(parts) != 4 || !browserResourceID.MatchString(parts[2])) {
+		return false
+	}
+	if pattern != "GET /api/search/semantic" {
+		return form.MatchString(r.URL.RawQuery)
+	}
+	first, rest, _ := strings.Cut(r.URL.RawQuery, "&")
+	text, err := url.QueryUnescape(strings.TrimPrefix(first, "q="))
+	return err == nil && text != "" && strings.Trim(strings.TrimSpace(strings.ToValidUTF8(text, "")), "\ufeff") == text &&
+		first == "q="+browserQueryEscapes.Replace(url.QueryEscape(text)) && form.MatchString(rest)
 }
 
 func notificationStateWaitReason(_ *server, r *http.Request) string {
@@ -234,9 +266,9 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issue-records/project-summary":         earlyIssue,
 	"GET /api/issue-records/search-ids":              waitResources,
 	"GET /api/issue-records/{id}/comment-actions":    waitResources,
-	"GET /api/issue-records/{id}/context":            waitResources,
+	"GET /api/issue-records/{id}/context":            browserPeerSnapshot(`^(commentsCursor=[A-Za-z0-9_-]+&activitiesCursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/issue-records/{id}/permissions":        waitResources,
-	"GET /api/issue-records/{id}/related":            waitResources,
+	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),
 	"GET /api/issue-records/{id}/similar":            waitResources,
 	"GET /api/issue-records/{id}/suggestions":        waitResources,
 	"GET /api/issue-suggestions":                     waitResources,
@@ -247,10 +279,10 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/project-milestones":                    waitResources,
 	"GET /api/project-templates":                     waitResources,
 	"GET /api/projects/{id}":                         {mode: snapshotOnly, early: true, waitIf: projectDetailWaitReason},
-	"GET /api/projects/{id}/history":                 waitResources,
+	"GET /api/projects/{id}/history":                 browserPeerSnapshot(`^limit=200$`),
 	"GET /api/projects/{id}/progress-history":        {mode: snapshotOnly, waitIf: projectProgressWaitReason},
 	"GET /api/projects/{id}/relations":               waitResources,
-	"GET /api/projects/{id}/updates":                 waitResources,
+	"GET /api/projects/{id}/updates":                 browserPeerSnapshot(`^(window=1&(limit=20|update=[A-Za-z0-9_.-]+)(&cursor=[A-Za-z0-9_-]+)?)?$`),
 	"GET /api/projects/{id}/updates/diff-preview":    waitResources,
 
 	"GET /api/agent-tasks":                                             earlyDirectory,
@@ -275,7 +307,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,
 	"GET /api/coding/settings":                                         waitSettings,
 	"GET /api/coding/snapshots/{id}/logs":                              waitSettings,
-	"GET /api/coding/status":                                           waitSettings,
+	"GET /api/coding/status":                                           browserPeerSnapshot(`^$`),
 	"GET /api/coding/usage":                                            waitSettings,
 	"GET /api/files/sign":                                              waitSettings,
 	"GET /api/integrations/github-app":                                 waitSettings,
@@ -307,7 +339,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/reviews/import":                                          waitSettings,
 	"GET /api/scim/tokens":                                             waitSettings,
 	"GET /api/search/filter-suggestions":                               waitSettings,
-	"GET /api/search/semantic":                                         waitSettings,
+	"GET /api/search/semantic":                                         browserPeerSnapshot(`^sort=(relevance|createdAt|updatedAt|title)&includeArchived=(true|false)&limit=40(&cursor=[A-Za-z0-9_-]+)?(&types=(issue|project|initiative|document|customer|release|view|member))?$`),
 	"GET /api/teams/{id}":                                              waitSettings,
 	"GET /api/teams/{id}/default-favorites":                            waitSettings,
 	"GET /api/teams/{id}/labels":                                       waitSettings,

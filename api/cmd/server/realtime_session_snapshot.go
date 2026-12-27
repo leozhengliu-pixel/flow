@@ -80,6 +80,9 @@ func (s *server) endRealtimeSessionRead(w http.ResponseWriter, r *http.Request, 
 	if r.URL.Path != "/api/realtime/events" {
 		attempt.detached = live
 		ctx := context.WithValue(live, issueRequestAccessKey{}, r.Context().Value(issueRequestAccessKey{}))
+		if point := projectPointReadFor(r); point != nil {
+			ctx = context.WithValue(ctx, projectPointReadKey{}, point)
+		}
 		*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
 		return true
 	}

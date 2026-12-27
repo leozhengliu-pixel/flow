@@ -1064,7 +1064,7 @@ func (s *server) getIssueRecordContext(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, 200, map[string]any{"issue": issue, "relatedIssues": related, "comments": history.Comments, "activities": history.Activities, "commentsCursor": history.CommentsCursor, "activitiesCursor": history.ActivitiesCursor})
+	s.writeIssueRead(w, r, map[string]any{"issue": issue, "relatedIssues": related, "comments": history.Comments, "activities": history.Activities, "commentsCursor": history.CommentsCursor, "activitiesCursor": history.ActivitiesCursor})
 }
 
 func (s *server) projectIssueRecordReferences(r *http.Request, metadata domain.Bootstrap, query store.IssueRecordQuery, issues []domain.Issue) ([]domain.Issue, error) {

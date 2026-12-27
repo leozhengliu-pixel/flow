@@ -294,3 +294,18 @@ func (r *IssueReadSnapshot) WorkspaceAccessStatus(ctx context.Context, workspace
 	role, status, err := r.store.WorkspaceRole(ctx, data.Workspace.ID, userID)
 	return true, err == nil && status == "active", role, data, true
 }
+
+// As on installed reads, an unavailable connection reports disconnected.
+func (r *IssueReadSnapshot) CodingConnectionActive(ctx context.Context, workspace string) bool {
+	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
+	if !ok || r.tx == nil || r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "integrationConnections"}) != nil {
+		return false
+	}
+	active := false
+	err := visitDirectoryHeaders(ctx, r.work, "integrationConnections", []string{"Provider", "Status", "OAuthAuthorized", "Config"}, func(_ metadataLogicalNode, value reflect.Value) error {
+		item := value.Interface().(domain.IntegrationConnection)
+		active = active || item.Provider == domain.CodeHostGitLab && (item.Status == "connected" || item.Status == "configured") && (item.OAuthAuthorized || item.Config["mode"] != "oauth")
+		return nil
+	})
+	return err == nil && active
+}

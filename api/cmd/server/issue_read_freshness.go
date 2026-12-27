@@ -72,8 +72,10 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		issueRecordsErrorFor(w, r, store.ErrBoundedMetadataCoverage)
 		return false
 	}
-	if retry, ok := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); ok {
-		if id, _ := read.Authority(); retry.anchorRetry || id == "" || id != retry.workspaceID {
+	retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
+	original, folded := r.Context().Value(searchCheckpointAttemptKey{}).(string)
+	if again || folded {
+		if id, _ := read.Authority(); id == "" || again && (retry.anchorRetry || id != retry.workspaceID) || folded && id != original {
 			writeError(w, http.StatusForbidden, "Workspace access required")
 			return false
 		}
@@ -92,7 +94,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		}
 	}
 	ctx := read.Context()
-	if r.URL.Path == "/api/search" {
+	if r.URL.Path == "/api/search" || r.URL.Path == "/api/search/semantic" {
 		ctx = read.SearchContext()
 	}
 	*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
@@ -436,7 +438,8 @@ func (s *server) authorizeAfterSearchCheckpoints(w http.ResponseWriter, r *http.
 		issueRecordsErrorFor(w, r, store.ErrPeerSnapshotRequired)
 		return false
 	}
-	req := read.request.WithContext(context.WithValue(live, searchCheckpointAttemptKey{}, true))
+	original, _ := read.Authority()
+	req := read.request.WithContext(context.WithValue(live, searchCheckpointAttemptKey{}, original))
 	if !s.authDisabled {
 		if err := s.issueReadCredentialValid(live, req); err != nil {
 			issueRecordsErrorFor(w, req, err)

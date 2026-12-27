@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 35, waitSettings.reason: 65,
+		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 63,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -58,6 +59,11 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
+	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic"} {
+		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
+			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
+		}
+	}
 	for _, path := range []string{"notifications", "notifications/state", "sync/manifest", "drafts", "pulse/unread", "pulse/capabilities"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
 			t.Errorf("%s needs browser snapshot admission", path)
@@ -79,6 +85,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 	release := holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
+		"GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
@@ -241,6 +249,97 @@ func TestRouteReadModeVariants(t *testing.T) {
 		if svc.routeWriteRule(req) != nil {
 			t.Errorf("%s admitted outside the point route", path)
 		}
+	}
+	const search = "/api/search/semantic?q=some+words&sort=relevance&includeArchived=true"
+	const filtered = search + "&filter=%7B%22and%22%3A%5B%7B%22field%22%3A%22team%22%2C%22operator%22%3A%22is%22%2C%22values%22%3A%5B%22t%22%5D%7D%5D%7D&limit=40"
+	date := url.QueryEscape(`{"or":[{"and":[{"field":"createdAt","operator":"gte","values":["2026-01-01T00:00:00.000Z"]},{"field":"createdAt","operator":"before","values":["2026-01-02T00:00:00.000Z"]}]}]}`)
+	for _, tc := range []struct {
+		path string
+		mode routeReadMode
+	}{
+		{"/api/coding/status", snapshotOnly},
+		{"/api/coding/status?", installedWait},
+		{"/api/coding/%73tatus", installedWait},
+		{"/api/projects/%70/history?limit=200", installedWait},
+		{"/api/projects/%E9%A1%B9%E7%9B%AE-abcdef012345/history?limit=200", installedWait},
+		{"/api/projects/p/updates?window=1&update=%41", installedWait},
+		{"/api/projects/p/updates?window=1&limit=20&cursor=%41", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=%41&activitiesCursor=-", installedWait},
+		{"/api/coding/status?workspace=workspace", installedWait},
+		{"/api/projects/p/history?limit=200", snapshotOnly},
+		{"/api/projects/p/history", installedWait},
+		{"/api/projects/p/history?limit=20", installedWait},
+		{"/api/projects/p/history?limit=200&cursor=x", installedWait},
+		{"/api/projects/p/updates", snapshotOnly},
+		{"/api/projects/p/updates?window=1&limit=20", snapshotOnly},
+		{"/api/projects/p/updates?window=1&limit=20&cursor=c", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=u", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=u&cursor=c", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=", installedWait},
+		{"/api/projects/p/updates?window=1&update=u&cursor=", installedWait},
+		{"/api/projects/p/updates?window=1&limit=20&update=u", installedWait},
+		{"/api/projects/p/updates?window=1&limit=21", installedWait},
+		{"/api/projects/p/updates?limit=20&window=1", installedWait},
+		{"/api/projects/p/updates?window=1&cursor=c&update=u", installedWait},
+		{"/api/projects/a%2Fb/updates", installedWait},
+		{"/api/issue-records/i/context", snapshotOnly},
+		{"/api/issue-records/i/context?commentsCursor=-&activitiesCursor=abc", snapshotOnly},
+		{"/api/issue-records/i/related", snapshotOnly},
+		{"/api/issue-records/i/related?limit=1", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=-", installedWait},
+		{"/api/issue-records/i/context?activitiesCursor=-&commentsCursor=-", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=&activitiesCursor=-", installedWait},
+		{"/api/issue-records/x%2Fy/context", installedWait},
+		{"/api/issue-records/%E9%A1%B9/context", installedWait},
+		{search + "&limit=40", snapshotOnly},
+		{search + "&filter=" + date + "&limit=40&types=issue", installedWait},
+		{strings.Replace(search, "some+words", "%E6%90%9C+*%7E", 1) + "&limit=40", snapshotOnly},
+		{strings.Replace(search, "some+words", "%41", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "%09words", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "word%C2%A0", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "some%20words", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "team", "unknown", 1), installedWait},
+		{strings.Replace(filtered, "team", "project", 1), installedWait},
+		{strings.Replace(filtered, "team", "statusType", 1), installedWait},
+		{strings.ReplaceAll(search+"&filter="+date+"&limit=40", "createdAt", "updatedAt"), installedWait},
+		{strings.Replace(search+"&filter="+date+"&limit=40", "gte", "after", 1), installedWait},
+		{strings.Replace(search, "some+words", "%FF", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "%EF%BB%BFwords", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "%22is%22", "%22invalid%22", 1), installedWait},
+		{strings.Replace(filtered, "%22values%22", "%22other%22", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "%22%74%22", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "false", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "", 1), installedWait},
+		{strings.Replace(search, "some+words", "+words", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "word+", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "%22field%22", "%22other%22", 1), installedWait},
+		{filtered + "&types=document", installedWait},
+		{filtered + "&cursor=NDA&types=issue", installedWait},
+		{search + "&limit=40&cursor=NDA", snapshotOnly},
+		{search + "&limit=40&types=document", snapshotOnly},
+		{search + "&limit=40&cursor=NDA&types=issue", snapshotOnly},
+		{search + "&filter=&limit=40", installedWait},
+		{filtered, installedWait},
+		{search + "&limit=40&types=issue&cursor=NDA", installedWait},
+		{search + "&limit=40&cursor=", installedWait},
+		{search + "&limit=40&filter=x", installedWait},
+		{search + "&limit=40&types=issue,project", installedWait},
+		{search + "&limit=40&limit=40", installedWait},
+		{search + "&limit=20", installedWait},
+		{search + "&limit=40&releaseId=r", installedWait},
+		{"/api/search/semantic?q=term&limit=40", installedWait},
+	} {
+		req := httptest.NewRequestWithContext(session, http.MethodGet, tc.path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+		check(req, "workspace", installedWait)
+		req.Header.Set("X-Workspace-Key", "workspace")
+		check(req, "workspace", tc.mode)
+		release()
+		check(req, "workspace", installedWait)
+		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
+		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
+		release = holdRouteRefresh(t, svc, "workspace")
+		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
 	}
 	stream := inbox.Clone(session)
 	stream.URL.Path = "/api/realtime/events"
