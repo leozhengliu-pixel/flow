@@ -284,11 +284,29 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	var data domain.Bootstrap
 	var role string
 	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		return data, store.ErrPeerSnapshotRequired
-	}
-	var resourceRead *store.ApplicationTaskContextRead
-	if s.store.BoundedMetadataEnabled() {
+		// Session reads need only the anchor decision and the viewer for
+		// the guest check. Keep rendering and edits on the full context.
+		if !read.browser || editing || r.Pattern != "GET /api/coding/sessions" ||
+			task.ResourceType != "project" && task.ResourceType != codingEnvironmentAnchorResource {
+			read.anchorRetry = store.ErrResourceAccessChanged
+			return data, store.ErrPeerSnapshotRequired
+		}
+		if task.ResourceType == "project" {
+			viewer, allowed := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
+			if !allowed {
+				return data, store.ErrAuthForbidden
+			}
+			data.Viewer, data.ViewerRole = viewer.user, viewer.role
+			return data, nil
+		}
+		var err error
+		data, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			read.anchorRetry = err
+			return data, err
+		}
+	} else if s.store.BoundedMetadataEnabled() {
+		var resourceRead *store.ApplicationTaskContextRead
 		var supplied bool
 		filterCredential := !s.authDisabled
 		if metadataReadRequest(r) {

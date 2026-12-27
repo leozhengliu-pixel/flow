@@ -63,6 +63,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	peerTaskSession(t, s.store, projectTask)
 	chat := seedPeerConversation(t, s.store, f.key, f.data.Viewer.ID)
 	if err := s.store.ReloadWorkspace(t.Context(), f.key); err != nil {
 		t.Fatal(err)
