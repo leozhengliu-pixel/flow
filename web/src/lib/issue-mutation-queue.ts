@@ -32,6 +32,7 @@ type WaitingUpdate = { path: string; input: IssueUpdateInput; promise: Promise<I
 
 export const issueQueueKey = (workspace: string, id: string) => JSON.stringify([workspace, id])
 const tails = new Map<string, Promise<unknown>>()
+const pendingBatches = new Map<string, Promise<unknown>>()
 const lineages = new Map<string, Lineage>()
 const conflicts = new Map<string, Conflict>()
 const waiting = new Map<string, WaitingUpdate>()
@@ -46,7 +47,7 @@ function sessionEnded() {
   return new ApiError('The session ended before the change was sent', 401)
 }
 
-function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+function enqueue<T>(ids: string[], run: () => Promise<T>, batch = false): Promise<T> {
   if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
   const guarded = sessionWrite(run, undefined, true)
@@ -55,8 +56,10 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
     : guarded()
   const tail: Promise<unknown> = task.then(() => true, () => false)
   for (const id of ids) tails.set(id, tail)
+  if (batch) for (const id of ids) pendingBatches.set(id, tail)
   void tail.then(() => {
     for (const id of ids) {
+      if (pendingBatches.get(id) === tail) pendingBatches.delete(id)
       if (tails.get(id) !== tail) continue
       tails.delete(id)
       conflicts.delete(id)
@@ -139,14 +142,16 @@ function mergeable(input: IssueUpdateInput) {
 
 /**
  * Queues a PATCH of one issue. Consecutive field edits that are still waiting
- * for an earlier write of the same issue are sent as one request.
+ * for an earlier write can merge. After a batch, different fields can need different versions.
  */
 export function queueIssueUpdate(issueId: string, path: string, input: IssueUpdateInput, send: (input: IssueUpdateInput) => Promise<Issue>, workspace = currentWorkspaceKey()): Promise<Issue> {
   const id = issueQueueKey(workspace, issueId)
   const deferred = deferNewWrite(() => queueIssueUpdate(issueId, path, input, send, workspace), id)
   if (deferred) return deferred
   const pending = waiting.get(id)
-  if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion) {
+  const fieldVersions = pendingBatches.has(id) || lineages.get(id)?.fields
+  if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion &&
+    (!fieldVersions || editFields(pending.input).sort().join() === editFields(input).sort().join())) {
     Object.assign(pending.input, input)
     return pending.promise
   }
@@ -188,12 +193,13 @@ export function queueIssuesWrite(ids: string[], input: IssueUpdateInput, write: 
       issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue, input, true); return issues },
       error => { if (epoch === sessionEpoch && error instanceof ApiError) for (const id of error.staleIds ?? []) recordFailure(issueQueueKey(workspace, id), error); throw error },
     )
-  })
+  }, true)
 }
 
 /** Clears the queue state (tests). */
 export function resetIssueMutationQueue() {
   tails.clear()
+  pendingBatches.clear()
   lineages.clear()
   conflicts.clear()
   waiting.clear()
