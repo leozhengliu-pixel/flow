@@ -2,6 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { BootstrapData } from '@/types/flow'
 import App from './App'
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
@@ -13,12 +14,15 @@ import { makeBootstrap, project, viewer } from '@/test/fixtures'
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
 vi.mock('@/components/layout/sidebar', async original => ({
   ...await original<typeof import('@/components/layout/sidebar')>(),
-  Sidebar: () => <Link to="/workspace/initiative/second/activity">Second initiative</Link>,
+  Sidebar: () => <><Link to="/workspace/initiative/second/activity">Second initiative</Link>
+    {['pulse/all', 'initiative/roadmap/projects', 'initiatives', 'projects/all'].map(path => <Link key={path} to={'/workspace/' + path}>{path}</Link>)}</>,
 }))
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
     InitiativeDetailPage: Object.assign((props: Parameters<typeof InitiativeDetailPage>[0]) => <InitiativeDetailPage {...props}/>, { preload: page.preload }),
+    PulsePage: Object.assign(({ data, onReactProject }: { data: BootstrapData; onReactProject: (id: string, update: string, emoji: string) => Promise<unknown> }) =>
+      <button onClick={() => void onReactProject('p0', 'u', 'heart')}>{data.projectUpdates?.p0 ? 'Loaded' : 'React'}</button>, { preload: page.preload }),
     DetailPane: page, CreateIssueDialog: page, ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page,
   }
 })
@@ -95,4 +99,39 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
   expect(await screen.findByText('Preview text')).toBeVisible()
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
+})
+
+async function visitInitiative(history?: Promise<Response>) {
+  stubEditorEnvironment()
+  Element.prototype.scrollTo = vi.fn()
+  const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
+  const projects = initiative.projectIds.map((id, i) => ({ ...project, id, name: 'Project ' + i, slugId: id,
+    initiatives: [initiative.id], updatedAt: i ? '2026-11-01T00:00:00Z' : new Date().toISOString() }))
+  const data = makeBootstrap({ projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
+  const report = { id: 'u', projectId: 'p0', body: 'September report', user: viewer, health: 'onTrack', createdAt: '2026-09-01T00:00:00Z', reactions: {}, comments: [] }
+  localStorage.setItem('flow:initiative:' + initiative.id + ':details', 'true')
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url.startsWith('/api/sync/records?kind=projects')) return Response.json({
+      schema: 1, revision: '1', authzEpoch: 'epoch', items: projects, offset: 0, total: 3, hasMore: false,
+      versions: { p0: '1', p1: '1', p2: '1' }, latestUpdates: { p0: report.createdAt },
+    })
+    if (url === '/api/projects/p0/updates') return history ?? Response.json([report])
+    if (url.includes('/updates/u/')) return Response.json(report)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+  })
+  expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+}
+
+it('keeps the posted count when reacting in Pulse before any live echo', async () => {
+  await visitInitiative()
+  await userEvent.click(screen.getByText('pulse/all'))
+  await userEvent.click(screen.getByText('React'))
+  await userEvent.click(screen.getByText('initiative/roadmap/projects'))
+  expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
 })

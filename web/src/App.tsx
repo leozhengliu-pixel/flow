@@ -4514,12 +4514,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not edit project update",
     );
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === updateId ? update : item),
               ),
             },
@@ -4568,12 +4568,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const replaceProjectUpdate = (projectId: string, update: ProjectUpdate) =>
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === update.id ? update : item),
               ),
             },
