@@ -116,12 +116,16 @@ dialect	./cmd/server	TestAdminRoleHandlersAreAdminOnlyRoutes
 dialect	./cmd/server	TestAdminScopeRoutesWithRealKeys
 dialect	./cmd/server	TestAdminSettingsValidation
 dialect	./cmd/server	TestAdvancedScheduleKeepsDeletedReminder
+dialect	./cmd/server	TestAdvancedScheduleRefusedReminderMaintenance
+dialect	./cmd/server	TestAdvancedScheduleReminderBatches
+dialect	./cmd/server	TestAdvancedScheduleSmallStatements
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineWarmGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
+dialect	./cmd/server	TestAdvancedScheduleUnknownCommit
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentAttachmentCopyRollback
