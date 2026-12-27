@@ -183,6 +183,9 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			}
 			return true
 		}
+		if kind == "initiatives" && !s.validateIssueRead(w, r, result.release) {
+			return true
+		}
 		var item any
 		if kind == "projects" && len(result.data.Projects) == 1 {
 			item = result.data.Projects[0]

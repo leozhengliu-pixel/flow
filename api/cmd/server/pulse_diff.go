@@ -645,7 +645,7 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
 			return s.validateIssueRead(w, r, read.Close)
 		}
-		return s.finishResourceSubview(w, r, access)
+		return s.finishResourceSubview(w, r, access) && s.validateIssueRead(w, r, read.Close)
 	}
 	if r.URL.Query().Get("window") == "1" {
 		s.scaleUpdatePage(w, r, "initiatives", updates, finish)
