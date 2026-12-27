@@ -122,7 +122,7 @@ func (s *server) registerPersonalConnectionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/account/connections/google-calendar", s.disconnectGoogleCalendar)
 	mux.HandleFunc("POST /api/account/connections/notion/connect", s.connectNotion)
 	mux.HandleFunc("DELETE /api/account/connections/notion", s.disconnectNotion)
-	mux.HandleFunc("GET "+linkPreviewPath, s.getLinkPreview)
+	mux.HandleFunc("GET /api/notion/link-preview", s.getLinkPreview)
 }
 
 type personalConnectionOption struct {
