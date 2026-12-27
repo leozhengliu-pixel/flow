@@ -2013,6 +2013,8 @@ dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookInsertRetry
 dialect	./cmd/server	TestWebhookIssueLabelProjection
 dialect	./cmd/server	TestWebhookNestedIssueLabels
+dialect	./cmd/server	TestWebhookNotificationReadRetry
+dialect	./cmd/server	TestWebhookPayloadReadRetry
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment

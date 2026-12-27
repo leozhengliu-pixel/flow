@@ -872,6 +872,10 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 		// The installation's list also names the public teams it may read. The
 		// managed webhook has the teams of the last reconcile.
 		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+				return
+			}
 			// Without the issue's content; each attempt looks for its team.
 			teams = nil
 		} else {
@@ -885,6 +889,8 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return
 		}
 	}
 	body, _ := json.Marshal(map[string]any{

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1454,24 +1455,25 @@ func TestLoopStartDrain(t *testing.T) {
 	})
 }
 
-// Refuse only the selected insert at database/sql's connection checkout.
+// Refuse only the selected operation at database/sql's connection checkout.
 // Receiver reads and the other deliveries keep their live context.
 type webhookInsertRefusal struct {
 	context.Context
+	read   string
 	done   chan struct{}
 	err    error
 	active atomic.Bool
 }
 
 func (c *webhookInsertRefusal) Done() <-chan struct{} {
-	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+	if c.active.Load() && calledFrom(firstNonEmpty(c.read, ".insertWebhookDelivery")) {
 		return c.done
 	}
 	return c.Context.Done()
 }
 
 func (c *webhookInsertRefusal) Err() error {
-	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+	if c.active.Load() && calledFrom(firstNonEmpty(c.read, ".insertWebhookDelivery")) {
 		return c.err
 	}
 	return c.Context.Err()
@@ -1640,6 +1642,121 @@ func TestWebhookRetryPreservesAssignment(t *testing.T) {
 	for _, key := range []string{assignment, event.ID} {
 		if _, found := f.delivery(t, hook, key); !found || counts[key] != 2 {
 			t.Errorf("event %s delivered=%t inserts=%d", key, found, counts[key])
+		}
+	}
+}
+
+func refusedHookRead(t *testing.T, read string) context.Context {
+	t.Helper()
+	ctx := &webhookInsertRefusal{Context: t.Context(), read: "." + read, done: make(chan struct{}), err: context.DeadlineExceeded}
+	close(ctx.done)
+	ctx.active.Store(true)
+	return ctx
+}
+
+func TestWebhookPayloadReadRetry(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	data := repo.Bootstrap()
+	ws, issue := data.Workspace.URLKey, data.Issues[0]
+	hook := domain.Webhook{ID: "hook_payload", Enabled: true, URL: "https://example.test/hook", PayloadVersion: 2}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.webhook", hook.ID, nil, func(next *domain.Bootstrap) error {
+		next.Webhooks = []domain.Webhook{hook}
+		next.Documents = append(next.Documents, domain.Document{ID: "guide", Title: "Guide", Creator: data.Viewer})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ := json.Marshal(map[string]any{"entity": domain.Cycle{ID: "plan", TeamID: issue.Team.ID, Resources: []domain.CycleResource{{ID: "guide", Type: "document", DocumentID: "guide", Title: "Guide"}}}})
+	related, _ := json.Marshal(map[string]string{"relatedIssueId": issue.ID})
+	ref := json.RawMessage(`{"_offloaded":{"body":{"key":"document-revisions/missing"}}}`)
+	for _, tc := range []struct {
+		name, read, kind            string
+		payload, snapshot, previous json.RawMessage
+	}{
+		{"issue", "IssueRecord", "issue.updated", nil, nil, nil},
+		{"activity", "RecentResourceActivities", "comment.created", nil, nil, nil},
+		{"comment", "ResourceComment", "comment.created", json.RawMessage(`{"commentId":"removed"}`), nil, nil},
+		{"related issue", "WebhookDeliveryIssueTeam", "issue.relation_added", related, nil, nil},
+		{"team", "WebhookTeamsArePublic", "issue.updated", nil, nil, nil},
+		{"cycle", "BeginDocumentRead", "cycle.resource_created", nil, snapshot, nil},
+		{"snapshot", "LoadOffloadedJSON", "issue.updated", nil, ref, nil},
+		{"previous", "LoadOffloadedJSON", "issue.updated", nil, nil, ref},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := domain.DomainEvent{ID: idgen.New("evt_"), Type: tc.kind, AggregateID: issue.ID, CreatedAt: time.Now().UTC(), Payload: tc.payload, Snapshot: tc.snapshot, PreviousValues: tc.previous}
+			e := &routedEvent{workspace: ws, event: event}
+			err := s.routeEvent(refusedHookRead(t, tc.read), e, false)
+			id := webhookDeliveryID(hook.ID, event.ID)
+			if _, readErr := repo.WebhookDelivery(t.Context(), ws, id); !errors.Is(readErr, sql.ErrNoRows) || !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != 1 {
+				t.Fatalf("read=%v step=%d route=%v", readErr, e.step, err)
+			}
+			inserts := 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, "INSERT INTO webhook_deliveries") {
+					inserts++
+				}
+			})
+			if err := s.routeEvent(ctx, e, false); err != nil || e.failed != nil || e.step != 4 || inserts != 1 {
+				t.Fatalf("step=%d inserts=%d failure=%v route=%v", e.step, inserts, e.failed, err)
+			}
+			if d, err := repo.WebhookDelivery(t.Context(), ws, id); err != nil || d.EventID != event.ID {
+				t.Fatalf("delivery=%s err=%v", d.EventID, err)
+			}
+		})
+	}
+}
+
+func TestWebhookNotificationReadRetry(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	hook := f.grant(t, false, f.team.ID)
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Notification issue", "teamId": f.team.ID}, http.StatusCreated)
+	comment := requestJSON[domain.Comment](t, f.handler, http.MethodPost, "/api/issues/"+issue.ID+"/comments?workspace=test-workspace", map[string]any{"body": "Notification comment"}, http.StatusCreated)
+	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: issue.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`)}
+	event.Snapshot, _ = json.Marshal(map[string]any{"entity": map[string]any{"assignee": map[string]string{"id": f.installed.UserID}}})
+	e := &routedEvent{workspace: f.workspace, event: event}
+	key := "notification:" + event.ID + ":assignee:issueAssignedToYou"
+	err := f.s.routeEvent(refusedHookRead(t, "IssueRecord"), e, false)
+	if _, found := f.delivery(t, hook, key); found || !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != 0 {
+		t.Fatalf("assignment queued=%t step=%d err=%v", found, e.step, err)
+	}
+	if err := f.s.routeEvent(t.Context(), e, false); err != nil || e.failed != nil || e.step != 4 {
+		t.Fatalf("assignment step=%d err=%v failure=%v", e.step, err, e.failed)
+	}
+	if d, ok := f.delivery(t, hook, key); !ok || !bytes.Contains(d.Payload, []byte(issue.Title)) {
+		t.Fatal("missing assignment issue")
+	}
+	viewer := f.s.store.Bootstrap().Viewer
+	now := time.Now().UTC()
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
+		data.Notifications = append(data.Notifications, domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, now)
+	if _, ok := f.delivery(t, hook, "notification:note:"); ok {
+		t.Fatal("queued before the comment read succeeded")
+	}
+	for range 2 {
+		f.s.sweepAppUserNotifications(t.Context(), f.workspace, now)
+	}
+	page, err := f.s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook.ID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prefix, body := range map[string]string{key: issue.Title, "notification:note:": comment.Body} {
+		count := 0
+		for _, item := range page.Items {
+			if strings.HasPrefix(item.EventID, prefix) {
+				count++
+			}
+		}
+		if d, ok := f.delivery(t, hook, prefix); count != 1 || !ok || !bytes.Contains(d.Payload, []byte(body)) {
+			t.Fatalf("%s: %d deliveries, expected one complete payload", prefix, count)
 		}
 	}
 }
