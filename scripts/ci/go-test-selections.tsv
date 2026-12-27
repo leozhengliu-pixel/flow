@@ -2693,6 +2693,9 @@ dialect	./internal/store	TestIssueDeleteLinkedRetryLimit
 dialect	./internal/store	TestIssueDeleteLinkedWriterPairs
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
+dialect	./internal/store	TestIssueDeletePreparedEdit
+dialect	./internal/store	TestIssueDeletePreparedRetry
+dialect	./internal/store	TestIssueDeletePreparedRevocation
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
