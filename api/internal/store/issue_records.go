@@ -701,14 +701,14 @@ func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues
 	if err := writeIssueStats(ctx, tx, workspace, delta); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, len(ids)-existing); err != nil {
-		return err
-	}
 	maxNumber := 0
 	for _, issue := range issues {
 		maxNumber = max(maxNumber, issue.Number)
 	}
 	if err := writeIssueNumber(ctx, tx, workspace, maxNumber); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, len(ids)-existing); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

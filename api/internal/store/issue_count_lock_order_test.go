@@ -9,6 +9,47 @@ import (
 	"flow/api/internal/domain"
 )
 
+func TestImportIssuesSequenceBeforeTotal(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite has one writer")
+	}
+	ws := f.data.Workspace.URLKey
+	issue.ID, issue.Identifier, issue.Number = "import-order", "P21-42", 42
+	var done chan struct{}
+	var workflowErr error
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if done != nil || !strings.HasPrefix(query, "INSERT INTO issue_number_sequences") {
+			return
+		}
+		// Pause the import at its sequence write. Let the workflow take
+		// the sequence and reach the queued total at commit.
+		peer := beginFenceTx(t, f.SQLiteStore)
+		if err := writeWorkflowRunIssueTotals(t.Context(), peer, ws, 1); err != nil {
+			t.Fatal(err)
+		}
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			workflowErr = peer.Commit()
+		}()
+		awaitRowLockWait(t, f.SQLiteStore, done)
+	})
+	importErr := f.ImportIssues(ctx, ws, []domain.Issue{issue})
+	if done == nil {
+		t.Fatalf("import did not reach the sequence: %v", importErr)
+	}
+	<-done
+	if err := errors.Join(importErr, workflowErr); err != nil {
+		t.Fatal(err)
+	}
+	var total, actual, last int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT total, (SELECT COUNT(*) FROM issue_records WHERE workspace_key=?), last_number
+		FROM issue_collection_counts JOIN issue_number_sequences USING (workspace_key) WHERE workspace_key=?`, ws, ws).Scan(&total, &actual, &last); err != nil || total != actual || last < issue.Number {
+		t.Fatalf("total=%d rows=%d last=%d err=%v", total, actual, last, err)
+	}
+}
+
 func TestIssueCreateCountLockOrder(t *testing.T) {
 	for _, action := range []string{"session", "workflow"} {
 		t.Run(action, func(t *testing.T) {
