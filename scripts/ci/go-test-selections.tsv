@@ -766,6 +766,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueContextDuringPeerLag
+dialect	./cmd/server	TestIssueCreateDuringProjectProgressRefresh
 dialect	./cmd/server	TestIssueCreateHiddenTeamStateAnswersLikeUnknown
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
 dialect	./cmd/server	TestIssueCreateRetryRate
