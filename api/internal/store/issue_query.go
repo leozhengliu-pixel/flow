@@ -1553,9 +1553,7 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	}
 	// Both caches use the workspace identity and revision read together before counting.
 	generation := s.issueGroupCounts.generation.Load()
-	var stamp copyStamp
-	err := s.db.QueryRowContext(ctx, `SELECT `+issueProjectionRevisionSQL+`,COALESCE((SELECT workspace_id FROM workspace_states WHERE workspace_key=?),'')`,
-		query.Workspace, query.Workspace, query.Workspace).Scan(&stamp.revision, &stamp.workspaceID)
+	stamp, err := s.issueProjectionStamp(ctx, query.Workspace)
 	if err != nil {
 		return nil, err
 	}

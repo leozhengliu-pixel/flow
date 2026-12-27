@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,11 @@ func TestResidentImageVerdictPublication(t *testing.T) {
 	}
 }
 
+func (s *SQLiteStore) issueCountRevision(ctx context.Context, workspace string) (int64, error) {
+	stamp, err := s.issueProjectionStamp(ctx, workspace)
+	return stamp.revision, err
+}
+
 func TestIssueGroupCountPublication(t *testing.T) {
 	checkIssueGroupCountPublication(t, journalScaleDatabase(t))
 }
@@ -116,7 +122,7 @@ func TestIssueGroupCountSharedPublication(t *testing.T) {
 }
 
 func TestIssuePageSharedPublication(t *testing.T) {
-	f, peer, _, _ := projectQueryCacheCached(t)
+	f, peer, cache, _ := projectQueryCacheCached(t)
 	replace := issueCacheReplacement(t, f)
 	query := IssueRecordQuery{Workspace: f.data.Workspace.URLKey}
 	read := func(s *SQLiteStore, priority, statements int) IssueRecordPage {
@@ -144,6 +150,9 @@ func TestIssuePageSharedPublication(t *testing.T) {
 	// A reader that started before the replacement finishes publishing.
 	f.cacheSetIssueQuery(t.Context(), key, first)
 	read(f.SQLiteStore, 2, 2)
+	if strings.HasPrefix(key, cache.CacheKey(query.Workspace, "iq", "")+":") {
+		t.Fatal("expected separate page keys during a rolling upgrade")
+	}
 }
 
 func issueCacheReplacement(t *testing.T, f scaleFixture) func() {
