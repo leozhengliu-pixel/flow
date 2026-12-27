@@ -52,9 +52,12 @@ func runPreparedDelete(t *testing.T, f *issueDeleteFixture, peer func(context.Co
 	before, start := f.callbacks, legacyMetadataPointPlans.Load()
 	var prepared, locked, crossed bool
 	var plans int64
-	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, workspace string, run func() error) error {
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(attempt context.Context, workspace string, run func() error) error {
 		if workspace != ws {
 			t.Fatal("unexpected workspace")
+		}
+		if attempt.Value(issueDeleteSessionKey{}) == nil {
+			return run() // A peer write has its own observations.
 		}
 		f.coordinated++
 		prepared, locked = false, false
@@ -145,7 +148,7 @@ func TestIssueDeletePreparedEdit(t *testing.T) {
 	if f.store.dialect == "sqlite" {
 		want++ // Repeat the snapshot after the peer committed.
 	}
-	f.check(t, want, 1)
+	checkPreparedOutcome(t, f, want, 1)
 }
 
 func TestIssueDeletePreparedRevocation(t *testing.T) {
@@ -163,12 +166,7 @@ func TestIssueDeletePreparedRevocation(t *testing.T) {
 	if !errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrAuthForbidden) {
 		t.Fatalf("expected a fresh authorization decision: %v", err)
 	}
-	f.check(t, 1, 0)
-	ws := f.data.Workspace.URLKey
-	var trash int
-	if err := f.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='trash' AND record_key=?", ws, "trash_"+f.selection.ID).Scan(&trash); err != nil || trash != 0 {
-		t.Fatalf("trash entries=%d err=%v", trash, err)
-	}
+	checkPreparedOutcome(t, f, 1, 0)
 }
 
 func TestIssueDeletePreparedRetry(t *testing.T) {
@@ -181,12 +179,12 @@ func TestIssueDeletePreparedRetry(t *testing.T) {
 	if !errors.Is(err, ErrResourceAccessChanged) {
 		t.Fatalf("expected a new editor snapshot: %v", err)
 	}
-	f.check(t, 1, 0)
+	checkPreparedOutcome(t, f, 1, 0)
 	// Repeat with a freshly bound session, as the family route does.
 	if err := runPreparedDelete(t, f, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.check(t, 2, 1)
+	checkPreparedOutcome(t, f, 2, 1)
 }
 
 func checkPreparedOutcome(t *testing.T, f *issueDeleteFixture, callbacks, committed int) {
@@ -268,7 +266,7 @@ func TestIssueDeletePreparedRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out = append(out, value, inlineWriterField(t, f.store, ws, name))
+			out = append(out, value, scaleIssuePhysical(t, f.store, ws, name))
 		}
 		tx := beginFenceTx(t, f.store)
 		defer tx.Rollback()
