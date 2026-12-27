@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - The command menu shows each label choice immediately and saves consecutive choices in order.
-- Editing labels on selected issues checks each issue’s version and applies the changes together.
+- Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.
 - Past chat groups follow local calendar days across clock changes.
 - Release date suggestions keep the current year for dates entered late on a long day.

@@ -5648,6 +5648,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrSeparateIssueEdits) {
+		writeAPIError(w, http.StatusConflict, "SEPARATE_EDITS_REQUIRED", "Edit these issues separately")
+		return
+	}
 	var conflict *store.IssueBatchConflict
 	if errors.As(err, &conflict) {
 		metadata := conflict.Access.IssueRolePolicy()
