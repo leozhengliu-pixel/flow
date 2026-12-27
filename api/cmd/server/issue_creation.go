@@ -98,6 +98,9 @@ func createIssueInWorkspace(data *domain.Bootstrap, input domain.IssueCreateInpu
 	}
 	createUpdate := domain.IssueUpdateInput{DescriptionState: input.DescriptionState, DescriptionData: input.DescriptionData, ContentState: input.ContentState, StateID: input.StateID, Priority: input.Priority, Estimate: input.Estimate, AssigneeID: input.AssigneeID, DelegateID: input.DelegateID, ProjectID: input.ProjectID, ProjectMilestoneID: input.ProjectMilestoneID, CycleID: input.CycleID, DueDate: input.DueDate, SLABreachesAt: input.SLABreachesAt, SLAType: input.SLAType, Recurrence: input.Recurrence, NextOccurrenceAt: input.NextOccurrenceAt, Icon: input.Icon}
 	if len(input.LabelIDs) > 0 {
+		if len(input.LabelIDs) > 1 && !slices.Contains(input.LabelIDs, "") {
+			input.LabelIDs = uniqueStrings(input.LabelIDs)
+		}
 		createUpdate.LabelIDs = &input.LabelIDs
 	}
 	if err := refuseNewFormerMemberDescriptionMentions(data, nil, createUpdate); err != nil {

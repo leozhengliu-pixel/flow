@@ -468,6 +468,7 @@ dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDashboardCountsDifferential
+dialect	./cmd/server	TestDashboardCountsPreflight
 dialect	./cmd/server	TestDashboardCountsProjectedCaptions
 dialect	./cmd/server	TestDashboardCountsReadUnavailable
 dialect	./cmd/server	TestDashboardCountsReleaseBeforeOutput
@@ -789,6 +790,7 @@ dialect	./cmd/server	TestIssueCreateSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
+dialect	./cmd/server	TestIssueCreationRepeatedLabels
 dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
@@ -1260,6 +1262,7 @@ dialect	./cmd/server	TestReviewMergeUsesCanonicalID
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewOpenVisibility
 dialect	./cmd/server	TestReviewPatchLocksReviewBeforeIssue
+dialect	./cmd/server	TestReviewPreviewExactID
 dialect	./cmd/server	TestReviewSyncAndPreviewDifferential
 dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewSyncExactID
@@ -1980,6 +1983,7 @@ dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
 dialect	./cmd/server	TestWorkflowIssueImportedKeys
+dialect	./cmd/server	TestWorkflowIssueKeyBatches
 dialect	./cmd/server	TestWorkflowIssueKeyedReads
 dialect	./cmd/server	TestWorkflowIssueReservedKeys
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority

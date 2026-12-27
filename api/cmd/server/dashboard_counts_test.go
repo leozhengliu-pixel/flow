@@ -288,7 +288,7 @@ func seedDashboardCounts(t *testing.T, f policyDifferentialFixture) {
 					x.ArchivedAt = &done
 				}
 			case 2:
-				x.Labels = labels[:1]
+				x.Labels = []domain.IssueLabel{labels[0], labels[0]}
 				x.CreatedAt, x.UpdatedAt = now, now
 			case 3:
 				x.Labels = labels[2:]
@@ -487,6 +487,39 @@ func TestDashboardCountsReleaseBeforeOutput(t *testing.T) {
 	}
 }
 
+func TestDashboardCountsPreflight(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f, s, r := dashboardCountFixture(t, repo)
+			for _, last := range []domain.DashboardWidget{
+				{Type: "cycle_progress"},
+				{Type: "issue_count", Config: mustJSON(t, dashboardInsightConfig{TeamIDs: slices.Repeat([]string{f.public}, 1001)})},
+			} {
+				personalCheck(t, repo.MutateWorkspace(r.Context(), workspaceKey(r), "test.dashboard_preflight", "", nil, func(data *domain.Bootstrap) error {
+					d := domain.Dashboard{ID: "counts", Name: "Counts", OwnerID: f.data.Viewer.ID, Visibility: "workspace"}
+					for i := range 10 {
+						d.Widgets = append(d.Widgets, domain.DashboardWidget{ID: fmt.Sprint(i), Type: "issue_count"})
+					}
+					last.ID = "last"
+					d.Widgets = append(d.Widgets, last)
+					saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{d})
+					return nil
+				}))
+				personalCheck(t, f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspaceKey(r)))
+				var counts int
+				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+					if strings.Contains(q, "SELECT COUNT(*) FROM issue_records") {
+						counts++
+					}
+				})
+				if s.serveDashboardCounts(httptest.NewRecorder(), r.WithContext(ctx), nil) || counts != 0 {
+					t.Fatalf("expected fallback before counts for %s, got %d queries", last.Type, counts)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardCountsReadUnavailable(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -539,6 +572,8 @@ func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, ha
 		}
 		first[0].Permissions = []domain.IssuePermission{{ID: "list-grant", IssueID: first[0].ID, SubjectType: "user", SubjectID: user.ID, Role: "viewer", CreatedAt: now, UpdatedAt: now}}
 		label := *labelByID(data, "l-one")
+		points := 3.5
+		first[1].Estimate = &points
 		first[1].Labels = []domain.IssueLabel{label, label}
 		first[2].ParentID = &first[0].ID
 		data.Issues = append(first, data.Issues...)
@@ -571,6 +606,18 @@ func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, ha
 	results := []domain.DashboardWidgetResult{
 		{Widget: d.Widgets[0], Value: map[string]int64{"count": total["all"]}},
 		{Widget: d.Widgets[1], Value: map[string]int64{"Topic": labels["l-one"], "No label": labels[""]}},
+	}
+	// Use the same two visible issues for the complete calculation, including a mixed dashboard.
+	visible := stored
+	visible.Issues = stored.Issues[1:3]
+	mixed := d
+	mixed.Widgets = append(slices.Clone(d.Widgets), domain.DashboardWidget{ID: "points", Type: "insight", Config: json.RawMessage(`{"slice":"label","measure":"estimate","aggregation":"sum"}`)})
+	full := calculateDashboard(visible, mixed)
+	if got := full[1].Value.(map[string]float64); len(got) != 2 || got["Topic"] != float64(labels["l-one"]) || got["No label"] != float64(labels[""]) {
+		t.Fatalf("complete dashboard label counts %v", got)
+	}
+	if got := full[2].Value.(map[string]float64); len(got) != 1 || got["Topic"] != 3.5 {
+		t.Fatalf("complete dashboard label estimates %v", got)
 	}
 	want := httptest.NewRecorder()
 	writeJSON(want, 200, map[string]any{"dashboard": d, "results": results})
