@@ -44,15 +44,20 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	}
 	defer release()
 	result, err := s.runFlowTool(ctx, actor, name, args)
-	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
-		// Read again under the same admitted bearer. The first attempt has
-		// already released its output and did not run a mutation.
+	retryBearer := actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged)
+	if retryBearer || retryIssueProject(name, args, err) && ctx.Value(agentRunContextKey{}) == nil {
+		// The run handler reauthenticates its own grant before retrying.
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
 	if err != nil {
 		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
+}
+
+func retryIssueProject(name string, args map[string]any, err error) bool {
+	return err != nil && name == "list_issues" && stringArg(args, "project") != "" &&
+		(errors.Is(err, store.ErrAccessPolicyMoved) || errors.Is(err, store.ErrResourceAccessChanged))
 }
 
 func logToolName(name string) string {
@@ -614,9 +619,9 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		fields = append(fields, "releasePipelines")
 	}
 	fields = internalIssueToolFields(name, args, fields)
-	if name == "list_issues" && s.store.BoundedMetadataEnabled() && slices.Contains(fields, "labels") {
-		data.Labels, err = s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, stringArg(args, "label"))
-		if err != nil {
+	filter := store.IssueProjectFilter{Teams: access.VisibleTeamIDs, Label: stringArg(args, "label"), Data: &data}
+	if name == "list_issues" && s.store.BoundedMetadataEnabled() && filter.Label != "" && !slices.Contains(fields, "projects") {
+		if err := s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, &filter); err != nil {
 			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
 		}
 		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "labels" })
@@ -626,19 +631,19 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		!(apiKeyTeamRestrictionSelected(actor.APIKey) && slices.Contains(fields, "issueSuggestions")) {
 		policy, err := s.store.ResolveProjectDirectoryAccess(ctx, actor.WorkspaceKey, userID, &actor.APIKey)
 		if err != nil {
-			return domain.Bootstrap{}, err
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
 		}
 		ref := stringArg(args, "project")
-		id, choices, err := s.store.InternalProjectLookup(ctx, policy, ref, mcpSlugRef(ref, "project"), &data.Projects)
+		id, choices, err := s.store.InternalProjectLookup(ctx, policy, ref, mcpSlugRef(ref, "project"), &filter)
+		if err == nil {
+			err = s.store.ValidateAccess(ctx, policy)
+		}
 		if err != nil {
-			return domain.Bootstrap{}, err
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
 		}
-		if err := s.store.ValidateAccess(ctx, policy); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		// An unavailable index still needs the ordinary catalog.
+		// Without a certified index the ordinary projection reads both together.
 		if id != "" || choices != nil {
-			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" })
+			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" || field == "labels" })
 		}
 	}
 	if len(fields) > 0 {
@@ -1886,16 +1891,12 @@ const (
 	mcpMaxUserQueries = 250
 )
 
-func mcpUserReference(query string) string {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
-}
-
 // mcpResolveUser resolves one person reference: "me", a user ID, an email ("Name <email>" too), a name or display
 // name (in either order, "Zhang Wei" for Wei Zhang), or an email's local part. A name several people share is
 // ambiguous rather than the first match.
 func mcpResolveUser(data domain.Bootstrap, query string) mcpUserMatch {
 	match := mcpUserMatch{Query: query, Status: mcpUserNotFound}
-	ref := mcpUserReference(query)
+	ref := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
 	if lt, gt := strings.LastIndex(ref, "<"), strings.LastIndex(ref, ">"); lt >= 0 && gt > lt && strings.Contains(ref[lt:gt], "@") {
 		ref = strings.TrimSpace(ref[lt+1 : gt])
 	}

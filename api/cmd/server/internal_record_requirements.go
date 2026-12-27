@@ -263,8 +263,7 @@ func internalIssueToolFields(name string, args map[string]any, fields []string) 
 	if name == "list_issues" {
 		fields = nil
 		for _, key := range []string{"assignee", "delegate"} {
-			value, _ := nullableStringArg(args, key)
-			if value != "" && value != "null" && !strings.EqualFold(mcpUserReference(value), "me") {
+			if value := stringArg(args, key); value != "" && value != "null" && !equalFoldAny(strings.TrimPrefix(value, "@"), "me") {
 				fields = append(fields, "users")
 				break
 			}

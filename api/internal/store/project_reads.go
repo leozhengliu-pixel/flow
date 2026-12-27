@@ -11,26 +11,29 @@ import (
 	"flow/api/internal/domain"
 )
 
-// InternalProjectLookup preserves MCP's ordered friendly-name match without
-// projecting the workspace's project collection for a single-record read.
-// With issueHeaders, copy only improving matches or the first twelve visible
-// choices in lookup order. The caller applies its issue and key projection
-// to those owned headers before resolving the filter.
-func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessContext, ref, slugRef string, issueHeaders *[]domain.Project) (string, []string, error) {
+// IssueProjectFilter binds both filter results to the same catalog and issue scope.
+type IssueProjectFilter struct {
+	Teams []string
+	Label string
+	Data  *domain.Bootstrap
+}
+
+// InternalProjectLookup checks visibility before ranking matches or collecting hints.
+func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessContext, ref, slugRef string, issue *IssueProjectFilter) (string, []string, error) {
 	if err := access.checkBinding(s); err != nil {
 		return "", nil, err
 	}
 	p := access.policy
-	if issueHeaders != nil {
+	if issue != nil {
 		teams := visibleIssueTeams(p.metadata, p.principal, p.metadata.ViewerRole)
 		scope := *p
-		scope.pointContent = func(id string) bool { return slices.Contains(teams, id) }
+		scope.pointContent = func(id string) bool { return slices.Contains(issue.Teams, id) && slices.Contains(teams, id) }
 		p = &scope
 	}
 	allowed := func(row documentProjectRow, project domain.Project) bool {
 		ok := p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
-		if ok && issueHeaders != nil {
-			*issueHeaders = append(*issueHeaders, domain.Project{ID: row.id, Name: row.name, SlugID: row.slug,
+		if ok && issue != nil {
+			issue.Data.Projects = append(issue.Data.Projects, domain.Project{ID: row.id, Name: row.name, SlugID: row.slug,
 				PreviousSlugIDs: slices.Clone(row.previous), TeamIDs: slices.Clone(project.TeamIDs)})
 		}
 		return ok
@@ -40,14 +43,14 @@ func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessCo
 		defer s.mu.RUnlock()
 		source, ok := s.workspaces[p.workspace]
 		stamp, certified := s.copyRevisionLocked(p.workspace)
-		if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
+		if (issue != nil && issue.Label != "") || !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
 			return "", nil, nil
 		}
 		row := func(i int) documentProjectRow {
 			item := &source.Projects[i]
 			return documentProjectRow{id: item.ID, name: item.Name, slug: item.SlugID, previous: item.PreviousSlugIDs}
 		}
-		return lookupProjectRef(ctx, ref, slugRef, len(source.Projects), row, func(i int) (bool, error) {
+		return lookupProjectRef(ctx, ref, slugRef, issue != nil, len(source.Projects), row, func(i int) (bool, error) {
 			return allowed(row(i), source.Projects[i]), nil
 		})
 	}
@@ -61,7 +64,12 @@ func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessCo
 	if index == nil || !index.recordIDs {
 		return "", nil, nil
 	}
-	return lookupProjectRef(ctx, ref, slugRef, len(index.rows), func(i int) documentProjectRow {
+	if issue != nil && issue.Label != "" {
+		if err := issue.readLabels(ctx, read); err != nil {
+			return "", nil, err
+		}
+	}
+	return lookupProjectRef(ctx, ref, slugRef, issue != nil, len(index.rows), func(i int) documentProjectRow {
 		return index.rows[i]
 	}, func(i int) (bool, error) {
 		var ok bool
@@ -75,7 +83,7 @@ func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessCo
 
 // A friendly match beats even an exact URL match. Only a miss needs the
 // first twelve visible names for MCP's choice hint. Nil means no index.
-func lookupProjectRef(ctx context.Context, ref, slugRef string, count int, row func(int) documentProjectRow, allowed func(int) (bool, error)) (string, []string, error) {
+func lookupProjectRef(ctx context.Context, ref, slugRef string, issue bool, count int, row func(int) documentProjectRow, allowed func(int) (bool, error)) (string, []string, error) {
 	ref = strings.TrimSpace(ref)
 	var bestID string
 	var best domain.SlugMatch
@@ -87,6 +95,10 @@ func lookupProjectRef(ctx context.Context, ref, slugRef string, count int, row f
 		friendly := ref != "" && (strings.EqualFold(ref, strings.TrimSpace(project.id)) ||
 			strings.EqualFold(ref, strings.TrimSpace(project.name)) || strings.EqualFold(ref, strings.TrimSpace(project.slug)))
 		rank := domain.MatchSlugRef(slugRef, project.id, project.slug, project.previous)
+		// IndexBySlugRef requires a literal stored suffix before considering aliases.
+		if issue && rank == domain.SlugMatchSuffix && !strings.HasSuffix(project.slug, domain.SlugSuffix(slugRef)) {
+			rank = domain.MatchSlugRef(slugRef, project.id, "", project.previous)
+		}
 		if !friendly && rank <= best {
 			continue
 		}
