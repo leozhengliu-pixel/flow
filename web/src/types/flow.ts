@@ -373,7 +373,6 @@ export interface Issue {
   // A complete cached document remains visible while a newer list version is fetched.
   needsDetailRefresh?: boolean;
   pendingEstimate?: boolean;
-  pendingLabels?: boolean;
   id: UUID;
   version: number;
   /** On the response of an issue write: the other issues it changed and the version each now has. */
@@ -3160,12 +3159,6 @@ export interface FilterCondition {
   field: FilterField;
   operator: "is" | "isNot";
   value: string;
-}
-
-export type IssueBatchEdit = IssueUpdateInput & {
-  labelChoice?: { issues: Issue[]; labelId: string; selected: boolean }
-  labelIdsByIssue?: Record<string, string[]>
-  expectedVersions?: Record<string, number>
 }
 
 export interface IssueUpdateInput {

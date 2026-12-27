@@ -142,7 +142,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
     const latest = (issue: Issue) => {
       const local = cached.get(issue.id)
-      return local && (local.version > issue.version || local.pendingLabels && local.version === issue.version) ? local : issue
+      return local && local.version > issue.version ? local : issue
     }
     const issues = result.issues.map(latest).filter(predicate)
     return { issues, hierarchy: [...issues, ...(result.related ?? []).map(latest)] }

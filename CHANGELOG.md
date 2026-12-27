@@ -12,8 +12,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue lists read related records in fewer database queries and reuse records that already fit on the page.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
-- The command menu shows each label choice immediately and saves consecutive choices in order.
-- Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.
 - Past chat groups follow local calendar days across clock changes.
 - Release date suggestions keep the current year for dates entered late on a long day.

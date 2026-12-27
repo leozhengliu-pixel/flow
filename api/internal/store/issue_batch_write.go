@@ -23,8 +23,6 @@ import (
 // closure. It wraps ErrBoundedMetadataCoverage.
 var ErrIssueBatchWriteRefused = fmt.Errorf("%w: issue batch writer refused the input", ErrBoundedMetadataCoverage)
 
-var ErrSeparateIssueEdits = errors.New("separate issue edits required")
-
 type issueBatchUpdateKey struct{}
 
 // ContextWithIssueBatchUpdate routes a bounded issue.batch_updated mutation
@@ -528,23 +526,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		var baseStamp copyStamp
 		listening, probeErr := logicalWebhookRecipients(ctx, stored, "issue")
 		channelRead, _, connectionErr := (&SlackNotificationRead{owner: attempt.owner}).loadConnection(ctx, stored)
-		var connected, chat bool
-		batch, _ := ctx.Value(issueBatchVersionsKey{}).(domain.BatchIssueUpdateInput)
-		chatSQL := "0"
-		if batch.LabelIDsByIssue != nil {
-			// Chat connections can change independently of the metadata revision.
-			chatSQL = `EXISTS (SELECT 1 FROM chat_integrations c WHERE c.workspace_key=w.workspace_key AND LOWER(` + s.jsonText("c.payload", "connected") + `) IN ('true','1'))`
-		}
+		var connected bool
 		err = tx.QueryRowContext(ctx, `SELECT workspace_id,rev,CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (
 			SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND LOWER(`+s.jsonText("data", "enabled")+`) IN ('true','1')
 			AND COALESCE(`+s.jsonText("data", "status")+`,'')<>'draft' AND `+s.jsonText("data", "triggerType")+`='issue') OR COALESCE(`+s.jsonText("w.data", "loops")+`,'[]')<>'[]' THEN 1 ELSE 0 END,
-			CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections' AND `+s.jsonText("data", "provider")+`='slack' AND `+s.jsonText("data", "status")+`='connected' AND LOWER(`+s.jsonText("data", "oauthAuthorized")+`) IN ('true','1')) OR COALESCE(`+s.jsonText("w.data", "integrationConnections")+`,'[]')<>'[]' THEN 1 ELSE 0 END,`+chatSQL+`
-			FROM (SELECT `+metadataStampColumns+` AS rev,workspace_key,data FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(tx, "?")+`) w`,
-			stored.Stamp().revision, boolInt(stored.behind.Load()), boolInt(listening || probeErr != nil), workspace, stored.Stamp().revision, boolInt(stored.behind.Load() || connectionErr != nil), boolInt(channelRead != nil && len(channelRead.Data.IntegrationConnections) != 0), workspace, workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &listening, &connected, &chat)
+			CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections' AND `+s.jsonText("data", "provider")+`='slack' AND `+s.jsonText("data", "status")+`='connected' AND LOWER(`+s.jsonText("data", "oauthAuthorized")+`) IN ('true','1')) OR COALESCE(`+s.jsonText("w.data", "integrationConnections")+`,'[]')<>'[]' THEN 1 ELSE 0 END
+			FROM (SELECT `+metadataStampColumns+` AS rev,data FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(tx, "?")+`) w`,
+			stored.Stamp().revision, boolInt(stored.behind.Load()), boolInt(listening || probeErr != nil), workspace, stored.Stamp().revision, boolInt(stored.behind.Load() || connectionErr != nil), boolInt(channelRead != nil && len(channelRead.Data.IntegrationConnections) != 0), workspace, workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &listening, &connected)
 		if err != nil {
-			if batch.LabelIDsByIssue != nil {
-				return errors.Join(ErrDatabaseUnavailable, err)
-			}
 			return err
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
@@ -743,36 +732,6 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
-		if batch.LabelIDsByIssue != nil && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
-			if chat {
-				return ErrSeparateIssueEdits
-			}
-			// Check routing after validation on the draft, before saving any changes.
-			source := stored
-			read := &WebhookDeliveryRead{store: s}
-			defer read.Close()
-			if source.Stamp() != baseStamp || source.behind.Load() {
-				parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
-				if err != nil {
-					return errors.Join(ErrDatabaseUnavailable, err)
-				}
-				defer release()
-				a := smallRecordAttempt{store: s, tx: tx, workspace: workspace, base: baseStamp}
-				read.source, err = a.readReceiverSource(parser, "webhooks")
-				if err != nil {
-					return errors.Join(ErrDatabaseUnavailable, err)
-				}
-				source = read.source
-			}
-			if err := read.loadRoutingHooks(ctx, source); err != nil {
-				return errors.Join(ErrDatabaseUnavailable, err)
-			}
-			for _, h := range read.Data.Webhooks {
-				if len(h.ResourceTypes) == 0 || slices.Contains(h.ResourceTypes, "issues") {
-					return ErrSeparateIssueEdits
-				}
-			}
-		}
 		if callbackErr != nil {
 			return callbackErr
 		}

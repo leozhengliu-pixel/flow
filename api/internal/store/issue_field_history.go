@@ -187,9 +187,6 @@ func (s *SQLiteStore) checkIssueBatchVersions(ctx context.Context, tx *sqlTx, wo
 		return err
 	}
 	fields, _ := issueCASFields(input.Update)
-	if input.LabelIDsByIssue != nil {
-		fields = append(fields, "labelIds")
-	}
 	conflict := &IssueBatchConflict{}
 	for _, id := range input.IssueIDs {
 		issue, expected, history := loaded[id], input.ExpectedVersions[id], histories[id]

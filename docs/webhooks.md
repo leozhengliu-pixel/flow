@@ -79,7 +79,7 @@ This table describes the current webhook format.
 
 | Resource type (`resourceTypes`) | Payload `type` | Sent when |
 | --- | --- | --- |
-| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. The [batch update routes](domain-model.md#6-implemented-issue-aggregate) can trigger loops and team channel messages but do not send individual issue webhooks. With an enabled issue webhook, batches containing `labelIdsByIssue` return `409 SEPARATE_EDITS_REQUIRED` so clients can update each issue separately. |
+| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. The [batch update routes](domain-model.md#6-implemented-issue-aggregate) can trigger loops and team channel messages but do not send individual issue webhooks. |
 | `attachments` | `Attachment` | A file or link attachment is added to or removed from an issue |
 | `comments` | `Comment` | A comment on an issue, project, project update, initiative, initiative update or document is created, edited, resolved or deleted |
 | `labels` | `IssueLabel` | A label is created, updated, merged or deleted |

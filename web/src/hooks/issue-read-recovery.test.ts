@@ -91,23 +91,6 @@ it('bounds cycle arrival reads at 20,000 rows and keeps query order and membersh
   expect(result.current.issues.map(issue => issue.id)).toEqual(records.map(issue => issue.id))
 })
 
-it('previews a label edit at the displayed cycle version and restores the page on refusal', async () => {
-  const row = makeIssue({ version: 4, cycleId: 'current' })
-  const query = { filter: { field: 'cycle', values: ['current'] } }
-  read.mockResolvedValueOnce(Response.json({ items: [row] }))
-  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query),
-    { initialProps: data.issues })
-  await advance(0)
-  const preview = { ...row, pendingLabels: true, labels: [] }
-  rerender([preview])
-  expect(result.current.issues).toEqual([preview])
-  rerender([{ ...preview, version: 3 }])
-  expect(result.current.issues).toEqual([row])
-  rerender([])
-  expect(result.current.issues).toEqual([row])
-  expect(read).toHaveBeenCalledTimes(1)
-})
-
 it('reads a newly joined issue into an open paged cycle without adding stale cached members', async () => {
   const member = makeIssue({ id: 'original', cycleId: 'current' })
   const stale = makeIssue({ id: 'stale', cycleId: 'current' })

@@ -515,27 +515,3 @@ it('reuses unchanged rows when an unpaged filter hides or shows relatives and mi
   expect(rows([item], data)[0]).toBe(first)
   expect(rows(data.issues, data)[0]).toBe(first)
 })
-
-it('sends one versioned replacement per selected issue, preserving unrelated labels and replacing single-select peers', async () => {
-  const a = { ...label, id: 'a', groupId: undefined }, b = { ...a, id: 'b' }
-  const peer = { ...label, groupId: 'kind', id: 'old' }, next = { ...peer, id: 'next' }
-  const issues = Array.from({ length: 30 }, (_, i) => makeIssue({ id: 'row-' + i, version: i + 1, labels: i % 2 ? [b, next] : [a, peer] }))
-  const ids = issues.map(issue => issue.id)
-  const onUpdateIssue = vi.fn(async () => issues[0]), onUpdateIssues = vi.fn(async () => issues)
-  const args = { action: 'labels' as const, value: 'next', ids, issuesById: new Map(issues.map(issue => [issue.id, issue])),
-    data: makeBootstrap({ issues, labels: [a, b, peer, next] }), onUpdateIssue, onUpdateIssues }
-  await executeExplorerBulkAction(args)
-  expect(onUpdateIssue).not.toHaveBeenCalled()
-  expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
-    labelChoice: { issues, labelId: 'next', selected: true },
-    expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
-    labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, [i % 2 ? 'b' : 'a', 'next']])),
-  })
-  onUpdateIssues.mockClear()
-  await executeExplorerBulkAction({ ...args, selectLabel: false })
-  expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
-    labelChoice: { issues, labelId: 'next', selected: false },
-    expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
-    labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, i % 2 ? ['b'] : ['a', 'old']])),
-  })
-})
