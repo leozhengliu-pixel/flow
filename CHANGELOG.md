@@ -10,7 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.
 - Links to saved views, profiles, reviews, issues, updates, milestones and headings open the selected item. Mail, chat and desktop alerts link to the matching activity or Inbox entry.
 - Dashboard sharing and export downloads use the open workspace. Agent links keep the selected draft and reply.
-
+- Label favorites, team labels and label groups open the selected items. Profile and label names can end in a file extension.
+- Chat previews keep the selected view or fragment. Inbox links can open a notification beyond the first page.
 - Numbered cycle links and issue breadcrumbs use the cycle from the team in the URL.
 - Opening a copied issue template link selects the template’s team and workflow.
 - Verification emails for invited accounts return to the pending invitation after sign-in.
