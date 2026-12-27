@@ -101,23 +101,23 @@ func testIssueGroupEstimatePointsContract(t *testing.T, repository *SQLiteStore,
 	}
 
 	// Mixed teams in one group; a group of only non-estimating teams (done) has no total.
-	check("status", IssueRecordQuery{GroupBy: "status"}, map[string]float64{todo.ID: 3 + 1 + 0 + 2 + 5, progress.ID: 1 + 0 + 8})
-	check("status outsider", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3 + 1 + 0 + 2, progress.ID: 1 + 0 + 8})
-	check("none", IssueRecordQuery{GroupBy: "none", Access: outsider}, map[string]float64{"all": 15})
+	check("status", IssueRecordQuery{GroupBy: "status"}, map[string]float64{todo.ID: 3 + 1 + 0 + 2 + 5, progress.ID: 0 + 0 + 8})
+	check("status outsider", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3 + 1 + 0 + 2, progress.ID: 0 + 0 + 8})
+	check("none", IssueRecordQuery{GroupBy: "none", Access: outsider}, map[string]float64{"all": 14})
 	// A group whose estimating issues add up to 0 still has a total.
-	check("priority", IssueRecordQuery{GroupBy: "priority"}, map[string]float64{"0": 3 + 1 + 1 + 8 + 2 + 5, "4": 0})
-	check("team", IssueRecordQuery{GroupBy: "team"}, map[string]float64{"est-fib": 5, "est-zero": 8, "est-child": 2, "est-secret": 5})
-	check("estimate", IssueRecordQuery{GroupBy: "estimate"}, map[string]float64{"": 1, "0": 1, "2": 2, "3": 3, "5": 5, "8": 8})
+	check("priority", IssueRecordQuery{GroupBy: "priority"}, map[string]float64{"0": 3 + 1 + 0 + 8 + 2 + 5, "4": 0})
+	check("team", IssueRecordQuery{GroupBy: "team"}, map[string]float64{"est-fib": 4, "est-zero": 8, "est-child": 2, "est-secret": 5})
+	check("estimate", IssueRecordQuery{GroupBy: "estimate"}, map[string]float64{"": 1, "0": 0, "2": 2, "3": 3, "5": 5, "8": 8})
 	// Labels are multi-membership: f1 counts under both of its labels.
-	check("labels", IssueRecordQuery{GroupBy: "labels"}, map[string]float64{"est-L1": 3 + 1 + 5, "est-L2": 3, "": 1 + 0 + 8 + 2})
-	check("labels outsider", IssueRecordQuery{GroupBy: "labels", Access: outsider}, map[string]float64{"est-L1": 3 + 1, "est-L2": 3, "": 1 + 0 + 8 + 2})
-	check("label group", IssueRecordQuery{GroupBy: "labels", GroupLabelIDs: []string{"est-L2"}}, map[string]float64{"est-L2": 3, "": 1 + 1 + 0 + 8 + 2 + 5})
+	check("labels", IssueRecordQuery{GroupBy: "labels"}, map[string]float64{"est-L1": 3 + 1 + 5, "est-L2": 3, "": 0 + 0 + 8 + 2})
+	check("labels outsider", IssueRecordQuery{GroupBy: "labels", Access: outsider}, map[string]float64{"est-L1": 3 + 1, "est-L2": 3, "": 0 + 0 + 8 + 2})
+	check("label group", IssueRecordQuery{GroupBy: "labels", GroupLabelIDs: []string{"est-L2"}}, map[string]float64{"est-L2": 3, "": 1 + 0 + 0 + 8 + 2 + 5})
 	cases := []IssueGroupCase{{Value: "started", Filter: IssueFilter{Field: "statusType", Values: []string{"started"}}}}
-	check("cases", IssueRecordQuery{GroupBy: "cases", GroupCases: cases, Access: outsider}, map[string]float64{"started": 9, "": 6})
-	check("customer", IssueRecordQuery{GroupBy: "customer", Access: outsider}, map[string]float64{"": 15})
+	check("cases", IssueRecordQuery{GroupBy: "cases", GroupCases: cases, Access: outsider}, map[string]float64{"started": 8, "": 6})
+	check("customer", IssueRecordQuery{GroupBy: "customer", Access: outsider}, map[string]float64{"": 14})
 	// Group values do not narrow the totals; nested queries count every issue in its own group.
 	value := todo.ID
-	check("group value", IssueRecordQuery{GroupBy: "status", GroupValue: &value, Nested: true, Access: outsider}, map[string]float64{todo.ID: 6, progress.ID: 9})
+	check("group value", IssueRecordQuery{GroupBy: "status", GroupValue: &value, Nested: true, Access: outsider}, map[string]float64{todo.ID: 6, progress.ID: 8})
 
 	// Settings changes apply right away (totals are not cached by issue revision).
 	if err := repository.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.teams", "", nil, func(d *domain.Bootstrap) error {
@@ -131,7 +131,7 @@ func testIssueGroupEstimatePointsContract(t *testing.T, repository *SQLiteStore,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// f2 and f3 now count 0; est-zero and est-child (inheriting) stop counting.
+	// f2 now counts 0 and f3 stays at 0; est-zero and est-child (inheriting) stop counting.
 	check("status after settings change", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3, progress.ID: 0})
 
 	if _, err := repository.QueryIssueGroupEstimatePoints(ctx, IssueRecordQuery{Workspace: workspace, GroupBy: "unknown"}); err == nil {
@@ -150,8 +150,8 @@ func TestIssueEstimateSettingsMatchWebRules(t *testing.T) {
 		{issueEstimateSettings{estimateType: "fibonacci"}, sql.NullString{}, 1},
 		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &on}, sql.NullString{}, 1},
 		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &off}, sql.NullString{}, 0},
-		{issueEstimateSettings{estimateType: "fibonacci"}, value("0"), 1},
-		{issueEstimateSettings{estimateType: "fibonacci", allowZero: true}, value("0"), 0},
+		{issueEstimateSettings{estimateType: "fibonacci"}, value("0"), 0},
+		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &off}, value("0"), 0},
 		{issueEstimateSettings{estimateType: "fibonacci"}, value("-1"), 1},
 		{issueEstimateSettings{estimateType: "fibonacci"}, value("2.5"), 2.5},
 	} {

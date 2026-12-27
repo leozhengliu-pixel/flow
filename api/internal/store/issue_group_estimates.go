@@ -15,7 +15,6 @@ const issueEstimateSettingsChunk = 200
 // (the web estimates module's estimatePoints and resolvedTeamSettings).
 type issueEstimateSettings struct {
 	estimateType     string
-	allowZero        bool
 	countUnestimated *bool
 	inherit          bool
 	parentTeamID     string
@@ -26,12 +25,11 @@ func (s issueEstimateSettings) usesEstimates() bool {
 	return s.estimateType != "" && s.estimateType != "notUsed"
 }
 
-// points matches the web's estimatePoints: an unestimated issue (no, a
-// negative or an unparsable estimate, or 0 when the team does not allow zero
-// estimates) counts as 1 point unless "Count unestimated issues" is off.
+// A missing, negative or unreadable estimate counts as one point unless
+// "Count unestimated issues" is off. Stored zeroes always contribute zero.
 func (s issueEstimateSettings) points(estimate sql.NullString) float64 {
 	value, err := strconv.ParseFloat(estimate.String, 64)
-	if !estimate.Valid || err != nil || value < 0 || value == 0 && !s.allowZero {
+	if !estimate.Valid || err != nil || value < 0 {
 		if s.countUnestimated != nil && !*s.countUnestimated {
 			return 0
 		}
@@ -210,18 +208,18 @@ func (s *SQLiteStore) issueEstimateTeamSettings(ctx context.Context, workspace s
 		next := []string{}
 		for start := 0; start < len(pending); start += issueEstimateSettingsChunk {
 			where, args := bindList("record_key", pending[start:min(start+issueEstimateSettingsChunk, len(pending))])
-			rows, err := s.db.QueryContext(ctx, "SELECT record_key,"+s.jsonText("data", "estimateType")+","+s.jsonText("data", "estimateAllowZero")+","+s.jsonText("data", "estimateCountUnestimated")+","+s.jsonText("data", "inheritIssueEstimation")+","+s.jsonText("data", "parentTeamId")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND "+where, append([]any{workspace}, args...)...)
+			rows, err := s.db.QueryContext(ctx, "SELECT record_key,"+s.jsonText("data", "estimateType")+","+s.jsonText("data", "estimateCountUnestimated")+","+s.jsonText("data", "inheritIssueEstimation")+","+s.jsonText("data", "parentTeamId")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND "+where, append([]any{workspace}, args...)...)
 			if err != nil {
 				return nil, err
 			}
 			for rows.Next() {
 				var id string
-				var estimateType, allowZero, countUnestimated, inherit, parent sql.NullString
-				if err := rows.Scan(&id, &estimateType, &allowZero, &countUnestimated, &inherit, &parent); err != nil {
+				var estimateType, countUnestimated, inherit, parent sql.NullString
+				if err := rows.Scan(&id, &estimateType, &countUnestimated, &inherit, &parent); err != nil {
 					rows.Close()
 					return nil, err
 				}
-				settings := issueEstimateSettings{estimateType: estimateType.String, allowZero: flag(allowZero), inherit: flag(inherit), parentTeamID: parent.String}
+				settings := issueEstimateSettings{estimateType: estimateType.String, inherit: flag(inherit), parentTeamID: parent.String}
 				if countUnestimated.Valid {
 					value := flag(countUnestimated)
 					settings.countUnestimated = &value

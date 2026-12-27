@@ -233,7 +233,7 @@ func TestCycleGraphEmptyAndZeroEstimateHistory(t *testing.T) {
 		graphEvent("2026-09-02T06:00:00Z", "issue.updated", map[string]string{"estimateBefore": "", "estimate": "0"}),
 		graphEvent("2026-09-03T06:00:00Z", "issue.updated", map[string]string{"estimateBefore": "0", "estimate": "5"}),
 	}
-	tracker := newCycleGraphTracker(issue, events, nil, 1, true)
+	tracker := newCycleGraphTracker(issue, events, nil, 1)
 	for day, want := range map[string]float64{"01": 1, "02": 0, "03": 5} {
 		if got := tracker.weightAt(graphTime("2026-09-" + day + "T12:00:00Z")); got != want {
 			t.Errorf("day %s: got %v, want %v", day, got, want)
