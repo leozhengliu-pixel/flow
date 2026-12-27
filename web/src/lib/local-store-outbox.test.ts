@@ -670,3 +670,20 @@ it('finishes a queued title at sign-out and waits for Cancel before sending late
     })
   } finally { unmount(); tab.close() }
 })
+
+it('retains the same mutation ID for a versionless label choice after a lost reply', async () => {
+  const { tab, patch, pending } = fixture()
+  try {
+    patch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    tab.owner(true)
+    const change = { addedLabelIds: ['a'] }
+    const queued = await queueDurableIssueEdit(scope, 'issue', change)
+    expect(queued).toBeDefined()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(pending[0].input).toEqual(change)
+    const id = pending[0].id
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(queued!.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
+  } finally { tab.close() }
+})

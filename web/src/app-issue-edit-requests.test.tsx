@@ -113,6 +113,8 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
 type Probe = {
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
+  labelGate?: Promise<void>
+  labelWrites?: unknown[]
   missingVersion?: boolean
   switched?: boolean
   versionReadStatus?: number
@@ -147,6 +149,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   const retainedList = list && local
   const data = makeBootstrap({
     issueCollectionPaged: !retainedList, issues: retainedList ? [issue, ...rest] : [],
+    ...(probe.labelGate && { labels: ['Alpha', 'Beta'].map(id => ({ id, name: id, color: '#aaa' })) }),
     members: [], projectTemplates: [], projectRelations: [], agentSessions: [], agentSkills: [], customEmojis: [],
     threadSubscriptions: [], issueSlas: [], slaRules: [], cycles: [cycle], states: [todo, started, completed], teamSettings: {}, cycleSettings: {},
     teamMembers: [{ userId: viewer.id, teamId: cycle.teamId, role: 'member', joinedAt: createdAt }],
@@ -229,6 +232,14 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       after.push(cursor)
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
+    }
+    if (path === record && init.method === 'PATCH' && probe.labelGate) {
+      const change = JSON.parse(String(init.body))
+      probe.labelWrites!.push(change)
+      await probe.labelGate
+      issue = { ...issue, version: issue.version + 1, labels: data.labels.filter(item => change.labelIds?.includes(item.id) ||
+        change.addedLabelIds?.includes(item.id) || issue.labels.some(old => old.id === item.id) && !change.removedLabelIds?.includes(item.id)) }
+      return Response.json(issue)
     }
     if (path === record && probe.versionReadStatus) {
       if (probe.versionReadStatus === 404) probe.deletedId = issue.id
@@ -1103,4 +1114,25 @@ it.each([204, 409])('omits a gone versionless issue and removes its rendered row
     expect(document.querySelector('[data-issue-row-id="issue-2"]')).toBeNull()
     expect(screen.queryByRole('toolbar', { name: /selected issues/ })).toBeNull()
   }
+})
+
+it('shows pending detail chips across menu close and reopen, then settles each choice', async () => {
+  let release!: () => void
+  const labelGate = new Promise<void>(resolve => { release = resolve })
+  const labelWrites: unknown[] = []
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, { labelGate, labelWrites })
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Add labels' }))
+  open()
+  fireEvent.click(screen.getByRole('option', { name: /Alpha/ }))
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await advance(300)
+  expect(screen.queryByRole('option', { name: /Alpha/ })).toBeNull()
+  expect(screen.getByLabelText('Selected labels')).toHaveTextContent('Alpha')
+  open()
+  fireEvent.click(screen.getByRole('option', { name: /Beta/ }))
+  expect(screen.getByLabelText('Selected labels')).toHaveTextContent('AlphaBeta')
+  release()
+  await advance(300)
+  expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }, { addedLabelIds: ['Beta'] }])
+  expect(screen.getByLabelText('Selected labels')).toHaveTextContent('AlphaBeta')
 })

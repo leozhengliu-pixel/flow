@@ -92,14 +92,13 @@ describe('context-aware command menu', () => {
   })
 
   it('selects only the searched label in a keyboard-opened command subgroup', async () => {
-    const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    const { user, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))
     await user.hover(screen.getByRole('option', { name: /Type/ }))
     await user.keyboard('{Enter}')
     expect(input()).toHaveAttribute('placeholder', 'Type')
     await user.keyboard('Feature{Enter}')
-    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
-    expect(onUpdateIssue.mock.calls.map(([, value]) => value.labelIds)).toEqual([['label-1'], ['label-1']])
+    await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { addedLabelIds: ['label-1'] }))
   })
 
   it('shows only global actions without a context', () => {
@@ -249,7 +248,7 @@ describe('context-aware command menu', () => {
   })
 
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {
-    const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    const { user, onUpdateIssues, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))
     const group = screen.getByRole('option', { name: /Type/ })
     expect(group).toHaveAttribute('aria-checked', 'mixed')
@@ -258,9 +257,7 @@ describe('context-aware command menu', () => {
     await user.click(group)
     expect(input()).toHaveAttribute('placeholder', 'Type')
     await user.click(screen.getByRole('option', { name: /Feature/ }))
-    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
-    expect(onUpdateIssue).toHaveBeenCalledWith('issue-1', { labelIds: ['label-1'] })
-    expect(onUpdateIssue).toHaveBeenCalledWith('issue-2', { labelIds: ['label-1'] })
+    await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { addedLabelIds: ['label-1'] }))
     // Choosing a label of a group closes the menu, like the labels picker.
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })

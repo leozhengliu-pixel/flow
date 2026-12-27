@@ -90,6 +90,14 @@ describe('issue writes from one tab', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('keeps label choices separate and leaves unrelated field checks at their original version', async () => {
+    server.seed('one')
+    const edits = [{ addedLabelIds: ['a'] }, { clearLabels: true }, { addedLabelIds: ['b'] }]
+    await Promise.all(edits.map(edit => updateIssue('one', edit)))
+    await expect(updateIssue('one', { priority: 1, expectedVersion: 1 })).rejects.toMatchObject({ status: 409 })
+    expect(server.patches('one').map(item => item.body)).toEqual([...edits, { priority: 1, expectedVersion: 1 }])
+  })
+
   it('chains rapid edits in two paged issue requests and returns their saved versions', async () => {
     server.seed('issue-1', { stateId: 'todo', priority: 0 })
     const results = await Promise.all([

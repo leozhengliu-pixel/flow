@@ -70,8 +70,8 @@ describe('issue grouping engine', () => {
     const rows = [row('1', { labels: [labels.bug, labels.ui] }), row('2', { labels: [labels.feature] }), row('3', { labels: [labels.ui] })]
     const groups = buildIssueGroups(rows, createIssueDisplayOptions({ grouping: 'labelGroup', labelGroupId: 'type', showEmptyGroups: true, completedWindow: 'all' }), { data })
     expect(groups.map(group => [group.label, group.color, group.issues.map(issue => issue.id)])).toEqual([['Bug', '#f00', ['1']], ['Chore', '#00f', []], ['Feature', '#0f0', ['2']], ['No label', undefined, ['3']]])
-    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-feature', { labelGroupId: 'type', data })).toEqual({ labelIds: ['ui', 'feature'] })
-    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-none', { labelGroupId: 'type', data })).toEqual({ labelIds: ['ui'] })
+    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-feature', { labelGroupId: 'type', data })).toEqual({ addedLabelIds: ['feature'] })
+    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-none', { labelGroupId: 'type', data })).toEqual({ removedLabelIds: ['bug'] })
   })
 
   it('puts an issue in each bucket of a multi-select group and adds the label on move', () => {
@@ -80,7 +80,7 @@ describe('issue grouping engine', () => {
     const groups = buildIssueGroups(rows, createIssueDisplayOptions({ grouping: 'labelGroup', completedWindow: 'all' }), { data })
     // No stored group: the first option (Area) is the default.
     expect(groups.map(group => [group.label, group.issues.map(issue => issue.id)])).toEqual([['API', ['1']], ['Web', ['1', '2']]])
-    expect(groupMoveUpdate(rows[1], 'labelGroup', 'labelgroup-api', { labelGroupId: 'area', data })).toEqual({ labelIds: ['web', 'api'] })
+    expect(groupMoveUpdate(rows[1], 'labelGroup', 'labelgroup-api', { labelGroupId: 'area', data })).toEqual({ addedLabelIds: ['api'] })
   })
 
   it('sub-groups by a second label group and swaps the two levels when both pick the same group', () => {
@@ -172,8 +172,9 @@ describe('issue grouping engine', () => {
     expect(groupMoveUpdate(issue, 'priority', 'priority-2')).toEqual({ priority: 2 })
     expect(groupMoveUpdate(issue, 'assignee', 'assignee-none')).toEqual({ assigneeId: '' })
     expect(groupMoveUpdate(issue, 'milestone', 'milestone-m1')).toEqual({ projectMilestoneId: 'm1' })
-    expect(groupMoveUpdate(issue, 'label', 'label-b')).toEqual({ labelIds: ['a', 'b'] })
+    expect(groupMoveUpdate(issue, 'label', 'label-b')).toEqual({ addedLabelIds: ['b'] })
     expect(groupMoveUpdate(issue, 'priority', 'priority-3::assignee-u1')).toEqual({ priority: 3 })
+    expect(groupMoveUpdate(issue, 'label', 'label-none')).toEqual({ clearLabels: true })
     expect(groupMoveUpdate(issue, 'team', 'team-x')).toBeUndefined()
   })
 
