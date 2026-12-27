@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Editing labels on selected issues checks each issue’s version and applies the changes together.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
