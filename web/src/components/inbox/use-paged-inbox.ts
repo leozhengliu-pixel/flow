@@ -253,7 +253,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   // Issue summaries for notifications whose issue the app has not loaded.
   const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
   // Only returned issues count across reloads. An omitted id waits until the next generation.
-  const requested = useRef(new Map<string, number | 'answered'>())
+  const requested = useRef(new Map<string, { run: number; done: Promise<void> } | 'answered'>())
   const loadedIds = useMemo(() => new Set(loadedIssues.map(issue => issue.id)), [loadedIssues])
   useEffect(() => {
     if (!enabled) return
@@ -262,13 +262,12 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     const missing = [...new Set(activePage.items.map(item => item.issueId))].filter((id): id is string => {
       if (!id || loadedIds.has(id)) return false
       const request = requested.current.get(id)
-      return request !== 'answered' && request !== run
+      return request !== 'answered' && request?.run !== run
     })
     if (!missing.length) return
-    missing.forEach(id => requested.current.set(id, run))
     for (let start = 0; start < missing.length; start += ISSUE_BATCH) {
       const ids = missing.slice(start, start + ISSUE_BATCH)
-      void listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
+      const done = listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
         .then(result => {
           if (run !== generation.current || scopeRef.current !== targetScope) return
           for (const issue of result.items ?? []) requested.current.set(issue.id, 'answered')
@@ -282,6 +281,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
           if (run !== generation.current || scopeRef.current !== targetScope) return
           ids.forEach(id => requested.current.delete(id))
         })
+      ids.forEach(id => requested.current.set(id, { run, done }))
     }
   }, [activePage.items, enabled, loadedIds, scopeKey, scopeRef, workspaceKey])
   const issues = useMemo(() => {
@@ -289,8 +289,13 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     return [...loadedIssues, ...[...fetchedIssues.items.values()].filter(issue => !loadedIds.has(issue.id))]
   }, [enabled, fetchedIssues, loadedIds, loadedIssues, scopeKey])
 
+  const waitForSummary = useCallback((id: string, finish: () => void) => {
+    const batch = requested.current.get(id)
+    if (!batch || batch === 'answered') return queueMicrotask(finish)
+    void batch.done.then(() => { if (batch.run === generation.current) finish() })
+  }, [])
   return {
-    notifications: activePage.items,
+    notifications: activePage.items, waitForSummary,
     issues,
     loading: activePage.loading,
     settled: activePage.settled,

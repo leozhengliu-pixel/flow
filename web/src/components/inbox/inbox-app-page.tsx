@@ -152,7 +152,14 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   useRequestEntityUpdates('project', [selectedProjection?.projectId])
   useRequestEntityUpdates('initiative', [selectedProjection?.initiativeId ?? (selectedProjection?.hostKind?.startsWith('initiative') ? selectedProjection.sourceId : undefined)])
   // …and the opened issue's full record and history (the list only holds summaries).
-  const selectedIssueId = selectedProjection?.issueId || undefined
+  const [opening, setOpening] = useState<{ id: string; issueId: string }>()
+  const openingIssue = opening && opening.id === selectedId && !issueById.has(opening.issueId) ? opening.issueId : undefined
+  const { waitForSummary } = pagedInbox
+  useEffect(() => {
+    if (openingIssue) waitForSummary(openingIssue, () => setOpening(undefined))
+  }, [openingIssue, pagedInbox.notifications, waitForSummary])
+  if (opening && !openingIssue) setOpening(undefined)
+  const selectedIssueId = selectedProjection?.issueId || openingIssue
   const selectedIssue = selectedIssueId ? data.issues.find(issue => issue.id === selectedIssueId) : undefined
   const selectedIssueSummary = !selectedIssue || selectedIssue.isSummary
   const version = selectedIssue?.version ?? 0
@@ -225,6 +232,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   if (paged && linkedId && !pagedInbox.selecting) {
     setLinkedId(null)
     if (source.some(item => item.id === linkedId)) setSelectedId(linkedId)
+    const issueId = pagedInbox.notifications.find(item => item.id === linkedId)?.issueId
+    if (issueId && !issueById.has(issueId)) setOpening({ id: linkedId, issueId })
   }
 
   const { replace: replacePaged, reload: reloadPaged } = pagedInbox
@@ -389,6 +398,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       await onSubscriberChange(issue, subscribed)
     } : undefined}
     renderDetail={notification => {
+      if (openingIssue) return { loading: true, content: null }
       const projection = notifications.find(item => item.id === notification.id)
       const issue = projection ? issueById.get(projection.issueId) : undefined
       const project = projection?.projectId ? data.projects.find(item => item.id === projection.projectId) : undefined

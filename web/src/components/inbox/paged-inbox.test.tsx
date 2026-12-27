@@ -220,6 +220,23 @@ describe('paged inbox', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
   })
 
+  it.each([true, false])('waits for the linked issue summary before reporting availability (found %s)', async found => {
+    history.replaceState(null, '', desktopInboxLink('workspace', assignment.id))
+    vi.mocked(fetchInboxNotifications).mockImplementation(async query =>
+      new URLSearchParams(query).has('id') ? list([assignment]) : list([dailyPulse], { hasMore: true, nextCursor: 'more' }))
+    let finish!: (page: IssueQueryPage) => void
+    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { onLoadIssueContext } = renderInbox(pagedData())
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledOnce())
+    expect(screen.queryByText('Issue is no longer available')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Loading notification' })).toBeInTheDocument()
+    expect(onLoadIssueContext).toHaveBeenCalledWith(assignment.issueId)
+    await act(async () => finish({ items: found ? [pagedIssue] : [], hasMore: false, total: Number(found) }))
+    expect(screen.queryByRole('status', { name: 'Loading notification' })).toBeNull()
+    if (found) expect(row('Paged issue')).toBeVisible()
+    else expect(screen.getByText('Issue is no longer available')).toBeVisible()
+  })
+
   it('opens a linked notification outside the first page', async () => {
     const data = pagedData()
     const address = new URL(desktopInboxLink(data.workspace.urlKey, dailyPulse.id), location.origin)
