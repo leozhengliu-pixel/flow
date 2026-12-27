@@ -2428,6 +2428,8 @@ dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
 dialect	./internal/store	TestCycleHeadersIgnoreBodies
+dialect	./internal/store	TestCycleHistoryAdoptionFallback
+dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
 dialect	./internal/store	TestCycleHistoryConcurrentCreation
 dialect	./internal/store	TestCycleHistoryFreshWorkspace
 dialect	./internal/store	TestCycleHistoryKeyReuse

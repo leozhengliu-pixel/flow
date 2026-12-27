@@ -81,6 +81,23 @@ func TestCycleHistoryKeyReuse(t *testing.T) {
 	if _, err := f.db.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple, row.args()...); err != nil {
 		t.Fatal(err)
 	}
+	// A duplicate keeps the destination activity and its references.
+	for address, cycle := range map[string]string{key: "previous", moved.URLKey: "current"} {
+		duplicate, err := contentRecordRowFor(address, "activity", "issue_current", domain.ActivityEvent{
+			ID: "activity_current", Type: "issue.updated", CreatedAt: time.Now().UTC(), Actor: f.data.Viewer,
+			Metadata: domain.ActivityMetadata{"cycle": cycle},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := writeContentRecordRows(ctx, tx, []contentRecordRow{duplicate}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	plans, err := f.workspaceKeyMovePlan(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +105,16 @@ func TestCycleHistoryKeyReuse(t *testing.T) {
 	if _, err := f.adoptWorkspaceKey(ctx, moved.ID, key, plans); err != nil {
 		t.Fatal(err)
 	}
+	if !f.contentActivityCyclesReady(ctx, moved.URLKey) {
+		t.Fatal("adopted activity should be indexed before commit")
+	}
 	if ids, err := f.CycleHistoryIssueIDs(ctx, moved.URLKey, "cycle_late"); err != nil || !slices.Equal(ids, []string{"issue_late"}) {
 		t.Fatalf("adopted history: %v, %v", ids, err)
+	}
+	for cycle, want := range map[string][]string{"previous": nil, "current": {"issue_current"}} {
+		if ids, err := f.CycleHistoryIssueIDs(ctx, moved.URLKey, cycle); err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("history for %s: %v, %v", cycle, ids, err)
+		}
 	}
 	for _, step := range []string{"rename", "purge"} {
 		if countWhere(t, f.SQLiteStore, "issue_activity_cycles_migrations", "workspace_key", key) != 0 {
@@ -109,6 +134,49 @@ func TestCycleHistoryKeyReuse(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestCycleHistoryAdoptionFallback(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	old, current := idgen.New("former-"), f.data.Workspace.URLKey
+	row := contentRecordRow{workspace: old, kind: "activity", resource: "issue_late", id: "late",
+		raw: []byte(`{"id":"late","createdAt":"unknown","metadata":{"cycle":"cycle_late"}}`)}
+	if _, err := f.db.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple, row.args()...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.adoptWorkspaceRows(ctx, f.data.Workspace.ID, old, current, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.contentActivityCyclesReady(ctx, current) {
+		t.Fatal("undecodable activity needs the history fallback")
+	}
+	if ids, err := f.CycleHistoryIssueIDs(ctx, current, "cycle_late"); err != nil || !slices.Equal(ids, []string{"issue_late"}) {
+		t.Fatalf("fallback after adoption: %v, %v", ids, err)
+	}
+}
+
+func TestCycleHistoryBackfillSkipsMissingMarker(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	first, last := f.data.Workspace.URLKey, idgen.New("zz-cycles-")
+	if _, err := f.CreateWorkspace(ctx, "Later", last, "us"); err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, last)
+	// The pass still has the previous key in its workspace list.
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM issue_activity_cycles_migrations WHERE workspace_key=?", first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE issue_activity_cycles_migrations SET complete=0 WHERE workspace_key=?", last); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.backfillContentActivityCycles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.contentActivityCyclesReady(ctx, last) || countWhere(t, f.SQLiteStore, "issue_activity_cycles_migrations", "workspace_key", first) != 0 {
+		t.Fatal("expected only the remaining workspace to complete")
 	}
 }
 
