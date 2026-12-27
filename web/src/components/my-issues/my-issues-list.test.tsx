@@ -70,6 +70,7 @@ describe('MyIssuesList virtualization', () => {
       const { container } = render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}><MyIssuesList groups={Array.from({ length: 50 }, (_, index) => ({ id: `group-${index}`, label: `Group ${index}`, issues: [row] }))} displayProperties={new Set(['id'])}/></VirtuosoMockContext.Provider></I18nProvider>)
       await waitFor(() => expect(container.querySelectorAll('a').length).toBeGreaterThan(1))
       expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('paddingBottom')
     } finally { errors.mockRestore() }
   })
   it('nests sub-issues under their parent when nested sub-issues are on', async () => {
