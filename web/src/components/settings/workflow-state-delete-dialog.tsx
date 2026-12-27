@@ -23,6 +23,7 @@ export function WorkflowStateDeleteDialog({teamId,state,states,usage,loading,loa
     try {
       if (action === 'default') {
         const saved = await updateWorkflowState(teamId, replacement, {default: true})
+        setReplacement(saved.id)
         refreshAfterConfirmedWrite(() => onDefaultChanged(saved))
       } else {
         await deleteWorkflowState(teamId, state.id, replacement)

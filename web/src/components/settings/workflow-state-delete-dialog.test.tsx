@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 import { WorkflowStateDeleteDialog } from './workflow-state-delete-dialog'
-import { deleteWorkflowState, fetchWorkflowStates, listIssueRecordGroups, updateWorkflowState } from '@/lib/api'
+import { reorderWorkflowStates, deleteWorkflowState, fetchWorkflowStates, listIssueRecordGroups, updateWorkflowState } from '@/lib/api'
 import { makeBootstrap, backlog, started, completed } from '@/test/fixtures'
 import type { WorkflowState } from '@/types/flow'
 
-vi.mock('@/lib/api',async importOriginal=>({...await importOriginal<typeof import('@/lib/api')>(),deleteWorkflowState:vi.fn(),fetchWorkflowStates:vi.fn(),listIssueRecordGroups:vi.fn(),updateWorkflowState:vi.fn()}))
+vi.mock('@/lib/api',async importOriginal=>({...await importOriginal<typeof import('@/lib/api')>(),reorderWorkflowStates:vi.fn(),deleteWorkflowState:vi.fn(),fetchWorkflowStates:vi.fn(),listIssueRecordGroups:vi.fn(),updateWorkflowState:vi.fn()}))
 const staged:WorkflowState={...started,id:'state-staged',name:'Staged',teamId:'team-1',position:2}
 const stateList=[{...backlog,default:true,teamId:'team-1'},{...started,teamId:'team-1'},staged,{...completed,teamId:'team-1'},{...completed,id:'state-canceled',name:'Canceled',type:'canceled' as const,teamId:'team-1'},{...completed,id:'duplicate',name:'Duplicate',type:'canceled' as const,reserved:true,teamId:'team-1'}]
 beforeEach(()=>{
@@ -17,7 +17,7 @@ beforeEach(()=>{
   vi.mocked(deleteWorkflowState).mockResolvedValue(undefined)
   vi.mocked(updateWorkflowState).mockResolvedValue(stateList[0])
 })
-function setup(){const data=makeBootstrap({issues:[],issueCollectionPaged:true,states:stateList});render(<I18nProvider><TeamWorkflowSettings data={data} team={data.teams[0]} section="statuses" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)}
+function setup(states:WorkflowState[]=stateList){const data=makeBootstrap({issues:[],issueCollectionPaged:true,states});render(<I18nProvider><TeamWorkflowSettings data={data} team={data.teams[0]} section="statuses" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)}
 async function openDelete(){const title=await screen.findByText('Staged');const row=title.closest('.issue-state-row')!;fireEvent.click(within(row as HTMLElement).getByRole('button',{name:'Open menu'}));fireEvent.click(await screen.findByRole('option',{name:'Delete'}));return screen.findByRole('dialog',{name:'Delete issue status'})}
 async function chooseReplacement(){fireEvent.click(screen.getByRole('combobox',{name:'Replacement status'}));fireEvent.click(await screen.findByRole('option',{name:'In progress'}))}
 
@@ -99,5 +99,45 @@ describe('workflow status deletion',()=>{
     const duplicateRow=duplicates.map(item=>item.closest('.issue-state-row')).find(Boolean) as HTMLElement
     expect(within(duplicateRow).queryByRole('button',{name:'Open menu'})).not.toBeInTheDocument()
     expect(deleteWorkflowState).not.toHaveBeenCalled()
+  })
+})
+
+describe('first workflow reorder', () => {
+  const shared = stateList.map(state => ({ ...state, teamId: undefined }))
+  const order = [shared[0], shared[2], shared[1], ...shared.slice(3)]
+  async function moveUp() {
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(shared).mockImplementation(() => new Promise(() => {}))
+    setup(shared)
+    await screen.findByText(/75675/)
+    fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowUp', altKey: true })
+    expect(reorderWorkflowStates).toHaveBeenCalledWith('team-1', order.map(state => state.id))
+  }
+
+  it('uses the returned team IDs for a rename before refresh finishes', async () => {
+    const saved = order.map((state, position) => ({ ...state, position, teamId: 'team-1', id: 'team-1_' + state.id }))
+    vi.mocked(reorderWorkflowStates).mockResolvedValueOnce(saved)
+    await moveUp()
+    await waitFor(() => expect(screen.getByText(/75675/).closest('a')?.href).toContain(saved[1].id))
+    const row = screen.getByText('Staged').closest('.issue-state-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open menu' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Reviewed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(updateWorkflowState).toHaveBeenCalledWith('team-1', saved[1].id, expect.objectContaining({ name: 'Reviewed' }))
+  })
+
+  it('uses both team IDs after changing a shared default in the delete dialog', async () => {
+    const initial = shared.map(state => ({ ...state, default: state.id === staged.id }))
+    const saved = initial.map(state => ({ ...state, id: 'team-1_' + state.id, teamId: 'team-1', default: state.id === started.id }))
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(initial).mockResolvedValue(saved)
+    vi.mocked(updateWorkflowState).mockResolvedValueOnce(saved[1])
+    setup(initial)
+    await screen.findByText(/75675/)
+    await openDelete()
+    await chooseReplacement()
+    fireEvent.click(screen.getByRole('button', { name: 'Set replacement as default' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete status' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Delete status' }))
+    expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
   })
 })

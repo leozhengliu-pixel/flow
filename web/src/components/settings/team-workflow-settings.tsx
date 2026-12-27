@@ -2752,7 +2752,9 @@ function StatusesSettings({
   const [createType, setCreateType] = useState<WorkflowStateType | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<WorkflowState | null>(null);
+  const [deleteTarget, setDeleting] = useState<WorkflowState | null>(null);
+  const deleting = deleteTarget && (states.find(state => state.id === deleteTarget.id ||
+    (!deleteTarget.teamId && state.id === `${team.id}_${deleteTarget.id}`)) ?? deleteTarget);
   const [counts, setCounts] = useState<Record<string,number>>({});
   const [loading, setLoading] = useState(!inherited);
   const [loadError, setLoadError] = useState<string>();
@@ -2798,6 +2800,11 @@ function StatusesSettings({
       toast.error(message(error));
     }
   };
+  const reorder = (next: WorkflowState[]) => void run(async () => {
+    const saved = await reorderWorkflowStates(team.id, next.map(item => item.id));
+    setStates(saved);
+    setCounts(current => Object.fromEntries(saved.map((state, i) => [state.id, current[next[i].id]])));
+  });
   const move = (state: WorkflowState, delta: number) => {
     const group = states.filter(
       (item) => item.type === state.type && !item.reserved,
@@ -2809,13 +2816,7 @@ function StatusesSettings({
       left = next.findIndex((item) => item.id === group[index].id),
       right = next.findIndex((item) => item.id === group[target].id);
     [next[left], next[right]] = [next[right], next[left]];
-    setStates(next);
-    void run(() =>
-      reorderWorkflowStates(
-        team.id,
-        next.map((item) => item.id),
-      ),
-    );
+    reorder(next);
   };
   const drop = (target: WorkflowState) => {
     const source = states.find((item) => item.id === dragging);
@@ -2831,13 +2832,7 @@ function StatusesSettings({
     const next = states.filter((item) => item.id !== source.id),
       targetIndex = next.findIndex((item) => item.id === target.id);
     next.splice(targetIndex, 0, source);
-    setStates(next);
-    void run(() =>
-      reorderWorkflowStates(
-        team.id,
-        next.map((item) => item.id),
-      ),
-    );
+    reorder(next);
   };
   const busy = createType !== null || editing !== null;
   return (
@@ -2973,7 +2968,7 @@ function StatusesSettings({
           onChange={(value) => saveOrder({ progressOrder: value as TeamSettings["progressOrder"] })}
         />
       </TeamSection>
-      {deleting&&<WorkflowStateDeleteDialog key={deleting.id} teamId={team.id} state={states.find(state=>state.id===deleting.id)??deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async () => {
+      {deleting&&<WorkflowStateDeleteDialog key={deleteTarget?.id} teamId={team.id} state={deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async () => {
         setStates(current => current.filter(state => state.id !== deleting.id));
         setDeleting(null);
         refreshAfterConfirmedWrite(reload);

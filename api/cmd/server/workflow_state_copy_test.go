@@ -1,0 +1,93 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+func workflowOrderIDs(states []domain.WorkflowState) []string {
+	ids := make([]string, len(states))
+	for i, state := range states {
+		ids[i] = state.ID
+	}
+	return ids
+}
+
+func TestWorkflowStateFirstReorder(t *testing.T) {
+	db := newScaleDatabase(t)
+	// Add a second shared status in one group so the page can move it.
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.shared_status", "", nil, func(data *domain.Bootstrap) error {
+		data.States = append(data.States, domain.WorkflowState{ID: "state_review", Name: "Review", Type: "started", Position: 2.5})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := db.handler(t, true)
+	const path = "/api/teams/team_test/states"
+	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD", "parentTeamId": "team_test"}, 201)
+	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress"}, 201)
+	ids := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, h, "GET", path, nil, 200))
+	i, j := slices.Index(ids, "state_progress"), slices.Index(ids, "state_review")
+	if i < 0 || j != i+1 {
+		t.Fatalf("shared order = %v", ids)
+	}
+	for _, wrong := range []string{"other_team_state_review", "team_test_state_progress"} {
+		bad := slices.Clone(ids)
+		bad[j] = wrong
+		requestJSON[any](t, h, "POST", path+"/reorder", map[string]any{"stateIds": bad}, 400)
+	}
+	requestJSON[any](t, h, "DELETE", path+"/state_review", nil, 400)
+	ids[i], ids[j] = ids[j], ids[i]
+	saved := requestJSON[[]domain.WorkflowState](t, h, "POST", path+"/reorder", map[string]any{"stateIds": ids}, 200)
+	if len(saved) != len(ids) {
+		t.Fatalf("saved order = %v", workflowOrderIDs(saved))
+	}
+	for pos, state := range saved {
+		if state.ID != "team_test_"+ids[pos] || state.TeamID != "team_test" || state.Position != float64(pos) {
+			t.Fatalf("status %d = %+v", pos, state)
+		}
+	}
+	if got := findIssue(t, db.bootstrap(t).Issues, issue.ID).State.ID; got != "team_test_state_progress" {
+		t.Fatalf("inherited issue status = %q", got)
+	}
+	order := workflowOrderIDs(saved)
+	requestJSON[any](t, h, "POST", "/api/teams/"+child.ID+"/states/reorder", map[string]any{"stateIds": order}, 400)
+	renamed := requestJSON[domain.WorkflowState](t, h, "PATCH", path+"/"+saved[j].ID, map[string]string{"name": "Reviewed"}, 200)
+	if renamed.ID != saved[j].ID || renamed.Name != "Reviewed" {
+		t.Fatalf("rename = %+v", renamed)
+	}
+	if got := findIssue(t, db.bootstrap(t).Issues, issue.ID).State.ID; got != renamed.ID {
+		t.Fatalf("inherited issue after rename = %q", got)
+	}
+	order[i], order[j] = order[j], order[i]
+	again := requestJSON[[]domain.WorkflowState](t, h, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
+	if !slices.Equal(workflowOrderIDs(again), order) || again[i].Name != renamed.Name {
+		t.Fatalf("second order = %+v", again)
+	}
+	settings := requestJSON[domain.TeamSettings](t, h, "PATCH", "/api/teams/team_test/settings", map[string]string{"defaultStateId": "state_todo"}, 200)
+	if settings.DefaultStateID != "team_test_state_todo" {
+		t.Fatalf("default = %q", settings.DefaultStateID)
+	}
+	duplicate := again[len(again)-1]
+	marked := requestJSON[domain.Issue](t, h, "PATCH", "/api/issue-records/"+issue.ID, map[string]string{"stateId": duplicate.ID}, 200)
+	if !duplicate.Reserved || marked.State.ID != duplicate.ID {
+		t.Fatalf("duplicate status = %+v", marked.State)
+	}
+	requestJSON[any](t, h, "DELETE", path+"/"+duplicate.ID, nil, 400)
+	requestJSON[any](t, h, "DELETE", path+"/"+renamed.ID, map[string]string{"replacementStateId": order[j]}, 204)
+}
+
+func TestWorkflowStateFirstDefault(t *testing.T) {
+	db := newScaleDatabase(t)
+	h := db.handler(t, true)
+	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD", "parentTeamId": "team_test"}, 201)
+	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress"}, 201)
+	change := map[string]string{"defaultStateId": "state_todo"}
+	requestJSON[any](t, h, "PATCH", "/api/teams/"+child.ID+"/settings", change, 400)
+	settings := requestJSON[domain.TeamSettings](t, h, "PATCH", "/api/teams/team_test/settings", change, 200)
+	if settings.DefaultStateID != "team_test_state_todo" || findIssue(t, db.bootstrap(t).Issues, issue.ID).State.ID != "team_test_state_progress" {
+		t.Fatal("default and inherited issue must use the copied statuses")
+	}
+}

@@ -628,6 +628,14 @@ func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
+// A settings page can still hold the shared IDs when a team first copies its workflow.
+func workflowStateForEdit(data *domain.Bootstrap, teamID, id string) *domain.WorkflowState {
+	if state := stateForTeam(data, teamID, id); state != nil {
+		return state
+	}
+	return stateForTeam(data, teamID, teamID+"_"+id)
+}
+
 func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 	var input domain.WorkflowStateMutationInput
 	if !decodeJSON(w, r, &input) {
@@ -653,10 +661,7 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		statesBefore, settingsBefore := slices.Clone(data.States), data.TeamSettings[teamID]
 		materializeTeamStates(data, teamID)
-		state := stateForTeam(data, teamID, stateID)
-		if state == nil {
-			state = stateForTeam(data, teamID, teamID+"_"+stateID)
-		}
+		state := workflowStateForEdit(data, teamID, stateID)
 		if state == nil {
 			return errNotFound
 		}
@@ -721,10 +726,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		if teamSettings(data, teamID).InheritWorkflowStatuses {
 			return domain.WorkflowState{}, nil, fmt.Errorf("%w: issue statuses are inherited from the parent team", errInvalid)
 		}
-		state := stateForTeam(data, teamID, stateID)
-		if state == nil {
-			state = stateForTeam(data, teamID, teamID+"_"+stateID)
-		}
+		state := workflowStateForEdit(data, teamID, stateID)
 		if state == nil {
 			return domain.WorkflowState{}, nil, errNotFound
 		}
@@ -742,10 +744,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		var replacement *domain.WorkflowState
 		if input.ReplacementStateID != "" {
-			replacement = stateForTeam(data, teamID, input.ReplacementStateID)
-			if replacement == nil {
-				replacement = stateForTeam(data, teamID, teamID+"_"+input.ReplacementStateID)
-			}
+			replacement = workflowStateForEdit(data, teamID, input.ReplacementStateID)
 			if replacement == nil || replacement.TeamID != teamID || replacement.ID == state.ID {
 				return domain.WorkflowState{}, nil, fmt.Errorf("%w: replacementStateId must be another status in this team", errInvalid)
 			}
@@ -780,11 +779,17 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		}
 		materializeTeamStates(data, teamID)
 		states := statesForTeam(data, teamID)
-		if len(input.StateIDs) != len(states) || !allUniqueStrings(input.StateIDs) {
+		ids := slices.Clone(input.StateIDs)
+		for i, id := range ids {
+			if state := workflowStateForEdit(data, teamID, id); state != nil {
+				ids[i] = state.ID
+			}
+		}
+		if len(ids) != len(states) || !allUniqueStrings(ids) {
 			return errInvalid
 		}
 		lastRank := -1
-		for position, id := range input.StateIDs {
+		for position, id := range ids {
 			state := stateForTeam(data, teamID, id)
 			if state == nil {
 				return errInvalid
@@ -889,14 +894,11 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 		}
 		if input.DefaultStateID != nil {
 			requestedID := *input.DefaultStateID
-			if stateForTeam(data, teamID, requestedID) == nil {
+			if settings.InheritWorkflowStatuses || workflowStateForEdit(data, teamID, requestedID) == nil {
 				return errInvalid
 			}
 			materializeTeamStates(data, teamID)
-			state := stateForTeam(data, teamID, requestedID)
-			if state == nil {
-				state = stateForTeam(data, teamID, teamID+"_"+requestedID)
-			}
+			state := workflowStateForEdit(data, teamID, requestedID)
 			if state == nil {
 				return errInvalid
 			}
@@ -1301,6 +1303,11 @@ func teamSettingsIssueCascade(data *domain.Bootstrap, teamID string, input domai
 	}
 	if input.DefaultStateID != nil && !slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == teamID }) {
 		add(teamID)
+		for _, id := range teamDescendantIDs(data, teamID) {
+			if owner, ok := domain.WorkflowOwner(data.TeamSettings, id); ok && owner == teamID {
+				add(id)
+			}
+		}
 	}
 	if input.Access != nil && strings.EqualFold(*input.Access, "private") && !strings.EqualFold(strings.TrimSpace(data.TeamSettings[teamID].Access), "private") {
 		add(teamID)
@@ -1981,6 +1988,10 @@ func remapInheritedWorkflowIssues(data *domain.Bootstrap, rootTeamID string) {
 			if data.Issues[index].Team.ID != id {
 				continue
 			}
+			if current := stateForTeam(data, id, data.Issues[index].State.ID); current != nil {
+				data.Issues[index].State = *current
+				continue
+			}
 			states := statesForTeam(data, id)
 			next := slices.IndexFunc(states, func(state domain.WorkflowState) bool {
 				return state.Type == data.Issues[index].State.Type && strings.EqualFold(state.Name, data.Issues[index].State.Name)
@@ -2266,7 +2277,7 @@ func materializeTeamStates(data *domain.Bootstrap, teamID string) {
 		data.States = append(data.States, clone)
 	}
 	for index := range data.Issues {
-		if data.Issues[index].Team.ID == teamID {
+		if owner, ok := domain.WorkflowOwner(data.TeamSettings, data.Issues[index].Team.ID); ok && owner == teamID {
 			if state, ok := idMap[data.Issues[index].State.ID]; ok {
 				data.Issues[index].State = state
 			}
