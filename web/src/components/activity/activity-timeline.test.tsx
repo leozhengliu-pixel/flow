@@ -1,3 +1,6 @@
+import { Editor } from '@tiptap/core'
+import { editorViewport } from '@/test/editor-viewport'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
@@ -53,6 +56,82 @@ describe('issue activity timeline', () => {
     expect(container.querySelector('#comment-reply')).toHaveAttribute('data-activity-highlight','enter')
     act(()=>vi.advanceTimersByTime(1))
     expect(container.querySelector('#comment-reply')).toHaveAttribute('data-activity-highlight','exit')
+  })
+
+  it('keeps all 300 comments searchable and reveals comment 250 without mounting distant editors', async () => {
+    const show = editorViewport()
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    const user = userEvent.setup()
+    const react = vi.fn().mockResolvedValue(undefined)
+    const comments = Array.from({ length: 300 }, (_, i) => ({
+      id: String(i), user: viewer, body: `Observation ${i}`, createdAt: new Date(2026, 8, i + 1).toISOString(),
+      reactions: i === 250 ? { '👍': [viewer.id] } : {},
+    } as Comment))
+    comments[250].body = '**Observation 250**'
+    window.history.replaceState(null, '', '#comment-250')
+    try {
+      const { container } = render(<I18nProvider><ActivityTimeline events={[]} comments={comments} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={react}/></I18nProvider>)
+      const card = container.querySelector('[data-activity-anchor="comment-250"]')!
+      expect(card).toHaveAttribute('data-activity-highlight', 'enter')
+      expect(mounts.mock.calls.length).toBeLessThan(10)
+      expect(container).toHaveTextContent('Observation 299')
+      expect(card.querySelector('.comment-body strong')).toHaveTextContent('Observation 250')
+      show([card])
+      await waitFor(() => expect(card.querySelector('[contenteditable="false"] strong')).toHaveTextContent('Observation 250'))
+      expect(card.querySelector('[role=document]')).toHaveAccessibleName('Comment')
+      await user.click(card.querySelector('.reaction-pills button')!)
+      expect(react).toHaveBeenCalledWith('250', '👍')
+      await user.click(card.querySelector('[aria-label="Comment options"]')!)
+      await user.click(await screen.findByRole('menuitem', { name: 'Edit comment' }))
+      await waitFor(() => expect(card.querySelector('[contenteditable="true"]')).toHaveTextContent('Observation 250'))
+    } finally {
+      mounts.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['edit', 'reply'])('retains an unsent %s through incoming changes and collapsing a thread', async mode => {
+    stubEditorEnvironment()
+    const show = editorViewport()
+    const user = userEvent.setup()
+    const root = { id: '250', body: '**Original**', version: 1, user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+    const incoming = { ...root, id: 'earlier', createdAt: '2026-09-01T00:00:00Z' }
+    const timeline = (comments: Comment[]) => <I18nProvider><ActivityTimeline events={[]} comments={comments} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(timeline([root]))
+      const card = document.getElementById('comment-250')!
+      show([card])
+      if (mode === 'edit') {
+        await user.click(screen.getByRole('button', { name: 'Comment options' }))
+        await user.click(await screen.findByRole('menuitem', { name: 'Edit comment' }))
+      } else await user.click(screen.getByRole('button', { name: 'Reply' }))
+      const box = await screen.findByRole('textbox')
+      await user.click(box)
+      await user.keyboard('unsent')
+      show([])
+      rerender(timeline([incoming, { ...root, version: 2, body: 'Remote', resolved: true }]))
+      expect(box).toHaveFocus()
+      expect(box).toHaveTextContent('unsent')
+      show([card])
+      const toggle = screen.getByRole('button', { name: /resolved comment from/ })
+      await user.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await user.click(toggle)
+      expect(box).toBeInTheDocument()
+      expect(box).toHaveTextContent('unsent')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('opens an already collapsed thread when a link targets a reply', () => {
+    const root = { id: 'root', body: 'Root', user: viewer, createdAt: '2026-09-01T00:00:00Z', resolved: true, reactions: {} } as Comment
+    const comments = [root, { ...root, id: '250', parentId: root.id, body: 'Linked' }]
+    const props = { comments, events: [], viewerId: viewer.id, onReply: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn(), onReaction: vi.fn() }
+    const { rerender } = render(<I18nProvider><ActivityTimeline {...props}/></I18nProvider>)
+    const toggle = screen.getByRole('button', { name: /resolved comments from/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    rerender(<I18nProvider><ActivityTimeline {...props} highlightTarget={{ kind: 'comment', id: '250', key: 'notice' }}/></I18nProvider>)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById('comment-250')).toHaveAttribute('data-activity-highlight', 'enter')
   })
 
   it('supports comment deep links without highlighting a different entry for stale IDs', () => {

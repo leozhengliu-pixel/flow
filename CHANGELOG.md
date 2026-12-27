@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long diaries open faster and keep unsaved entries available while scrolling.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.

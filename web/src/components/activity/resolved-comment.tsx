@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronsDownUp, ChevronsUpDown, RotateCcw } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useState, type ReactNode } from 'react'
 import type { Comment, CommentThreadSummary } from '@/types/flow'
 import { useI18n } from '@/i18n/i18n'
 import './resolved-comment.css'
@@ -12,6 +12,8 @@ export type ResolvedCommentProps = {
   /** Controlled expand; defaults to expanded when unresolved. */
   expanded?: boolean
   defaultExpanded?: boolean
+  keepMounted?: boolean
+  revealKey?: string
   onExpandedChange?: (expanded: boolean) => void
   onResolve?: (resolved: boolean) => Promise<void> | void
   hideThreadSeparator?: boolean
@@ -30,6 +32,8 @@ export function ResolvedComment({
   busy = false,
   expanded,
   defaultExpanded,
+  keepMounted,
+  revealKey,
   onExpandedChange,
   onResolve,
   hideThreadSeparator = false,
@@ -39,6 +43,7 @@ export function ResolvedComment({
   const { t } = useI18n()
   const resolved = Boolean(comment.resolved)
   const [internalExpanded, setInternalExpanded] = useState(defaultExpanded ?? !resolved)
+  useLayoutEffect(() => { if (revealKey) setInternalExpanded(true) }, [revealKey])
   const isExpanded = expanded ?? internalExpanded
   const setExpanded = (next: boolean) => {
     onExpandedChange?.(next)
@@ -80,7 +85,7 @@ export function ResolvedComment({
       {!hideThreadSeparator && resolved && isExpanded && showSummary ? null : null}
 
       <div className="resolved-comment__thread" data-expanded={isExpanded || !resolved ? 'true' : 'false'}>
-        {(isExpanded || !resolved) ? children : (
+        {(isExpanded || !resolved || keepMounted) ? children : (
           <p className="resolved-comment__collapsed">{t('Thread collapsed')}</p>
         )}
       </div>
