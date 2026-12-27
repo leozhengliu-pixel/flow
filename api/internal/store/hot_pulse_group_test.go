@@ -749,3 +749,45 @@ func TestPulseLightMentionReadBytes(t *testing.T) {
 		t.Fatalf("possible=%v error=%v read=%d want=%d", possible, err, read, size)
 	}
 }
+
+func TestPulseUpdateDirectoryAuthors(t *testing.T) {
+	old := domain.User{ID: "writer", Name: "oldhandle", DisplayName: "Old Author", AvatarURL: "old.png"}
+	current := domain.User{ID: old.ID, Name: "newhandle", DisplayName: "New Author", Email: "directory@example.test"}
+	missing := domain.User{ID: "former", DisplayName: "Former author"}
+	data := domain.Bootstrap{
+		Workspace:      domain.Workspace{ID: "workspace", URLKey: "profile"},
+		Users:          []domain.User{current},
+		ProjectUpdates: map[string][]domain.ProjectUpdate{"p": {{ID: "update", User: old, Body: "Progress", Comments: []domain.Comment{{User: missing}, {User: old}}}}},
+	}
+	ctx := t.Context()
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"profile": data})
+	read, ok, err := view.BeginPulseRead(ctx, "profile", true)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer read.Close()
+	entry := read.Snapshot.Recent[0]
+	for q, want := range map[string]bool{"oldhandle": false, "old author": false, "newhandle": true, "new author": true, "progress": true} {
+		if got, err := read.MatchSearch(ctx, entry, q); err != nil || got != want {
+			t.Errorf("search %q = %t, want %t, error %v", q, got, want, err)
+		}
+	}
+	check := func(u domain.ProjectUpdate) {
+		t.Helper()
+		want := old
+		want.DisplayName, want.Name, want.AvatarURL = current.DisplayName, current.Name, current.AvatarURL
+		if !reflect.DeepEqual(u.User, want) || !reflect.DeepEqual(u.Comments[1].User, want) || !reflect.DeepEqual(u.Comments[0].User, missing) {
+			t.Error("expected current display fields and preserved attribution")
+		}
+	}
+	if _, err := read.LoadUpdatePage(ctx, "project", "p", 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	check(read.Snapshot.ProjectUpdates["p"][0])
+	if err := read.VisitUpdates(ctx, "project", "p", func(v any) error { check(v.(domain.ProjectUpdate)); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := read.VisitUpdateBodies(ctx, "project", "p", nil, true, func(_ int, v any) error { check(v.(domain.ProjectUpdate)); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}

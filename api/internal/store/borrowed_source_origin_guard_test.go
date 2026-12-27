@@ -234,7 +234,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A cold update source may come from a concurrent request's build;
 		// it is keyed by the metadata revision of this request's snapshot,
 		// the route reference and the selected headers, never the principal.
-		"project_route_authority.go": "fabfbaffd47077a2c4e8a3ac07efe8a01d1e7028ef4fd2fa7ba8216f40d7c4dc",
+		"project_route_authority.go": "6ac2c6dc84d3fba0c2b322a02c3104ecd903183426af28b5c34c4935d66d9419",
 		// Project detail borrows only a matching SQL reader and clears it for
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.

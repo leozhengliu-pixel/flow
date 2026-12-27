@@ -78,7 +78,11 @@ func (r *PulseRead) value(ctx context.Context, node metadataLogicalNode) (reflec
 		return reflect.Value{}, err
 	}
 	r.releases = append(r.releases, release)
-	return node.WireValue(ctx, int(node.cost))
+	value, err := node.WireValue(ctx, int(node.cost))
+	if err == nil && (node.typ == reflect.TypeFor[domain.ProjectUpdate]() || node.typ == reflect.TypeFor[domain.InitiativeUpdate]()) {
+		err = r.updateAuthors(ctx, value)
+	}
+	return value, err
 }
 
 // BeginPulseRead uses the caller’s pinned generation or the installed Pulse source.
@@ -893,6 +897,20 @@ func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, sear
 			if update, err = legacyMetadataRecordField(ctx, update, "User"); err != nil {
 				return false, err
 			}
+			var stored domain.User
+			start := len(r.releases)
+			err = r.project(ctx, update, reflect.ValueOf(&stored).Elem(), []string{"Deleted"})
+			r.releaseSince(start)
+			if err != nil {
+				return false, err
+			}
+			if !stored.Deleted {
+				if user, err := r.author(ctx, entry.AuthorID); err != nil {
+					return false, err
+				} else if user.source != nil {
+					update = user
+				}
+			}
 		}
 		node, err := legacyMetadataRecordField(ctx, update, name)
 		if err != nil {
@@ -929,6 +947,54 @@ func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, sear
 		}
 	}
 	return false, nil
+}
+
+// Use the update's own generation for both display and streaming search.
+// A former member may have only the embedded attribution.
+func (r *PulseRead) author(ctx context.Context, id string) (metadataLogicalNode, error) {
+	if id == "" {
+		return metadataLogicalNode{}, nil
+	}
+	if index, ok, err := metadataAggregateUserIndexOf(ctx, r.field("users")); err != nil || ok {
+		if matches := index.users[id]; len(matches) != 0 {
+			return matches[len(matches)-1].node, nil
+		}
+		return metadataLogicalNode{}, err
+	}
+	found, err := metadataAggregateLookupUser(ctx, r.source, metadataAggregateNativeNode{value: reflect.ValueOf(id)})
+	if err != nil || found == nil {
+		return metadataLogicalNode{}, err
+	}
+	return found.(metadataAggregateStoredNode).value, nil
+}
+
+func (r *PulseRead) updateAuthors(ctx context.Context, update reflect.Value) error {
+	refresh := func(user *domain.User) error {
+		if user.Deleted {
+			return nil
+		}
+		node, err := r.author(ctx, user.ID)
+		if err != nil || node.source == nil {
+			return err
+		}
+		if err := r.project(ctx, node, reflect.ValueOf(user).Elem(), []string{"Name", "DisplayName", "AvatarURL", "Deleted"}); err != nil {
+			return err
+		}
+		if user.Deleted {
+			*user = domain.DeletedUserIdentity(user.ID)
+		}
+		return nil
+	}
+	if err := refresh(update.FieldByName("User").Addr().Interface().(*domain.User)); err != nil {
+		return err
+	}
+	comments := update.FieldByName("Comments").Interface().([]domain.Comment)
+	for i := range comments {
+		if err := refresh(&comments[i].User); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoadUpdates adds complete updates in installed slice order. nil ids loads the
@@ -1203,6 +1269,9 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 				}
 				return err
 			}); err != nil {
+				return err
+			}
+			if err := r.updateAuthors(ctx, value); err != nil {
 				return err
 			}
 			if !lend {
