@@ -75,12 +75,20 @@ func (o *projectCreateOrder) prepare(ctx context.Context, a *smallRecordAttempt,
 	return next, nil
 }
 
+func projectRecordOrder(dialect string, catalog bool) string {
+	const order = " ORDER BY collection_order,"
+	if dialect == "sqlite" && !catalog {
+		return order + "CAST(record_key AS BLOB),record_key"
+	}
+	if dialect == "postgres" {
+		return order + `record_key COLLATE "C"`
+	}
+	return order + "record_key"
+}
+
 func (a *smallRecordAttempt) readProjectCreateRanks(ctx context.Context, keys []RecordKey, catalog bool, visit func(string, projectCreateRank) error) error {
 	where, args := "workspace_key=? AND field='projects'", []any{a.workspace}
-	order := " ORDER BY collection_order,record_key"
-	if a.tx.dialect == "postgres" {
-		order += ` COLLATE "C"`
-	}
+	order := projectRecordOrder(a.tx.dialect, catalog)
 	if len(keys) > 0 {
 		where, args = recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
 		order = ""
@@ -90,8 +98,6 @@ func (a *smallRecordAttempt) readProjectCreateRanks(ctx context.Context, keys []
 	query := "SELECT record_key,collection_order," + a.store.jsonText("data", "position") + " FROM workspace_metadata_records WHERE " + where + order
 	if catalog {
 		query = "SELECT record_key,collection_order," + a.store.jsonText("summary", "position") + " FROM metadata_catalog WHERE " + where + order
-	} else if a.tx.dialect == "sqlite" && len(keys) == 0 {
-		query = "SELECT record_key,collection_order," + a.store.jsonText("data", "position") + " FROM workspace_metadata_records WHERE " + where + " ORDER BY collection_order,CAST(record_key AS BLOB)"
 	}
 	rows, err := a.tx.QueryContext(ctx, query, args...)
 	if err != nil {

@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.
 - When a worker disconnects after saving a chat answer, the server completes the recovered run.
+- Project pages keep tied rows in order and use current statuses during recovery. Retried reads count once toward the same caller’s rate limit.
 - Issue submenus keep focus on the control you choose while the menu opens.
 - Recent items keep the latest visit when you reopen an item while its previous visit is saving.
 - Finishing a bulk issue edit keeps any selection made while the edit was saving.

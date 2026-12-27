@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -332,6 +333,8 @@ func apiEndpointLimitFor(r *http.Request) (apiEndpointLimit, bool) {
 }
 
 type apiRateDecision struct {
+	subject    apiRateSubject
+	keyID      string
 	header     http.Header
 	limited    string
 	retryAfter time.Duration
@@ -451,10 +454,17 @@ func apiRateLimitedRoute(path string) bool {
 }
 
 type readRateChargedKey struct{}
+type readRateRetryKey struct{ url *url.URL }
 
 func (retry *issueReadRetry) charge(w http.ResponseWriter, r *http.Request, limiter *apiRateLimiter, subject apiRateSubject) bool {
-	if retry.rate == nil {
+	if outer, _ := r.Context().Value(readRateRetryKey{r.URL}).(*issueReadRetry); outer != nil && subject.Category != apiRateUnauthenticated {
+		retry.rate = outer.rate
+		defer func() { outer.rate = retry.rate }()
+	}
+	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	if retry.rate == nil || retry.rate.subject != subject || retry.rate.keyID != key.ID {
 		decision := limiter.check(r.Context(), r, subject)
+		decision.subject, decision.keyID = subject, key.ID
 		retry.rate = &decision
 	}
 	return retry.rate.write(w)
@@ -502,7 +512,7 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			if !state.rate.write(w) {
 				return
 			}
-		} else if !limiter.check(r.Context(), r, subject).write(w) {
+		} else if !new(issueReadRetry).charge(w, r, limiter, subject) {
 			return
 		}
 		next.ServeHTTP(w, r)

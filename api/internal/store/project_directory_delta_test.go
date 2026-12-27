@@ -223,7 +223,7 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 			before := SnapshotRecoveryStatsForTesting()
 			full := false
 			observed := WithSQLStatementObserver(ctx, func(q string) {
-				full = full || strings.Contains(q, "field='projects' ORDER BY collection_order,record_key LIMIT")
+				full = full || strings.Contains(q, "field='projects'"+expectedProjectPageOrder(view.dialect)+" LIMIT")
 			})
 			read, err := view.BeginProjectDirectoryQueryWithAccess(observed, access, query)
 			if err != nil {
@@ -447,7 +447,7 @@ func checkProjectDeltaFallback(t *testing.T, view *SQLiteStore, ws, viewer, firs
 	var attempted, fallback bool
 	ctx := WithSQLStatementObserver(snap.Context(), func(q string) {
 		attempted = attempted || strings.Contains(q, "FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?") && strings.Contains(q, "ELSE NULL END")
-		fallback = fallback || strings.Contains(q, "field='projects' ORDER BY collection_order,record_key LIMIT")
+		fallback = fallback || strings.Contains(q, "field='projects'"+expectedProjectPageOrder(view.dialect)+" LIMIT")
 	})
 	read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
 	if err != nil {
@@ -461,4 +461,117 @@ func checkProjectDeltaFallback(t *testing.T, view *SQLiteStore, ws, viewer, firs
 	if got := view.MetadataWorkUsedForTesting(); got != before {
 		t.Fatalf("work before=%d after=%d", before, got)
 	}
+}
+
+func TestProjectDirectoryTiedPages(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 2500)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer
+	tx := projectFixtureTx(t, f)
+	user.DisplayName = "Updated"
+	journalScalePut(t, tx, ws, "users", user.ID, user)
+	for _, id := range []string{"Z", "a"} {
+		p := domain.Project{ID: id, Name: id, TeamIDs: projects[0].TeamIDs}
+		journalScalePut(t, tx, ws, "projects", id, p)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "sqlite" {
+		tx := projectFixtureTx(t, f)
+		dropHistoricalSQLiteMetadataTriggers(t, tx)
+		if _, err := tx.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND field='projects' AND record_key='Z'", ws); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var statement string
+	var args []any
+	page := func(cursor, want string) string {
+		t.Helper()
+		snap, access, query := projectDeltaAccess(t, t.Context(), view, ws, user.ID)
+		defer snap.Close()
+		query.Cursor, query.Limit, query.IncludeTotal = cursor, 1, false
+		ctx := WithSQLStatementArgsObserverForTesting(snap.Context(), func(q string, values []any) {
+			if strings.Contains(q, "field='projects' ORDER BY collection_order,") {
+				if cursor != "" {
+					t.Error("expected installed second page")
+				}
+				statement, args = q, slices.Clone(values)
+			}
+		})
+		read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		if len(read.Page.Items) != 1 || read.Page.Items[0].ID != want || read.Page.NextCursor == "" {
+			t.Fatalf("expected %s and a next cursor, got %+v", want, read.Page)
+		}
+		return read.Page.NextCursor
+	}
+	cursor := page("", "Z")
+	requireProjectDirectoryOrderPlan(t, view, statement, args)
+	if err := view.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	page(cursor, "a")
+}
+
+func TestProjectDirectoryRecoveryStatus(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 5)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer
+	tx := projectFixtureTx(t, f)
+	user.DisplayName = "Updated"
+	journalScalePut(t, tx, ws, "users", user.ID, user)
+	current := domain.ProjectStatus{ID: "edited", Name: "Current", Type: "started", Color: "#225588", Position: 3}
+	journalScalePut(t, tx, ws, "projectStatuses", current.ID, current)
+	for _, i := range []int{0, 1, 3, 4} {
+		projects[i].Status = domain.ProjectStatus{ID: current.ID, Name: "Former", Type: "planned"}
+		if i == 4 {
+			projects[i].Status.ID = "missing"
+		}
+		journalScalePut(t, tx, ws, "projects", projects[i].ID, projects[i])
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(recovering bool) {
+		t.Helper()
+		snap, access, query := projectDeltaAccess(t, t.Context(), view, ws, user.ID)
+		defer snap.Close()
+		query.Limit = 1
+		for _, test := range []struct {
+			filter string
+			total  int64
+			first  int
+			status domain.ProjectStatus
+		}{{"Current", 2, 0, current}, {"started", 2, 0, current}, {"Former", 1, 4, projects[4].Status}, {"", 4, 0, current}} {
+			query.Filters = nil
+			if test.filter != "" {
+				query.Filters = []ProjectDirectoryFilter{{Field: "status", Operator: "is", Values: []string{test.filter}}}
+			}
+			raw := false
+			ctx := WithSQLStatementObserver(snap.Context(), func(q string) {
+				raw = raw || strings.Contains(q, "field='projects' ORDER BY collection_order,")
+			})
+			read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := read.Page
+			if raw != recovering || page.Total != test.total || page.HasMore != (test.total > 1) || len(page.Items) != 1 ||
+				page.Items[0].ID != projects[test.first].ID || page.Items[0].Status != test.status {
+				t.Errorf("filter %q recovery=%t: raw=%t page=%+v", test.filter, recovering, raw, page)
+			}
+			read.Close()
+		}
+	}
+	check(true)
+	if err := view.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
