@@ -556,7 +556,7 @@ func (r *issueHotInputs) loadReferences(ctx context.Context, data *domain.Bootst
 		}
 	}
 	index, _, _ := metadataLogicalField("issueSlas")
-	if rows, ok := r.source.fields[index].issueRows(issues); ok {
+	if rows, ok := r.source.fields[index].issueRows(ctx, r, issues); ok {
 		if err := r.appendSelected(ctx, index, rows); err != nil {
 			return err
 		}
@@ -669,7 +669,7 @@ func (s *metadataLogicalSource) prepareIssueRows(ctx context.Context, field stri
 }
 
 // Writers only consult a completed index of the selected frame.
-func (frame metadataLogicalNode) issueRows(keys map[string]bool) ([]metadataLogicalIndexed, bool) {
+func (frame metadataLogicalNode) issueRows(ctx context.Context, r *issueHotInputs, keys map[string]bool) ([]metadataLogicalIndexed, bool) {
 	s := frame.source
 	if s == nil || !s.memoMu.TryLock() {
 		return nil, false
@@ -682,7 +682,23 @@ func (frame metadataLogicalNode) issueRows(keys map[string]bool) ([]metadataLogi
 	if dir == nil || dir.frame != frame {
 		return nil, false
 	}
-	var rows []metadataLogicalIndexed
+	count := 0
+	for id := range keys {
+		count += len(dir.rows[id])
+	}
+	if count == 0 {
+		return nil, true
+	}
+	bytes := count * int(reflect.TypeFor[metadataLogicalIndexed]().Size())
+	if bytes > metadataWorkBytes() {
+		return nil, false
+	}
+	_, release, err := r.store.tryMetadataWork(ctx, bytes, true)
+	if err != nil {
+		return nil, false
+	}
+	r.release = append(r.release, release)
+	rows := make([]metadataLogicalIndexed, 0, count)
 	for id := range keys {
 		rows = append(rows, dir.rows[id]...)
 	}

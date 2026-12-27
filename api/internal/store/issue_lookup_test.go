@@ -51,12 +51,12 @@ func TestIssueDeadlineSelection(t *testing.T) {
 	}
 	field, _, _ := metadataLogicalField("issueSlas")
 	frame := src.fields[field]
-	if _, ok := frame.issueRows(nil); ok {
+	if _, ok := frame.issueRows(t.Context(), nil, nil); ok {
 		t.Fatal("cold selection built an index")
 	}
 	key := directoryIndexKey{frame.offset, "IssueID"}
 	frame.source.directoryIndexes = map[directoryIndexKey]*directoryFrameIndex{key: {ready: make(chan struct{})}}
-	if _, ok := frame.issueRows(nil); ok {
+	if _, ok := frame.issueRows(t.Context(), nil, nil); ok {
 		t.Fatal("unfinished directory")
 	}
 	delete(frame.source.directoryIndexes, key)
@@ -68,7 +68,7 @@ func TestIssueDeadlineSelection(t *testing.T) {
 	} {
 		other := frame
 		change(&other)
-		if _, ok := other.issueRows(nil); ok {
+		if _, ok := other.issueRows(t.Context(), nil, nil); ok {
 			t.Fatal("mismatched directory")
 		}
 	}
@@ -81,7 +81,7 @@ func TestIssueDeadlineSelection(t *testing.T) {
 	}
 	rows[1].IssueID = "changed"
 	changed := logicalCloneSource(t, domain.Bootstrap{IssueSLAs: rows})
-	if _, ok := changed.fields[field].issueRows(nil); ok {
+	if _, ok := changed.fields[field].issueRows(t.Context(), nil, nil); ok {
 		t.Fatal("used another frame")
 	}
 	// Leave enough space to start reading rows but too little for the
@@ -96,7 +96,7 @@ func TestIssueDeadlineSelection(t *testing.T) {
 			build := &issueReadCounter{Context: t.Context()}
 			changed.prepareIssueRows(build, "issueSlas")
 			// One context check for the directory and two for the slice header.
-			if _, ok := changed.fields[field].issueRows(nil); ok || build.checks.Load() > 3 || directoryIndexBytes.Load() != directoryIndexLimit-free {
+			if _, ok := changed.fields[field].issueRows(t.Context(), nil, nil); ok || build.checks.Load() > 3 || directoryIndexBytes.Load() != directoryIndexLimit-free {
 				t.Fatalf("free %d, attempt %d: ready %v, checks %d", free, attempt, ok, build.checks.Load())
 			}
 		}
@@ -164,7 +164,7 @@ func TestIssueRowWriteDeadlineLookup(t *testing.T) {
 				}
 				return nil
 			})
-			if _, ok := src.fields[field].issueRows(nil); !ok {
+			if _, ok := src.fields[field].issueRows(t.Context(), nil, nil); !ok {
 				t.Fatalf("edit %d did not prepare lookup, err=%v", i, err)
 			}
 			if err != nil || got.SLABreachesAt == nil || !got.SLABreachesAt.Equal(next) || obs.snapshot().rootBody != 0 {
@@ -194,7 +194,7 @@ func TestIssueRowWriteDeadlineLookup(t *testing.T) {
 	}
 	defer src.Release()
 	frame := src.fields[field]
-	if _, ok := frame.issueRows(nil); ok || frame == original {
+	if _, ok := frame.issueRows(t.Context(), nil, nil); ok || frame == original {
 		t.Fatal("expected an unindexed replacement deadline frame")
 	}
 	var obs issueRowSQLObserver
@@ -203,7 +203,9 @@ func TestIssueRowWriteDeadlineLookup(t *testing.T) {
 		obs.record(query)
 		if strings.HasPrefix(query, "SELECT id,data FROM issue_records") && !observed {
 			observed = true
-			rows, ok := frame.issueRows(map[string]bool{issue.ID: true})
+			read := &issueHotInputs{store: f.view}
+			defer read.close()
+			rows, ok := frame.issueRows(t.Context(), read, map[string]bool{issue.ID: true})
 			ready = ok && len(rows) == 1 && rows[0].node.source == frame.source
 		}
 	})

@@ -51,7 +51,7 @@ func TestIssueCreateHistorySelection(t *testing.T) {
 		for _, field := range []string{"issueSlas", "issueSuggestions"} {
 			src.prepareIssueRows(t.Context(), field)
 			index, _, _ := metadataLogicalField(field)
-			if _, ok := src.fields[index].issueRows(nil); !ok {
+			if _, ok := src.fields[index].issueRows(t.Context(), nil, nil); !ok {
 				t.Fatalf("missing %s index", field)
 			}
 		}
@@ -76,7 +76,7 @@ func TestIssueCreateHistorySelection(t *testing.T) {
 			for _, field := range []string{"issueSlas", "issueSuggestions"} {
 				changed.prepareIssueRows(t.Context(), field)
 				index, _, _ := metadataLogicalField(field)
-				if _, ok := changed.fields[index].issueRows(nil); ok {
+				if _, ok := changed.fields[index].issueRows(t.Context(), nil, nil); ok {
 					t.Fatal("unexpected changed frame index", field)
 				}
 			}
@@ -109,7 +109,7 @@ func TestIssueCreateSessionHistoryLookup(t *testing.T) {
 		}
 		for _, field := range []string{"issueSlas", "issueSuggestions"} {
 			index, _, _ := metadataLogicalField(field)
-			if _, ok := src.fields[index].issueRows(nil); !ok {
+			if _, ok := src.fields[index].issueRows(t.Context(), nil, nil); !ok {
 				t.Fatalf("create %d did not prepare %s", n, field)
 			}
 		}
