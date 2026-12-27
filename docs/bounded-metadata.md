@@ -230,6 +230,9 @@ overrides can spend additional headroom. Sizing is per replica.
 | `FLOW_COLD_SLOTS` | One per GiB, from 1 to 4 | Concurrent COLD facades. Each owns a private copy of the decoded workspace. COLD writes still serialize. Positive integer. |
 | `FLOW_COLD_VIEW_LANES` | One per GiB, from 1 to 4 | Concurrent legacy views. Read-only projections clone their output from the shared image. Other views use private copies. Positive integer. |
 | `FLOW_METADATA_READ_CONCURRENCY` | One per 512 MiB, from 4 to 16 | Concurrent issue bootstrap requests. Readers of one generation share its immutable image and reserve their own projection work. Positive integer. |
+| `FLOW_METADATA_READ_QUEUE_LIMIT` | `64` | Maximum number of issue bootstrap requests waiting for a slot. |
+| `FLOW_METADATA_READ_QUEUE_TIMEOUT` | `20s` | `GET /api/issue-records/bootstrap` waits at most 2 seconds for a slot. The first-byte deadline can shorten this wait. |
+| `FLOW_METADATA_READ_WRITE_TIMEOUT` | `2m` | Response write deadline after admission. |
 | `FLOW_COLD_DECODE_CACHE_BYTES` | 35% of the target | Budget for decoded workspace images, including record memos and indexes. The cache evicts entire workspaces in least-recently-used order. An image too large for this budget falls back to request-local reads. `0` turns the cache off. |
 | `FLOW_COLD_DECODE_CACHE_IDLE` | `5m` | A cached image unused this long is dropped. Go duration. |
 | Encoded bootstrap cache | 1/16 of the target | Memory shared by retained JSON and the active cache producer. The issue bootstrap reuses encoded project, initiative and document fields for the same generation and visibility scope after computing live authorization and decorations. Fields that depend on file URL signing are encoded per request. |
