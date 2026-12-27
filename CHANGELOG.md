@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue pickers and Inbox snooze fields keep their text when lists change size.
 - Settings lists keep the active editor or menu open when the number of rows changes.
 - Editing a template issue keeps its saved estimate when the team scale has changed.
 - Bulk menus keep your search and highlighted choice as options change. Clearing labels, projects or assignees requires an explicit choice.

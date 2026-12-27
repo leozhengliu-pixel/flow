@@ -284,3 +284,20 @@ describe('MyIssuesList activity labels in Chinese', () => {
     expect(labels.every(label => !label.hasAttribute('data-i18n-ignore'))).toBe(true)
   })
 })
+
+it('keeps project search while the issue count crosses the window boundary', async () => {
+  const user = userEvent.setup()
+  const project = { id: 'p', name: 'Project one', color: '#444444' }
+  const issues = Array.from({ length: 81 }, (_, i) => issueToExplorerRow(makeIssue({ id: String(i), project }), 'flow'))
+  const list = (count: number) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    <MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: issues.slice(0, count) }]} displayProperties={new Set(['project'])}
+      propertyOptions={explorerPropertyOptions(makeBootstrap())} onPropertyChange={vi.fn()}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(list(80))
+  await user.click(document.querySelector<HTMLElement>('[data-property=project]')!)
+  const input = await screen.findByRole('textbox', { name: 'Set project...' })
+  await user.type(input, 'Quartz')
+  rerender(list(81))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Quartz')
+})

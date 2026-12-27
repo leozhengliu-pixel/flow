@@ -1,3 +1,4 @@
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -269,7 +270,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
-  const virtual = entries.length > (windowed ? 24 : VIRTUALIZATION_THRESHOLD)
+  const { windowed: virtual, focus } = useWindowedRows(entries.length > (windowed ? 24 : VIRTUALIZATION_THRESHOLD))
   const identifierTarget = windowed ? `${listId}-${virtual ? 'virtual' : 'static'}` : undefined
   const identifiers = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.identifier)), [groups])
   const identifierColumn = useIdentifierColumnWidth(identifiers, identifierTarget)
@@ -288,7 +289,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/></div>
-  if (virtual) return <>{identifierColumn.probe}<Virtuoso
+  if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
     role="list"
@@ -303,7 +304,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     endReached={() => onEndReached?.()}
     style={windowed ? undefined : listStyle}
   /></>
-  return <div id={identifierTarget} className={styles.list} role="list" aria-label="Issues" style={windowed ? undefined : listStyle}>
+  return <div {...focus} id={identifierTarget} className={styles.list} role="list" aria-label="Issues" style={windowed ? undefined : listStyle}>
     {identifierColumn.probe}
     {groups.map((group, index) => {
       const collapsed = collapsedGroupIds.has(group.id)

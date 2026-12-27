@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { PropertyMenu } from './property-menu'
 
 const projects = Array.from({ length: 240 }, (_, i) => ({ id: `p${i}`, label: `Project ${i}` }))
@@ -122,4 +123,30 @@ it('keeps the first five project blocks in normal flow and defers layout farther
   const list = screen.getByRole('listbox')
   expect(list.querySelectorAll(':scope > button')).toHaveLength(160)
   expect(list.querySelectorAll(':scope > [role=presentation] > button')).toHaveLength(80)
+})
+
+it.each([[60, 61], [61, 60]])('keeps the focused standard option from %i to %i', (before, after) => {
+  const menu = (count: number) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 320, itemHeight: 32 }}>
+    <PropertyMenu embedded label="Status" options={projects.slice(0, count)}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(menu(before))
+  const row = screen.getByText('Project 2').closest('button')!
+  act(() => row.focus())
+  rerender(menu(after))
+  expect(row).toHaveFocus()
+})
+
+it.each([[60, 61], [61, 60]])('retains the nested standard search from %i to %i', (before, after) => {
+  const submenu = { placeholder: 'Find team', heading: 'Teams', selectedId: '', options: projects.slice(1, 3), onChoose: vi.fn() }
+  const menu = (count: number) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 320, itemHeight: 32 }}>
+    <PropertyMenu embedded label="Team" options={[{ ...projects[0], submenu }, ...projects.slice(1, count)]}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(menu(before))
+  fireEvent.click(screen.getByText('Project 0'))
+  const input = screen.getByPlaceholderText('Find team')
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Project' } })
+  rerender(menu(after))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Project')
 })
