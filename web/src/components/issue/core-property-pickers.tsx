@@ -266,13 +266,14 @@ type IssueAssigneeMenuProps = {
   onInvite?: () => void
 }
 
-function assigneeOptions(people: User[], { assignee, delegate, onDelegate, onRemoveAgent }: IssueAssigneeMenuProps, viewerId: string | undefined, { t, locale }: ReturnType<typeof useI18n>) {
+function assigneeOptions(people: User[], { assignee, delegate, onDelegate, onRemoveAgent }: IssueAssigneeMenuProps, viewerId: string | undefined, { t, locale }: Pick<ReturnType<typeof useI18n>, 't' | 'locale'>) {
   // A delegate the list no longer offers (e.g. lost team access) keeps its row so it can be removed.
   const listed = delegate && !people.some(user => user.id === delegate.id) ? [...people, { ...delegate, app: true }] : people
   const layout = assigneeMenuLayout(listed, { assigneeId: assignee?.id, delegateId: delegate?.id, viewerId, locale })
   const personRow = (user: User, extra: Partial<PropertyOption> = {}): PropertyOption => {
     const display = personDisplayName({ ...user, label: user.displayName })
     const label = displayUserName({ displayName: display, name: user.name && user.name !== user.id ? user.name : display })
+    if (extra.groupId === 'assignee-team-members' && layout.members.length > 60) return { id: user.id, label, ...extra, renderRow: () => personRow(user) }
     const person = { ...user, label }
     return {
       id: user.id,
@@ -318,15 +319,13 @@ function assigneeOptions(people: User[], { assignee, delegate, onDelegate, onRem
 
 export function IssueAssigneeMenu(props: IssueAssigneeMenuProps) {
   const { people, onOpenChange, assignee, delegate, trigger, triggerClassName, ariaLabel, value, hoverContent, hoverClassName, hoverPlacement, delegateSessionActive = false, onAssign, onDelegate, onUnassignAll, onInvite = openMemberInvite } = props
-  const i18n = useI18n()
-  const { t } = i18n
+  const { t, locale } = useI18n()
   useUserPreferences()
   const directory = usePeopleDirectory()
   const readPeople = () => typeof people === 'function' ? people() : people
   const choose = async (id: string) => {
     if (id === ASSIGNEE_INVITE_ID) { onInvite(); return }
-    if (id === delegate?.id) return
-    if (id && readPeople().some(user => user.id === id && user.app)) { await onDelegate(id); return }
+    if (id && readPeople().some(user => user.id === id && user.app)) { if (id !== delegate?.id) await onDelegate(id); return }
     if (id) { await onAssign(id); return }
     // "No assignee" is the current row when nobody is assigned: a delegated agent stays (its submenu removes it).
     if (!assignee) return
@@ -346,7 +345,7 @@ export function IssueAssigneeMenu(props: IssueAssigneeMenuProps) {
     menuContext="Assigned users"
     onOpenChange={onOpenChange}
     onChange={choose}
-    options={present => present ? assigneeOptions(readPeople(), props, props.viewerId ?? directory.viewerId, i18n) : []}
+    options={present => present ? assigneeOptions(readPeople(), props, props.viewerId ?? directory.viewerId, { t, locale }) : []}
     searchPlaceholder={t('Assign to…')}
     searchShortcut="A"
     selectedId={assignee?.id ?? ''}

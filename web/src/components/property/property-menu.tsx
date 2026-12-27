@@ -35,6 +35,7 @@ import { usePhoneSubmenuLevel } from '@/components/ui/use-phone-submenu-level'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
 
 export interface PropertyOption {
+  renderRow?: () => PropertyOption
   searchOnly?: boolean
   person?: PersonIdentity
   id: string
@@ -162,7 +163,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     // Label dots show the colour the theme draws them in.
     const option = labelPicker && rawOption.color ? { ...rawOption, color: labelColors.dot(rawOption.color) } : rawOption
     const person = optionPerson(option, label, directory.users)
-    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' } : option
+    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
   const [activeTrigger, setActiveTrigger] = useState<string>()
@@ -376,6 +377,9 @@ function LabelGroupOption({ group, open, selectedIds, listboxId, onOpenChange, o
 function CommandOption({ option, active, checked, icon, groupName, labelHover = false, listboxId, multi = false, rowIndex, submenuOpen = false, treeThrough, onSubmenuOpenChange, onSubmenuChosen, onChoose, onActive }: { option: PropertyOption; active: boolean; checked: boolean; icon: ReactNode; groupName?: 'detail' | 'path'; labelHover?: boolean; listboxId: string; multi?: boolean; rowIndex?: number; treeThrough?: number[]; submenuOpen?: boolean; onSubmenuOpenChange?: (open: boolean) => void; onSubmenuChosen?: () => void; onChoose: () => void; onActive: () => void }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
+  if (option.renderRow) option = { ...option.renderRow(), ...option }
+  const person = option.person
+  if (person) option = { ...option, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' }
   if (option.submenu) {
     const submenuRow = <OptionSubmenuRow option={option} submenu={option.submenu} active={active} checked={checked} listboxId={listboxId} multi={multi} treeThrough={treeThrough} open={submenuOpen} onOpenChange={next => onSubmenuOpenChange?.(next)} onChosen={onSubmenuChosen} onActive={onActive}/>
     return option.hoverContent && !phone ? <OptionHover besideMenu={option.hoverBesideMenu} className={option.hoverClassName} content={option.hoverContent} suppressed={submenuOpen}>{submenuRow}</OptionHover> : submenuRow
