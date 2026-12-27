@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronsDownUp, ChevronsUpDown, RotateCcw } from 'lucide-react'
-import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Comment, CommentThreadSummary } from '@/types/flow'
 import { useI18n } from '@/i18n/i18n'
 import './resolved-comment.css'
@@ -42,12 +42,12 @@ export function ResolvedComment({
 }: ResolvedCommentProps) {
   const { t } = useI18n()
   const resolved = Boolean(comment.resolved)
-  const [internalExpanded, setInternalExpanded] = useState(defaultExpanded ?? !resolved)
-  useLayoutEffect(() => { if (revealKey) setInternalExpanded(true) }, [revealKey])
-  const isExpanded = expanded ?? internalExpanded
+  const [thread, setThread] = useState({ revealKey, open: !!revealKey || (defaultExpanded ?? !resolved) })
+  if (thread.revealKey !== revealKey) setThread({ revealKey, open: !!revealKey || thread.open })
+  const isExpanded = expanded ?? thread.open
   const setExpanded = (next: boolean) => {
     onExpandedChange?.(next)
-    if (expanded === undefined) setInternalExpanded(next)
+    if (expanded === undefined) setThread({ revealKey, open: next })
   }
 
   const summary = comment.threadSummary
