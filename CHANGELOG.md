@@ -77,7 +77,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The sidebar loads drafts in pages of up to 1,000 drafts and 4 MiB each, including on direct links to documents and issues. It keeps earlier pages and retries temporary failures, including on the first background read. Draft changes update the count as you work.
 - When initiative summaries are too large to load together, the browser loads the full workspace.
 - Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
-- Agent chat history opens with the newest conversations and loads older ones as you scroll or search. Chats related to the page you’re on appear first. **Retry** continues from the failed page. Restored chats reappear while history is open.
+- Agent chat history opens with the newest conversations and loads older ones as you scroll or search. Arrow Down keeps your place while the next page loads. Chats related to the page you’re on appear first. **Retry** continues from the failed page. Restored chats reappear while history is open.
 - Project and document tasks look up the people named in each task so Flow can deliver prompts to apps and workers in large workspaces.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures. Scheduled loops first recheck the schedule.
