@@ -56,7 +56,15 @@ export class PagedIssueCache {
     const starts = this.starts.get(group) ?? [0]
     starts[page + 1] = starts[page] + value.items.length
     this.starts.set(group, starts)
-    value = { ...value, items: value.items.map(listIssue), related: value.related?.map(listIssue) }
+    const latest = new Map(issuePageHierarchy(value).map(issue => [issue.id, issue]))
+    for (const block of this.pages.values()) {
+      for (const cached of issuePageHierarchy(block)) {
+        const incoming = latest.get(cached.id)
+        if (incoming && (cached.version ?? 0) > (incoming.version ?? 0)) latest.set(cached.id, cached)
+      }
+    }
+    const row = (issue: Issue) => listIssue(latest.get(issue.id) ?? issue)
+    value = { ...value, items: value.items.map(row), related: value.related?.map(row) }
     this.bytes -= this.sizes.get(key) ?? 0
     const size = blockBytes(value)
     this.sizes.set(key, size); this.bytes += size

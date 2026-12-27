@@ -35,6 +35,23 @@ describe('bounded issue page cache', () => {
     expect(cache.get('started', 9999)?.items.length).toBe(100)
   }, 20000)
 
+  it('keeps newer rows and relatives when an older page arrives, including across groups', () => {
+    const cache = new PagedIssueCache()
+    const items = [makeIssue({ id: 'child', version: 3 })]
+    const related = [makeIssue({ id: 'parent', version: 4 })]
+    cache.put('a', 0, { items, related, hasMore: false })
+    for (const issue of [...items, ...related]) cache.update({ ...issue, version: 5, title: 'Latest' })
+    for (const group of ['a', 'b']) {
+      cache.put(group, 0, { items, related, hasMore: true, nextCursor: 'next' })
+      const page = cache.peek(group, 0)!
+      expect(page.items[0]).toMatchObject({ version: 5, title: 'Latest' })
+      expect(page.related?.[0]).toMatchObject({ version: 5, title: 'Latest' })
+      expect(page.nextCursor).toBe('next')
+    }
+    cache.put('b', 0, { items: [makeIssue({ id: 'child', version: 6 })], hasMore: false })
+    expect(cache.peek('b', 0)?.items[0].version).toBe(6)
+  })
+
   it('keeps a newer page row and related issue when a bulk reply arrives late', () => {
     const cache = new PagedIssueCache()
     const newer = makeIssue({ version: 5 })
