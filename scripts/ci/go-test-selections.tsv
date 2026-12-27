@@ -783,6 +783,7 @@ dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestInitiativesManifestBudgetFallback
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential

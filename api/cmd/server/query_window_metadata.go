@@ -24,7 +24,7 @@ func (s *server) queryWindowMetadataScaleMetadata(w http.ResponseWriter, r *http
 		snapshot, err = s.store.ReadScaleSnapshot(r.Context(), workspaceKey(r), authUser(r).ID, s.authDisabled)
 	}
 	if err != nil {
-		if projectsManifest && errors.Is(err, store.ErrScaleSnapshotLimit) {
+		if manifest && errors.Is(err, store.ErrScaleSnapshotLimit) {
 			s.writeSyncFallbackManifest(w, r, "snapshot_ceiling")
 		} else if errors.Is(err, store.ErrRecordJournalCoverage) {
 			if manifest {
