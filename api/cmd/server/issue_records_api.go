@@ -767,7 +767,7 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, http.StatusForbidden, issueEditForbiddenMessage)
 		return nil
 	}
-	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoop(page.Items[0], input) {
+	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoopBeforeSettings(page.Items[0], input) {
 		// grantWrite validates a pinned result after releasing the snapshot.
 		_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); !pinned && read.HasPointPolicy() {
@@ -964,7 +964,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 				return store.ErrIssueVersion
 			}
 		}
-		if issueUpdateIsNoop(*issue, input) {
+		if issueUpdateIsNoopBeforeSettings(*issue, input) {
 			return store.ErrNoMutation
 		}
 		previousDocumentID := "document_content_" + issue.ID
@@ -1288,6 +1288,18 @@ func sameStringSet(left, right []string) bool {
 	return true
 }
 
+func sameEstimate(current *float64, requested float64) bool {
+	if current == nil {
+		return requested == -1
+	}
+	return *current == requested
+}
+
+// Only the writer can tell whether a supplied zero means clear.
+func issueUpdateIsNoopBeforeSettings(issue domain.Issue, input domain.IssueUpdateInput) bool {
+	return (input.Estimate == nil || *input.Estimate != 0) && issueUpdateIsNoop(issue, input)
+}
+
 func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 	if input.Description != nil || input.DescriptionState != nil || input.DescriptionData != nil || input.ContentState != nil || input.ExpectedDocumentVersion != nil || len(input.DocumentUpdateIDs) > 0 {
 		return false
@@ -1304,15 +1316,8 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 	if input.Priority != nil && *input.Priority != issue.Priority {
 		return false
 	}
-	if input.Estimate != nil {
-		current := 0.0
-		if issue.Estimate != nil {
-			current = *issue.Estimate
-		}
-		// -1 clears the estimate: on an unestimated issue it changes nothing.
-		if current != *input.Estimate && !(*input.Estimate == -1 && issue.Estimate == nil) {
-			return false
-		}
+	if input.Estimate != nil && !sameEstimate(issue.Estimate, *input.Estimate) {
+		return false
 	}
 	if input.AssigneeID != nil {
 		current := ""

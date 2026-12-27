@@ -396,3 +396,35 @@ func TestMCPSaveIssueMovesIssueToAnotherTeam(t *testing.T) {
 		t.Fatalf("a refused move changed the issue: %+v %v", after.Team, err)
 	}
 }
+
+func TestInheritedEstimateMoveHistory(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{"parentTeamId": f.teamA.ID, "estimateType": "flow"}, http.StatusOK)
+	for _, tc := range []struct {
+		scale       string
+		input, want *float64
+	}{
+		{"notUsed", new(3.0), nil}, {"notUsed", nil, nil}, {"flow", nil, new(21.0)}, {"flow", new(0.0), new(0.0)},
+	} {
+		requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamA.ID+"/settings", map[string]any{"estimateType": tc.scale, "estimateAllowZero": true}, http.StatusOK)
+		issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records", map[string]any{"teamId": f.teamA.ID, "title": "Move", "estimate": 21}, http.StatusCreated)
+		input := map[string]any{"teamId": f.teamB.ID}
+		if tc.input != nil {
+			input["estimate"] = *tc.input
+		}
+		path := "/api/issue-records/" + issue.ID
+		moved := requestJSON[domain.Issue](t, f.handler, http.MethodPatch, path, input, http.StatusOK)
+		if (moved.Estimate == nil) != (tc.want == nil) || tc.want != nil && *moved.Estimate != *tc.want {
+			t.Fatalf("wrong estimate after move to %s: %v", tc.scale, moved.Estimate)
+		}
+		if tc.want == nil {
+			history := requestJSON[store.IssueHistory](t, f.handler, http.MethodGet, path+"/history", nil, http.StatusOK)
+			if !slices.ContainsFunc(history.Activities, func(e domain.ActivityEvent) bool {
+				value, changed := e.Metadata["estimate"]
+				return changed && value == "" && e.Metadata["estimateBefore"] == "21"
+			}) {
+				t.Error("missing original estimate in move history")
+			}
+		}
+	}
+}

@@ -78,3 +78,59 @@ func TestArchivedIssueContentRequiresSeparateRestoration(t *testing.T) {
 		})
 	}
 }
+
+func TestInheritedEstimateWritesAndArchive(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	parent := "/api/teams/" + f.teamA.ID + "/settings"
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{"parentTeamId": f.teamA.ID, "estimateAllowZero": false}, http.StatusOK)
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateType": "fibonacci", "estimateAllowZero": true}, http.StatusOK)
+	for _, path := range []string{"/api/issue-records", "/api/issues"} {
+		t.Run(path, func(t *testing.T) {
+			create := func(estimate any) domain.Issue {
+				return requestJSON[domain.Issue](t, f.handler, http.MethodPost, path, map[string]any{"teamId": f.teamB.ID, "title": "Estimate", "estimate": estimate}, http.StatusCreated)
+			}
+			if got := create(0).Estimate; got == nil || *got != 0 {
+				t.Error("create lost zero")
+			}
+			issue := create(nil)
+			patch := func(input map[string]any) domain.Issue {
+				return requestJSON[domain.Issue](t, f.handler, http.MethodPatch, path+"/"+issue.ID, input, http.StatusOK)
+			}
+			zero := map[string]any{"estimate": 0}
+			clear := map[string]any{"estimate": -1}
+			if got := patch(zero); got.Estimate == nil || *got.Estimate != 0 || patch(zero).Version != got.Version {
+				t.Error("zero must change an empty estimate exactly once")
+			}
+			if patch(clear).Estimate != nil {
+				t.Error("zero was not cleared")
+			}
+			batch := map[string]any{"issueIds": []string{issue.ID}, "update": zero}
+			if got := requestJSON[[]domain.Issue](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusOK); len(got) != 1 || got[0].Estimate == nil || *got[0].Estimate != 0 {
+				t.Error("batch lost zero")
+			}
+			archived := patch(map[string]any{"archived": true})
+			if patch(zero).Version != archived.Version {
+				t.Error("repeated zero changed archive")
+			}
+			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, clear, http.StatusBadRequest)
+			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, map[string]any{"archived": false, "estimate": 0}, http.StatusBadRequest)
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": false}, http.StatusOK)
+			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, zero, http.StatusBadRequest)
+			requestJSON[any](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusBadRequest)
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": true}, http.StatusOK)
+			issue = create(nil)
+			archived = patch(map[string]any{"archived": true})
+			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, zero, http.StatusBadRequest)
+			batch["issueIds"] = []string{issue.ID}
+			requestJSON[any](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusBadRequest)
+			if got := patch(clear); got.Estimate != nil || got.Version != archived.Version {
+				t.Error("archive changed")
+			}
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": false}, http.StatusOK)
+			if got := patch(zero); got.Estimate != nil || got.Version != archived.Version {
+				t.Error("clearing an empty estimate changed archive")
+			}
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": true}, http.StatusOK)
+		})
+	}
+}

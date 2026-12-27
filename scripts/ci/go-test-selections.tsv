@@ -856,7 +856,9 @@ dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInboxProjectWritersKeepEdits
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
+dialect	./cmd/server	TestInheritedEstimateMoveHistory
 dialect	./cmd/server	TestInheritedEstimateSettingsAndTemplates
+dialect	./cmd/server	TestInheritedEstimateWritesAndArchive
 dialect	./cmd/server	TestInitiativeDetailDuringPeerLag
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent

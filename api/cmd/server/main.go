@@ -6534,6 +6534,16 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 }
 
 func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput) (map[string]string, error) {
+	if input.Estimate != nil {
+		if *input.Estimate < 0 && *input.Estimate != -1 {
+			return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
+		}
+		if input.TeamID == nil || *input.TeamID == issue.Team.ID {
+			if *input.Estimate == 0 && !domain.EffectiveEstimates(data.TeamSettings, issue.Team.ID).EstimateAllowZero {
+				input.Estimate = new(-1.0)
+			}
+		}
+	}
 	if err := checkArchivedIssueUpdate(*issue, input); err != nil {
 		return nil, err
 	}
@@ -6574,7 +6584,12 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		if nextTeam.RetiredAt != nil {
 			return nil, fmt.Errorf("%w: team is retired", errInvalid)
 		}
-		moveIssueToTeam(data, issue, nextTeam, nil, changes)
+		scale := moveIssueToTeam(data, issue, nextTeam, nil, changes)
+		if scale.EstimateType == "notUsed" {
+			input.Estimate = nil // The move already recorded the original estimate.
+		} else if input.Estimate != nil && *input.Estimate == 0 && !scale.EstimateAllowZero {
+			input.Estimate = new(-1.0)
+		}
 	}
 	if input.Title != nil && strings.TrimSpace(*input.Title) != issue.Title {
 		changes["title"] = *input.Title
@@ -6694,18 +6709,13 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		issue.PriorityLabel = priorityLabel(*input.Priority)
 		changes["priority"] = issue.PriorityLabel
 	}
-	if input.Estimate != nil {
-		// -1 clears the estimate. 0 is a real estimate only for teams that allow
-		// zero estimates; otherwise it also clears, as it always has.
-		if *input.Estimate < 0 && *input.Estimate != -1 {
-			return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
-		}
+	if input.Estimate != nil && !sameEstimate(issue.Estimate, *input.Estimate) {
 		if issue.Estimate != nil {
 			changes["estimateBefore"] = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64)
 		} else {
 			changes["estimateBefore"] = ""
 		}
-		if *input.Estimate < 0 || (*input.Estimate == 0 && !teamSettings(data, issue.Team.ID).EstimateAllowZero) {
+		if *input.Estimate < 0 {
 			issue.Estimate = nil
 		} else {
 			estimate := *input.Estimate
