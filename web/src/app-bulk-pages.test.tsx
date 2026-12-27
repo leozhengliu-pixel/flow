@@ -91,6 +91,7 @@ async function select(page: 'project' | 'cycle', count: number, options: { mixed
     const path = new URL(url, location.origin).pathname
     if (path === '/api/auth/session') return Response.json({ user: viewer })
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (path === records) return Response.json({ items: pages, hasMore: false })
     if (path === records + '/bootstrap') return Response.json(data)
     if (path === records + '/visibility') return Response.json({ ids: data.issues.map(issue => issue.id) })
     if (path === records + '/project-summary') return Response.json({ total: count, started: count, labels: {}, milestones: {}, assignees: {} })
@@ -163,6 +164,22 @@ it('undoes only the refused team’s optimistic edit and retains the selection',
   expect(patches).toHaveLength(0)
   expect(error).toHaveBeenCalledWith('Could not update issues', expect.anything())
   expect(screen.getByText('Prioritize 3')).toBeVisible()
+})
+
+it('previews paged cycle edits and undoes the whole batch when one issue is refused', async () => {
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const { batches, patches } = await select('cycle', 2, { paged: true, refuse: 'row-1', hold })
+  fireEvent.click(screen.getByText('Prioritize 2'))
+  await flush()
+  const priorities = () => pages.map(row => screen.getByTestId(row.id).textContent)
+  expect(priorities()).toEqual(['1', '1'])
+  release()
+  await flush()
+  expect(priorities()).toEqual(['2', '2'])
+  expect(batches).toHaveLength(1)
+  expect(patches).toHaveLength(0)
+  expect(screen.getByText('Prioritize 2')).toBeVisible()
 })
 
 it('uses the confirmed cycle batch version for a following single edit', async () => {
