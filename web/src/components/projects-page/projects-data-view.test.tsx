@@ -1,3 +1,5 @@
+import { teammate } from '@/test/fixtures'
+import { PeopleProvider } from '@/components/property/people-provider'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -309,4 +311,34 @@ describe('ProjectsDataView project menu', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Projects couldn't load")
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   })
+})
+
+it('keeps suspended members removable in the project row menu', async () => {
+  const user = userEvent.setup()
+  const onPropertyChange = vi.fn()
+  const users = [{ ...teammate, active: false }]
+  render(<I18nProvider><PeopleProvider users={users} members={[{ user: teammate, status: 'suspended', role: 'member', joinedAt: '' }]}>
+    <ProjectsDataView groups={[{ id: 'all', name: '', projects: [{ ...project, memberIds: [teammate.id] }] }]}
+      propertyOptions={{ members: [] }} onPropertyChange={onPropertyChange}/>
+  </PeopleProvider></I18nProvider>)
+  fireEvent.contextMenu(screen.getByRole('row', { name: project.name }))
+  await user.click(screen.getByRole('menuitem', { name: /^Members/ }))
+  await user.click(screen.getByText('Teammate'))
+  expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'members', '')
+})
+
+it('shows the suspended project lead while allowing No lead', async () => {
+  const onPropertyChange = vi.fn()
+  const lead = { ...teammate, active: false }
+  render(<I18nProvider><PeopleProvider users={[lead]} members={[{ user: lead, status: 'suspended', role: 'member', joinedAt: '' }]}>
+    <ProjectsDataView groups={[{ id: 'all', name: '', projects: [{ ...project, lead: { id: lead.id, name: lead.displayName } }] }]}
+      propertyOptions={{ lead: [{ value: '', label: 'No lead' }] }} onPropertyChange={onPropertyChange}/>
+  </PeopleProvider></I18nProvider>)
+  fireEvent.contextMenu(screen.getByRole('row', { name: project.name }))
+  await userEvent.click(screen.getByRole('menuitem', { name: /^Project lead/ }))
+  const current = screen.getByRole('menuitem', { name: /Teammate/ })
+  expect(current).toHaveAttribute('aria-checked', 'true')
+  expect(current).toHaveAttribute('data-disabled')
+  await userEvent.click(screen.getByText('No lead'))
+  expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'lead', '')
 })

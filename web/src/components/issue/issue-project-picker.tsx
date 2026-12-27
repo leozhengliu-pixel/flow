@@ -44,7 +44,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   const onlineUserIds = new Set([data.viewer.id, ...presence.map(item => item.user.id)])
-  const peopleChoices = projectPeopleChoices(data.users, data.invitations, onlineUserIds)
+  const peopleChoices = projectPeopleChoices(data.users, data.invitations, onlineUserIds, data.members)
   const rootRef = useRef<HTMLDivElement>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createdProjects, setCreatedProjects] = useState<Project[]>([])

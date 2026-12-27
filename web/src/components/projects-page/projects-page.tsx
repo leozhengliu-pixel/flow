@@ -140,7 +140,7 @@ export type ProjectsPageProps = {
   /** Workspace feature flags; feature-dependent display properties (Initiatives, Customers) follow them. */
   featureFlags?: Record<string, boolean>
   /** Customers and their requests: the Customers / Customer revenue properties, orderings and filters. */
-  customerData?: Pick<BootstrapData, 'customers' | 'customerRequests' | 'viewer' | 'users'> & Partial<Pick<BootstrapData, 'customerStatuses' | 'customerTiers' | 'workspaceSettings' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>>
+  customerData?: Pick<BootstrapData, 'customers' | 'customerRequests' | 'viewer' | 'users'> & Partial<Pick<BootstrapData, 'members' | 'customerStatuses' | 'customerTiers' | 'workspaceSettings' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>>
   teamSettings?: TeamHierarchySettings
   teamParents?: Record<string, string>
   viewerId?: string
@@ -586,7 +586,7 @@ export function ProjectsPage({
     return ids
   }, [currentViewerId, presence])
   const dependencyUsers = useMemo(() => firstById(users), [users])
-  const peopleChoices = useMemo(() => projectPeopleChoices(users, invitations, onlineUserIds), [invitations, onlineUserIds, users])
+  const peopleChoices = useMemo(() => projectPeopleChoices(users, invitations, onlineUserIds, customerData?.members), [invitations, onlineUserIds, customerData?.members, users])
   // The directory lists active projects only: archived ones live in the archive, where they can be restored.
   // The server pages already exclude them; this also covers local data and a project archived while open.
   const scopedProjects = useMemo(() => {

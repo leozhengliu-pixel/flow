@@ -54,6 +54,7 @@ const priorityRule: Record<string, PriorityInboxRuleId> = {
 }
 
 interface InboxProjection extends InboxNotificationRowData {
+  occurrenceCount?: number
   issueId: string
   sourceType: 'comment' | 'activity'
   sourceId: string
@@ -125,6 +126,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const paged = Boolean(data.issueCollectionPaged)
   // Desktop/email notifications link to `/inbox?notification=<id>`.
   const [linkedId, setLinkedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
+  const linkedSession = useRef(Boolean(linkedId))
   const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
   const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
@@ -208,7 +210,24 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     if (filters.length) url.searchParams.set('filter', encodeInboxFilters(filters))
     else url.searchParams.delete('filter')
     window.history.replaceState(window.history.state, '', url)
-  }, [filters])
+    const restore = () => {
+      const id = new URL(window.location.href).searchParams.get('notification')
+      linkedSession.current = Boolean(id)
+      setLinkedId(paged ? id : null)
+      setSelectedId(paged ? null : id)
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [filters, paged])
+
+  useEffect(() => {
+    if (linkedId) return
+    const url = new URL(window.location.href)
+    if (!linkedSession.current) return
+    if (selectedId) url.searchParams.set('notification', selectedId)
+    else url.searchParams.delete('notification')
+    window.history.replaceState(window.history.state, '', url)
+  }, [linkedId, selectedId])
 
   // Until the first paged load lands, keep a `?notification=` selection from a desktop/email link.
   // Paged workspaces fetch notifications directly via GET /api/notifications, so once that authorized
@@ -220,7 +239,11 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const [syncedSource, setSyncedSource] = useState<{ listPending: boolean; source: InboxProjection[] }>()
   if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {
     setSyncedSource({ listPending, source })
-    setNotifications(source)
+    const prior = new Map(notifications.map(row => [row.id, row]))
+    setNotifications(source.map(row => {
+      const previous = prior.get(row.id)
+      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
+    }))
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
 
@@ -244,9 +267,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       if (paged) { refreshAfterConfirmedWrite(reloadPaged) }
     }
     return {
-    setRead: async (id, read) => {
-      applied(await updateInboxNotification(id, { read }))
-    },
+    setRead: (id, read) => updateInboxNotification(id, { read }).then(updated => () => applied(updated)),
     delete: async id => {
       applied(await updateInboxNotification(id, { deleted: true }))
     },
@@ -296,23 +317,27 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     setSelectedId(current => {
       if (!current) return current
       const projection = tabNotifications.find(notification => notification.id === current) ?? sourceByIdRef.current.get(current)
-      return projection && matchesInboxTab(projection, scope) ? current : null
+      return projection && (linkedSession.current || matchesInboxTab(projection, scope)) ? current : null
     })
   }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
   const now = useCurrentTimeMs()
+  const unreadFirst = displayOptions.showUnreadFirst || displayOptions.unreadGrouping === 'focus'
+  const [openedUnread, setOpenedUnread] = useState(NO_RETAINED_IDS)
+  if (!unreadFirst && openedUnread.size) setOpenedUnread(NO_RETAINED_IDS)
   const visibleNotifications = useMemo(() => {
     let visible = tabNotifications.filter(notification => {
       if (!displayOptions.showSnoozed && notification.snoozedUntil && new Date(notification.snoozedUntil).getTime() > now) return false
       return (displayOptions.showRead || !notification.read || retainedIds.has(notification.id)) && filters.every(filter => notificationMatchesFilter(notification, filter))
     })
+    const read = (row: InboxProjection) => row.read && !openedUnread.has(row.id)
     visible = [...visible].sort((left, right) => {
-      if ((displayOptions.showUnreadFirst || displayOptions.unreadGrouping === 'focus') && left.read !== right.read) return left.read ? 1 : -1
+      if (unreadFirst && read(left) !== read(right)) return read(left) ? 1 : -1
       if (displayOptions.ordering === 'priority') return sortablePriority(left.issuePriority) - sortablePriority(right.issuePriority) || new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime()
       const delta = new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime()
       return displayOptions.ordering === 'newest' ? delta : -delta
     })
     return visible
-  }, [displayOptions, filters, now, retainedIds, tabNotifications])
+  }, [displayOptions, filters, now, openedUnread, retainedIds, tabNotifications, unreadFirst])
   const filterHiddenCount = useMemo(() => {
     const withoutFilters = tabNotifications.filter(notification => notificationVisibleForDisplay(notification, displayOptions, retainedIds))
     return Math.max(0, withoutFilters.length - withoutFilters.filter(notification => filters.every(filter => notificationMatchesFilter(notification, filter))).length)
@@ -332,11 +357,17 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ])
   }
 
-  return <InboxPage
+  return <InboxPage key={contextScope}
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
-    onSelectedIdChange={id => { setLinkedId(null); setSelectedId(id) }}
+    onSelectedIdChange={id => {
+      if (unreadFirst && id && visibleNotifications.some(row => row.id === id && !row.read)) {
+        setOpenedUnread(current => new Set(current).add(id))
+      }
+      setLinkedId(null)
+      setSelectedId(id)
+    }}
     adapter={adapter}
     displayOptions={displayOptions}
     onDisplayOptionsChange={setDisplayOptions}
@@ -846,7 +877,8 @@ function projectInbox(data: BootstrapData, t: (source: string) => string, change
   })
   const overrides = new Map(data.notifications.map(({ id, type, category, sourceType }) =>
     [id, changes[priorityRule[category === 'documents' || (sourceType === 'project' && category === 'subscriptions') ? category : type]]]))
-  return rows.map(row => ({ ...row, priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
+  const occurrences = new Map(data.notifications.map(item => [item.id, item.occurrenceCount]))
+  return rows.map(row => ({ ...row, occurrenceCount: occurrences.get(row.id), priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
 }
 
 /** Team membership for the Team filter: the issue's team, the project's teams, or the initiative's teams. */

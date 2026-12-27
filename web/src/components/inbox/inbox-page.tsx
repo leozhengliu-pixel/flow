@@ -89,7 +89,7 @@ export function InboxPage(props: InboxPageProps) {
     const id = selected?.id
     controller.actions.close()
     window.requestAnimationFrame(() => {
-      if (!id) return
+      if (!id || document.activeElement !== document.body) return
       compositionRef.current?.querySelector<HTMLElement>(`[data-notification-id="${escapeSelector(id)}"] [role="link"]`)?.focus()
     })
   }
