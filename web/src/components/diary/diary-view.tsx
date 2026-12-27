@@ -22,20 +22,26 @@ import {
 import './diary.css'
 import { documentContentPending } from '@/lib/resource-bodies'
 
-type DiaryProps = { data: BootstrapData; onReload?: () => Promise<void> }
-
-export function DiaryView(props: DiaryProps) {
-  return <PersonalDiary key={JSON.stringify([props.data.workspace?.id, props.data.viewer.id])} {...props} />
-}
-
-function PersonalDiary({ data, onReload }: DiaryProps) {
+export function DiaryView({
+  data,
+  onReload,
+}: {
+  data: BootstrapData
+  onReload?: () => Promise<void>
+}) {
   const { t } = useI18n()
   const [entries, setEntries] = useState<DiaryEntry[]>(() =>
     data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
   )
   const [busy, setBusy] = useState(false)
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const latest = useRef<Record<string, string>>({})
+  type Draft = { base: DiaryEntry; content: string; state?: 'saving' | 'queued' | 'conflict' }
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const latest = useRef<Record<string, Draft>>({})
+  const setDraft = (id: string, draft?: Draft) => {
+    if (draft) latest.current[id] = draft
+    else delete latest.current[id]
+    setDrafts({ ...latest.current })
+  }
 
   const diaryVersions = useMemo(() => JSON.stringify(data.documents
     .filter(doc => !doc.archivedAt && isDiaryDocument(doc, data.viewer))
@@ -67,7 +73,7 @@ function PersonalDiary({ data, onReload }: DiaryProps) {
     window.addEventListener('focus', resume, { signal })
     void read()
     return () => controller.abort()
-  }, [diaryVersions])
+  }, [data.workspace?.id, data.viewer.id, diaryVersions])
   useEffect(() => { retry.current?.() }, [data.documents])
 
   const weeks = useMemo(() => groupDiaryByWeek(entries), [entries])
@@ -78,7 +84,6 @@ function PersonalDiary({ data, onReload }: DiaryProps) {
     try {
       const created = await createDocument(diaryCreatePayload())
       setEntries(current => [toDiaryEntry(created), ...current.filter(item => item.id !== created.id)])
-      setDrafts(current => ({ ...current, [created.id]: created.content ?? '' }))
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not create diary entry'))
@@ -87,31 +92,39 @@ function PersonalDiary({ data, onReload }: DiaryProps) {
     }
   }
 
-  const persistEntry = async (entry: DiaryEntry, content: string) => {
-    if (content === entry.content) return
+  const persistEntry = async ({ id, document }: DiaryEntry) => {
+    const draft = latest.current[id]
+    if (!draft || draft.state === 'conflict') return
+    if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
+    const { base: entry, content } = draft
+    if (content === entry.content) return setDraft(id)
+    setDraft(id, { ...draft, state: 'saving' })
     if (isEmptyDiaryContent(content)) {
       try {
+        if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
         await deleteDocument(entry.id)
         setEntries(current => current.filter(item => item.id !== entry.id))
-        setDrafts(current => {
-          const next = { ...current }
-          delete next[entry.id]
-          return next
-        })
+        setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
       } catch (error) {
+        setDraft(id, { ...latest.current[id], state: undefined })
         toast.error(error instanceof Error ? error.message : t('Could not delete empty diary entry'))
       }
       return
     }
     try {
       const updated = await updateDocument(entry.id, {
+        expectedVersion: entry.document.version ?? 0,
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
       })
       setEntries(current => current.map(item => (item.id === entry.id ? toDiaryEntry(updated) : item)))
+      const next = latest.current[id]
+      setDraft(id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
+      if (next.state === 'queued') void persistEntry(toDiaryEntry(updated))
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
+      setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
       toast.error(error instanceof Error ? error.message : t('Could not save diary entry'))
     }
   }
@@ -148,21 +161,19 @@ function PersonalDiary({ data, onReload }: DiaryProps) {
         <div className="diary-week" key={week.key}>
           <div className="diary-week__label">{week.label}</div>
           {week.entries.map(entry => {
-            const value = drafts[entry.id] ?? entry.content
+            const value = drafts[entry.id]?.content ?? entry.content
             return (
               <article className="diary-entry" key={entry.id}>
                 <div className="diary-entry__date">
                   <CalendarDays size={14} aria-hidden="true" />
                   <strong>{formatDiaryHeading(entry.date)}</strong>
                 </div>
-                <div className="diary-entry__editor">
+                <div className="diary-entry__editor" onFocusCapture={() => setDraft(entry.id, latest.current[entry.id] ?? { base: entry, content: value })}>
+                  {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
                   <MentionTextField
                     ariaLabel={t('Diary entry')}
-                    onBlur={() => void persistEntry(entry, latest.current[entry.id] ?? entry.content)}
-                    onChange={next => {
-                      latest.current[entry.id] = next
-                      setDrafts(current => ({ ...current, [entry.id]: next }))
-                    }}
+                    onBlur={() => void persistEntry(entry)}
+                    onChange={content => setDraft(entry.id, { ...(latest.current[entry.id] ?? { base: entry }), content })}
                     placeholder={t('Write today’s notes…')}
                     value={value}
                   />

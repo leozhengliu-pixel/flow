@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Diary saves only edited text and keeps your draft visible when another device has saved a newer version.
 - Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
 - Diary requests only your entries and skips reloading them when unrelated documents change.
 - Cycle graphs use indexed activity history as soon as a workspace is created.

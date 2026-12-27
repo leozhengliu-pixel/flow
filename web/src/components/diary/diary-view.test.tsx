@@ -137,6 +137,64 @@ describe('DiaryView', () => {
     expect(screen.getByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('New Saved')
   })
 
+  it('follows a later version after saving and sends nothing on an untouched blur', async () => {
+    const user = userEvent.setup()
+    const original = { ...entry(''), version: 1 }
+    const remote = { ...entry('Other device'), version: 3 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([original]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockResolvedValue({ ...entry('Saved'), version: 2 })
+    const { rerender } = render(view(original))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Saved')
+    await user.tab()
+    await act(async () => { rerender(view(remote)) })
+    await user.click(box)
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect(box).toHaveTextContent('Other device')
+  })
+
+  it('saves against the version shown at focus and keeps the draft on conflict', async () => {
+    const user = userEvent.setup()
+    const original = { ...entry(''), version: 4 }
+    const remote = { ...entry('Remote'), version: 5 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([original]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockRejectedValue(Object.assign(new Error('This item changed in another session'), { status: 409 }))
+    const { rerender } = render(view(original))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await act(async () => { rerender(view(remote)) })
+    await user.keyboard('Mine')
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledWith(original.id, expect.objectContaining({ content: 'Mine', expectedVersion: 4 }))
+    expect(await screen.findByText('Could not save')).toBeVisible()
+    await user.click(box)
+    await user.tab()
+    expect(box).toHaveTextContent('Mine')
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps edits made during a save and bases the next save on the confirmed version', async () => {
+    const user = userEvent.setup()
+    let confirm!: (doc: FlowDocument) => void
+    const pending = new Promise<FlowDocument>(resolve => { confirm = resolve })
+    vi.mocked(listDocuments).mockResolvedValue([{ ...entry(''), version: 1 }])
+    vi.mocked(updateDocument).mockReturnValueOnce(pending).mockResolvedValue({ ...entry('New First'), version: 3 })
+    render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('First')
+    await user.tab()
+    await user.click(box)
+    await user.keyboard('New ')
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    await act(async () => { confirm({ ...entry('First'), version: 2 }) })
+    expect(box).toHaveTextContent('New First')
+    expect(updateDocument).toHaveBeenLastCalledWith('diary-1', expect.objectContaining({ content: 'New First', expectedVersion: 2 }))
+  })
+
   it('renders empty state and creates an entry', async () => {
     const user = userEvent.setup()
     render(view())
