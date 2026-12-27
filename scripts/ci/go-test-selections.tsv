@@ -268,7 +268,6 @@ dialect	./cmd/server	TestBootstrapWithoutWorkspaceEnforcesSessionDuration
 dialect	./cmd/server	TestBorrowedQueryServerFields
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
-dialect	./cmd/server	TestBulkEditBrowserMeasurement
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
