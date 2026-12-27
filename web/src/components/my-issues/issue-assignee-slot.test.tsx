@@ -95,3 +95,15 @@ describe('IssueAssigneeSlot', () => {
     expect(slot({}).querySelector('button')?.getAttribute('aria-label')).toBe('Assign issue')
   })
 })
+
+it('skips closed assignee choices', () => {
+  const items = [...options], scans = vi.spyOn(items, 'filter')
+  render(<I18nProvider><IssueAssigneeSlot issue={{}} options={items} onChange={vi.fn()} avatarClassName="avatar"/></I18nProvider>)
+  expect(scans).not.toHaveBeenCalled()
+})
+it('opens with the renamed assignee and current selection', async () => {
+  const items = [{ ...options[1], label: 'Renamed' }]
+  render(<I18nProvider><IssueAssigneeSlot issue={{ assignee: member }} options={items} onChange={vi.fn()} avatarClassName="avatar"/></I18nProvider>)
+  await userEvent.click(screen.getByRole('combobox'))
+  expect(screen.getByText('Renamed').closest('[role=option]')).toHaveAttribute('aria-checked', 'true')
+})
