@@ -500,7 +500,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {
 			return err
 		}
-		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, nil)
+		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys)
 		if err != nil {
 			return err
 		}
@@ -897,7 +897,7 @@ func scopedContentChunked[T any](ctx context.Context, tx *sqlTx, workspace, kind
 // comments, activities, notifications and deliveries. Records outside the
 // scope are only ever inserted, never deleted. It returns the issue ids it
 // wrote.
-func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, workspace string, data domain.Bootstrap, loaded map[string]domain.Issue, stored map[string][]byte, create bool, keys []string, loadedDeliveries map[string]bool) ([]string, error) {
+func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, workspace string, data domain.Bootstrap, loaded map[string]domain.Issue, stored map[string][]byte, create bool, keys []string) ([]string, error) {
 	metadata := collectionMetadata(data)
 	remaining := map[string]bool{}
 	created := []domain.Issue{}
@@ -967,12 +967,12 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 	}
 	for start := 0; start < max(len(keys), 1); start += 500 {
 		chunk := keys[start:min(start+500, len(keys))]
-		comments, activities, notifications := data.Comments, data.Activities, notificationRecords(data.Notifications)
+		comments, activities := data.Comments, data.Activities
 		if start > 0 {
 			// New records outside every chunk are written with the first one.
-			comments, activities, notifications = pick(comments, chunk), pick(activities, chunk), pick(notifications, chunk)
+			comments, activities = pick(comments, chunk), pick(activities, chunk)
 		} else if len(keys) > 500 {
-			comments, activities, notifications = omit(comments, keys[500:]), omit(activities, keys[500:]), omit(notifications, keys[500:])
+			comments, activities = omit(comments, keys[500:]), omit(activities, keys[500:])
 		}
 		if err := syncContentRecords(ctx, tx, workspace, "comment", comments, metadata, chunk); err != nil {
 			return nil, err
@@ -980,28 +980,8 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 		if err := syncContentRecords(ctx, tx, workspace, "activity", activities, metadata, chunk); err != nil {
 			return nil, err
 		}
-		if tx.issueInbox != nil {
-			continue
-		}
-		if err := syncContentRecords(ctx, tx, workspace, "notification", notifications, metadata, chunk); err != nil {
-			return nil, err
-		}
 	}
-	if tx.issueInbox != nil {
-		return written, tx.writeIssueInbox(ctx, workspace, data)
-	}
-	for _, delivery := range data.NotificationDeliveries {
-		delete(loadedDeliveries, delivery.ID)
-		if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-			return nil, err
-		}
-	}
-	for id := range loadedDeliveries {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-			return nil, err
-		}
-	}
-	return written, nil
+	return written, tx.writeIssueInbox(ctx, workspace, data)
 }
 
 func issueIDArgs(issues []domain.Issue) []any {

@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Marking an inbox as read clears journal entries in batches. Inbox edits no longer lock the in-memory workspace while saving changes.
+- Inbox changes are preserved when project replies, reactions or document updates save at the same time. Overlapping read and unread actions apply in order.
 - Project progress charts refresh once when the same event is announced on arrival and again when applied.
 - Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.

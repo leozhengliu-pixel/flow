@@ -650,6 +650,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		keys := scopedResourceKeys(scope.Resources, loaded)
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
+		tx.beginIssueInbox()
 		content, err := attempt.content.loadMutationScope(ctx, keys)
 		if err != nil {
 			return err
@@ -793,7 +794,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
-		aggregate, callbackErr := s.documentSubscriberCallback(ctx, tx, mutate)(&attempt.data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&attempt.data, s.documentSubscriberCallback(ctx, tx, mutate))
 		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if !deleting {
 			if err := attempt.lookups.check(); err != nil {
@@ -1006,6 +1007,14 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
+		// Lock changed notices before the authorization epoch. The point
+		// fences above require unchanged notices and can reopen SQLite's tx.
+		noticesOnly := pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data)
+		if noticesOnly && createFence == nil && deleteFence == nil {
+			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
+				return err
+			}
+		}
 		if pointDocument {
 			// A fresh split document does not revoke access, but a restored
 			// key or trash operation can. Lock after the callback, materializing
@@ -1060,11 +1069,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			}
 		}
 		var changed []string
-		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
-			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
-				return err
-			}
-		} else {
+		if !noticesOnly {
 			persistData, err := attempt.persistenceInputs(ctx, requested)
 			if err != nil {
 				return err
@@ -1074,7 +1079,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 			defer releaseEncoding()
-			changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys, oldDeliveries)
+			changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys)
 			if err != nil {
 				return err
 			}

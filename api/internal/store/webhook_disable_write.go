@@ -627,7 +627,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if webhookID != "" {
 			keys = append(keys, webhookID)
 		}
-		if _, err := s.persistScopedRecords(ctx, tx, workspace, persist, nil, nil, false, keys, nil); err != nil {
+		if _, err := s.persistScopedRecords(ctx, tx, workspace, persist, nil, nil, false, keys); err != nil {
 			return err
 		}
 		scope := MetadataRecordScope{Write: []RecordKey{{Kind: "webhooks", ID: webhookID}}}
