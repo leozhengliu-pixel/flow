@@ -738,7 +738,7 @@ func TestIssueCommentPushDeliveries(t *testing.T) {
 		_, subscriber := f.join(t, f.url, f.admin, "Subscriber", "member", f.closed.ID)
 		_, mentioned := f.join(t, f.url, f.admin, "Mentioned", "member", f.closed.ID)
 		_, shared := f.join(t, f.url, f.admin, "Team reader", "member", f.open.ID)
-		_, off := f.join(t, f.url, f.admin, "Desktop off", "member", f.closed.ID)
+		member, off := f.join(t, f.url, f.admin, "Desktop off", "member", f.closed.ID)
 		actor := f.users[0]
 		issue := authRequest[domain.Issue](t, f.admin, "POST", f.url+"/api/issues", map[string]any{
 			"title": "Discussion", "teamId": f.closed.ID, "assigneeId": assignee.ID,
@@ -752,16 +752,22 @@ func TestIssueCommentPushDeliveries(t *testing.T) {
 		}, "", http.StatusOK)
 		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.devices", "", nil, func(data *domain.Bootstrap) error {
 			for _, person := range []domain.User{actor, assignee, subscriber, mentioned, shared, off} {
-				pref := defaultPreferences(person.ID)
-				pref.Desktop.Enabled = person.ID != off.ID
-				data.NotificationPreferences[person.ID] = pref
 				data.PushSubscriptions = append(data.PushSubscriptions, domain.PushSubscription{ID: "push_" + person.ID, UserID: person.ID, Enabled: true})
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
+		// A new member's defaults have no stored row until the first settings edit.
+		const settings = "/api/notification-preferences"
+		pref := authRequest[domain.NotificationPreferences](t, member, http.MethodGet, f.url+settings, nil, f.key, http.StatusOK)
+		pref.Desktop.Enabled = false
+		authRequest[domain.NotificationPreferences](t, member, http.MethodPatch, f.url+settings, pref, f.key, http.StatusOK)
 		return func(t *testing.T, view *store.SQLiteStore) {
+			saved := authRequest[domain.NotificationPreferences](t, member, http.MethodGet, f.url+settings, nil, f.key, http.StatusOK)
+			if saved.UserID != off.ID || saved.Desktop.Enabled {
+				t.Fatal("expected desktop notifications off for the subscriber")
+			}
 			comment := authRequest[domain.Comment](t, f.admin, "POST", f.url+path+"/comments", map[string]any{
 				"body": "Review", "bodyData": mentioningDocument("Review ", mentioned.ID, actor.ID),
 			}, "", http.StatusCreated)
