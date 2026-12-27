@@ -840,6 +840,13 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// Account deletion may already have left the browser's workspace.
 		return true
 	}
+	if r.URL.Path == linkPreviewPath && r.Context().Value(apiKeyContextKey{}) == nil {
+		workspace, _, _, _ := previewAddress(w, r)
+		if workspace == "" {
+			return false
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
+	}
 	key := workspaceKey(r)
 	if key == "" && s.authDisabled && r.URL.Path == "/api/workspace/preferences" {
 		if metadata, ok := s.store.WorkspaceSettingsMetadata(""); ok {
