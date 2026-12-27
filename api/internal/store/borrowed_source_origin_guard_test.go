@@ -257,7 +257,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
+		// Coding starts keep output ownership while acquiring a fresh installed policy.
+		"../../cmd/server/issue_record_authorization_read.go": "df43b7468a3f5d0b9d5229d887effb25cbdab0062e8909ba0e9101297ec90287",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "8491f90427799123e87b286bfdcd80c9095ed7d208eb06ebf6dbb4662bf47ee4",
@@ -326,7 +327,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "395448981a41b17c8e2f89cd6abe72b7be841d0d30748e1c39fe8f0cc94880fb",
-		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
+		"issue_authorization_rows.go":      "96309b30adc431f15f16de596364bb637977ec8f45a594f88980c7b26439849c",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
 		// rows of the request's own snapshot and never the installed source.
@@ -443,7 +444,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The shared query copies the team scope. Only decoded reviews outlive the request.
 		// Edit preflight filters owned fields and rechecks the live policy.
 		// Both favorite layouts return only matching resource IDs.
-		"review_list.go": "b45ea7b74b77dc7498e3f8d89c703c6a51af07fe5d4113a86c7a1aa780c364ed",
+		// Coding session starts return only the requested IDs after checking the live policy.
+		"review_list.go": "d9854997514acd9731e0aaf162d2fd125155097d1d93987b606431de380b561b",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",

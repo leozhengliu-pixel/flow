@@ -236,6 +236,9 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	if err := read.TransferOutput(ctx); err != nil {
 		return domain.Bootstrap{}, err
 	}
+	if len(parts) == 4 && parts[3] == "coding-session" {
+		ctx = r.Context() // The start handler acquires its own current team policy.
+	}
 	ctx = context.WithValue(ctx, boundedIssueWriteAuthorizationContext{}, read)
 	*r = *r.WithContext(ctx)
 	data := read.Data

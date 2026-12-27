@@ -372,6 +372,10 @@ dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
+dialect	./cmd/server	TestCodingStartFreshAuthorization
+dialect	./cmd/server	TestCodingStartReadFailures
+dialect	./cmd/server	TestCodingStartSkipsUnrelatedIssues
+dialect	./cmd/server	TestCodingStartVisibilityDifferential
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
@@ -2657,6 +2661,7 @@ dialect	./internal/store	TestIssueArchivePointSettings
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
+dialect	./internal/store	TestIssueAuthorizationParentReadFailure
 dialect	./internal/store	TestIssueAutomationNumbering
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership

@@ -61,14 +61,18 @@ func (s *server) codingIssueContext(workspaceKey string, issue domain.Issue) cod
 // read it, with the API key in ctx limiting teams. Anything unreadable or
 // missing is coding.ErrNotFound, so the issue is not revealed.
 func (s *server) codingIssueReadable(ctx context.Context, workspaceKey, userID, issueID string) (domain.Issue, error) {
+	return s.readCodingIssue(ctx, workspaceKey, userID, issueID, false)
+}
+
+func (s *server) readCodingIssue(ctx context.Context, workspaceKey, userID, issueID string, reportOutage bool) (domain.Issue, error) {
 	if s.authDisabled {
 		issue, err := s.store.IssueRecord(ctx, workspaceKey, issueID)
-		if err != nil {
+		if err != nil && (!reportOutage || errors.Is(err, sql.ErrNoRows)) {
 			if issue, err = s.issueByIdentifier(ctx, workspaceKey, issueID); err != nil {
 				return domain.Issue{}, coding.ErrNotFound
 			}
 		}
-		return issue, nil
+		return issue, err
 	}
 	if !s.store.BoundedMetadataEnabled() {
 		if err := s.store.RefreshColdMetadataRead(ctx, workspaceKey); err != nil {

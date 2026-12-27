@@ -216,6 +216,19 @@ func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, pr
 	return data, nil
 }
 
+// VisibleReviewIssueIDs filters owned review links in place using the review list policy.
+func (s *SQLiteStore) VisibleReviewIssueIDs(ctx context.Context, workspace, principal string, key *domain.APIKey, ids []string) ([]string, error) {
+	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleIssueRecordIDs(ctx, access.policy.bootstrapIssueQuery(), ids, true)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !visible[id] }), s.ValidateAccess(ctx, access)
+}
+
 // Match bootstrap visibility, including unknown teams for admins and the
 // distinction between an empty selection and an unrestricted credential.
 func (policy *resourceAccessPolicy) bootstrapIssueQuery() IssueRecordQuery {
