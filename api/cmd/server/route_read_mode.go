@@ -74,7 +74,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 			return waitForInstall("run and application grants require installed workspace authorization")
 		}
 	}
-	if pattern == "GET /api/agent-tasks" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}" {
+	if pattern == "GET /api/agent-tasks" || pattern == "GET /api/agent-tasks/{id}" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}" {
 		retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
 		if q := r.URL.Query(); retry.anchorRetry || q.Get("releaseId") != "" || q.Get("resourceType") == "project" || q.Get("resourceType") == "document" {
 			return waitForInstall("additional anchor metadata requires installation")
@@ -119,8 +119,13 @@ func browserPeerSnapshot(query string) routeReadRule {
 
 func browserPeerQuery(r *http.Request, pattern string, form *regexp.Regexp) bool {
 	parts, ok := scaleEscapedRouteParts(r, strings.TrimPrefix(pattern, "GET "))
-	if !ok || r.URL.RawPath != "" || r.URL.ForceQuery || len(parts) > 3 && (len(parts) != 4 || !browserResourceID.MatchString(parts[2])) {
+	if !ok || r.URL.RawPath != "" || r.URL.ForceQuery {
 		return false
+	}
+	for i, segment := range strings.Split(strings.TrimPrefix(pattern, "GET /"), "/") {
+		if segment == "{id}" && (i >= len(parts) || !browserResourceID.MatchString(parts[i])) {
+			return false
+		}
 	}
 	if pattern != "GET /api/search/semantic" {
 		return form.MatchString(r.URL.RawQuery)
@@ -286,9 +291,9 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/projects/{id}/updates/diff-preview":    waitResources,
 
 	"GET /api/agent-tasks":                                             earlyDirectory,
-	"GET /api/agent-tasks/{id}":                                        waitSettings,
+	"GET /api/agent-tasks/{id}":                                        browserPeerSnapshot(`^after=([0-9]{20})?$`),
 	"GET /api/agent/sessions":                                          waitSettings,
-	"GET /api/agent/sessions/{id}":                                     waitSettings,
+	"GET /api/agent/sessions/{id}":                                     browserPeerSnapshot(`^$`),
 	"GET /api/agent/status":                                            earlyDirectory,
 	"GET /api/api-keys":                                                earlyDirectory,
 	"GET /api/application-installations":                               waitSettings,

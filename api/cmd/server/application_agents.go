@@ -406,6 +406,11 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" {
+		read.anchorRetry = store.ErrResourceAccessChanged
+		s.validateIssueRead(w, r, nil)
+		return
+	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
 		err = s.codingTaskAccess(r, policy, task, false)
@@ -430,7 +435,8 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		writeCodingReadFailure(w, err)
 		return
 	}
-	if !s.authDisabled && r.Pattern == "GET /api/agent-tasks/{id}" {
+	if !s.authDisabled && r.Pattern == "GET /api/agent-tasks/{id}" &&
+		r.Context().Value(issueReadSnapshotKey{}) == nil && r.Context().Value(installedAnchorKey{}) == nil {
 		if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
 			if !writeAuthCheckFailure(w, err) {
 				writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
@@ -439,7 +445,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	task.DeriveTimedState(time.Now())
-	writeJSON(w, 200, map[string]any{"session": task, "activities": activities})
+	s.writeIssueRead(w, r, map[string]any{"session": task, "activities": activities})
 }
 
 func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.Request) {

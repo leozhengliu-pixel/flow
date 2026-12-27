@@ -425,7 +425,9 @@ func (s *server) getAgentSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	writeJSON(w, http.StatusOK, read.Session)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, read.Session)
+	}
 }
 
 func (s *server) createAgentSession(w http.ResponseWriter, r *http.Request) {
