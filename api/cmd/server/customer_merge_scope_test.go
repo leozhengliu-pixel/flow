@@ -107,7 +107,8 @@ func TestCustomerMergeSkipsUnrelatedRows(t *testing.T) {
 	var reads []customerMergeRead
 	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 		q = strings.TrimSpace(q)
-		if !strings.HasPrefix(q, "SELECT ") && !strings.HasPrefix(q, "WITH ") {
+		// The journal opens catalog collections with WITH ... INSERT.
+		if !strings.HasPrefix(q, "SELECT ") && !strings.HasPrefix(q, "WITH ") || strings.Contains(q, "INSERT INTO ") {
 			return
 		}
 		if strings.Contains(q, " issue_records ") || strings.Contains(q, " workspace_content_records ") ||
