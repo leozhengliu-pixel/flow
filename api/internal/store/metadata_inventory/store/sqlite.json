@@ -1,6 +1,6 @@
 {
   "source": "store/sqlite.go",
-  "unmigrated": 10,
+  "unmigrated": 9,
   "consumers": {
     "Account": {
       "owner": "P21",
