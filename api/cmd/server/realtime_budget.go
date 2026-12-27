@@ -233,7 +233,7 @@ type realtimeSubscriber struct {
 }
 
 func realtimeEventBytes(event domain.RealtimeEvent) int {
-	return cap(event.Payload) + len(event.ID) + len(event.Type) + len(event.AggregateID) + len(event.ActorID) + len(event.ClientID) + 256
+	return cap(event.Payload) + len(event.ID) + len(event.Type) + len(event.AggregateID) + len(event.ActorID) + len(event.ClientID) + len(event.ResyncRecipientID) + 256
 }
 
 func (s *realtimeSubscriber) reconcileLocked() {

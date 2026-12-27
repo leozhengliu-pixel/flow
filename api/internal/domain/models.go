@@ -3721,6 +3721,8 @@ type RealtimeEvent struct {
 	ClientID    string          `json:"clientId,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
+
+	ResyncRecipientID string `json:"-"` // Local routing for notification recovery.
 }
 
 type Presence struct {
