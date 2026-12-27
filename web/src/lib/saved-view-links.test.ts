@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { favoriteDescriptor } from '@/components/layout/sidebar'
 import { makeBootstrap, project } from '@/test/fixtures'
-import type { SavedView } from '@/types/flow'
+import type { Initiative, SavedView } from '@/types/flow'
 import { parseAppRoute } from './app-routes'
 import { searchResultLink } from './search-result-link'
 
@@ -19,7 +19,7 @@ it.each([
   [{ ...view, resource: 'pulse' }, { kind: 'pulse', viewId: view.id }],
   [{ ...view, resource: 'initiativeProjects', filters: [{ field: 'initiative', values: ['i1'] }] }, { kind: 'initiative', initiativeSlugId: 'i1', tab: 'view', viewId }],
 ] as [SavedView, Record<string, unknown>][])('opens $resource views from search, commands, favorites and agent chips', (saved, expected) => {
-  const data = makeBootstrap({ projects: [project], savedViews: [saved], initiatives: [] })
+  const data = makeBootstrap({ projects: [project], savedViews: [saved], initiatives: [{ id: 'i1', slugId: 'i1' } as Initiative] })
   const result = { type: 'view' as const, title: saved.name, id: saved.id, score: 1 }
   const links = [
     searchResultLink(data, result),
@@ -28,4 +28,11 @@ it.each([
     agentEntityPath(data, { kind: 'view', view: saved }),
   ]
   for (const address of links) expect.soft(parseAppRoute(new URL(address!, location.origin).pathname)).toMatchObject(expected)
+})
+
+it.each(['null', '{}', '[{"field":"initiative","values":["missing"]}]'])('keeps a generic favorite when initiative filters are %s', raw => {
+  const saved: SavedView = { ...view, resource: 'initiativeProjects', filters: JSON.parse(raw) }
+  const data = makeBootstrap({ savedViews: [saved] })
+  const href = favoriteDescriptor(data, favorite, data.workspace.urlKey)?.href
+  expect(parseAppRoute(new URL(href!, location.origin).pathname)).toMatchObject({ kind: 'workspace-saved-view', viewId })
 })

@@ -37,15 +37,16 @@ export function savedViewLink(data: BootstrapData, view: SavedView) {
   const id = savedViewPathId(view)
   if (view.resource === 'pulse') return pulseViewPath(workspace, view.id)
   if (view.resource === 'initiativeProjects') {
-    for (const filter of view.filters) {
+    for (const filter of Array.isArray(view.filters) ? view.filters : []) {
       if (!filter || typeof filter !== 'object' || !('field' in filter) || filter.field !== 'initiative') continue
       if (!('values' in filter) || !Array.isArray(filter.values)) continue
       const parent = filter.values[0]
       if (typeof parent === 'string' && parent) {
         const initiative = data.initiatives.find(item => item.id === parent)
-        return initiativePath(workspace, initiative ?? { slugId: parent }, 'view', id)
+        if (initiative) return initiativePath(workspace, initiative, 'view', id)
       }
     }
+    return workspaceSavedViewPath(workspace, id)
   }
   const team = view.teamId && data.teams.find(item => item.id === view.teamId)
   if (view.resource === 'projects') return team ? teamProjectsSavedViewPath(workspace, team.key, id) : projectsSavedViewPath(workspace, id)

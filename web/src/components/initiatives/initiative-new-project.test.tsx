@@ -7,7 +7,7 @@ import * as dialog from '@/components/projects-page/new-project-dialog'
 import { createProject } from '@/lib/api'
 import { makeBootstrap, project, viewer } from '@/test/fixtures'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { Initiative, ProjectTemplate } from '@/types/flow'
+import type { Initiative, ProjectTemplate, SavedView } from '@/types/flow'
 import { InitiativeDetailPage } from './initiative-detail-page'
 
 const initiative = {
@@ -19,17 +19,21 @@ const initiative = {
 const other = { ...initiative, id: 'initiative-2', name: 'Platform' }
 const template = { id: 'template-1', name: 'Launch', description: '', summary: '', priority: 0, initiativeIds: ['initiative-2', 'initiative-gone'] } as unknown as ProjectTemplate
 
-function mount(users = makeBootstrap().users, projects: typeof project[] = []) {
+function mount(users = makeBootstrap().users, projects: typeof project[] = [], savedViews: SavedView[] = []) {
   const data = makeBootstrap({ users, initiatives: [initiative, other] })
   const onUpdate = vi.fn()
   const props = {
-    ...data, data, initiative, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews: [], tab: 'projects', onCreateProject: createProject, onUpdate,
+    ...data, data, initiative, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews, tab: 'projects', onCreateProject: createProject, onUpdate,
   } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   render(<MemoryRouter><I18nProvider><InitiativeDetailPage {...props}/></I18nProvider></MemoryRouter>)
   return onUpdate
 }
 
 describe('a new project of an initiative', () => {
+  it('opens the projects tab alongside views without filter lists', () => {
+    mount([], [], ['null', '{}'].map(filters => ({ resource: 'initiativeProjects', filters: JSON.parse(filters) } as SavedView)))
+    expect(screen.getAllByRole('button', { name: 'Add project' })[0]).toBeInTheDocument()
+  })
   it('indexes initiative preview members once', () => {
     const users = [viewer], scans = vi.spyOn(users, 'find')
     mount(users, [{ ...project, memberIds: [viewer.id] }])
