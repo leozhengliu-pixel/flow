@@ -152,8 +152,7 @@ func TestApplicationWebhookStartup(t *testing.T) {
 	}
 	if applicationWebhookReconcile.TryLock() {
 		applicationWebhookReconcile.Unlock()
-	} else {
-		t.Error("startup held the process reconcile mutex during publication")
+		t.Error("startup released the reconcile mutex before publication finished")
 	}
 	hook, err := p.writer.WebhookForDelivery(ctx, ws, managedWebhookID(ws, client(0)))
 	if err != nil || hook.Name != client(0) {
