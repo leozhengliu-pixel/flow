@@ -25,8 +25,7 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 type authorizationRetryKey struct{}
 
 type authorizationRetry struct {
-	header            http.Header
-	detail            issueReadRetry
+	read              issueReadRetry
 	requested         bool
 	workspace         string
 	createWorkspaceID string
@@ -80,7 +79,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		}
 		var createWorkspaceID string
 		for attempt := range attempts {
-			retry := authorizationRetry{createWorkspaceID: createWorkspaceID, header: header}
+			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, &retry)))
 			if !retry.requested {
 				return
@@ -96,9 +95,8 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 				break
 			}
 			switch {
-			case retry.detail.workspaceID != "":
-				r = r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
-				r = r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, retry.detail))
+			case retry.read.workspaceID != "":
+				r = r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, retry.read))
 			case patch && retry.workspace != "":
 				// Credential activity can advance SQL metadata without a Redis
 				// version bump. Refresh after the failed attempt releases its reads.

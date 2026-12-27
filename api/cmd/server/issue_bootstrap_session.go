@@ -11,19 +11,23 @@ import (
 	"flow/api/internal/store"
 )
 
-// Only an ordinary browser GET reaching the registered paged bootstrap can
+// Only a browser GET reaching the registered paged bootstrap can
 // release its policy snapshot and open an independent projection below.
 func (s *server) sessionBootstrapUsesSQL(r *http.Request, workspace string) bool {
 	if s.coordinator == nil || !s.ownedIssueBootstrap(r) || !s.store.RecordJournalReady() || workspace == "" ||
 		r.Header.Get("X-Workspace-Key") != workspace || r.URL.RawQuery != "" ||
-		r.Header.Get("X-Flow-Projection") != "" || r.Header.Get("X-Flow-File-Urls-Expire-In") != "" ||
+		r.Header.Get("X-Flow-File-Urls-Expire-In") != "" ||
 		r.Header.Get("Public-File-Urls-Expire-In") != "" || localStoreBrowserViewer(r) == "" {
 		return false
 	}
 	if capability := r.Header.Get(localStoreHeader); capability != "" && capability != localStoreShadowCapability {
 		return false
 	}
-	if _, chat := chatIdentityFromRequest(r); chat {
+	if _, run := agentRunFrom(r.Context()); run || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r) {
+		return false
+	}
+	if projection := r.Header.Values("X-Flow-Projection"); len(projection) > 0 && (len(projection) != 1 ||
+		projection[0] != "project-list" && projection[0] != "issue-detail" || r.Header.Get(localStoreHeader) != "" || r.Header.Get(journalBarrierHeader) != "") {
 		return false
 	}
 	if _, eligible := s.issueBootstrapBatchScope(r); !eligible {

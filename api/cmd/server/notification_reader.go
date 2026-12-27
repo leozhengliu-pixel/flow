@@ -11,6 +11,22 @@ import (
 	"flow/api/internal/store"
 )
 
+// Inbox pages and the badge use the same recipient policy across their independent reads.
+func (s *server) notificationReadMetadata(r *http.Request) (domain.Bootstrap, bool) {
+	if r.Context().Value(issueReadSnapshotKey{}) == nil {
+		return s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	}
+	access, ok := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess)
+	return access.metadata, ok && access.err == nil
+}
+
+func (s *server) validateNotificationRead(w http.ResponseWriter, r *http.Request, err *error) bool {
+	if (*err == nil || errors.Is(*err, store.ErrResourceAccessChanged)) && !s.validateIssueRead(w, r, nil) {
+		return false
+	}
+	return *err == nil || !s.writePolicyMoved(w, r, err)
+}
+
 // readNotifications runs a read limited to the notifications about something
 // that the person can open now. The others stay stored and come back with the
 // person's access. Issues are judged by the read itself; every other source is

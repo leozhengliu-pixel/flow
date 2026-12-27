@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 35, waitSettings.reason: 66,
+		waitEvents.reason:    7, waitResources.reason: 35, waitSettings.reason: 65,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -58,7 +58,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"notifications", "drafts", "pulse/unread", "pulse/capabilities"} {
+	for _, path := range []string{"notifications", "notifications/state", "sync/manifest", "drafts", "pulse/unread", "pulse/capabilities"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
 			t.Errorf("%s needs browser snapshot admission", path)
 		}
@@ -79,7 +79,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
-		"POST /api/realtime/presence", "POST /api/recent",
+		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
 		"GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
@@ -88,7 +88,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
 		"GET /api/initiatives", "GET /api/teams", "GET /api/users", "GET /api/workflow-states", "GET /api/issue-labels",
-		"GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
+		"GET /api/sync/manifest", "GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
 	} {
 		mux.Handle(pattern, http.NotFoundHandler())
 	}
@@ -157,6 +157,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/issue-records/bootstrap", nil, installedWait},
 		{"/api/issue-records/custom", nil, installedWait},
 		{"/api/missing", nil, installedWait},
+		{"/api/sync/manifest", &app, installedWait},
+		{"/api/sync/manifest", &selected, installedWait},
 		{"/api/sync/changes", nil, snapshotOnly},
 		{"/api/sync/changes", &selected, snapshotOnly},
 		{"/api/sync/changes", &app, installedWait},
@@ -238,9 +240,32 @@ func TestRouteReadModeVariants(t *testing.T) {
 			t.Errorf("%s admitted outside the point route", path)
 		}
 	}
+	stream := inbox.Clone(session)
+	stream.URL.Path = "/api/realtime/events"
+	const paged = "workspace=workspace&issues=paged"
+	const confirmed = paged + "&workspaceId=first"
+	for _, query := range []string{
+		paged, confirmed, confirmed + "&since=0", confirmed + "&since=8",
+		"workspace=workspace", "workspace=other&issues=paged", paged + "&since=1", paged + "&sync=2", paged + "&issues=paged",
+		paged + "&workspaceId=", paged + "&since=7&workspaceId=first", paged + "&sync=2&workspaceId=first",
+		confirmed + "&workspaceId=first", confirmed + "&since=7&since=7", confirmed + "&since=", confirmed + "&since=-1",
+		confirmed + "&since=evt_7%7Enode", confirmed + "&since=9223372036854775808", confirmed + "&since=7&other=1",
+		confirmed + "&surface=projects-page", confirmed + "&authzEpoch=1", confirmed + "&",
+	} {
+		stream.URL.RawQuery = query
+		want := query == paged || query == confirmed || query == confirmed+"&since=0" || query == confirmed+"&since=8"
+		if svc.realtimeSessionRead(stream, "workspace") != want {
+			t.Errorf("unexpected stream admission for %q", query)
+		}
+	}
 	state := inbox.Clone(session)
 	state.URL.Path = "/api/notifications/state"
 	check(state, "workspace", installedWait)
+	state.URL.RawQuery = ""
+	state.Header.Set("X-Workspace-Key", "workspace")
+	check(state, "workspace", snapshotOnly)
+	check(state.WithContext(withAgentRun(session, store.AgentRun{WorkspaceKey: "workspace"})), "workspace", installedWait)
+	check(state.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
 	project := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects", nil)
 	check(project, "", installedWait)
 	check(httptest.NewRequest(http.MethodGet, "/api/projects", nil), "workspace", installedWait)
