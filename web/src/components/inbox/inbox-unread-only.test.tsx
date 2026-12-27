@@ -373,3 +373,45 @@ it('keeps project subscriptions separate from issue and document subscriptions',
   writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'subscribed-project-activity': true })
   await expectTabs()
 })
+
+it('merges a read toggle with a newer Priority choice and ignores delayed events', async () => {
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([unread[0], other]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  const stale = localStorage.getItem(displayKey)!
+  priorityOn()
+  fireEvent.click(screen.getByLabelText('Show read'))
+  expect.soft(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true, showRead: true })
+  fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue: stale }))
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.getByLabelText('Show unreads only')).toBeInTheDocument()
+})
+
+it('merges a Settings toggle with newer Inbox display options', async () => {
+  const { toggle } = await renderSettings()
+  localStorage.setItem(displayKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), ordering: 'oldest' }))
+  await userEvent.click(toggle)
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true, ordering: 'oldest' })
+})
+
+it('keeps the old choice if Inbox changes a different option before Settings opens', async () => {
+  localStorage.removeItem(displayKey)
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  fireEvent.click(screen.getByLabelText('Show unreads only'))
+  view.unmount()
+  const { toggle } = await renderSettings({ priorityInbox: true })
+  expect(toggle).toBeChecked()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ showRead: false, priorityInbox: true })
+})
+
+it('updates both tabs and counts when a rule changes in another tab', async () => {
+  priorityOn()
+  renderInbox()
+  await screen.findByText('Alpha')
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'assigned-to-you': false })
+  fireEvent(window, new StorageEvent('storage', { key: PRIORITY_INBOX_RULES_STORAGE_KEY, newValue: localStorage.getItem(PRIORITY_INBOX_RULES_STORAGE_KEY) }))
+  expect(tabCounts).toHaveBeenLastCalledWith({ priority: 0, other: 3 })
+  expect(queryRow('Alpha')).toBeUndefined()
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+})

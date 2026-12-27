@@ -23,7 +23,7 @@ import {
   notificationTypeMatchesPriorityRules,
 } from './hosts'
 
-import { defaultPriorityInboxRuleState, readPriorityInboxOverrides, type PriorityInboxRuleId } from './hosts/priority-inbox-settings-metadata'
+import { defaultPriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, readPriorityInboxOverrides, type PriorityInboxRuleId } from './hosts/priority-inbox-settings-metadata'
 import { type InboxFilterCondition, type InboxFilterOptions } from './inbox-filter-builder'
 import { INBOX_NOTIFICATION_TYPE_OPTIONS, INBOX_REVIEW_STATUS_OPTIONS, normalizeInboxFilters } from './inbox-filter-types'
 import { inboxActorOptions, inboxNotificationCategory, matchesInboxFilter as notificationMatchesFilter } from './inbox-filter-model'
@@ -34,6 +34,7 @@ import { resolveSnoozeDate } from './snooze-presets'
 import { effectivePulseFrequency, isPulseSummaryNotification, pulseSummaryText, pulseSummaryTitle, type PulseFrequency } from './pulse-summary-model'
 import { agentReplyLine, finishedSessionTarget, pointsAtSessionCard } from './agent-reply-notification'
 import { PulseSummaryView } from './pulse-summary-view'
+import { useStoredState } from '@/hooks/use-stored-state'
 import { useInboxDisplayOptions } from './inbox-display-options'
 import { usePagedInbox } from './use-paged-inbox'
 import { EmbeddedReview } from '@/components/reviews/embedded-review'
@@ -127,7 +128,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
   const pagedInbox = usePagedInbox({ enabled: paged, maxEmptyPages: 1, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
-  const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
+  const [changes] = useStoredState(PRIORITY_INBOX_RULES_STORAGE_KEY, {}, 'local', readPriorityInboxOverrides)
+  const source = useMemo(() => projectInbox(inboxData, t, changes), [inboxData, t, changes])
   const savedPulseFrequency = effectivePulseFrequency(data)
   const [pulseFrequency, setPulseFrequency] = useState<PulseFrequency>(savedPulseFrequency)
   const [seenPulseFrequency, setSeenPulseFrequency] = useState(savedPulseFrequency)
@@ -589,7 +591,7 @@ function decodeInboxFilters(value: string): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-function projectInbox(data: BootstrapData, t: (source: string) => string): InboxProjection[] {
+function projectInbox(data: BootstrapData, t: (source: string) => string, changes: ReturnType<typeof readPriorityInboxOverrides>): InboxProjection[] {
   const pulseFrequency = effectivePulseFrequency(data)
   const issues = new Map(data.issues.map(issue => [issue.id, issue]))
   // Bootstrap may contain workspace-wide notification history in development
@@ -840,7 +842,6 @@ function projectInbox(data: BootstrapData, t: (source: string) => string): Inbox
       ...finishedSessionTarget(data, notification),
     }]
   })
-  const changes = readPriorityInboxOverrides()
   const overrides = new Map(data.notifications.map(({ id, type, category, sourceType }) =>
     [id, changes[priorityRule[category === 'documents' || (sourceType === 'project' && category === 'subscriptions') ? category : type]]]))
   return rows.map(row => ({ ...row, priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
