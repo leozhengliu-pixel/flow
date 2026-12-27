@@ -364,7 +364,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/oauth/installation":                                      waitSettings,
 	"GET /api/oauth/installation-teams":                                waitSettings,
 	"GET /api/pulse/capabilities":                                      {mode: snapshotOnly, cookie: true, early: true},
-	"GET /api/pulse/feed":                                              waitSettings,
+	"GET /api/pulse/feed":                                              browserPeerSnapshot(`^view=(all|created)(&cursor=[A-Za-z0-9_-]+)?&limit=30$`),
 	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     waitSettings,
 	"GET /api/pulse/subscriptions/{type}/{id}":                         waitSettings,
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,

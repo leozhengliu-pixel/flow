@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 25, waitSettings.reason: 48,
+		waitEvents.reason:    7, waitResources.reason: 25, waitSettings.reason: 47,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -63,6 +63,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"documents/{id}/comments",
 		"documents/{id}/permissions",
 		"initiatives/{id}",
+		"pulse/feed",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -95,6 +96,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/documents/{id}/comments",
 		"GET /api/documents/{id}/permissions",
 		"GET /api/initiatives/{id}",
+		"GET /api/pulse/feed",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -299,6 +301,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/documents/d/permissions?extra=1", installedWait},
 		{"/api/initiatives/i", snapshotOnly},
 		{"/api/initiatives/i?extra=1", installedWait},
+		{"/api/pulse/feed?view=all&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=created&cursor=abc&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=popular&limit=30", installedWait},
+		{"/api/pulse/feed?view=all&q=x&limit=30", installedWait},
+		{"/api/pulse/feed?view=created&limit=31", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

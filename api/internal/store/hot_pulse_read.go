@@ -80,7 +80,7 @@ func (r *PulseRead) value(ctx context.Context, node metadataLogicalNode) (reflec
 	return node.WireValue(ctx, int(node.cost))
 }
 
-// BeginPulseRead preserves the exact installed PulseFeed/PulseSources source.
+// BeginPulseRead uses the caller’s pinned generation or the installed Pulse source.
 // indexed=false skips all update records. It is a trusted read, not authority.
 func (s *SQLiteStore) BeginPulseRead(ctx context.Context, workspace string, indexed bool) (_ *PulseRead, found bool, err error) {
 	return s.beginPulseRead(ctx, workspace, indexed, pulseReadSources)
@@ -134,13 +134,19 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 			read.Close()
 		}
 	}()
-	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && selection == pulseReadUnread {
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && (selection == pulseReadUnread || selection == pulseReadSources) {
 		if _, _, ok := s.pinnedSnapshotStamp(ctx, binding.reader, workspace); !ok {
 			return nil, false, ErrPeerSnapshotRequired
 		}
 		owner := &ResourceRead{store: s, deltaOnly: true}
 		read.releases = append(read.releases, owner.Close)
-		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, nil)
+		var fields []string
+		if selection == pulseReadSources {
+			owner.deltaOnly = false
+			fields = []string{"workspace", "workspaceSettings", "teams", "teamSettings", "users", "userSettings", "subscriptions", "savedViews",
+				"initiatives", "initiativeRelations", "projects", "projectUpdates", "initiativeUpdates"}
+		}
+		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, fields)
 		read.source, owner.source = owner.source, nil
 	} else if read.owner, found, err = s.BeginInstalledMetadataRead(ctx, workspace); err != nil || !found {
 		return nil, found, err

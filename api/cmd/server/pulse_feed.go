@@ -661,7 +661,9 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	response.LastSeenAt = pulseLastSeen(snapshot, viewer.ID)
 	response.UnreadCount, _ = rules.pulseUnread(viewer, response.LastSeenAt, query.Now)
-	writeJSON(w, http.StatusOK, response)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, response)
+	}
 }
 
 func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
