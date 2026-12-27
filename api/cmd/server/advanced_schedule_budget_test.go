@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,13 +64,15 @@ func TestAdvancedScheduleContention(t *testing.T) {
 		name   string
 		room   int
 		writes int64
-	}{{"preflight", 0, 0}, {"writer", 8 << 20, 1}} {
+		status string
+	}{{"preflight", 0, 0, "active"}, {"writer", 8 << 20, 2, "breached"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Leave the write reserve intact. The reminders fit an idle budget.
 			release, err := svc.store.HoldMetadataReadWorkForTesting(svc.store.MetadataWorkReadRoomForTesting() - tc.room)
 			if err != nil {
 				t.Fatal(err)
 			}
+			release = sync.OnceFunc(release)
 			defer release()
 			var starts atomic.Int64
 			ctx := store.WithSQLTransactionCountForTesting(store.WithColdWork(t.Context(), "delivery-scheduler"), &starts)
@@ -77,10 +80,11 @@ func TestAdvancedScheduleContention(t *testing.T) {
 			if !store.MetadataWorkContended(err) || starts.Load() != tc.writes {
 				t.Fatalf("got %v and %d transactions, want contention and %d", err, starts.Load(), tc.writes)
 			}
+			release()
+			if got := advancedScheduleNative(t, svc.store, workspace).IssueSLAs[0].Status; got != tc.status {
+				t.Fatalf("SLA status = %s, want %s", got, tc.status)
+			}
 		})
-	}
-	if got := advancedScheduleNative(t, svc.store, workspace).IssueSLAs[0].Status; got != "active" {
-		t.Fatalf("SLA status after contention = %s", got)
 	}
 }
 
@@ -89,8 +93,8 @@ func TestAdvancedScheduleRefusedReminderMaintenance(t *testing.T) {
 	// Even before ID bytes the candidates require over 96 MiB.
 	store.LowerMetadataOperationWorkForTesting(t, 96<<20)
 	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
-	if err := svc.maintainAdvancedSchedulesAt(ctx, workspace, now); err != nil {
-		t.Fatal(err)
+	if err := svc.maintainAdvancedSchedulesAt(ctx, workspace, now); !errors.Is(err, store.ErrMetadataWorkBudget) {
+		t.Fatalf("expected the refused reminders in the result, got %v", err)
 	}
 	data := advancedScheduleNative(t, svc.store, workspace)
 	if len(data.IssueSLAs) != 1 || data.IssueSLAs[0].Status != "breached" || len(data.SLAEvents) != 1 || data.SLAEvents[0].Type != "breached" {

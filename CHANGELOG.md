@@ -27,7 +27,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
 - When many team cycles end together, automatic rollover can advance teams in smaller groups. A team that exceeds the limit alone no longer holds up the others.
 - A team’s first automatic cycle starts on its chosen weekday.
-- SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget.
+- SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget. Failed Trash reads are logged.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.
