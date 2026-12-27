@@ -430,6 +430,35 @@ describe('Pulse page', () => {
     expect(result.current).toMatchObject({ loading: false, newItemsCount: 0, items: stream.slice(0, 100) })
   })
 
+  it('keeps a thread opened during the full refresh until it closes', async () => {
+    const stream = updates(140), refresh = pendingPage()
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(100, 130)))
+      .mockResolvedValueOnce(page(stream.slice(0, 30), { nextCursor: '30' })).mockReturnValueOnce(refresh.promise)
+    const send = vi.fn().mockResolvedValue(stream[100].update)
+    renderPage({ view: 'all', onCommentProject: send })
+    const card = (await screen.findByText('Body of 101')).closest<HTMLElement>('[data-pulse-item]')!
+    await probeFeed()
+    fireEvent.click(screen.getByText('New updates available'))
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { box.editor.commands.insertContent('Writing during refresh') })
+    await refresh.finish(page(stream.slice(0, 100), { nextCursor: '100' }))
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Writing during refresh')
+    expect(screen.getByText('Body of 100')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-pulse-item]')).toHaveLength(101)
+    fireEvent.click(within(card).getByRole('button', { name: 'Close comments' }))
+    expect(card).toBeInTheDocument()
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    expect(await within(card).findByRole('textbox')).toHaveTextContent('Writing during refresh')
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Comment' })) })
+    expect(send).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(card).getByRole('button', { name: 'Close comments' }))
+    expect(card).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-pulse-item]')).toHaveLength(100)
+    expect(screen.getByText('Body of 100')).toBeInTheDocument()
+  })
+
   it('discards a full refresh when switching views', async () => {
     const stream = updates(105), refresh = pendingPage()
     vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(40, 70)))

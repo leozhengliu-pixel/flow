@@ -317,12 +317,13 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   const { t } = useI18n()
   const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER)
   const sentinelRef = useRef<HTMLDivElement>(null)
+  useResetOnChange([feed.items, feed.held], () => setRenderLimit(limit => Math.max(limit, feed.items.findLastIndex(item => feed.held.has(item.id)) + 1)))
   useResetOnChange([tab, feed.newItemsCount > 0], () => { if (!feed.newItemsCount) setRenderLimit(Math.max(INITIAL_RENDER, feed.items.length)) })
   const weekStartsOn = weekStartsOnFromSetting(data.userSettings[data.viewer.id]?.firstDay)
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
   const now = useCurrentTime()
   const groups = useMemo(() => tab === 'popular' ? new Map<number, PulseGroupKey>() : pulseGroupStarts(feed.items, now, weekStartsOn), [feed.items, now, tab, weekStartsOn])
-  const visible = feed.items.slice(0, Math.max(renderLimit, feed.items.findLastIndex(item => feed.held.has(item.id)) + 1))
+  const visible = feed.items.slice(0, renderLimit)
   const canGrow = renderLimit < feed.items.length || feed.hasMore
   const { hasMore, loadMore, loadingMore } = feed
   const itemCount = feed.items.length
