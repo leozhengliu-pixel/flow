@@ -16,7 +16,7 @@ import { myIssuesMembership } from './use-my-issues-controller'
 
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => true }))
 
-it.each(['success', 'conflict', 'disabled'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
+it.each(['success', 'conflict', 'disabled', 'moved'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
   localStorage.clear()
   const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
   const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
@@ -33,7 +33,7 @@ it.each(['success', 'conflict', 'disabled'])('estimates an Insights selection ou
   }
   const issues = [first, second]
   const update = vi.fn(async (ids: string[]) => {
-    if (outcome === 'conflict' && ids.includes(second.id)) throw new Error('Conflict')
+    if (outcome === 'conflict' && ids.includes(second.id) || outcome === 'moved' && ids.includes(first.id)) throw new Error('Conflict')
     return issues.filter(issue => ids.includes(issue.id))
   })
   const view = (issues: typeof data.issues) => <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={{ ...data, issues }} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={update}/></TooltipProvider></I18nProvider></MemoryRouter>
@@ -49,7 +49,12 @@ it.each(['success', 'conflict', 'disabled'])('estimates an Insights selection ou
     expect.arrayContaining(issues.map(({ id, version }) => expect.objectContaining({ id, version }))))
   if (outcome === 'success') expect(error).not.toHaveBeenCalled()
   else expect(error).toHaveBeenCalledWith('Could not update estimates (1 failed)')
-  expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [second.id])
+  expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [outcome === 'moved' ? first.id : second.id])
+  if (outcome === 'moved') {
+    rerender(view([{ ...first, team: second.team, version: 4 }]))
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    expect(update).toHaveBeenLastCalledWith([first.id], { estimate: 3 }, [{ id: first.id, version: 3 }])
+  }
   if (outcome === 'conflict') {
     rerender(view([{ ...second, version: 6 }]))
     await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
