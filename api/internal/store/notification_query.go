@@ -111,10 +111,9 @@ func (s *SQLiteStore) notificationPageWhere(q NotificationQuery) (string, []any,
 			AND delivery.status='pending' AND ` + s.jsonText("delivery.data", "channel") + `='desktop')`
 	}
 	if q.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
-		var cursor contentCursor
-		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Date == "" || cursor.ID == "" {
-			return "", nil, ErrIssueQuery
+		cursor, err := q.decodeCursor()
+		if err != nil {
+			return "", nil, err
 		}
 		where += " AND (n.created_at<? OR (n.created_at=? AND n.id<?))"
 		args = append(args, cursor.Date, cursor.Date, cursor.ID)
@@ -122,9 +121,56 @@ func (s *SQLiteStore) notificationPageWhere(q NotificationQuery) (string, []any,
 	return where, args, nil
 }
 
+func (q NotificationQuery) decodeCursor() (contentCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
+	var cursor contentCursor
+	if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Date == "" || cursor.ID == "" {
+		return cursor, ErrIssueQuery
+	}
+	return cursor, nil
+}
+
+// postgresInboxKeys checks up to 1,001 entries after the cursor. Status
+// guides the plan only. The page applies the full visibility rules.
+func (s *SQLiteStore) postgresInboxKeys(ctx context.Context, q NotificationQuery, size int) (string, []any, error) {
+	where := "n.workspace_key=? AND n.kind='notification' AND n.owner_id=?"
+	args := []any{q.Workspace, q.UserID}
+	if q.Cursor != "" {
+		cursor, err := q.decodeCursor()
+		if err != nil {
+			return "", nil, err
+		}
+		where += " AND (n.created_at,n.id)<(?,?)"
+		args = append(args, cursor.Date, cursor.ID)
+	}
+	probe := `SELECT COUNT(*)=1001 AND 4*COUNT(*) FILTER (WHERE pos<=?
+		AND (? OR status<>'archived') AND (? OR status<>'deleted')
+		AND (? OR status=CASE WHEN ? THEN 'read' ELSE 'unread' END)
+		AND (? OR next_attempt_at='' OR next_attempt_at<=?))>=?
+		FROM (SELECT status,next_attempt_at,ROW_NUMBER() OVER (ORDER BY n.created_at DESC,n.id DESC ROWS UNBOUNDED PRECEDING) AS pos
+			FROM workspace_content_records n WHERE ` + where + `
+			ORDER BY n.created_at DESC,n.id DESC LIMIT 1001) recent`
+	values := []any{(3*size + 1) / 2, q.IncludeArchived, q.IncludeDeleted, q.Read == nil, q.Read != nil && *q.Read,
+		q.IncludeSnoozed, time.Now().UTC().Format(issueRecordTimestamp), size}
+	var ordered bool
+	if err := s.db.QueryRowContext(ctx, probe, append(values, args...)...).Scan(&ordered); err != nil || !ordered {
+		return "", nil, err
+	}
+	return where, args, nil
+}
+
 func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
 	if q.Issues != nil {
-		return s.queryReadableNotifications(ctx, q)
+		probe := s.dialect == "postgres" && q.ID == "" && !q.PendingDesktop
+		if _, held := heldWorkspaceReader(ctx, s, q.Workspace); probe && !held {
+			tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+			if err != nil {
+				return NotificationPage{}, err
+			}
+			defer tx.Rollback()
+			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
+		}
+		return s.queryReadableNotifications(ctx, q, probe)
 	}
 	result := NotificationPage{Notifications: []domain.Notification{}}
 	where, args, err := s.notificationPageWhere(q)

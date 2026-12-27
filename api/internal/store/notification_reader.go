@@ -72,13 +72,31 @@ type notificationRow struct {
 // readNotificationPage reads rows of the page and, on request, all unread rows
 // from the same snapshot: how many are about an open issue, and the sources of
 // the others.
-func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQuery, size int, count bool) (page []notificationRow, unread int, sources []domain.Notification, err error) {
+func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQuery, size int, count, probe bool) (page []notificationRow, unread int, sources []domain.Notification, err error) {
 	rows := s.notificationRows(q)
 	where, args, err := s.notificationPageWhere(q)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	statement := rows.prefix + "SELECT ROW_NUMBER() OVER (ORDER BY p.created_at DESC,p.id DESC) AS listed,p.id,p.created_at,p.judged,p.data FROM (SELECT n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open() + " ORDER BY n.created_at DESC,n.id DESC LIMIT ?) p"
+	pageSQL := "SELECT n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open()
+	order := " ORDER BY n.created_at DESC,n.id DESC"
+	if probe {
+		keys, keyArgs, err := s.postgresInboxKeys(ctx, q, size)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		if keys != "" {
+			// Walk the owner index until the page fills. The lateral lookup
+			// checks one primary key at a time, including every visibility rule.
+			pageSQL = `SELECT k.id,k.created_at,v.judged,v.data FROM (
+				SELECT n.workspace_key,n.kind,n.resource_id,n.id,n.created_at FROM workspace_content_records n WHERE ` + keys + `) k
+				CROSS JOIN LATERAL (` + pageSQL + ` AND n.workspace_key=k.workspace_key AND n.kind=k.kind
+					AND n.resource_id=k.resource_id AND n.id=k.id LIMIT 1) v`
+			order = " ORDER BY k.created_at DESC,k.id DESC"
+			args = append(keyArgs, args...)
+		}
+	}
+	statement := rows.prefix + "SELECT ROW_NUMBER() OVER (ORDER BY p.created_at DESC,p.id DESC) AS listed,p.id,p.created_at,p.judged,p.data FROM (" + pageSQL + order + " LIMIT ?) p"
 	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
 	if count {
 		where, unreadArgs := s.notificationWhere(q, "readAt")
@@ -117,14 +135,14 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 	return page, unread, sources, result.Err()
 }
 
-func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
+func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q NotificationQuery, probe bool) (NotificationPage, error) {
 	result := NotificationPage{Notifications: []domain.Notification{}}
 	limit := q.pageSize()
 	size, open := limit+1+notificationPageSpare, []notificationRow{}
 	var last contentCursor
 	for read := 1; ; read++ {
 		count := read == 1 && !q.SkipUnreadCount
-		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count)
+		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, probe && read == 1)
 		if err != nil {
 			return result, err
 		}

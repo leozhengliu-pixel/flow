@@ -91,6 +91,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On MySQL, issue lists and group counts load faster in large workspaces with shared issues and few sub-issues.
 - Teams can reorder shared statuses on the first edit and keep editing without reloading.
 - If a status change is too large to save, Flow explains how to proceed.
+- On PostgreSQL, Inbox pages can load recent notifications without sorting the full notification history.
 - Restoring a customer request after a merge now returns it to the surviving customer.
 - Customer merges keep both sets of external IDs and domains. The merge stops if either list would exceed 50.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.

@@ -230,9 +230,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		// Only a matching pinned reader supplies an epoch. Policy reads and final live checks remain independent.
-		// The list, count and actor lookup borrow the bound SQL reader only until rows close.
-		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
-		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
+		// The PostgreSQL inbox probe and page share a reader through source and actor lookups.
+		// The page releases its own reader before the caller checks access again.
+		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
+		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "beb802b427c197225152bc1c21f4e6af95588db039be187d0ed7d56f83910a76",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
@@ -535,6 +536,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_facet_read.go:BeginIssueFacetRead:clear":                     1,
 		"legacy_event_policy_read.go:readLegacyEventPolicyRecords:sql":      1,
 		"native_reads.go:readResidentPolicy:sql":                            1,
+		"notification_query.go:QueryNotifications:sql":                      1,
 		"notification_visibility.go:BeginNotificationVisibilityRead:clear":  1,
 		"notification_visibility.go:BeginNotificationVisibilityRead:sql":    1,
 		"project_progress_read.go:BeginProjectProgressRead:sql":             1,
