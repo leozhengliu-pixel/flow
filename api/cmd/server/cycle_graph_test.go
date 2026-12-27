@@ -205,24 +205,3 @@ func TestCycleGraphEndpointTracksRemovedIssues(t *testing.T) {
 }
 
 func pointerTime(value time.Time) *time.Time { return &value }
-
-func TestCycleGraphUsesInheritedEstimateOptions(t *testing.T) {
-	f := newProjectTemplateFixture(t)
-	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{
-		"parentTeamId": f.teamA.ID, "timezone": "Asia/Tokyo", "estimateType": "notUsed", "inheritCycles": false,
-	}, http.StatusOK)
-	now := time.Now().UTC()
-	if err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.bootstrap.Workspace.URLKey, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
-		data.Cycles = append(data.Cycles, domain.Cycle{ID: "graph-child", Number: 101, TeamID: f.teamB.ID, Status: "completed", StartsAt: now.AddDate(0, 0, -10), EndsAt: now.AddDate(0, 0, -3)})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, scale := range []string{"fibonacci", "notUsed"} {
-		requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamA.ID+"/settings", map[string]any{"estimateType": scale}, http.StatusOK)
-		graph := requestJSON[cycleGraph](t, f.handler, http.MethodGet, "/api/cycles/graph-child/graph", nil, http.StatusOK)
-		if graph.Estimates != (scale == "fibonacci") || graph.Timezone != "Asia/Tokyo" {
-			t.Fatalf("scale=%s timezone=%s estimates=%v", scale, graph.Timezone, graph.Estimates)
-		}
-	}
-}

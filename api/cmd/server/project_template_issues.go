@@ -279,7 +279,7 @@ func createProjectTemplateIssues(data *domain.Bootstrap, template domain.Project
 		if item.AssigneeID != "" {
 			issue.Assignee = userByID(data, item.AssigneeID)
 		}
-		if item.Estimate != nil && templateEstimateOnTeamScale(teamEstimateSettings(data, team.ID), *item.Estimate) {
+		if item.Estimate != nil && templateEstimateOnTeamScale(settings, *item.Estimate) {
 			estimate := *item.Estimate
 			issue.Estimate = &estimate
 		}
