@@ -29,7 +29,7 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	const name = "Committed read workspace"
 	if err := writer.MutateWorkspace(ctx, ws, "test.read_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.FeatureFlags = map[string]bool{"ai-agent": false}
-		for i := range 2500 {
+		for i := range 2499 {
 			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("read-%d", i), Name: "Read project", TeamIDs: []string{team}})
 		}
 		return nil
@@ -42,6 +42,7 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	keyID := idgen.New("read-key-")
 	if err := writer.MutateWorkspace(ctx, ws, "test.read_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.Workspace.Name = name
+		data.Projects = append(data.Projects, domain.Project{ID: "current-project", Name: "Current project", TeamIDs: []string{team}})
 		data.WorkspaceSettings.FeatureFlags["ai-agent"] = true
 		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: f.data.Viewer.ID, Name: "Read key", CreatedAt: time.Now().UTC()})
 		return nil
@@ -49,7 +50,7 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, peers.first.URL+"/api/issue-records",
-		map[string]string{"teamId": team, "title": "Read witness", "projectId": "read-0"}, ws, http.StatusCreated)
+		map[string]string{"teamId": team, "title": "Read witness", "projectId": "current-project"}, ws, http.StatusCreated)
 	now := time.Now().UTC()
 	task := domain.AgentTask{ID: idgen.New("read-task-"), WorkspaceKey: ws, IssueID: issue.ID, TeamID: team,
 		CreatorID: f.data.Viewer.ID, CodingSessionID: idgen.New("read-session-"), Status: "pending", CreatedAt: now, UpdatedAt: now}
@@ -88,7 +89,7 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	for _, tc := range []struct{ path, body, want string }{
 		{"/api/agent-tasks?issueId=" + issue.ID, "", task.ID},
 		{"/api/issue-records/visibility", `{"ids":["` + issue.ID + `","absent"]}`, `"ids":["` + issue.ID + `"]`},
-		{"/api/issue-records/project-summary?projectId=read-0", "", `"total":1`},
+		{"/api/issue-records/project-summary?projectId=current-project", "", `"total":1`},
 		{"/api/coding/sessions", "", session.ID},
 		{"/api/coding/sessions/" + session.ID, "", session.ID},
 		{"/api/agent/status", "", `"protocol"`},
@@ -128,5 +129,20 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 func TestWorkspacePeerWaitStage(t *testing.T) {
 	if stage, ok := telemetry.StageNamed("authorization.workspace_peer_wait"); !ok || stage == telemetry.WorkspaceFreshness {
 		t.Fatal("expected a separate stage for waiting on the shared reload")
+	}
+	const route = "/api/agent-tasks"
+	log := newSlowRequestLog(t, time.Nanosecond, route)
+	log.request(t.Context(), route, http.MethodGet, func(ctx context.Context) {
+		defer telemetry.Begin(ctx, telemetry.WorkspaceFreshness).End()
+		load := &workspaceReload{done: make(chan struct{})}
+		close(load.done)
+		if err := load.wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, stage := range []string{"workspace_freshness", "workspace_peer_wait"} {
+		if !log.has(t, "flow.stage.authorization."+stage+"_us") {
+			t.Errorf("missing %s in the slow request", stage)
+		}
 	}
 }
