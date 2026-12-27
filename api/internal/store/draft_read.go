@@ -50,7 +50,7 @@ func (s *SQLiteStore) UserDraftPage(ctx context.Context, access AccessContext, c
 	}
 	defer tx.Rollback()
 	owner := s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?")
-	args := []any{MetadataRecordPageMaxBytes, access.policy.workspace, access.PrincipalID}
+	args := []any{userDraftsMaxBytes, access.policy.workspace, access.PrincipalID}
 	query := `SELECT collection_order,record_key,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END
 		FROM workspace_metadata_records WHERE workspace_key=? AND field='drafts' AND ` + owner
 	if cursor != "" {
@@ -74,7 +74,7 @@ func (s *SQLiteStore) UserDraftPage(ctx context.Context, access AccessContext, c
 		if err := rows.Scan(&ordinal, &key, &size, &raw); err != nil {
 			return nil, "", err
 		}
-		if len(drafts) == userDraftsMaxRows || size > remaining && len(drafts) > 0 {
+		if len(drafts) == userDraftsMaxRows || len(drafts) > 0 && size > min(remaining, MetadataRecordPageMaxBytes) {
 			token, _ := json.Marshal(position)
 			next = base64.RawURLEncoding.EncodeToString(token)
 			break
@@ -88,6 +88,9 @@ func (s *SQLiteStore) UserDraftPage(ctx context.Context, access AccessContext, c
 		}
 		drafts = append(drafts, draft)
 		remaining -= size
+		if size > MetadataRecordPageMaxBytes {
+			remaining = 0 // A large draft occupies its own page.
+		}
 		position = metadataCatalogCursor{Schema: 2, Binding: binding, Revision: "drafts", Ordinal: ordinal, ID: key}
 	}
 	if err := rows.Err(); err != nil {

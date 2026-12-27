@@ -360,8 +360,35 @@ func TestListDraftsCursorPages(t *testing.T) {
 			if w := get(f.admin, "invalid!"); w.Code != http.StatusBadRequest {
 				t.Errorf("invalid cursor returned %d", w.Code)
 			}
+			t.Run("single large draft", func(t *testing.T) {
+				text := string(bytes.Repeat([]byte("x"), 1<<20))
+				rows := []domain.Draft{
+					{ID: "before", UserID: viewer, Type: "issue"},
+					{ID: "large", UserID: viewer, Type: "issue", Body: text, ContentData: map[string]any{"text": text}},
+					{ID: "after", UserID: viewer, Type: "issue"},
+				}
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.drafts", "", nil, func(data *domain.Bootstrap) error {
+					data.Drafts = rows
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				cursor := ""
+				for i, want := range rows {
+					w := get(f.admin, cursor)
+					var page []domain.Draft
+					if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page) != 1 || page[0].ID != want.ID || page[0].Body != want.Body || page[0].ContentData["text"] != want.ContentData["text"] {
+						t.Fatalf("page %d status=%d drafts=%d", i, w.Code, len(page))
+					}
+					next := w.Header().Get("X-Next-Cursor")
+					if next == cursor || (next == "") != (i == len(rows)-1) {
+						t.Fatalf("page %d has incorrect continuation", i)
+					}
+					cursor = next
+				}
+			})
 			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.drafts", "", nil, func(data *domain.Bootstrap) error {
-				data.Drafts = []domain.Draft{{ID: "too-large", UserID: viewer, Type: "issue", Body: string(bytes.Repeat([]byte("x"), store.MetadataRecordPageMaxBytes))}}
+				data.Drafts = []domain.Draft{{ID: "too-large", UserID: viewer, Type: "issue", Body: string(bytes.Repeat([]byte("x"), 4<<20))}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)

@@ -29,14 +29,13 @@ it('accepts an older draft array without a cursor header', async () => {
   expect(send).toHaveBeenCalledTimes(1)
 })
 
-it('keeps the current drafts when a later page fails', async () => {
+it('keeps loaded drafts when a later page fails', async () => {
   const data = makeBootstrap({ drafts: [] })
-  const original = data.drafts
   vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json([{ id: 'first', userId: data.viewer.id }], { headers: { 'X-Next-Cursor': 'more' } }))
     .mockRejectedValueOnce(new Error('offline'))
   await loadViewerDrafts('workspace')(data)
-  expect(data.drafts).toBe(original)
+  expect(data.drafts.map(draft => draft.id)).toEqual(['first'])
 })
 
 it('stops a repeated continuation without publishing partial drafts', async () => {

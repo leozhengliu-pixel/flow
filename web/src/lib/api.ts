@@ -2413,7 +2413,11 @@ export async function listDrafts(workspaceKey?: string, signal?: AbortSignal): P
     const page = await request<Draft[]>(path, {
       headers, signal,
       onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    }).catch(error => {
+      if (!drafts.length || signal?.aborted) throw error;
+      return null;
     });
+    if (!page) break;
     if (cursor && seen.has(cursor)) throw new Error("Repeated draft cursor");
     if (cursor) seen.add(cursor);
     drafts.push(...page);
