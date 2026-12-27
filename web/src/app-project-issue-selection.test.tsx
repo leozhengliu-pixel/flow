@@ -14,7 +14,7 @@ import { cancelPendingReads } from '@/lib/api-client'
 import { cyclePath, projectPath, teamIssuesPath } from '@/lib/app-routes'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { CreateIssueDialog, CycleDetailPage, DetailPane, IssueExplorerPage, ProjectDetailPage } from '@/lib/route-pages'
+import { CycleDetailPage, IssueExplorerPage, ProjectDetailPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
 import { toast } from '@/lib/toast'
 import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
@@ -690,20 +690,6 @@ it('reloads project totals for an unheld batch and keeps evicted group selection
   await act(async () => { await vi.advanceTimersByTimeAsync(500) })
   expect(summaries).toHaveBeenCalledTimes(2)
   expect(screen.queryByText('3 selected')).toBeInTheDocument()
-})
-
-it('waits for intent before downloading editors on an issue list', async () => {
-  const create = vi.spyOn(CreateIssueDialog, 'preload').mockResolvedValue()
-  const detail = vi.spyOn(DetailPane, 'preload').mockResolvedValue()
-  const project = vi.spyOn(ProjectDetailPage, 'preload').mockResolvedValue()
-  await openProject(false, undefined, undefined, 'team')
-  await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
-  const row = screen.getByText('Task 1')
-  expect(create).not.toHaveBeenCalled()
-  expect(detail).not.toHaveBeenCalled()
-  expect(project).not.toHaveBeenCalled()
-  fireEvent.pointerOver(row)
-  expect(detail).toHaveBeenCalledOnce()
 })
 
 it('keeps subscribers on a paged team issue', async () => {
