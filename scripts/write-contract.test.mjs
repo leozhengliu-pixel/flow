@@ -95,3 +95,10 @@ test('workers and workflow clients can distinguish a claim attempt from a workfl
   const notifications = paths['/api/notifications'].get.responses[200].content['application/json'].schema.properties.notifications
   assert.equal(notifications.items.properties.scheduleArchive.type, 'boolean')
 })
+
+test('draft listing stays internal to the web app', () => {
+  const operation = JSON.parse(read('docs/openapi.json')).paths['/api/drafts'].get
+  assert.equal(operation['x-flow-internal'], true)
+  assert.ok(!operation['x-flow-typed'])
+  assert.doesNotMatch(read('sdk/typescript/src/generated/operations.ts'), /method: "GET", path: "\/api\/drafts"/)
+})
