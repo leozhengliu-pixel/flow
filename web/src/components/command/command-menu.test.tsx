@@ -380,6 +380,18 @@ describe('context-aware command menu', () => {
     expect(onAskAgentQuery).toHaveBeenCalledWith('summarise this')
   })
 
+  it('groups chats from the short spring day under Yesterday', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 2, 9, 12))
+    onTestFinished(() => { vi.useRealTimers() })
+    const updatedAt = new Date(2026, 2, 8, 15).toISOString()
+    const sessions = [{ id: 'spring', slugId: 'march', title: 'March notes', updatedAt, createdAt: updatedAt, messages: [] } as unknown as AgentSession]
+    const { user } = setup(undefined, { sessions })
+    await user.click(screen.getByRole('option', { name: /Open past agent chat…/ }))
+    expect(screen.getByText('March notes')).toBeInTheDocument()
+    expect(screen.getByText('Yesterday')).toBeInTheDocument()
+  })
+
   it('lists past agent chats on "Open past agent chat…", filters them and opens the chosen one', async () => {
     // Chats are dated hours ago and grouped by day: pin the clock to midday so they don't cross midnight.
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 9, 9, 12))
