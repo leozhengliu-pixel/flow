@@ -170,6 +170,21 @@ describe('server-backed issue groups', () => {
       return { data, server, update: (patch: Partial<BootstrapData>, active = query) => rerender(view(patch, active)) }
     }
 
+    it('includes a following estimate edit in the scheduled full refresh', async () => {
+      const { update, server } = await mount()
+      const first = foreign(row, { priority: 1, estimate: 4 })
+      server.points = 9
+      server.visible = [first, other]
+      update({ issues: server.visible })
+      await advance(40)
+      server.points = 12
+      server.visible = [first, foreign(other, { estimate: 8 })]
+      update({ issues: server.visible })
+      await advance(100)
+      expect(totals()).toHaveLength(2)
+      expect(screen.getByLabelText('12 estimate points')).toBeVisible()
+    })
+
     const archived = { archivedAt: '2026-08-03T00:00:00Z' }
     const priority = { field: 'priority', values: ['2'] }
     it.each<{ name: string; changes: Partial<Issue>; query?: IssueQueryInput; leaves?: boolean }>([
