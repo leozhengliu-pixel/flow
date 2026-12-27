@@ -302,7 +302,8 @@ func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptes
 	if w.Code == http.StatusNoContent {
 		// Allow a complete native issue image and fixed policy scratch in
 		// one request. The entire encoded Trash collection must not overlap it.
-		if largest > 2<<20+len(ids)*(32<<10) || peak > 24<<20+len(ids)*(176<<10) {
+		// Metadata recovery reserves a fixed 12 MiB for any selection size.
+		if largest > max(12<<20, 2<<20+len(ids)*(32<<10)) || peak > 24<<20+len(ids)*(176<<10) {
 			t.Fatal("selection work exceeded the row and image allowances")
 		}
 	}
