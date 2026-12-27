@@ -297,11 +297,10 @@ func requireProjectDirectoryOrderPlan(t *testing.T, s *SQLiteStore, statement st
 		if _, err := s.db.ExecContext(t.Context(), "ANALYZE workspace_metadata_records"); err != nil {
 			t.Fatal(err)
 		}
-		requireIndexLookup(t, s, statement, args, "workspace_metadata_records", index, "field")
-		return
 	}
+	// Check the original and recovery orders against the same statistics.
 	for _, q := range []string{strings.Replace(statement, order, " ORDER BY collection_order,record_key", 1), statement} {
-		if s.dialect == "mysql" {
+		if s.dialect != "sqlite" {
 			requireIndexLookup(t, s, q, args, "workspace_metadata_records", index, "field")
 			continue
 		}
