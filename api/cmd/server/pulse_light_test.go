@@ -388,7 +388,7 @@ func TestPulseLightSparseFollowing(t *testing.T) {
 				if decoded != cancelAt || w.Code == 200 {
 					t.Fatal("scan cancellation", decoded, w.Code)
 				}
-			} else if w.Code != 200 || decoded != 32 {
+			} else if w.Code != 200 || decoded != 31 {
 				t.Fatal(path, query, w.Code, decoded)
 			}
 			return w
@@ -482,6 +482,146 @@ func TestPulseLightLargeBody(t *testing.T) {
 		peak := f.probe.MetadataWorkPeakForTesting()
 		if page(peak) != 200 || page(peak-1) == 200 {
 			t.Fatal("single-text room", peak)
+		}
+	}
+}
+
+func TestPulseLightViewerMentions(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		user := f.principals[2].user
+		workspace := f.data.Workspace.URLKey
+		at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"workspaceSettings", "projects", "projectUpdates", "initiativeUpdates", "users", "userSettings"}, func(data *domain.Bootstrap) {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			data.Projects = []domain.Project{{ID: "plain"}}
+			for i := range data.Users {
+				if data.Users[i].ID == user.ID {
+					data.Users[i].Username = "viewer"
+				}
+			}
+			settings := data.UserSettings[user.ID]
+			settings.UserID = user.ID
+			settings.FeedLastSeenTime = at.Add(-time.Second).Format(time.RFC3339Nano)
+			data.UserSettings[user.ID] = settings
+			updates := make([]domain.ProjectUpdate, 1200)
+			for i := range updates {
+				updates[i] = domain.ProjectUpdate{ID: fmt.Sprint(i), ProjectID: "plain", Body: "@someoneElse", User: f.data.Viewer, CreatedAt: at.Add(time.Second)}
+			}
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{"plain": updates}
+			data.InitiativeUpdates = nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc := &server{store: f.probe}
+		for _, want := range []int{0, 5} {
+			if want != 0 {
+				if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"initiatives", "initiativeUpdates"}, func(data *domain.Bootstrap) {
+					data.Initiatives = []domain.Initiative{{ID: "plan"}}
+					data.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
+					var escaped string
+					if err := json.Unmarshal([]byte(`"\u0040viewer"`), &escaped); err != nil {
+						t.Fatal(err)
+					}
+					for i, body := range []string{"@Viewer", "@VIEWER", "@viewer.", escaped, "structured", "@viewer.more", "@viewer@example.test", "@other@viewer", "@viewer+more", "@viewer_2"} {
+						u := domain.InitiativeUpdate{ID: fmt.Sprint("mention", i), InitiativeID: "plan", Body: body, User: f.data.Viewer, CreatedAt: at}
+						if body == "structured" {
+							u.BodyData = map[string]any{"type": "userMention", "id": user.ID}
+						}
+						data.InitiativeUpdates["plan"] = append(data.InitiativeUpdates["plan"], u)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, view := range []string{"unread", "all", "created", "popular", "following"} {
+				r := f.literalRequest(user, nil, nil)
+				r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, "/api/pulse/feed", "view="+view
+				decoded := 0
+				r = r.WithContext(context.WithValue(r.Context(), store.PulseMentionDecodeForTesting{}, func() { decoded++ }))
+				w := httptest.NewRecorder()
+				if view == "unread" {
+					r.URL.Path = "/api/pulse/unread"
+					svc.getPulseUnread(w, r)
+				} else {
+					svc.getPulseFeed(w, r)
+				}
+				var result struct{ Count, UnreadCount *int }
+				if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				count := result.UnreadCount
+				if view == "unread" {
+					count = result.Count
+				}
+				if w.Code != 200 || count == nil || *count != want || decoded != want {
+					t.Fatalf("%s status=%d want unread=%d decodes=%d want=%d", view, w.Code, want, decoded, want)
+				}
+			}
+		}
+	}
+}
+
+func TestPulseLightOldSidebar(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), f.data.Workspace.URLKey, []string{"workspaceSettings", "projects", "projectUpdates", "initiativeUpdates"}, func(data *domain.Bootstrap) {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			data.Projects = nil
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+			for i := range 300 {
+				id := fmt.Sprintf("old%d", i)
+				data.Projects = append(data.Projects, domain.Project{ID: id})
+				for j := range 10 {
+					data.ProjectUpdates[id] = append(data.ProjectUpdates[id], domain.ProjectUpdate{ID: fmt.Sprintf("%d-%d", i, j), ProjectID: id, User: f.data.Viewer, CreatedAt: time.Unix(int64(j), 0).UTC()})
+				}
+			}
+			data.InitiativeUpdates = nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer f.probe.SetMetadataWorkLimitForTesting(512 << 10)()
+		r := f.literalRequest(f.principals[2].user, nil, nil)
+		r.Method, r.URL.Path = http.MethodGet, "/api/pulse/unread"
+		w := httptest.NewRecorder()
+		(&server{store: f.probe}).getPulseUnread(w, r)
+		var result struct{ Count *int }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Count == nil || *result.Count != 0 || f.probe.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+}
+
+func TestPulseLightEqualCursor(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		user := f.data.Viewer
+		at := time.Now().UTC().Truncate(time.Second)
+		if err := f.probe.EditInstalledMetadataFixtureForTesting(t.Context(), f.data.Workspace.URLKey, []string{"workspaceSettings", "projects", "projectUpdates", "initiativeUpdates"}, func(data *domain.Bootstrap) {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			data.Projects = []domain.Project{{ID: "one"}, {ID: "two"}}
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+			for _, project := range data.Projects {
+				data.ProjectUpdates[project.ID] = []domain.ProjectUpdate{{ID: "same", ProjectID: project.ID, User: user, CreatedAt: at}}
+			}
+			data.InitiativeUpdates = nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc := &server{store: f.probe}
+		for _, view := range []string{"all", "created", "popular", "following"} {
+			var cursor, first string
+			for page := range 2 {
+				r := f.literalRequest(user, nil, nil)
+				r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, "/api/pulse/feed", "limit=1&view="+view+"&cursor="+url.QueryEscape(cursor)
+				w := httptest.NewRecorder()
+				svc.getPulseFeed(w, r)
+				var result pulseFeedResponse
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !slices.Equal(feedIDs(result), []string{"project:same"}) || result.Items[0].Source.ID == first || (result.NextCursor != "") != (page == 0) {
+					t.Fatal(view, page, w.Code, w.Body)
+				}
+				cursor, first = result.NextCursor, result.Items[0].Source.ID
+			}
 		}
 	}
 }

@@ -700,3 +700,21 @@ func TestPulseLightEscapedMention(t *testing.T) {
 		t.Fatal("split ID", possible, err)
 	}
 }
+
+func TestPulseLightMentionReadBytes(t *testing.T) {
+	const size = 3 << 20
+	builder := genericJsonBuilder(t)
+	body, err := builder.writeValue(reflect.ValueOf(strings.Repeat("x", size)), 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch [4096]byte
+	defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
+	counts := CountMetadataReadsForTesting()
+	before := counts()
+	possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:])
+	read := counts().SpoolBytes - before.SpoolBytes
+	if err != nil || possible || read != size {
+		t.Fatalf("possible=%v error=%v read=%d want=%d", possible, err, read, size)
+	}
+}

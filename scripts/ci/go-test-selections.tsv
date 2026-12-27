@@ -1189,10 +1189,13 @@ dialect	./cmd/server	TestPulseFeedDuringPeerLag
 dialect	./cmd/server	TestPulseFeedRetryUsesInstallation
 dialect	./cmd/server	TestPulseFeedWaitsForInstallation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
+dialect	./cmd/server	TestPulseLightEqualCursor
 dialect	./cmd/server	TestPulseLightLargeBody
+dialect	./cmd/server	TestPulseLightOldSidebar
 dialect	./cmd/server	TestPulseLightPages
 dialect	./cmd/server	TestPulseLightRoom
 dialect	./cmd/server	TestPulseLightSparseFollowing
+dialect	./cmd/server	TestPulseLightViewerMentions
 dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseScheduleIdleReplica
 dialect	./cmd/server	TestPulseSchedulePeerDisabled
@@ -3655,6 +3658,7 @@ dialect	./internal/store	TestPublicationStoredFrame
 dialect	./internal/store	TestPulseInlineCancellationAndBudget
 dialect	./internal/store	TestPulseInlineSettings
 dialect	./internal/store	TestPulseLightEscapedMention
+dialect	./internal/store	TestPulseLightMentionReadBytes
 dialect	./internal/store	TestPulseOutputLifetime
 dialect	./internal/store	TestPulsePolicyLockOrder
 dialect	./internal/store	TestPulsePruneConstantAllocation
