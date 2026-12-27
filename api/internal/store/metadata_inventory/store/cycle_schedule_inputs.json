@@ -14,7 +14,7 @@
     "mutateBoundedCycleSchedule": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The cycle profile projects each group’s settings for the resolver, callback admission and advancement while retaining all team and cycle headers in source order. The scoped and full writers use the same overlay and transaction boundaries.",
+      "reason": "After a size refusal the cycle profile filters settings by the selected team IDs for scope resolution, admission and advancement. All team and cycle headers retain their source order. The overlay preserves settings for every team. The scoped and full writers use the same overlay and transaction boundaries.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "Cycle maintenance commits due transitions before ordinary bootstrap output.",

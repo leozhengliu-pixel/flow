@@ -2398,38 +2398,35 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	}
 
 	bounded := s.store.BoundedMetadataEnabled()
-	write := func(group []string) ([]string, error) {
-		writeCtx := ctx
-		if bounded {
-			var closeOutputs func()
-			writeCtx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-			defer closeOutputs()
-			writeCtx = store.ContextWithCycleScheduleMaintenance(writeCtx, now, group...)
-		}
-		var due []string
-		writeCtx = store.WithMutationScope(writeCtx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+	write := func(group []string) (due []string, err error) {
+		writeCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 			var scope store.MutationScope
 			scope, due = cycleScheduleScope(data, now)
 			return scope
 		}})
-		err := s.store.MutateWorkspace(writeCtx, key, "cycles.automatically_maintained", "cycles", nil, advance)
+		if bounded {
+			var closeOutputs func()
+			writeCtx, closeOutputs = beginIndependentMetadataOutputReads(writeCtx)
+			defer closeOutputs()
+			writeCtx = store.ContextWithCycleScheduleMaintenance(writeCtx, now, group...)
+		}
+		err = s.store.MutateWorkspace(writeCtx, key, "cycles.automatically_maintained", "cycles", nil, advance)
 		return due, err
 	}
 
-	// Split only a rolled-back group, in the order its resolver saw. Each
-	// child rechecks its own schedule and releases its outputs before the next.
+	// Split only when the group exceeds the work budget even on an idle server.
 	var run func([]string) error
 	run = func(group []string) error {
 		due, err := write(group)
-		if err == nil || !bounded || len(due) < 2 || ctx.Err() != nil || store.MayHaveCommitted(err) {
+		if !bounded || len(due) < 2 || ctx.Err() != nil || !errors.Is(err, store.ErrMetadataWorkBudget) ||
+			store.MetadataWorkContended(err) || store.MayHaveCommitted(err) {
 			return err
 		}
 		mid := len(due) / 2
-		left := run(due[:mid])
-		if ctx.Err() != nil || store.MayHaveCommitted(left) {
-			return errors.Join(left, ctx.Err())
+		if err := run(due[:mid]); err != nil {
+			return err
 		}
-		return errors.Join(left, run(due[mid:]))
+		return run(due[mid:])
 	}
 	return run(nil)
 }

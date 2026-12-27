@@ -147,7 +147,7 @@
     "maintainCycleSchedule": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "The scheduler checks the installed cycle headers and attempts the full due set once. After a confirmed failure it splits the resolver’s ordered team IDs, releasing each transaction’s outputs before the next. An uncertain commit ends the pass. The unbounded path keeps one mutation.",
+      "reason": "The scheduler checks the installed cycle headers and attempts the full due set once. Only a group that exceeds the work budget on its own splits in resolver order. Each transaction releases its outputs before the next. Contention, uncertain commits and other errors end the pass. The unbounded path keeps one mutation.",
       "accessors": [
         "BeginCycleScheduleRead",
         "Bootstrap",
