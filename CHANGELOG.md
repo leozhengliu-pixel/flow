@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project reads count each decoded project once against the memory budget, even when readers share a snapshot.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.

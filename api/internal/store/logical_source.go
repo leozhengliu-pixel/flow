@@ -93,6 +93,8 @@ type metadataLogicalSource struct {
 	behind atomic.Bool
 
 	snapshotDerived bool // Private result of a snapshot delta, including shared flights.
+	// Row reservations belong to this generation until its final Release.
+	snapshotRowReleases []func()
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
 	// The exact publication inputs of this generation, when available.
@@ -502,6 +504,10 @@ func (s *metadataLogicalSource) Release() {
 		s.stores, s.fields = nil, nil
 		s.progressChecks.Store(nil)
 		s.fenceState.Store(nil)
+		for _, release := range s.snapshotRowReleases {
+			release()
+		}
+		s.snapshotRowReleases = nil
 	}
 }
 

@@ -156,6 +156,9 @@ func TestColdLabelMissTwoReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	shared := leader.source
+	if got := f.view.MetadataWorkUsedForTesting() - start; got != f.cost || sourceRefs(shared) != 2 {
+		t.Errorf("two readers hold %d bytes and %d references, want %d bytes and two references", got, sourceRefs(shared), f.cost)
+	}
 	leader.Close()
 	source, _, err := flights.wait(ctx, waiter)
 	if err != nil {
