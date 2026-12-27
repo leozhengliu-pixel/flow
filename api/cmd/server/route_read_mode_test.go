@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 19, waitSettings.reason: 37,
+		waitEvents.reason:    7, waitResources.reason: 19, waitSettings.reason: 36,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -85,6 +85,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"push-subscriptions",
 		"resource-windows/trash",
 		"application-installations",
+		"coding/sessions/{id}/artifacts",
 		"coding/sessions/{id}/diff",
 		"initiatives/{id}/relations",
 		"documents/{id}/subscribers",
@@ -136,6 +137,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/push-subscriptions",
 		"GET /api/resource-windows/trash",
 		"GET /api/application-installations",
+		"GET /api/coding/sessions/{id}/artifacts",
 		"GET /api/coding/sessions/{id}/diff",
 		"GET /api/initiatives/{id}/relations",
 		"GET /api/documents/{id}/subscribers",
@@ -399,6 +401,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/trash?resourceId=d", installedWait},
 		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
 		{"/api/application-installations", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts?extra=1", installedWait},
 		{"/api/coding/sessions/session/diff", snapshotOnly},
 		{"/api/coding/sessions/session/diff?extra=1", installedWait},
 		{"/api/initiatives/i/relations", snapshotOnly},
