@@ -1,14 +1,15 @@
 import { parseAppRoute } from "@/lib/app-routes"
 import { Editor } from '@tiptap/core'
 import { editorViewport } from '@/test/editor-viewport'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { ProjectUpdate } from '@/types/flow'
+import { useEntityUpdatesLoader } from '@/lib/entity-updates'
+import type { BootstrapData, ProjectUpdate } from '@/types/flow'
 
-const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn() }))
+const api = vi.hoisted(() => ({ listProjectUpdates: vi.fn(), fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), ...api }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
@@ -122,4 +123,47 @@ it('opens the copied project preview at the selected update', async () => {
   const url = new URL(await navigator.clipboard.readText())
   expect(parseAppRoute(url.pathname, url.search, '#' + update.id)).toMatchObject({ updateId: update.id })
   expect(parseAppRoute(url.pathname, url.search, url.hash)).toMatchObject({ kind: 'project', tab: 'activity', projectSlugId: project.slugId, updateId: update.id })
+})
+
+it('keeps confirmed comments and reactions through a history read started before the comment', async () => {
+  const data = mentionFixture({ issueCollectionPaged: true })
+  const project = data.projects[0]
+  const user = data.viewer
+  const createdAt = new Date().toISOString()
+  const saved: ProjectUpdate = { id: 'new', projectId: project.id, body: 'Shipped', user, createdAt, health: 'onTrack', reactions: {}, comments: [], attachments: [] }
+  const commented = { ...saved, comments: [{ id: 'c', version: 1, body: 'Thanks', user, createdAt, reactions: {} }] }
+  const reacted = { ...commented, reactions: { '👍': [user.id] } }
+  let old!: (rows: ProjectUpdate[]) => void
+  let fresh!: (rows: ProjectUpdate[]) => void
+  api.listProjectUpdates.mockReturnValueOnce(new Promise(resolve => { old = resolve })).mockReturnValueOnce(new Promise(resolve => { fresh = resolve }))
+  function Preview({ show }: { show: boolean }) {
+    const [current, setData] = useState<BootstrapData | null>(data)
+    useEntityUpdatesLoader(current, setData)
+    return show && <MentionShell data={current!}><ProjectUpdatesPreview project={project} updates={current!.projectUpdates[project.id] ?? []}
+      viewer={user} onClose={vi.fn()} onCreate={async () => saved} onComment={async () => commented} onReact={async () => reacted}/></MentionShell>
+  }
+  const view = render(<Preview show={false}/>)
+  view.rerender(<Preview show/>)
+  const reader = userEvent.setup()
+  await reader.click(screen.getByRole('button', { name: 'Write project update' }))
+  await reader.click(await screen.findByRole('textbox', { name: 'Project update' }))
+  await reader.keyboard('Shipped')
+  await reader.click(screen.getByRole('button', { name: 'Post update' }))
+  await reader.click(screen.getByRole('button', { name: '0 comments' }))
+  await reader.click(await screen.findByRole('textbox', { name: 'Add comment' }))
+  await reader.keyboard('Thanks')
+  await reader.click(screen.getByRole('button', { name: 'Comment' }))
+  expect(screen.getByRole('button', { name: '1 comments' })).toBeVisible()
+  await reader.click(screen.getByRole('button', { name: 'Add reaction' }))
+  await reader.click(screen.getAllByRole('button', { name: /thumbs up/ })[0])
+  const check = () => {
+    expect(screen.getByText('Thanks')).toBeVisible()
+    expect(screen.getByRole('button', { name: /👍/, pressed: true })).toHaveTextContent('1')
+  }
+  check()
+  await act(async () => old([saved]))
+  check()
+  await act(async () => fresh([reacted, { ...saved, id: 'prior', body: 'Earlier' }]))
+  check()
+  expect(screen.getByText('Earlier')).toBeVisible()
 })
