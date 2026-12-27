@@ -725,7 +725,8 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
 		cold: compatWrapperBoundaryCounts("startIssueCodingSession", "createExport", "listMeetings", "listFeedItems",
-			"getCycleCapacity", "listWorkspaceIssueTemplates", "listIssueTemplates", "listNotificationDeliveries"),
+			"getCycleCapacity", "listWorkspaceIssueTemplates", "listIssueTemplates", "listNotificationDeliveries", "previewMigration",
+			"scanLinearMigrationTarget", "inviteMigrationUsers", "executeMigration", "rollbackMigration", "downloadMigrationBundle"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -792,9 +793,8 @@ func workspaceDataCold() map[string]int {
 		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
 		"findAttachmentsByURL", "filePreview",
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",
-		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
-		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
-		"downloadMigrationBundle", "updateNotificationPreferences",
+		"listMigrations", "getMigration", "downloadMigrationManifest",
+		"updateNotificationPreferences",
 		"listWorkflowStates",
 		"exportOAuthApplicationManifest", "workspaceOAuthApplication",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",

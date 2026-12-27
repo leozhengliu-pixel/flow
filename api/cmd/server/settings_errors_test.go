@@ -21,22 +21,23 @@ import (
 // Consume the error once so subsequent reads and writes remain available.
 type settingsReadFault struct {
 	context.Context
-	method   string
-	caller   string
-	fallback bool
-	cause    error
-	done     chan struct{}
-	fired    atomic.Bool
+	method    string
+	operation string
+	caller    string
+	fallback  bool
+	cause     error
+	done      chan struct{}
+	fired     atomic.Bool
 }
 
 func failSettingsRead(ctx context.Context, method string, cause error) *settingsReadFault {
-	c := &settingsReadFault{Context: ctx, method: method, cause: cause, done: make(chan struct{})}
+	c := &settingsReadFault{Context: ctx, method: method, operation: ".QueryRowContext", cause: cause, done: make(chan struct{})}
 	close(c.done)
 	return c
 }
 
 func (c *settingsReadFault) matches() bool {
-	return !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && (c.caller == "" || outageInWriter(c.caller)) && (!c.fallback || outageInWriter("deliverNow"))
+	return !c.fired.Load() && calledFrom(c.operation) && calledFrom(c.method) && (c.caller == "" || outageInWriter(c.caller)) && (!c.fallback || outageInWriter("deliverNow"))
 }
 
 func (c *settingsReadFault) Done() <-chan struct{} {

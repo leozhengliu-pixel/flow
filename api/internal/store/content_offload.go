@@ -680,7 +680,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 	}
 	text := func(body []byte) string {
 		var value string
-		_ = json.Unmarshal(body, &value)
+		_ = json.Unmarshal(body, &value) // Checked by fill.
 		return value
 	}
 	messages := make([]domain.AgentMessage, len(session.Messages))

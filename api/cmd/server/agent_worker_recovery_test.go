@@ -961,7 +961,7 @@ func TestWorkerChatReplacementCancelsResume(t *testing.T) {
 						}
 					}
 				})
-				if !h.s.stopWorkerChat(observed, replaced, run.WorkspaceKey, true) || child.ID == "" {
+				if stopped, err := h.s.stopWorkerChat(observed, replaced, run.WorkspaceKey, true); err != nil || !stopped || child.ID == "" {
 					t.Fatal("expected replacement to stop the parent after queueing")
 				}
 				if parent, err := repo.AgentRun(ctx, waiting.ID); err != nil || parent.Status != store.AgentRunCanceled {

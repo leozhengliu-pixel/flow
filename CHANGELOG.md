@@ -23,6 +23,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project reads count each decoded project once against the memory budget, even when readers share a snapshot.
 - Managed webhooks stay in place while application details are unavailable. Webhook deliveries retry temporary read failures.
 - Chat commands and review, release and customer webhooks can retry when required data is temporarily unavailable.
+- Migration downloads and personal archives check that the requested data is available before delivery. Keep the returned mappings if a migration reports a save warning.
+- Review imports and webhooks check linked accounts before updating reviewers. Retried chat replies discard text from interrupted attempts.
+- Profile changes, migration previews, email requests and chat stops report temporary read failures so you can retry.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Agent chats distinguish repeated tool calls across turns and reuse the original result when replaying the same turn.
 - Chat workers keep sending queued answers to older servers during upgrades.

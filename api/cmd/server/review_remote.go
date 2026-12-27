@@ -589,7 +589,9 @@ func (s *server) reviewRemoteFor(ctx context.Context, data domain.Bootstrap, rev
 	remotes := []reviewRemote{}
 	if review.Provider == domain.CodeHostGitHub {
 		if host := s.gitHubAppHost(); host != nil && host.Configured() && s.store != nil {
-			if installations, err := s.store.CodeHostInstallations(ctx, data.Workspace.URLKey, domain.CodeHostGitHub); err == nil && len(installations) > 0 {
+			if installations, err := s.store.CodeHostInstallations(ctx, data.Workspace.URLKey, domain.CodeHostGitHub); err != nil {
+				return nil, err
+			} else if len(installations) > 0 {
 				remotes = append(remotes, &appReviewRemote{host: host, workspace: data.Workspace.URLKey, repo: codehost.RepoRef{CodeHost: domain.CodeHostGitHub, HostName: host.HostName(), FullName: review.RepositoryOwner + "/" + review.RepositoryName}})
 			}
 		}

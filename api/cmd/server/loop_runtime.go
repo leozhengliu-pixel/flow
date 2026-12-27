@@ -660,6 +660,7 @@ func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspa
 		// A failed terminal write leaves the lease for reconciliation.
 		return
 	}
+	rec.run = stored
 	run = stored
 	if run.Status != "completed" {
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)

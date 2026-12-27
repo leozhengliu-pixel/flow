@@ -851,7 +851,7 @@ func (s *SQLiteStore) WorkspaceMetadataFieldsContext(ctx context.Context, worksp
 		return view.WorkspaceMetadataFieldsContext(ctx, view.lastWorkspaceKey, fields...)
 	}
 	if s.skeletalFields(fields) {
-		return domain.Bootstrap{}, false, nil
+		return domain.Bootstrap{}, false, ErrBoundedMetadataCoverage
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()

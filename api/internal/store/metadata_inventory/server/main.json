@@ -956,7 +956,13 @@
         "server/server.getCycleCapacity",
         "server/server.listWorkspaceIssueTemplates",
         "server/server.listIssueTemplates",
-        "server/server.listNotificationDeliveries"
+        "server/server.listNotificationDeliveries",
+        "server/server.scanLinearMigrationTarget",
+        "server/server.inviteMigrationUsers",
+        "server/server.executeMigration",
+        "server/server.rollbackMigration",
+        "server/server.downloadMigrationBundle",
+        "server/server.previewMigration"
       ]
     },
     "workspaceData": {
@@ -1025,15 +1031,9 @@
         "server/server.listJiraRemoteProjects",
         "server/server.listJiraRemoteStatuses",
         "server/server.finishMFA",
-        "server/server.scanLinearMigrationTarget",
         "server/server.listMigrations",
         "server/server.getMigration",
         "server/server.downloadMigrationManifest",
-        "server/server.previewMigration",
-        "server/server.inviteMigrationUsers",
-        "server/server.executeMigration",
-        "server/server.rollbackMigration",
-        "server/server.downloadMigrationBundle",
         "server/server.getNotificationPreferences",
         "server/server.updateNotificationPreferences",
         "server/server.acknowledgeDesktopNotifications",

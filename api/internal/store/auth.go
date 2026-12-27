@@ -1356,6 +1356,9 @@ func (s *SQLiteStore) VerifyEmail(ctx context.Context, token string) error {
 
 func (s *SQLiteStore) RequestEmailVerification(ctx context.Context, email string) (string, error) {
 	user, _, err := s.authUserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", PreWriteDatabaseError(err)
+	}
 	if err != nil || user.EmailVerified || !user.Active {
 		return "", nil
 	}
@@ -1364,6 +1367,9 @@ func (s *SQLiteStore) RequestEmailVerification(ctx context.Context, email string
 
 func (s *SQLiteStore) RequestPasswordReset(ctx context.Context, email string) (string, error) {
 	user, _, err := s.authUserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", PreWriteDatabaseError(err)
+	}
 	if err != nil {
 		return "", nil
 	}

@@ -187,10 +187,12 @@ func (s *server) queueLoopRunOnWorker(ctx context.Context, workspace string, loo
 			// Leave the lease for reconciliation when the drain ends.
 			return run, err
 		}
+		if _, checkErr := s.store.AgentRun(ctx, agentRunID); store.MayHaveCommitted(err) || !errors.Is(checkErr, store.ErrAgentRunNotFound) {
+			return run, nil
+		}
 		rec := &loopRunRecorder{s: s, workspace: workspace, run: run, leaseOwner: workerLoopLeaseOwner(agentRunID)}
 		s.finishLoopRunWithContext(ctx, ctx, workspace, loop, rec, &loopRunError{reason: "unavailable", message: "The run could not be queued for the agent worker", err: err})
-		stored, _ := s.store.LoopRun(ctx, workspace, run.ID)
-		return stored, nil
+		return rec.run, nil
 	}
 	return run, nil
 }

@@ -113,7 +113,10 @@ func (s *server) scanLinearMigrationTarget(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "Linear API token and targetTeamId are required")
 		return
 	}
-	data := s.workspaceData(r)
+	data, readErr := s.workspaceDataWithError(r)
+	if migrationReadFailed(w, data, readErr) {
+		return
+	}
 	job, err := migrationByID(&data, r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "migration not found")
@@ -164,7 +167,7 @@ func (s *server) scanLinearMigrationTarget(w http.ResponseWriter, r *http.Reques
 	}
 	job.Target, job.TargetTeamID, job.Status, job.Phase, job.UpdatedAt = "linear", input.TargetTeamID, "mapping", "review", time.Now().UTC()
 	updated := *job
-	_ = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "migration.linear_scanned", job.ID, nil, func(next *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "migration.linear_scanned", job.ID, nil, func(next *domain.Bootstrap) error {
 		current, findErr := migrationByID(next, job.ID)
 		if findErr != nil {
 			return findErr
@@ -174,7 +177,7 @@ func (s *server) scanLinearMigrationTarget(w http.ResponseWriter, r *http.Reques
 		current.Bundle = bundleRaw
 		return nil
 	})
-	writeJSON(w, http.StatusOK, publicMigration(updated))
+	respondMutation(w, err, http.StatusOK, publicMigration(updated))
 }
 
 func (s *server) executeLinearMigration(w http.ResponseWriter, r *http.Request, job domain.MigrationJob, targetTeamID, token string) {
@@ -243,8 +246,7 @@ func (s *server) executeLinearMigration(w http.ResponseWriter, r *http.Request, 
 	if slices.ContainsFunc(job.Mappings, func(item domain.MigrationEntityMapping) bool {
 		return item.EntityType == "user" && item.Action == "review"
 	}) {
-		s.failLinearMigrationJob(r, job, "user mappings require review")
-		writeJSON(w, http.StatusConflict, publicMigration(job))
+		s.failLinearMigrationJob(w, r, job, "user mappings require review")
 		return
 	}
 	stateMap := map[string]string{}
@@ -682,8 +684,7 @@ func (s *server) executeLinearMigration(w http.ResponseWriter, r *http.Request, 
 	}
 	now := time.Now().UTC()
 	job.Status, job.Phase, job.Progress, job.CompletedAt, job.UpdatedAt = "completed", "complete", 100, &now, now
-	s.persistLinearMigration(r, job)
-	writeJSON(w, http.StatusOK, publicMigration(job))
+	writeMigrationResult(w, job, http.StatusOK, s.persistLinearMigration(r, job))
 }
 
 var uuidV4Pattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -923,8 +924,8 @@ func linearCopyAttachment(ctx context.Context, client *linearMigrationClient, at
 	return result.FileUpload.UploadFile.AssetURL, nil
 }
 
-func (s *server) persistLinearMigration(r *http.Request, job domain.MigrationJob) {
-	_ = s.store.MutateWorkspace(store.WithColdWork(context.Background(), "migration-import"), workspaceKey(r), "migration.linear_completed", job.ID, nil, func(data *domain.Bootstrap) error {
+func (s *server) persistLinearMigration(r *http.Request, job domain.MigrationJob) error {
+	return s.store.MutateWorkspace(store.WithColdWork(context.Background(), "migration-import"), workspaceKey(r), "migration.linear_completed", job.ID, nil, func(data *domain.Bootstrap) error {
 		current, err := migrationByID(data, job.ID)
 		if err != nil {
 			return err
@@ -947,11 +948,11 @@ func (s *server) failLinearMigration(r *http.Request, id string, err error) {
 		return nil
 	})
 }
-func (s *server) failLinearMigrationJob(r *http.Request, job domain.MigrationJob, message string) {
+func (s *server) failLinearMigrationJob(w http.ResponseWriter, r *http.Request, job domain.MigrationJob, message string) {
 	job.Status = "failed"
 	job.Errors = append(job.Errors, message)
 	job.UpdatedAt = time.Now().UTC()
-	s.persistLinearMigration(r, job)
+	writeMigrationResult(w, job, http.StatusConflict, s.persistLinearMigration(r, job))
 }
 
 func (s *server) rollbackLinearMigration(w http.ResponseWriter, r *http.Request, job domain.MigrationJob, token string) {
@@ -983,10 +984,10 @@ func (s *server) rollbackLinearMigration(w http.ResponseWriter, r *http.Request,
 	now := time.Now().UTC()
 	job.Status, job.Phase, job.Progress, job.UpdatedAt = "rolled_back", "complete", 100, now
 	job.Errors = append(job.Errors, errorsFound...)
-	s.persistLinearMigration(r, job)
+	err := s.persistLinearMigration(r, job)
 	status := http.StatusOK
 	if len(errorsFound) > 0 {
 		status = http.StatusMultiStatus
 	}
-	writeJSON(w, status, publicMigration(job))
+	writeMigrationResult(w, job, status, err)
 }

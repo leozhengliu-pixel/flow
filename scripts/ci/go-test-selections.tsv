@@ -84,6 +84,7 @@ dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
+dialect	./cmd/server	TestAccountEmailRetriesUserRead
 dialect	./cmd/server	TestAccountFactorWithDifferentSignInMethod
 dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
@@ -439,6 +440,7 @@ dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentActionsDuringPeerLag
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
+dialect	./cmd/server	TestCommentProposalAdmitsPromptBeforeClaim
 dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
@@ -670,6 +672,7 @@ dialect	./cmd/server	TestEditAnswerOfToolWithoutUnreadLists
 dialect	./cmd/server	TestEditAnswerWithoutUnreadLists
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
+dialect	./cmd/server	TestEmailIntakeRetriesWorkspaceRead
 dialect	./cmd/server	TestEmailIssueTriageStaysInItsTeam
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
@@ -972,6 +975,8 @@ dialect	./cmd/server	TestLoopCommentTargets
 dialect	./cmd/server	TestLoopContractReadRecovery
 dialect	./cmd/server	TestLoopDocumentReadRecovery
 dialect	./cmd/server	TestLoopDraftDiscardAfterPublish
+dialect	./cmd/server	TestLoopEnqueueChecksCommittedRun
+dialect	./cmd/server	TestLoopEnqueueReturnsRecordedFailure
 dialect	./cmd/server	TestLoopEventIssueReadRecovery
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
@@ -1036,6 +1041,9 @@ dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
+dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
+dialect	./cmd/server	TestMigrationReadsBeforeDelivery
+dialect	./cmd/server	TestMigrationReportsMissingMappingDestination
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
@@ -1116,6 +1124,7 @@ dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPeriodicApplicationWebhookRetry
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
+dialect	./cmd/server	TestPersonalArchiveRequiresCompleteReads
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalDataExportCleanup
@@ -1153,6 +1162,7 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProfileRetriesUsernameRead
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
@@ -1359,11 +1369,14 @@ dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
+dialect	./cmd/server	TestReviewCommentRetriesInstallationRead
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
+dialect	./cmd/server	TestReviewImportAdvancesPastUnreadableMembers
+dialect	./cmd/server	TestReviewImportRetriesMemberRead
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewLargeApprovalSavedOnce
 dialect	./cmd/server	TestReviewLargeSyncedDiscussion
@@ -1378,6 +1391,7 @@ dialect	./cmd/server	TestReviewSyncExactID
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestReviewWebhookReadRetry
+dialect	./cmd/server	TestReviewWebhookRetriesMemberRead
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuildReachesStreams
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
@@ -1912,6 +1926,7 @@ dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
+dialect	./cmd/server	TestTeamAlertRetriesBeforePosting
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -2075,6 +2090,7 @@ dialect	./cmd/server	TestWorkerChatRetriesChangeRead
 dialect	./cmd/server	TestWorkerChatRetriesOffloadedDraft
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetriesUndispatchedClaim
+dialect	./cmd/server	TestWorkerChatRetryAfterResetReadFailure
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
 dialect	./cmd/server	TestWorkerChatRetryKeepsBatchBeforeApproval
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedAccounting
@@ -2082,6 +2098,8 @@ dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
 dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
+dialect	./cmd/server	TestWorkerChatStopRetriesRunRead
+dialect	./cmd/server	TestWorkerChatStopWithUnreadablePayload
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger

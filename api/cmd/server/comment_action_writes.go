@@ -106,7 +106,7 @@ func (s *server) generateCommentActionsBounded(ctx context.Context, workspace, i
 	// grants the issue inherits from its ancestors.
 	claimCtx := store.WithIssueAncestorInputs(store.WithIssueDiscussionMutation(ctx, issueID, commentID))
 	startCtx := store.ContextWithCommentActionProposal(claimCtx, store.CommentActionProposal{IssueID: issueID, CommentID: commentID})
-	err = s.store.MutateWorkspace(startCtx, workspace, "comment.actions_started", issueID, nil, func(next *domain.Bootstrap) error {
+	claim := func(next *domain.Bootstrap) error {
 		claimed = false
 		current, e := issueByID(next, issueID)
 		if e != nil || !s.commentActionsAllowed(*next, *current) {
@@ -121,9 +121,6 @@ func (s *server) generateCommentActionsBounded(ctx context.Context, workspace, i
 			}
 		}
 		return store.ErrNoMutation
-	})
-	if err != nil || !claimed {
-		return
 	}
 	states := statesForTeam(&data, issue.Team.ID)
 	labels := []domain.IssueLabel{}
@@ -141,6 +138,9 @@ func (s *server) generateCommentActionsBounded(ctx context.Context, workspace, i
 	input, _ := json.Marshal(map[string]any{"issue": map[string]any{"id": issue.ID, "title": issue.Title, "stateId": issue.State.ID, "priority": issue.Priority, "labels": issue.Labels, "assignee": issue.Assignee}, "comment": truncateSettingsText(comment.Body, 8000), "states": states, "labels": labels, "people": people})
 	// The prompt is held through inference; charge it to this run's owner.
 	if s.store.AdmitMetadataOutputValue(ctx, string(input)) != nil {
+		return
+	}
+	if err := s.store.MutateWorkspace(startCtx, workspace, "comment.actions_started", issueID, nil, claim); err != nil || !claimed {
 		return
 	}
 	ctx = context.WithValue(ctx, agentExtraToolsKey{}, []agentProviderTool{commentActionTool})

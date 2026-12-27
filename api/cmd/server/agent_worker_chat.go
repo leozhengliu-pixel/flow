@@ -846,6 +846,9 @@ func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting 
 			if err := json.Unmarshal(row.Data, &activity); err != nil {
 				log.Printf("worker chat run %s: activity %d unreadable: %v", run, row.Seq, err)
 			}
+			if cursor := d.message.WorkerCursor; cursor != nil && cursor.Run == run && cursor.Attempt < attempt && cursor.Seq != math.MaxInt64 {
+				d.c.reset(d)
+			}
 			// An activity that shows nothing (a thought) moves the cursor with the next change saved; applying it
 			// again changes nothing.
 			d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: run, Attempt: attempt, Seq: row.Seq}
@@ -1107,11 +1110,8 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 }
 
 // reset discards the lost attempt's work. A resume shares its reply with earlier runs.
-func (c *workerChatReply) reset(ctx context.Context) {
-	_, err := c.update(ctx, false, func(d *workerChatDraft) {
-		if _, current := c.cursorStart(d.message.WorkerCursor); !current {
-			return
-		}
+func (c *workerChatReply) reset(d *workerChatDraft) {
+	if _, current := c.cursorStart(d.message.WorkerCursor); current {
 		keep := 0
 		if c.info.Resume != nil {
 			keep = min(max(0, c.info.PartsBefore), len(d.message.Parts))
@@ -1128,9 +1128,6 @@ func (c *workerChatReply) reset(ctx context.Context) {
 		d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: c.run.ID, Attempt: c.run.Attempts, Seq: math.MaxInt64}
 		d.changed = true
 		d.publish(agentStreamEvent{Type: "text.replaced", MessageID: c.info.MessageID, Delta: ""})
-	})
-	if err != nil && !errors.Is(err, errAgentLiveSkip) {
-		log.Printf("reset worker chat reply %s: %v", c.info.MessageID, err)
 	}
 }
 
@@ -1886,22 +1883,33 @@ func (s *server) readWorkerChatRun(ctx context.Context, workspace, sessionID, me
 	if err != nil {
 		return store.AgentRun{}, workerChatRunInfo{}, err
 	}
+	run, info, _ := workerChatRunIn(runs, messageID, false)
+	return run, info, nil
+}
+
+func workerChatRunIn(runs []store.AgentRun, messageID string, stopping bool) (store.AgentRun, workerChatRunInfo, bool) {
 	for _, run := range runs {
 		if info, ok := workerChatInfo(run); ok && info.MessageID == messageID {
-			return run, info, nil
+			return run, info, true
+		} else if stopping && !ok && run.Kind == store.AgentRunKindChat && "agent_message_"+run.ID == messageID {
+			return run, workerChatRunInfo{MessageID: messageID}, true
 		}
 	}
-	return store.AgentRun{}, workerChatRunInfo{}, nil
+	return store.AgentRun{}, workerChatRunInfo{}, false
 }
 
 // stopWorkerChat stops the worker replies of a chat that are still being written; false when there are none.
-func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string, replaced bool) bool {
+func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string, replaced bool) (bool, error) {
 	stopped := false
 	for _, message := range session.Messages {
 		if message.Status != agentMessageStreaming || !workerChatMessage(message.ID) {
 			continue
 		}
-		run, info, ok := s.workerChatRunOf(ctx, workspace, session.ID, message.ID)
+		runs, err := s.store.SessionAgentRuns(ctx, workspace, session.ID, 50)
+		if err != nil && !stopped {
+			return false, err
+		}
+		run, info, ok := workerChatRunIn(runs, message.ID, true)
 		if !ok {
 			continue
 		}
@@ -1931,7 +1939,7 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 			reply.finishFailure(ctx, "", agentReasonUserStop, true)
 		}
 	}
-	return stopped
+	return stopped, nil
 }
 
 // answerWorkerChatApproval records the person's decision on a call a worker reply holds; handled is false when no
@@ -2167,7 +2175,9 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	if requeued {
-		reply.reset(ctx)
+		if _, err := reply.update(ctx, false, reply.reset); err != nil && !errors.Is(err, errAgentLiveSkip) {
+			log.Printf("reset worker chat reply %s: %v", info.MessageID, err)
+		}
 		return true
 	}
 	reply.interrupt(ctx)
