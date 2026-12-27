@@ -34,6 +34,7 @@ func projectMemberFixture(t *testing.T, members int) *scaleDatabase {
 		settings.TeamID, settings.ResolvedSummaries = team, true
 		data.TeamSettings[team] = settings
 		creator, lead := data.Users[0], data.Users[1]
+		lead.Name = "Previous name"
 		project := domain.Project{
 			ID: "project_children", Name: "Children", TeamIDs: []string{team}, Lead: &lead, Creator: &creator, CreatorID: creator.ID,
 			MemberIDs: []string{lead.ID, creator.ID}, Initiatives: []string{"initiative_children"},
@@ -46,9 +47,10 @@ func projectMemberFixture(t *testing.T, members int) *scaleDatabase {
 			ID: "initiative_children", Name: "Parent", ProjectIDs: []string{project.ID}, LeadTeamID: team, Owner: &lead, Creator: creator,
 			Comments: []domain.Comment{{ID: "note", Body: "Note", Version: 1, User: creator}},
 		})
+		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: "key_children", Name: "Children", CreatorID: creator.ID})
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "children", Enabled: true, URL: "https://example.test/events", CreatorID: creator.ID})
 		data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "label_group_children", Name: "Group", ResourceType: "project"})
-		data.Labels = append(data.Labels, domain.IssueLabel{ID: "label_children", Name: "Children", ResourceType: "project", GroupID: "label_group_children"})
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: "label_children", Name: "Children", ResourceType: "project", Scope: "Workspace", GroupID: "label_group_children"})
 		if members >= 60 {
 			for len(data.Teams) < 60 {
 				id := fmt.Sprintf("T%d", len(data.Teams))
@@ -121,6 +123,10 @@ func TestProjectChildMemberCounts(t *testing.T) {
 			action{kind + ".comment_reaction_toggled", "POST", path + "/note/reactions", map[string]string{"emoji": "eyes"}, 200},
 		)
 	}
+	actions = append(actions,
+		action{"project.updated", "PATCH", "/api/projects/project_children", map[string]string{"summary": "Revised"}, 200},
+		action{"initiative.updated", "PATCH", "/api/initiatives/initiative_children", map[string]string{"summary": "Revised"}, 200},
+	)
 	want := map[string]string{}
 	for _, size := range []int{5, 60, 500} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
@@ -158,6 +164,12 @@ func TestProjectChildMemberCounts(t *testing.T) {
 					}
 					if a.event == "project.milestone_updated" && !strings.Contains(body, "Draft") {
 						t.Fatal("missing description history")
+					}
+					if a.event == "project.milestone_updated" {
+						var snapshot struct{ Entity domain.Project }
+						if err := json.Unmarshal(event.Snapshot, &snapshot); err != nil || snapshot.Entity.Lead == nil || snapshot.Entity.Lead.Name != db.users[1].Name {
+							t.Fatal("webhook snapshot did not refresh the project lead")
+						}
 					}
 					rows := db.query(t, "SELECT payload FROM domain_events WHERE id=?", event.ID)
 					defer rows.Close()
@@ -249,16 +261,30 @@ func TestProjectLabelDirectoryWrites(t *testing.T) {
 	db := projectMemberFixture(t, 60)
 	handler := db.handler(t, true)
 	db.repo.SetWebhookSink(nil)
-	p := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/project_children", map[string]any{"labelIds": []string{"label_children"}}, 200)
-	if !slices.Equal(p.LabelIDs, []string{"label_children"}) {
-		t.Fatalf("project labels = %v", p.LabelIDs)
-	}
-	requestJSON[domain.LabelGroup](t, handler, "PATCH", "/api/label-groups/label_group_children", map[string]string{"archivedAt": "2026-01-01T00:00:00Z"}, 200)
-	rows := db.query(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='label_children'", db.key)
-	defer rows.Close()
-	var raw []byte
-	var label domain.IssueLabel
-	if !rows.Next() || rows.Scan(&raw) != nil || json.Unmarshal(raw, &label) != nil || label.ArchivedAt == nil {
-		t.Fatal("group archive did not update the stored label")
+	t.Run("project", func(t *testing.T) {
+		p := requestJSON[domain.Project](t, handler, "PATCH", "/api/projects/project_children", map[string]any{"labelIds": []string{"label_children"}}, 200)
+		if !slices.Equal(p.LabelIDs, []string{"label_children"}) {
+			t.Fatalf("project labels = %v", p.LabelIDs)
+		}
+	})
+	t.Run("archive", func(t *testing.T) {
+		requestJSON[domain.LabelGroup](t, handler, "PATCH", "/api/label-groups/label_group_children", map[string]string{"archivedAt": "2026-01-01T00:00:00Z"}, 200)
+		rows := db.query(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='label_children'", db.key)
+		defer rows.Close()
+		var raw []byte
+		var label domain.IssueLabel
+		if !rows.Next() || rows.Scan(&raw) != nil || json.Unmarshal(raw, &label) != nil || label.ArchivedAt == nil {
+			t.Fatal("group archive did not update the stored label")
+		}
+	})
+}
+
+func TestAPIKeyTeamDirectoryWrite(t *testing.T) {
+	db := projectMemberFixture(t, 60)
+	handler := db.handler(t, true)
+	db.repo.SetWebhookSink(nil)
+	key := requestJSON[domain.APIKey](t, handler, "PATCH", "/api/api-keys/key_children", map[string]any{"teamIds": []string{"team_test"}}, 200)
+	if !slices.Equal(key.TeamIDs, []string{"team_test"}) || key.TeamRestriction != "selected" {
+		t.Fatalf("team selection = %v, mode = %s", key.TeamIDs, key.TeamRestriction)
 	}
 }
