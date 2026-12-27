@@ -65,10 +65,14 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const [attempt, restart] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
+  const cycleArrival = useRef<() => void>(undefined)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   useEffect(() => {
     if (!paged) return
     const controller = readController()
+    let pending = false
+    let timer: number | undefined
+    cycleArrival.current = () => { pending = true }
     void retryRead(controller.signal, async part => {
       const issues = await readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal, part)
       const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree', part) : undefined
@@ -79,8 +83,12 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
       if (!controller.signal.aborted) setRemote(result)
     }).catch(error => {
       if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
+    }).finally(() => {
+      if (controller.signal.aborted) return
+      cycleArrival.current = () => { window.clearTimeout(timer); timer = window.setTimeout(restart, 300) }
+      if (pending) cycleArrival.current()
     })
-    return () => controller.abort()
+    return () => { controller.abort(); window.clearTimeout(timer) }
   }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope ? remote : undefined
   const priorIssues = useRef(localIssues)
@@ -90,7 +98,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     if (previous === localIssues || !paged || query.filter?.field !== 'cycle' || predicate === allIssues) return
     const known = new Set(previous.filter(predicate).map(issue => issue.id))
     result?.issues.forEach(issue => known.add(issue.id))
-    if (localIssues.some(issue => predicate(issue) && !known.has(issue.id))) restart()
+    if (localIssues.some(issue => predicate(issue) && !known.has(issue.id))) cycleArrival.current?.()
   }, [localIssues, paged, predicate, query.filter?.field, result])
   const { issues, hierarchy } = useMemo(() => {
     if (!paged || !result) return { issues: !paged && enabled ? localIssues.filter(predicate) : EMPTY_ISSUES, hierarchy: paged ? EMPTY_ISSUES : localIssues }

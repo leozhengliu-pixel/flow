@@ -51,12 +51,46 @@ it('reads a newly joined issue into an open paged cycle without adding stale cac
   await advance(0)
   expect(read).toHaveBeenCalledTimes(1)
   rerender([stale, moved])
-  await advance(0)
+  await advance(299)
+  expect(read).toHaveBeenCalledTimes(1)
+  await advance(1)
   expect(result.current.issues).toEqual([member, moved])
   rerender([stale, { ...moved, priority: 1, version: 3 }])
-  await advance(0)
+  await advance(300)
   expect(result.current.issues[1].priority).toBe(1)
   expect(read).toHaveBeenCalledTimes(2)
+})
+
+it.each(['running', 'idle'])('coalesces 20 cycle arrivals while the read is %s', async phase => {
+  const joined = Array.from({ length: 20 }, (_, i) => makeIssue({ id: 'joined-' + i, cycleId: 'current' }))
+  const query = { filter: { field: 'cycle', operator: 'in', values: ['current'] } }
+  const matches = (issue: typeof joined[number]) => issue.cycleId === 'current'
+  let finish!: () => void
+  let signal!: AbortSignal
+  const requests = vi.fn(async (_url: string, init: RequestInit): Promise<Response> => {
+    if (requests.mock.calls.length > 1) return Response.json({ items: joined })
+    signal = init.signal!
+    return new Promise<Response>(resolve => { finish = () => resolve(Response.json({ items: [] })) })
+  })
+  vi.stubGlobal('fetch', requests)
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: data.issues })
+  await advance(0)
+  if (phase === 'idle') await act(async () => finish())
+  for (let count = 1; count <= joined.length; count++) {
+    rerender(joined.slice(0, count))
+    await advance(50)
+  }
+  if (phase === 'running') {
+    await advance(500)
+    expect(signal.aborted).toBe(false)
+    await act(async () => finish())
+  }
+  expect(requests).toHaveBeenCalledTimes(1)
+  await advance(300)
+  expect(result.current.issues).toEqual(joined)
+  await advance(1000)
+  expect(requests).toHaveBeenCalledTimes(2)
 })
 
 it('uses the conflict version for an out-of-scope child on the next nested selection', async () => {
