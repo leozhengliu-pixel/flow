@@ -1019,7 +1019,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       integrationProvider: "jira",
       integrationSlug: "jira",
       jiraSyncMode: "edit",
-      jiraProjectId: decodeURIComponent(sixth),
+      jiraProjectId: sixth,
     };
   if (
     section === "settings" &&
@@ -1114,7 +1114,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       asksEmailIntakeMode: "new",
     };
   if (section === "settings" && third === "asks" && fourth === "email-intake" && fifth && fifth !== "new" && (segments.length === 5 || (segments.length === 6 && segments[5] === "edit")))
-    return { kind: "settings", workspaceSlug, page: "asks", asksEmailIntakeId: decodeURIComponent(fifth), ...(segments[5] === "edit" ? { asksEmailIntakeMode: "edit" as const } : {}) };
+    return { kind: "settings", workspaceSlug, page: "asks", asksEmailIntakeId: fifth, ...(segments[5] === "edit" ? { asksEmailIntakeMode: "edit" as const } : {}) };
   // Web forms are not supported; their links land on the Asks page.
   if (section === "settings" && third === "asks" && fourth === "web-forms")
     return { kind: "settings", workspaceSlug, page: "asks" };
@@ -1129,7 +1129,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       kind: "settings",
       workspaceSlug,
       page: "asks",
-      asksIntegrationId: decodeURIComponent(fourth),
+      asksIntegrationId: fourth,
     };
   if (
     section === "settings" &&
