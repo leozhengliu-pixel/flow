@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,8 +9,11 @@ import (
 	"flow/api/internal/domain"
 )
 
-func (s *server) issueWorkflowCatalog(workspace string) (domain.Bootstrap, error) {
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "states", "teamSettings")
+func (s *server) issueWorkflowCatalog(ctx context.Context, workspace string) (domain.Bootstrap, error) {
+	data, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "states", "teamSettings")
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
 	if !ok {
 		return domain.Bootstrap{}, fmt.Errorf("could not load workspace workflow states")
 	}
@@ -18,8 +22,8 @@ func (s *server) issueWorkflowCatalog(workspace string) (domain.Bootstrap, error
 
 // The caller has already authorized the target team (or the issue in it).
 // Inheritance uses the catalog before team filters drop the parent's records.
-func (s *server) issueWorkflow(workspace, teamID string) ([]domain.WorkflowState, error) {
-	data, err := s.issueWorkflowCatalog(workspace)
+func (s *server) issueWorkflow(ctx context.Context, workspace, teamID string) ([]domain.WorkflowState, error) {
+	data, err := s.issueWorkflowCatalog(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -27,17 +31,17 @@ func (s *server) issueWorkflow(workspace, teamID string) ([]domain.WorkflowState
 }
 
 // Issue filters can cover the workflows of several authorized teams at once.
-func (s *server) issueWorkflowFilterStates(data domain.Bootstrap, teamID string) ([]domain.WorkflowState, error) {
+func (s *server) issueWorkflowFilterStates(ctx context.Context, data domain.Bootstrap, teamID string) ([]domain.WorkflowState, error) {
 	if teamID != "" {
 		if !mcpTeamVisible(data, teamID) {
 			return nil, fmt.Errorf("team %q not found", teamID)
 		}
-		return s.issueWorkflow(data.Workspace.URLKey, teamID)
+		return s.issueWorkflow(ctx, data.Workspace.URLKey, teamID)
 	}
 	if len(data.Teams) == 0 {
 		return nil, nil
 	}
-	catalog, err := s.issueWorkflowCatalog(data.Workspace.URLKey)
+	catalog, err := s.issueWorkflowCatalog(ctx, data.Workspace.URLKey)
 	if err != nil {
 		return nil, err
 	}

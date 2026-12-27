@@ -318,7 +318,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		return s.issueWorkflow(data.Workspace.URLKey, team.ID)
+		return s.issueWorkflow(ctx, data.Workspace.URLKey, team.ID)
 	case "get_issue_status":
 		team, err := mcpFindTeam(data, stringArg(args, "team"))
 		if err != nil {
@@ -331,7 +331,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if id != "" && nameArg != "" {
 			return nil, fmt.Errorf("provide either id or name, not both")
 		}
-		states, err := s.issueWorkflow(data.Workspace.URLKey, team.ID)
+		states, err := s.issueWorkflow(ctx, data.Workspace.URLKey, team.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -1228,7 +1228,7 @@ func (s *server) applyMCPIssueFilters(ctx context.Context, q *store.IssueRecordQ
 		add("team", teamID)
 	}
 	if value := stringArg(args, "state"); value != "" {
-		states, err := s.issueWorkflowFilterStates(data, teamID)
+		states, err := s.issueWorkflowFilterStates(ctx, data, teamID)
 		if err != nil {
 			return err
 		}

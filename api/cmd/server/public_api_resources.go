@@ -530,7 +530,7 @@ func (s *server) workflowDirectoryCatalog(w http.ResponseWriter, r *http.Request
 		return data, func() {}, true
 	}
 	if !s.store.BoundedMetadataEnabled() {
-		catalog, err := s.issueWorkflowCatalog(data.Workspace.URLKey)
+		catalog, err := s.issueWorkflowCatalog(r.Context(), data.Workspace.URLKey)
 		if err != nil {
 			publicDirectoryError(w, r, err)
 			return domain.Bootstrap{}, nil, false
