@@ -17,7 +17,7 @@ import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
 import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
-import { pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
+import { pagedGroupFilter, pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
 import styles from '@/components/my-issues/my-issues-list.module.css'
@@ -670,6 +670,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const unique = new Map<string, Issue>()
         for (const { page, removed } of pages) for (const issue of page.items) {
           if (!removed.has(issue.id) && (unique.get(issue.id)?.version ?? -1) < (issue.version ?? 0)) unique.set(issue.id, issue)
+        }
+        const current = dataRef.current
+        const refreshed = new Map(cache.records().map(issue => [issue.id, issue]))
+        for (const issue of current.issues) if ((issue.version ?? 0) >= (refreshed.get(issue.id)?.version ?? 0)) refreshed.set(issue.id, issue)
+        const filter = { and: [query.filter ?? {}, ...(query.nested ? [] : [pagedGroupFilter(query, group.value, current)])] }
+        const scope = { ...query, filter }
+        for (const [id, issue] of refreshed) {
+          const original = unique.get(id)
+          if (!original || (issue.version ?? 0) <= (original.version ?? 0)) continue
+          const unchanged = () => !issueQueryChanged(original, issue, scope, 'filter')
+          if ((query.q && (original.title !== issue.title || original.description !== issue.description)) ||
+            !issueMayMatchQuery(issue, scope, current, unchanged)) unique.delete(id)
         }
         pages.forEach(({ page, cursor, removed }, index) => {
           const items = page.items.flatMap(({ id }) => {
