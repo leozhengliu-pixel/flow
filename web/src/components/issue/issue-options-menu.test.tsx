@@ -205,6 +205,20 @@ describe('issue action menu', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('copies the configured coding prompt from issue options', async () => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const issue = makeIssue()
+    const data = makeBootstrap({ reviews: [] })
+    data.userSettings = { [data.viewer.id]: { codingPromptTemplate: 'Resolve {{issue.identifier}}' } as BootstrapData['userSettings'][string] }
+    render(<I18nProvider><IssueOptionsMenu issue={issue} data={data} actions={setupActions()} onRelation={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Issue options' }))
+    await user.hover(screen.getByRole('option', { name: 'Copy' }))
+    await user.click(await screen.findByRole('option', { name: /Copy as prompt/ }))
+    expect(copy).toHaveBeenCalledWith('Resolve ' + issue.identifier)
+    copy.mockRestore()
+  })
+
   it('copies complete Markdown through the copy submenu', async () => {
     const user = userEvent.setup(); const copy = vi.spyOn(navigator.clipboard,'writeText').mockResolvedValue(); const {issue} = setup()
     await user.click(screen.getByRole('button',{name:'Issue options'}))
