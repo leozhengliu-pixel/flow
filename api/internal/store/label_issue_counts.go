@@ -39,7 +39,7 @@ func (s *SQLiteStore) VisibleLabelIssueCounts(ctx context.Context, workspace str
 	if access.Admin {
 		cacheQuery.Access = &IssueRecordAccess{WorkspaceID: access.WorkspaceID, Admin: true, ArchivedTeamIDs: access.ArchivedTeamIDs}
 	}
-	key := issueGroupCountKey(cacheQuery, revision)
+	key := issueGroupCountKey(cacheQuery, revision, access.WorkspaceID)
 	for attempt := 0; ; attempt++ {
 		result := cache.loading.DoChan(string(key[:]), func() (any, error) {
 			now := time.Now()

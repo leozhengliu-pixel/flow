@@ -105,12 +105,13 @@ func (c *issueGroupCountCache) drop(workspace string) {
 
 // issueGroupCountKey identifies a count: the query as resolved (release scope
 // applied, group selection cleared) with the viewer's access, at a revision.
-func issueGroupCountKey(query IssueRecordQuery, revision int64) [32]byte {
+func issueGroupCountKey(query IssueRecordQuery, revision int64, owner string) [32]byte {
 	// The query's encoding carries its Access (user, teams, roles).
 	raw, _ := json.Marshal(struct {
 		Query    IssueRecordQuery
 		Revision int64
-	}{query, revision})
+		Owner    string
+	}{query, revision, owner})
 	return sha256.Sum256(raw)
 }
 

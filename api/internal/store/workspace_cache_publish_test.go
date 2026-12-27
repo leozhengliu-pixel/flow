@@ -100,7 +100,23 @@ func TestResidentImageVerdictPublication(t *testing.T) {
 }
 
 func TestIssueGroupCountPublication(t *testing.T) {
-	f := journalScaleDatabase(t)
+	checkIssueGroupCountPublication(t, journalScaleDatabase(t))
+}
+
+func TestIssueGroupCountSharedPublication(t *testing.T) {
+	f, peer, _, _ := projectQueryCacheCached(t)
+	checkIssueGroupCountPublication(t, f)
+	ctx := context.WithValue(t.Context(), cachePublishHookKey{}, func() {
+		t.Fatal("peer missed the replacement's shared counts")
+	})
+	groups, err := peer.QueryIssueGroups(ctx, IssueRecordQuery{Workspace: f.data.Workspace.URLKey, GroupBy: "priority"})
+	if err != nil || len(groups) != 1 || groups[0].Value != "2" || groups[0].Count != 1 {
+		t.Fatalf("peer expected one issue with priority 2, got %v, %v", groups, err)
+	}
+}
+
+func checkIssueGroupCountPublication(t *testing.T, f scaleFixture) {
+	t.Helper()
 	key := f.data.Workspace.URLKey
 	query := IssueRecordQuery{Workspace: key, GroupBy: "priority"}
 	seed := func(priority int) int64 {
@@ -123,10 +139,14 @@ func TestIssueGroupCountPublication(t *testing.T) {
 		return revision
 	}
 	revision := seed(1)
+	generation := f.cacheGeneration(t.Context(), f.issueQueryGenKey(key))
 	ctx := context.WithValue(t.Context(), cachePublishHookKey{}, func() {
 		replaceCacheWorkspace(t, f)
 		if next := seed(2); next != revision {
 			t.Fatalf("expected the same issue revision, got %d then %d", revision, next)
+		}
+		if next := f.cacheGeneration(t.Context(), f.issueQueryGenKey(key)); next != generation {
+			t.Fatalf("expected the same shared generation, got %d then %d", generation, next)
 		}
 	})
 	for _, read := range []struct {

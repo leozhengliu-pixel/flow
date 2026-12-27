@@ -1545,17 +1545,20 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	if issueRecordSQLSnapshot(ctx) {
 		return s.countIssueGroups(ctx, query)
 	}
-	// Both caches are keyed by the revision read before counting.
+	// Both caches use the workspace identity and revision read together before counting.
 	generation := s.issueGroupCounts.generation.Load()
-	revision, err := s.issueCountRevision(ctx, query.Workspace)
+	var stamp copyStamp
+	err := s.db.QueryRowContext(ctx, `SELECT `+issueProjectionRevisionSQL+`,COALESCE((SELECT workspace_id FROM workspace_states WHERE workspace_key=?),'')`,
+		query.Workspace, query.Workspace, query.Workspace).Scan(&stamp.revision, &stamp.workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	cached, cacheKey, ok := s.cacheGetIssueGroups(ctx, query, revision)
+	key := issueGroupCountKey(query, stamp.revision, stamp.workspaceID)
+	cached, cacheKey, ok := s.cacheGetIssueGroups(ctx, query, stamp.revision, key)
 	if ok {
 		return cached, nil
 	}
-	key, now := issueGroupCountKey(query, revision), time.Now()
+	now := time.Now()
 	if groups, ok := s.issueGroupCounts.get(key, now); ok {
 		return groups, nil
 	}

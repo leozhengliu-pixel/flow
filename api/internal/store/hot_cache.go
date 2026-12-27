@@ -229,22 +229,21 @@ func (s *SQLiteStore) cacheGetIssueQuery(ctx context.Context, query IssueRecordQ
 
 // issueGroupCacheKey is the group count cache key of query at the
 // workspace's issue revision; "" when there is no shared cache.
-func (s *SQLiteStore) issueGroupCacheKey(ctx context.Context, query IssueRecordQuery, revision int64) string {
+func (s *SQLiteStore) issueGroupCacheKey(ctx context.Context, query IssueRecordQuery, revision int64, sum [32]byte) string {
 	cache := s.hotCache()
 	if cache == nil {
 		return ""
 	}
 	gen := s.cacheGeneration(ctx, s.issueQueryGenKey(query.Workspace))
-	sum := sha256.Sum256(issueQueryScope(query, gen, revision))
 	return cache.CacheKey(query.Workspace, "ig", fmt.Sprintf("%d:%d:%x", gen, revision, sum[:16]))
 }
 
 // cacheGetIssueGroups returns cached counts of query at the workspace's issue
 // revision, or on a miss the key to store the counts read next under
 // (cacheSetIssueGroups).
-func (s *SQLiteStore) cacheGetIssueGroups(ctx context.Context, query IssueRecordQuery, revision int64) ([]IssueRecordGroup, string, bool) {
+func (s *SQLiteStore) cacheGetIssueGroups(ctx context.Context, query IssueRecordQuery, revision int64, sum [32]byte) ([]IssueRecordGroup, string, bool) {
 	cache := s.hotCache()
-	key := s.issueGroupCacheKey(ctx, query, revision)
+	key := s.issueGroupCacheKey(ctx, query, revision, sum)
 	if cache == nil || key == "" {
 		return nil, "", false
 	}
