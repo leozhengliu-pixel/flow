@@ -5,7 +5,7 @@
     "commentOnReview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": ["reviewActionData", "MutateWorkspaceScoped"],
+      "accessors": ["reviewActionData", "MutateWorkspaceScopedWithFallback"],
       "temperature": "cold",
       "temperatureReason": "The review reader retains a field fallback for slugs and large reviews.",
       "callers": ["POST /api/reviews/{id}/comments (server/main.go:896)"]
@@ -21,7 +21,7 @@
     "resolveReviewThread": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": ["reviewActionData", "MutateWorkspaceScoped"],
+      "accessors": ["reviewActionData", "MutateWorkspaceScopedWithFallback"],
       "temperature": "cold",
       "temperatureReason": "The review reader retains a field fallback for slugs and large reviews.",
       "callers": ["PATCH /api/reviews/{id}/comments/{commentId} (server/main.go:899)"]
@@ -29,7 +29,7 @@
     "submitReview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": ["reviewActionData", "WorkspaceMetadataFieldsScoped", "MutateWorkspace", "MutateWorkspaceScoped"],
+      "accessors": ["reviewActionData", "WorkspaceMetadataFieldsScoped", "MutateWorkspace", "MutateWorkspaceScopedWithFallback"],
       "temperature": "cold",
       "temperatureReason": "The submission handler keeps a full write fallback for large reviews. TestReviewLargeApprovalSavedOnce checks this path.",
       "callers": ["POST /api/reviews/{id}/submit (server/main.go:895)"]

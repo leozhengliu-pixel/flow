@@ -174,7 +174,7 @@ var reviewPageEvents = []string{"review.submitted", "review.commented", "review.
 // Authorization remains in the existing middleware/callback. Off mode forwards
 // the original context unchanged; no scope, verification, or flag is injected.
 func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, event, aggregate string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) error) error {
-	if !s.BoundedMetadataEnabled() || event == "customer.merged" && (ctx.Value(expectedAuthzEpochKey{}) != nil || ctx.Value(issueFamilyAccessKey{}) != nil) {
+	if !s.BoundedMetadataEnabled() {
 		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
 	}
 	if summary, ok := s.scopedProjectSummary(ctx, workspace, event, aggregate, payload, scope); ok {
@@ -200,9 +200,18 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 			ctx = context.WithValue(ctx, summaryFallbackKey{}, fallback)
 		}
 	}
-	err := s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
+	return s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
+}
+
+// MutateWorkspaceScopedWithFallback keeps the full writer on cold customer
+// merge and review routes. The callback performs only the local change.
+func (s *SQLiteStore) MutateWorkspaceScopedWithFallback(ctx context.Context, workspace, event, aggregate string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) error) error {
+	if !s.BoundedMetadataEnabled() || event == "customer.merged" && (ctx.Value(expectedAuthzEpochKey{}) != nil || ctx.Value(issueFamilyAccessKey{}) != nil) {
+		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
+	}
+	err := s.MutateWorkspaceScoped(ctx, workspace, event, aggregate, payload, scope, mutate)
 	reviewPage := errors.Is(err, ErrMetadataPageBudget) && slices.Contains(reviewPageEvents, event)
 	merge := event == "customer.merged" && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery))
 	if (reviewPage || merge) && !MayHaveCommitted(err) {

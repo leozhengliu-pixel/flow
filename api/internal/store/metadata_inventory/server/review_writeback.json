@@ -5,7 +5,7 @@
     "writeBackReviewChange": {
       "owner": "P21",
       "status": "reviewed",
-      "accessors": ["WorkspaceMetadataFieldsScoped", "WorkspaceMetadataFieldsContext", "MutateWorkspaceScoped"],
+      "accessors": ["WorkspaceMetadataFieldsScoped", "WorkspaceMetadataFieldsContext", "MutateWorkspaceScopedWithFallback"],
       "temperature": "cold",
       "temperatureReason": "Only comment and thread actions on connected reviews write back.",
       "callers": ["server/server.commentOnReview", "server/server.resolveReviewThread"],

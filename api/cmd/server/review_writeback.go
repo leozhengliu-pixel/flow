@@ -415,7 +415,7 @@ func (s *server) writeBackReviewChange(ctx context.Context, workspace string, re
 	defer cancel()
 	results := pushPendingReviewChanges(pushCtx, sameReviewWriter(remote), pending)
 	var updated domain.CodeReview
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "review.written_back", review.ID, map[string]any{"events": eventIDs}, scope, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspaceScopedWithFallback(store.WithScopedSelectionWrite(ctx), workspace, "review.written_back", review.ID, map[string]any{"events": eventIDs}, scope, func(data *domain.Bootstrap) error {
 		index := reviewIDIndex(*data, review.ID)
 		if index < 0 {
 			return errNotFound

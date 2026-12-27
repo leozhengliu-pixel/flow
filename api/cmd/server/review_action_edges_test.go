@@ -271,7 +271,7 @@ func TestReviewDiscussionDecodeAllowance(t *testing.T) {
 	host := connectReviewFixture(t, f.scalePlatformFixture)
 	ctx := store.WithScopedSelectionWrite(workspaceFixtureContext(t.Context()))
 	calls := 0
-	err := f.repository.MutateWorkspaceScoped(ctx, f.key, "review.commented", "connected", nil, reviewWriteScope("connected"), func(*domain.Bootstrap) error {
+	err := f.repository.MutateWorkspaceScopedWithFallback(ctx, f.key, "review.commented", "connected", nil, reviewWriteScope("connected"), func(*domain.Bootstrap) error {
 		calls++
 		return store.ErrMetadataWorkBudget
 	})
