@@ -2022,6 +2022,7 @@ dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
+dialect	./cmd/server	TestWorkerChatClaimFinishesSavedAnswer
 dialect	./cmd/server	TestWorkerChatDelayedReadRetries
 dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo

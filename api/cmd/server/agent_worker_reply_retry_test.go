@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -270,5 +271,68 @@ func TestWorkerChatDelayedReadRetries(t *testing.T) {
 		postWorkerAnswer(t, s, run, info, false, 200)
 		postWorkerAnswer(t, s, run, info, true, 200)
 		checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Ready.")
+	}
+}
+
+func TestWorkerChatClaimFinishesSavedAnswer(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, saved := range []bool{true, false} {
+			run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			payload := runtimeJSON[map[string]any](t, h.handler, runtimeCall{
+				method: http.MethodGet, path: "/internal/agent-runtime/runs/" + run.ID + "/payload", worker: run.LeaseOwner,
+			}, 200)
+			if payload["settled"] != false {
+				t.Fatal("expected an explicit open reply in the chat payload")
+			}
+			response := map[string]any{"seq": 1, "type": "response", "activityId": "end", "body": "Ready."}
+			if saved {
+				h.call(t, run, "/activities", response, 200)
+			}
+			if _, err := repo.HeartbeatAgentRun(ctx, run.ID, run.LeaseOwner, time.Minute, time.Now().Add(-2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if queued, interrupted := h.s.reconcileAgentRuns(ctx, time.Now()); queued != 1 || interrupted != 0 {
+				t.Fatalf("recovery queued=%d interrupted=%d", queued, interrupted)
+			}
+			claim := runtimeJSON[struct {
+				Runs []store.AgentRun `json:"runs"`
+			}](t, h.handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/claim", worker: run.LeaseOwner,
+				body: map[string]any{"free": map[string]int{"chat": 1}}}, 200)
+			if saved {
+				if len(claim.Runs) != 0 {
+					t.Fatal("expected the server to finish the saved reply")
+				}
+			} else {
+				if len(claim.Runs) != 1 || claim.Runs[0].ID != run.ID || claim.Runs[0].Attempts != 2 {
+					t.Fatal("expected a second attempt for the open reply")
+				}
+				h.call(t, claim.Runs[0], "/activities", response, 200)
+				h.call(t, claim.Runs[0], "/complete", map[string]string{"status": "done"}, 200)
+			}
+			finished, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || finished.Status != store.AgentRunDone || finished.LeaseOwner != "" || finished.FinishedAt == 0 {
+				t.Fatalf("finished status=%s owner=%q err=%v", finished.Status, finished.LeaseOwner, err)
+			}
+			checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Ready.")
+			count := 0
+			err = repo.StreamMetadataRecords(ctx, run.WorkspaceKey, "agentActivities", func(_ store.RecordKey, reader io.Reader) error {
+				var activity domain.AgentActivity
+				if err := json.NewDecoder(reader).Decode(&activity); err != nil {
+					return err
+				}
+				if activity.SessionID == run.SessionID {
+					count++
+					if activity.Type != "response" || activity.Metadata["runId"] != run.ID {
+						t.Errorf("unexpected activity %s", activity.Type)
+					}
+				}
+				return nil
+			})
+			if err != nil || count != 1 {
+				t.Fatalf("reply activities=%d err=%v", count, err)
+			}
+		}
 	}
 }

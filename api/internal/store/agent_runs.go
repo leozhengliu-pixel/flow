@@ -154,6 +154,11 @@ const AgentRunGuardKey = "guard:state"
 const AgentLoopStateKey = "loop:state"
 const AgentLoopReplyPrefix = "loop-reply:"
 
+// AgentRunReply identifies the saved answer of a recovered chat.
+type AgentRunReply struct {
+	WorkspaceKey, SessionID, UserID, MessageID string
+}
+
 // AgentRunResult ends a run.
 type AgentRunResult struct {
 	Attempt int
@@ -165,6 +170,8 @@ type AgentRunResult struct {
 	ConsumeState *AgentSessionState
 	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
 	ConfirmLoopFinish func([]byte) (bool, error)
+	// IfReplyCompleted leaves an open reply leased and returns a zero run.
+	IfReplyCompleted *AgentRunReply
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -637,6 +644,19 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 			return AgentRun{}, err
 		}
 		return AgentRun{}, ErrAgentRunLeaseLost
+	}
+	if reply := outcome.IfReplyCompleted; reply != nil {
+		work := &ResourceRead{store: s}
+		defer work.Close()
+		session, _, err := s.agentSessionPoint(ctx, tx, reply.WorkspaceKey, reply.UserID, reply.SessionID, "", work)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AgentRun{}, err
+		}
+		if err != nil || session.ID != reply.SessionID || !slices.ContainsFunc(session.Messages, func(m domain.AgentMessage) bool {
+			return m.ID == reply.MessageID && m.Status == "" && m.Outcome != nil && m.Outcome.Status == "completed"
+		}) {
+			return AgentRun{}, nil // Roll back the provisional finish.
+		}
 	}
 	if outcome.ConfirmLoopFinish != nil {
 		var raw []byte
