@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-
-	"flow/api/internal/store"
 )
 
 // linkGitLabOAuthAccount links the viewer's GitLab account through the OAuth
