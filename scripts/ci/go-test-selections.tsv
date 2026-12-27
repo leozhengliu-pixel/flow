@@ -2798,6 +2798,7 @@ dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueGroupCountPublication
+dialect	./internal/store	TestIssueGroupCountSharedPublication
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
 dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader

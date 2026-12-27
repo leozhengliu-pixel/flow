@@ -38,7 +38,7 @@ func TestWorkspaceCacheRetirement(t *testing.T) {
 	now := time.Now()
 	seed := func(ws string) {
 		view.chatSnapshotFlags.Store(ws, true)
-		view.issueGroupCounts.put(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1), ws, nil, now, view.issueGroupCounts.generation.Load())
+		view.issueGroupCounts.put(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1, "fixture"), ws, nil, now, view.issueGroupCounts.generation.Load())
 		source, err := view.retainMetadataLogicalSource(ctx, ws)
 		if err != nil {
 			t.Fatal(err)
@@ -49,7 +49,7 @@ func TestWorkspaceCacheRetirement(t *testing.T) {
 	check := func(ws string, want bool) {
 		t.Helper()
 		_, chat := view.chatSnapshotFlags.Load(ws)
-		_, counts := view.issueGroupCounts.get(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1), now)
+		_, counts := view.issueGroupCounts.get(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1, "fixture"), now)
 		builds.mu.Lock()
 		_, verdict := builds.verdicts[residentImageBudgetKey{workspace: ws, bootstrap: true}]
 		builds.mu.Unlock()
