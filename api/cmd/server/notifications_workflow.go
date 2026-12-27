@@ -2430,7 +2430,11 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 		if left != nil && !tooLarge(left) {
 			return left
 		}
-		return errors.Join(left, run(due[mid:]))
+		right := run(due[mid:])
+		if left == nil || right != nil && !tooLarge(right) {
+			return right
+		}
+		return errors.Join(left, right)
 	}
 	return run(nil)
 }
