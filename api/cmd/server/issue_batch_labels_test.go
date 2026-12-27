@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 func checkIntentIssue(t *testing.T, w *httptest.ResponseRecorder, version int64, labels ...string) domain.Issue {
@@ -205,5 +207,301 @@ func TestIssueLabelIntentReplay(t *testing.T) {
 	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+path, map[string]any{"clearLabels": true}, ws, 200)
 	for _, key := range keys {
 		checkIntentIssue(t, send(key), 3)
+	}
+}
+
+func checkBatchLabels(t *testing.T, w *httptest.ResponseRecorder, want map[string][]string, version int64) {
+	t.Helper()
+	var rows []domain.Issue
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != len(want) {
+		t.Fatalf("status %d, want %d rows: %.220s", w.Code, len(want), w.Body.String())
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		expected, ok := want[row.ID]
+		if !ok || seen[row.ID] || row.Version != version || len(row.Labels) != len(expected) {
+			t.Fatalf("unexpected issue %s version %d labels %v", row.ID, row.Version, row.Labels)
+		}
+		seen[row.ID] = true
+		for _, label := range row.Labels {
+			if !slices.Contains(expected, label.ID) {
+				t.Fatalf("unexpected label %s on %s", label.ID, row.ID)
+			}
+		}
+	}
+}
+
+// Only new matches count. At 26 the entire loop skips once and each subscriber still gets one notice.
+func TestBatchLabelIntentEffects(t *testing.T) {
+	for _, n := range []int{25, 26} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var subscriber string
+			f, s, ids, all, priority := bulkLoopFixture(t, n, func(data *domain.Bootstrap, ids []string) {
+				data.Webhooks = nil
+				data.Loops[0].TriggerConfig = map[string]any{"event": "labels", "value": "triage-l-public"}
+				subscriber = data.Loops[0].OwnerID
+				data.Notifications = []domain.Notification{}
+				data.NotificationDeliveries = []domain.NotificationDelivery{}
+				for i := range data.Issues {
+					if slices.Contains(ids, data.Issues[i].ID) {
+						data.Issues[i].SubscriberIDs = []string{subscriber}
+					}
+				}
+			})
+			var hooks atomic.Int32
+			s.store.SetWebhookSink(func(_ string, e domain.DomainEvent) {
+				if e.Type == "issue.batch_updated" {
+					hooks.Add(1)
+				}
+			})
+			sets := map[string][]string{}
+			for _, id := range ids {
+				sets[id] = []string{"triage-l-public"}
+			}
+			send := func() *httptest.ResponseRecorder {
+				return f.batch(s, f.data.Viewer, nil, ids, map[string]any{"addedLabelIds": sets[ids[0]]}, false)
+			}
+			checkBatchLabels(t, send(), sets, 2)
+			ws := f.data.Workspace.URLKey
+			if n == 25 {
+				bulkLoopRuns(t, s, ws, all, 25)
+			} else if skip := bulkLoopRuns(t, s, ws, all, 1)[0]; skip.TriggerReason != "bulk_limit" || skip.TriggerValue != "26" {
+				t.Fatalf("unexpected limit decision: %s", skip.TriggerReason)
+			}
+			bulkLoopRuns(t, s, ws, priority, 0)
+			checkBatchLabels(t, send(), sets, 2)
+			bulkLoopRuns(t, s, ws, all, map[bool]int{true: 25, false: 1}[n == 25])
+			waitBulkDispatch(t, s)
+			if hooks.Load() != 1 {
+				t.Fatalf("webhooks=%d", hooks.Load())
+			}
+			seen := map[string]int{}
+			for _, row := range f.rows(t, "SELECT owner_id,resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='notification'", ws) {
+				if row[0] == subscriber {
+					seen[row[1].(string)]++
+				}
+			}
+			for _, id := range ids {
+				if seen[id] != 1 {
+					t.Fatalf("%s notices=%d", id, seen[id])
+				}
+			}
+		})
+	}
+}
+
+// Team scope and archive failures must roll back earlier targets, including activity and history.
+func TestBatchLabelIntentAtomic(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := []string{f.visible.ID, f.hidden.ID}
+	now := time.Now().UTC()
+	archived := false
+	f.editBaseline = func(data *domain.Bootstrap) {
+		pinIssueFixtureAges(false, ids...)(data)
+		data.Webhooks = nil
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: "local", Name: "Only public", Scope: f.public}, domain.IssueLabel{ID: "inherited", Name: "Parent", Scope: "tm-parent"})
+		for i, id := range ids {
+			issue, _ := issueByID(data, id)
+			issue.Version = 1
+			issue.Labels = []domain.IssueLabel{}
+			settings := data.TeamSettings[issue.Team.ID]
+			settings.ParentTeamID = "tm-parent"
+			data.TeamSettings[issue.Team.ID] = settings
+			if i == 0 {
+				issue.Labels = []domain.IssueLabel{*labelByID(data, "inherited")}
+			} else if archived {
+				issue.ArchivedAt = &now
+			}
+		}
+	}
+	for _, source := range []string{"installed", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			archived = true
+			s := f.reset(t, source)
+			send := func(input map[string]any) *httptest.ResponseRecorder {
+				return f.batch(s, f.principals[1].user, nil, ids, input, false)
+			}
+			before := f.state(t)
+			if w := send(map[string]any{"clearLabels": true}); w.Code != 400 || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatalf("archived status=%d", w.Code)
+			}
+			archived = false
+			s = f.reset(t, source)
+			before = f.state(t)
+			for _, key := range []string{"addedLabelIds", "removedLabelIds"} {
+				if w := send(map[string]any{key: []string{"local"}}); w.Code != 400 || !reflect.DeepEqual(before, f.state(t)) {
+					t.Fatalf("scope %s status=%d", key, w.Code)
+				}
+			}
+			add := map[string]any{"addedLabelIds": []string{"inherited"}}
+			var got []domain.Issue
+			w := send(add)
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != 2 || got[0].Version != 1 || got[1].Version != 2 || !slicesContainsIssueLabel(got[1].Labels, "inherited") {
+				t.Fatalf("mixed change status=%d: %.240s", w.Code, w.Body)
+			}
+			before = f.state(t)
+			if w := send(add); w.Code != 200 || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatalf("repeat status=%d", w.Code)
+			}
+			clear := map[string]any{"clearLabels": true}
+			sendVersion := func(v map[string]int64) *httptest.ResponseRecorder {
+				return f.batchRequest(t.Context(), s, f.principals[1].user, nil, ids, clear, v, false)
+			}
+			if w := sendVersion(map[string]int64{ids[0]: 1}); w.Code != 400 {
+				t.Fatalf("partial version map status=%d", w.Code)
+			}
+			batchConflictRows(t, sendVersion(map[string]int64{ids[0]: 1, ids[1]: 1}), ids[1])
+			if !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatal("stale clear changed stored state")
+			}
+			var cleared []domain.Issue
+			w = sendVersion(map[string]int64{ids[0]: 1, ids[1]: 2})
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &cleared) != nil || len(cleared) != 2 || cleared[0].Version != 2 || cleared[1].Version != 3 || len(cleared[0].Labels)+len(cleared[1].Labels) != 0 {
+				t.Fatalf("clear status=%d", w.Code)
+			}
+		})
+	}
+}
+
+// The write must recheck a private team even when the request was already admitted.
+func TestBatchLabelIntentRevoked(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	f.editBaseline = func(data *domain.Bootstrap) { data.Webhooks = nil }
+	s := f.reset(t, "warm")
+	viewer := f.principals[4].user
+	ids := []string{f.hidden.ID}
+	r := f.literalRequest(viewer, nil, nil)
+	_, query, err := s.issueRecordsQuery(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, ids); err != nil || !visible[ids[0]] {
+		t.Fatalf("admission: %v", err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	before := f.state(t)
+	w := f.batchRequest(r.Context(), s, viewer, nil, ids, map[string]any{"addedLabelIds": []string{"triage-l-public"}}, nil, false)
+	if w.Code != 403 || !reflect.DeepEqual(before, f.state(t)) {
+		t.Fatalf("revoked edit status=%d: %.200s", w.Code, w.Body)
+	}
+}
+
+// A stale replica must match the current name or ID and evict only the live sibling.
+func TestBatchLabelIntentPeerSLA(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	ws := f.data.Workspace.URLKey
+	for _, filter := range []string{"new-blue", "New blue"} {
+		t.Run(filter, func(t *testing.T) {
+			f.editBaseline = func(data *domain.Bootstrap) {
+				data.Webhooks = nil
+				data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "color", ResourceType: "issue", Name: "Color"})
+				red := domain.IssueLabel{ID: "old-red", Name: "Red", GroupID: "color"}
+				data.Labels = append(data.Labels, red, domain.IssueLabel{ID: "new-blue", Name: "Blue"})
+				data.Settings["sla"] = map[string]any{"enabled": true}
+				data.SLARules = []domain.SLARule{{ID: "blue-clock", Name: "Blue", Enabled: true, TargetMinutes: 60, Filters: map[string]any{"label": filter}}}
+				for _, id := range ids {
+					issue, _ := issueByID(data, id)
+					issue.Labels = []domain.IssueLabel{red}
+				}
+			}
+			s := f.reset(t, "reopened")
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.regroup", "", nil, func(data *domain.Bootstrap) error {
+				for i, l := range data.Labels {
+					if l.ID == "new-blue" {
+						data.Labels[i].GroupID = "color"
+						data.Labels[i].Name = "New blue"
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"addedLabelIds": []string{"new-blue"}}
+			checkBatchLabels(t, f.batch(s, f.data.Viewer, nil, ids, input, false), map[string][]string{ids[0]: {"new-blue"}, ids[1]: {"new-blue"}}, 2)
+			if err := f.repository.ReloadWorkspace(t.Context(), ws); err != nil {
+				t.Fatal(err)
+			}
+			data, ok := f.repository.BootstrapFor(ws)
+			for _, id := range ids {
+				if !ok || !slices.ContainsFunc(data.IssueSLAs, func(sla domain.IssueSLA) bool {
+					return sla.IssueID == id && sla.RuleID == "blue-clock" && sla.Status == "active"
+				}) {
+					t.Fatalf("missing clock for %s", id)
+				}
+				if !slices.ContainsFunc(data.Activities[id], func(a domain.ActivityEvent) bool {
+					return a.Metadata["removedLabelIds"] == `["old-red"]` && a.Metadata["addedLabelIds"] == `["new-blue"]`
+				}) {
+					t.Fatalf("missing group activity for %s", id)
+				}
+			}
+		})
+	}
+}
+
+// Count the plan's issue, history and membership statements separately from authorization,
+// index reads, activity, publication and transaction work. Keep the complete count for comparison.
+func TestIssueLabelIntentStatements(t *testing.T) {
+	for _, n := range []int{1, 60, 300} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			f := scaleIssueUpdateSetup(t)
+			ids := scaleIssueBatchBulk(t, f, n+2)[2:]
+			f.editBaseline = func(data *domain.Bootstrap) {
+				data.Webhooks = nil
+				for i := range data.Issues {
+					data.Issues[i].SubscriberIDs = nil
+				}
+			}
+			count := func(field string) (int, int) {
+				s := f.reset(t, "installed")
+				var total, selected int
+				groups := map[string]int{}
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					total++
+					switch {
+					case strings.HasPrefix(q, "SELECT") && strings.Contains(q, " FROM issue_records ") && (strings.Contains(q, " AS row_bytes") || strings.HasPrefix(q, "SELECT CASE WHEN ") || strings.HasPrefix(q, "SELECT COUNT(*),COALESCE(MAX(") || strings.HasPrefix(q, "SELECT id,collection_order,data FROM") || strings.HasPrefix(q, "SELECT id,data FROM") || strings.HasPrefix(q, "SELECT data FROM")):
+						groups["issue reads"]++
+					case len(args) > 1 && args[1] == "issue_field_history" && strings.Contains(q, "workspace_content_records"):
+						groups["history"]++
+					case strings.HasPrefix(q, "INSERT INTO issue_records("):
+						groups["issue writes"]++
+					case strings.HasPrefix(q, "INSERT INTO issue_label_records("):
+						groups["membership writes"]++
+					default:
+						return
+					}
+					selected++
+				})
+				update := map[string]any{field: []string{"triage-l-public"}}
+				if n == 1 {
+					path := "/api/issues/" + ids[0]
+					r := httptest.NewRequestWithContext(ctx, http.MethodPatch, path, strings.NewReader(string(mustJSON(t, update))))
+					r.Header = scaleSmallReadRequest(f.scalePlatformFixture, path).Header
+					r.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					f.host.Config.Handler.ServeHTTP(w, r)
+					checkIntentIssue(t, w, 2, "triage-l-public")
+				} else {
+					want := map[string][]string{}
+					for _, id := range ids {
+						want[id] = []string{"triage-l-public"}
+					}
+					checkBatchLabels(t, f.batchRequest(ctx, s, f.data.Viewer, nil, ids, update, nil, false), want, 2)
+				}
+				t.Logf("%s selected=%d total=%d groups=%v", field, selected, total, groups)
+				if len(groups) != 4 || groups["history"] < 2 || groups["issue reads"] < 2 {
+					t.Fatalf("incomplete count %v", groups)
+				}
+				return selected, total
+			}
+			if n == 1 {
+				base, total := count("labelIds")
+				if actual, all := count("addedLabelIds"); actual > base || all > total {
+					t.Fatalf("one choice %d/%d, replacement %d/%d", actual, all, base, total)
+				}
+			} else if got, _ := count("addedLabelIds"); got > map[int]int{60: 11, 300: 40}[n] {
+				t.Fatalf("%d issues took %d selected statements", n, got)
+			}
+		})
 	}
 }

@@ -5488,6 +5488,29 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 	var updated []domain.Issue
 	ctx := r.Context()
+	editLabels := input.Update.EditsLabels()
+	var editors issueEditors
+	if editLabels {
+		if version := input.Update.ExpectedVersion; version != nil {
+			if input.ExpectedVersions != nil {
+				writeError(w, 400, "Use only one version precondition")
+				return
+			}
+			input.ExpectedVersions = domain.IssueVersions{}
+			for _, id := range input.IssueIDs {
+				input.ExpectedVersions[id] = *version
+			}
+		}
+		var err error
+		editors, err = s.issueEditors(r)
+		if err == nil {
+			ctx, err = editors.bind(r)
+		}
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
 	if input.ExpectedVersions != nil {
 		if !store.UsesIssueRecordMutations(ctx) || len(input.ExpectedVersions) != len(seenIDs) ||
 			slices.ContainsFunc(input.IssueIDs, func(id string) bool { return input.ExpectedVersions[id] < 1 }) {
@@ -5585,6 +5608,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
+			if editLabels && !editors.familyEdit(s)(*data, *issue) {
+				return store.ErrAuthForbidden
+			}
 			before, _ := store.MarshalIssueComparisonJSON(issue)
 			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
@@ -5631,7 +5657,11 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				affected = append(affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
 			}
 		}
-		s.stageTriageWork(postCommit, r, data, updated)
+		triage := updated
+		if editLabels {
+			triage = slices.DeleteFunc(slices.Clone(updated), func(row domain.Issue) bool { return !postCommit.BatchTargets[row.ID] })
+		}
+		s.stageTriageWork(postCommit, r, data, triage)
 		if bounded {
 			return keepResults()
 		}
@@ -5678,6 +5708,13 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
+	}
+	if err == nil && editLabels {
+		metadata, query, readErr := s.issueRecordsQuery(r)
+		err = readErr
+		if err == nil {
+			updated, err = s.projectIssueRecordReferences(r, metadata, query, updated)
+		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 	if postCommit.BatchID != "" {

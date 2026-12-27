@@ -396,6 +396,8 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 // payload and realtime value and the publication follow the legacy contract.
 func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	update, _ := issueBatchUpdateFromContext(ctx)
+	editLabels := update.EditsLabels()
+	update = update.LabelReferences()
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	renumber := issueRenumbering(ctx)
 	if s == nil || !s.BoundedMetadataEnabled() || !UsesIssueRecordMutations(ctx) || IsIssueDiscussionMutation(ctx) ||
@@ -523,6 +525,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
+		if editLabels {
+			if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+				return err
+			}
+		}
 		var baseStamp copyStamp
 		listening, probeErr := logicalWebhookRecipients(ctx, stored, "issue")
 		channelRead, _, connectionErr := (&SlackNotificationRead{owner: attempt.owner}).loadConnection(ctx, stored)
@@ -566,6 +573,15 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
+		}
+		if editLabels {
+			stamp, err := readMetadataStamp(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			if stored.lacksCommit(stamp) || stamp != baseStamp {
+				return errMutationCopyStale
+			}
 		}
 		if err := s.checkIssueBatchVersions(ctx, tx, workspace, loaded); err != nil {
 			return err
@@ -732,6 +748,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
+		if editLabels && errors.Is(callbackErr, ErrNoMutation) {
+			if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
+				return err
+			}
+		}
 		if callbackErr != nil {
 			return callbackErr
 		}
@@ -918,6 +939,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer publication.Close()
+		if editLabels {
+			if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
+				return err
+			}
+		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{
 			ID: event.ID, Type: event.Type, AggregateID: aggregate, Payload: payloadRaw,
 			CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace,
@@ -1350,4 +1376,17 @@ func (p *PostCommitPlan) captureBatchChange(ctx context.Context, s *SQLiteStore,
 		return
 	}
 	p.BatchChanges = append(p.BatchChanges, domain.DomainEvent{Snapshot: snapshot, PreviousValues: previous})
+}
+
+func checkLabelEditAccess(ctx context.Context, tx *sqlTx, workspaceID string) error {
+	if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" {
+		current, err := lockAuthzEpochRow(ctx, tx, workspaceID, authzEpochShared)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return ErrAuthForbidden
+		}
+	}
+	return nil
 }
