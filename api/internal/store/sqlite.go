@@ -2154,7 +2154,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		if !metadataOnly && progressEvent(eventType) {
 			// The write transaction computes progress from the committed issue rows.
-			changed := progressInputs.changedProjects(next, strings.HasPrefix(eventType, "import."))
+			changed := progressInputs.changedProjects(next)
 			stale, checks, err := s.checkProjectProgress(ctx, workspaceKey, next, changed, copyWrite.base.progressChecks)
 			if err != nil {
 				return err

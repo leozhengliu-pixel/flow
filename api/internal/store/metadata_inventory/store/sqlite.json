@@ -555,7 +555,7 @@
     "mutateFull": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests.",
+      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests. TestImportProjectProgressDifferential checks project selection and stale histories on import against a full rebuild from committed rows.",
       "accessors": [
         "Bootstrap",
         "storedWorkspace"

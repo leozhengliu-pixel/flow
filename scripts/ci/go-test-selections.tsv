@@ -3030,6 +3030,7 @@ dialect	./internal/store	TestIdentityWritersLockEpochLast
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
 dialect	./internal/store	TestImportIssuesSequenceBeforeTotal
+dialect	./internal/store	TestImportProjectProgressDifferential
 dialect	./internal/store	TestImportRecoveryBackoff
 dialect	./internal/store	TestImportRecoveryCursor
 dialect	./internal/store	TestImportRecoveryIdleReads
