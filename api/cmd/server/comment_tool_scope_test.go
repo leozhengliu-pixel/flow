@@ -181,7 +181,8 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 	// Use the browser handler wherever one exists for the save.
 	if op == "create" || op == "reply" || update == "" && op == "update" {
 		actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: domain.APIKey{Scopes: []string{"read", "write", "initiative:write"}}}
-		ctx := mcpRouteContext(workspaceFixtureContext(t.Context()), actor)
+		ctx, release := beginMetadataOutputReads(mcpRouteContext(workspaceFixtureContext(t.Context()), actor))
+		defer release()
 		method := http.MethodPost
 		handler := map[string]http.HandlerFunc{"initiative": f.service.createInitiativeComment, "document": f.service.createDocumentComment, "project update": f.service.createProjectUpdateComment, "initiative update": f.service.createInitiativeUpdateComment}[kind]
 		input := map[string]any{"body": "Changed", "bodyData": f.commentBodyData()}
