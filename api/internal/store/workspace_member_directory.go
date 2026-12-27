@@ -60,11 +60,26 @@ func (r *MemberDirectoryRead) charge(ctx context.Context, s *SQLiteStore, cost i
 	return nil
 }
 
+// MemberDirectorySelection limits both installed names and the membership overlay.
+type MemberDirectorySelection struct {
+	Users, Teams map[string]bool
+}
+
+func (selection MemberDirectorySelection) membershipQuery(query, workspaceID string) (string, []any) {
+	args := []any{workspaceID}
+	if selection.Users != nil {
+		clause, ids := bindList("m.user_id", sortedKeys(selection.Users))
+		query += " AND " + clause
+		args = append(args, ids...)
+	}
+	return query, args
+}
+
 // BeginMemberDirectoryRead projects the exact installed user/team generation.
 // An optional membership overlay has ListMembers' all-or-none semantics:
 // SQL/installation decoding failures preserve the installed directory unchanged.
 // Capacity/coverage failures are explicit errors, never successful truncation.
-func (s *SQLiteStore) BeginMemberDirectoryRead(ctx context.Context, workspace string, overlayMembers bool) (_ *MemberDirectoryRead, found bool, err error) {
+func (s *SQLiteStore) BeginMemberDirectoryRead(ctx context.Context, workspace string, overlayMembers bool, selections ...MemberDirectorySelection) (_ *MemberDirectoryRead, found bool, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, false, ErrBoundedMetadataCoverage
 	}
@@ -114,15 +129,26 @@ func (s *SQLiteStore) BeginMemberDirectoryRead(ctx context.Context, workspace st
 	if err != nil {
 		return nil, true, err
 	}
+	var selection MemberDirectorySelection
+	if len(selections) != 0 {
+		selection = selections[0]
+		if err := read.charge(ctx, s, (len(selection.Users)+len(selection.Teams))*256); err != nil {
+			return nil, true, err
+		}
+	}
 	for _, kind := range []string{"users", "teams"} {
+		wanted := map[string]map[string]bool{"users": selection.Users, "teams": selection.Teams}[kind]
 		index, _, _ := metadataLogicalField(kind)
-		err = source.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+		visit := func(_ reflect.Value, record metadataLogicalNode) error {
 			if err := read.charge(ctx, s, 1024); err != nil {
 				return err
 			}
 			id, err := stringField(record, "ID")
 			if err != nil {
 				return err
+			}
+			if wanted != nil && !wanted[id] {
+				return nil
 			}
 			name, err := stringField(record, "Name")
 			if err != nil {
@@ -146,13 +172,30 @@ func (s *SQLiteStore) BeginMemberDirectoryRead(ctx context.Context, workspace st
 			}
 			read.Users[id] = domain.User{ID: id, Name: name, DisplayName: display, Email: email}
 			return nil
-		})
-		if err != nil {
+		}
+		field := source.fields[index]
+		if wanted != nil {
+			records, indexed, err := metadataAggregateRecordIndexOf(ctx, field)
+			if err != nil {
+				return nil, true, err
+			}
+			if indexed {
+				for id := range wanted {
+					if matches := records.users[id]; len(matches) > 0 {
+						if err := visit(reflect.Value{}, matches[len(matches)-1].node); err != nil {
+							return nil, true, err
+						}
+					}
+				}
+				continue
+			}
+		}
+		if err := field.Children(ctx, visit); err != nil {
 			return nil, true, err
 		}
 	}
 	if overlayMembers {
-		if err := s.memberDirectoryOverlay(ctx, workspaceID, read); err != nil {
+		if err := s.memberDirectoryOverlay(ctx, workspaceID, read, selection); err != nil {
 			return nil, true, err
 		}
 	}
@@ -162,7 +205,7 @@ func (s *SQLiteStore) BeginMemberDirectoryRead(ctx context.Context, workspace st
 	return read, true, nil
 }
 
-func (s *SQLiteStore) memberDirectoryOverlay(ctx context.Context, workspaceID string, read *MemberDirectoryRead) error {
+func (s *SQLiteStore) memberDirectoryOverlay(ctx context.Context, workspaceID string, read *MemberDirectoryRead, selection MemberDirectorySelection) error {
 	// These columns have precisely ListMembers' row order and NULL/Scan
 	// behavior. Unused strings are projected to empty strings before transfer;
 	// their content and parsed timestamps never affect the naming overlay.
@@ -173,10 +216,10 @@ func (s *SQLiteStore) memberDirectoryOverlay(ctx context.Context, workspaceID st
 		}
 		return "OCTET_LENGTH(" + column + ")"
 	}
-	from := ` FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`
+	from, args := selection.membershipQuery(` FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`, workspaceID)
 	rowBytes := "COALESCE(" + length("u.id") + ",0)+COALESCE(" + length("u.email") + ",0)+COALESCE(" + length("u.name") + ",0)+COALESCE(" + length("u.display_name") + ",0)"
 	var count, size int64
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+rowBytes+"),0)"+from, workspaceID).Scan(&count, &size)
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+rowBytes+"),0)"+from, args...).Scan(&count, &size)
 	if err != nil {
 		return nil // ListMembers errors discard its entire overlay.
 	}
@@ -195,7 +238,7 @@ func (s *SQLiteStore) memberDirectoryOverlay(ctx context.Context, workspaceID st
 	identity := `COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),'')`
 	rows, err := s.db.QueryContext(ctx, "SELECT "+scalar("u.id")+","+scalar("u.email")+","+scalar("u.name")+","+scalar("u.display_name")+","+
 		empty("u.avatar_url")+","+empty("u.email_verified_at")+",u.active,"+empty("u.deleted_at")+","+empty("m.role")+","+empty("m.status")+","+empty("m.joined_at")+","+empty("m.last_seen_at")+","+empty(identity)+",CASE WHEN "+scimManagedMemberSQL+" THEN 1 ELSE 0 END,"+oversized+from+" ORDER BY lower(u.display_name)",
-		size, size, size, size, size, workspaceID)
+		append([]any{size, size, size, size, size}, args...)...)
 	if err != nil {
 		return nil
 	}
@@ -247,8 +290,7 @@ func (s *SQLiteStore) memberDirectoryOverlay(ctx context.Context, workspaceID st
 		}()
 	}
 	// No membership row may be overlaid until all application rows validate.
-	// A bad installation belonging to an otherwise unrelated member still
-	// prevents every auth-user override, exactly as ListMembers does.
+	// A bad installation in the selection discards its entire overlay.
 	for _, index := range appIndices {
 		user, err := s.memberDirectoryApplication(ctx, staged[index].ID, read, sources)
 		if err != nil {

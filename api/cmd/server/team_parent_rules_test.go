@@ -1345,3 +1345,108 @@ func TestInvitationPersonalKeyScope(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamMemberAuditLargeDirectory(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	parent := f.team(t, f.admin, "", nil)
+	child := f.team(t, f.admin, parent, nil)
+	_, browser := f.person(t)
+	_, api := f.person(t)
+	repo, workspaceID := f.repository, f.data.Workspace.ID
+	repo.SeedAgentBudgetMembersForTesting(t, f.key, workspaceID, 4997)
+	members, err := repo.ListMembers(t.Context(), workspaceID)
+	if err != nil || len(members) != 5000 {
+		t.Fatalf("members=%d err=%v", len(members), err)
+	}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
+		data.Users = nil
+		for _, member := range members {
+			user := member.User
+			user.DisplayName = "Stored name"
+			data.Users = append(data.Users, user)
+		}
+		for len(data.Teams) < 500 {
+			key := fmt.Sprintf("T%d", len(data.Teams))
+			data.Teams = append(data.Teams, domain.Team{ID: "team_" + key, Name: key, Key: key})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		more, err := repo.RepairRecordJournal(t.Context(), workspaceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.host = httptest.NewServer(newTestHandler(t, &server{store: view, uploadPath: t.TempDir()}))
+	t.Cleanup(f.host.Close)
+	check := func(t *testing.T, user, name, action string, teams ...string) {
+		t.Helper()
+		entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.host.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+user, nil, f.key, http.StatusOK)
+		for _, team := range teams {
+			count := 0
+			for _, entry := range entries {
+				if entry.Action == action && entry.Metadata["teamId"] == team {
+					count++
+					requireAudit(t, entry, action, map[string]any{"userId": user, "userName": name})
+					if entry.Metadata["teamName"] == nil || team == parent && entry.Metadata["inherited"] != true {
+						t.Errorf("team metadata: %v", entry.Metadata)
+					}
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s %s %s: got %d audits", action, user, team, count)
+			}
+		}
+	}
+	authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+f.public+"/members/"+browser.ID, map[string]any{"member": false, "role": "member"}, f.key, http.StatusNoContent)
+	check(t, browser.ID, browser.DisplayName, "removed", f.public)
+	base := f.host.URL + "/api/teams/"
+	t.Run("delete", func(t *testing.T) {
+		removal := authRequest[domain.TeamMemberRemoval](t, f.admin, http.MethodDelete, base+f.public+"/members/"+api.ID, nil, f.key, http.StatusOK)
+		if len(removal.Removed) != 1 || removal.Removed[0].UserName != api.DisplayName || removal.Removed[0].TeamKey == "" {
+			t.Errorf("removal: %+v", removal)
+		}
+		check(t, api.ID, api.DisplayName, "removed", f.public)
+	})
+	t.Run("sync", func(t *testing.T) {
+		target := f.key + "-member4996"
+		result := authRequest[domain.TeamMemberSyncResult](t, f.admin, http.MethodPost, base+child+"/members/sync", domain.TeamMemberSyncInput{Members: []string{target}}, f.key, http.StatusOK)
+		if len(result.Added) != 2 || result.Added[0].UserName != "member4996" || result.Added[1].UserName != "member4996" {
+			t.Errorf("sync: %+v", result)
+		}
+		check(t, target, "member4996", "added", parent, child)
+	})
+}
+
+func TestTeamMemberAuditWithoutNames(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	view, err := f.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "usr_large"
+	if err := view.EditInstalledMetadataFixtureForTesting(t.Context(), f.key, []string{"users"}, func(data *domain.Bootstrap) {
+		data.Users = append(data.Users, domain.User{ID: id, DisplayName: strings.Repeat("x", 3<<20)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: view}
+	f.host = httptest.NewServer(newTestHandler(t, service))
+	t.Cleanup(f.host.Close)
+	changes := []domain.TeamMemberChange{{TeamID: f.public, UserID: id, Action: "removed"}}
+	service.recordTeamMemberAudit(store.ContextWithActor(t.Context(), f.data.Viewer), f.key, teamMemberAuditActor{actor: f.data.Viewer}, "", changes, nil)
+	entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.host.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+id, nil, f.key, http.StatusOK)
+	if len(entries) != 1 || entries[0].Metadata["userName"] != nil {
+		t.Fatalf("expected one ID-only audit, got %d entries", len(entries))
+	}
+	requireAudit(t, entries[0], "removed", map[string]any{"teamId": f.public, "userId": id})
+}

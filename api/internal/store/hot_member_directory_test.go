@@ -243,6 +243,13 @@ func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
 			t.Fatalf("installation read used %d statements for %d bytes", installationQueries, len(fixture.raw))
 		}
 		read.Close()
+		selected, found, err := view.BeginMemberDirectoryRead(t.Context(), workspace, true, MemberDirectorySelection{
+			Users: map[string]bool{appID: true}, Teams: map[string]bool{},
+		})
+		if err != nil || !found || len(selected.Users) != 1 || selected.Users[appID].Name != users[appID].Name || len(selected.Teams) != 0 {
+			t.Fatalf("selected application name differs, malformed=%t err=%v", fixture.malformed, err)
+		}
+		selected.Close()
 		if view.metadataResidency.work.used != 0 {
 			t.Fatal("member overlay leaked work", view.metadataResidency.work.used)
 		}
