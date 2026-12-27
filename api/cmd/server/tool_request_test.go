@@ -67,7 +67,12 @@ func TestToolRequestViewWait(t *testing.T) {
 			release := sync.OnceFunc(view.HoldLegacyViewLaneForTesting())
 			defer release()
 			done := make(chan error, 1)
-			go func() { _, err := s.callFlowTool(ctx, actor, tc.tool, map[string]any{}); done <- err }()
+			args := map[string]any{}
+			if tc.tool == "list_issues" {
+				// Exercise the catalog lane with a filter that needs it.
+				args["assignee"] = "Alex"
+			}
+			go func() { _, err := s.callFlowTool(ctx, actor, tc.tool, args); done <- err }()
 			if tc.name == "cancel" {
 				scaleWait(t, func() bool { return view.LegacyViewWaitingForTesting() == 1 })
 				cancel()
@@ -367,7 +372,7 @@ func TestToolRequestCreateAfterCommit(t *testing.T) {
 			release := sync.OnceFunc(s.store.HoldLegacyViewLaneForTesting())
 			defer release()
 			defer time.AfterFunc(2*time.Second, release).Stop()
-			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{})
+			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{"assignee": "Alex"})
 			if !errors.Is(err, store.ErrColdMetadataBusy) {
 				t.Fatalf("nested read: %v", err)
 			}
@@ -461,7 +466,7 @@ func TestToolRequestHTTP(t *testing.T) {
 		log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
 		var message string
 		log.request(t.Context(), "/mcp", http.MethodPost, func(ctx context.Context) {
-			message = mcpToolErrorText(t, callMCPReceipt(t, ctx, handler, token, "", "list_issues", map[string]any{}))
+			message = mcpToolErrorText(t, callMCPReceipt(t, ctx, handler, token, "", "list_issues", map[string]any{"assignee": "Alex"}))
 		})
 		values := mcpSlowValues(t, log)
 		if !strings.Contains(output.String(), "flow tool failed") || strings.Contains(output.String(), "mcp request failed") {

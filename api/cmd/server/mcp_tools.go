@@ -47,9 +47,9 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	defer release()
 	defer telemetry.Begin(ctx, telemetry.MCPRun).End()
 	result, err := s.runFlowTool(ctx, actor, name, args)
-	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
-		// Read again under the same admitted bearer. The first attempt has
-		// already released its output and did not run a mutation.
+	retryBearer := actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged)
+	if retryBearer || retryIssueProject(name, args, err) && ctx.Value(agentRunContextKey{}) == nil {
+		// The run handler reauthenticates its own grant before retrying.
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
 	if context.Cause(ctx) == errPublicReadTimeout {
@@ -59,6 +59,11 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
+}
+
+func retryIssueProject(name string, args map[string]any, err error) bool {
+	return err != nil && name == "list_issues" && stringArg(args, "project") != "" &&
+		(errors.Is(err, store.ErrAccessPolicyMoved) || errors.Is(err, store.ErrResourceAccessChanged))
 }
 
 type mcpLogToolKey struct{}
@@ -627,6 +632,33 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		fields = append(fields, "releasePipelines")
 	}
 	fields = internalIssueToolFields(name, args, fields)
+	filter := store.IssueProjectFilter{Teams: access.VisibleTeamIDs, Label: stringArg(args, "label"), Data: &data}
+	if name == "list_issues" && s.store.BoundedMetadataEnabled() && filter.Label != "" && !slices.Contains(fields, "projects") {
+		if err := s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, &filter); err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "labels" })
+	}
+	// A selected key also uses the visible project set to filter suggestions.
+	if name == "list_issues" && slices.Contains(fields, "projects") &&
+		!(apiKeyTeamRestrictionSelected(actor.APIKey) && slices.Contains(fields, "issueSuggestions")) {
+		policy, err := s.store.ResolveProjectDirectoryAccess(ctx, actor.WorkspaceKey, userID, &actor.APIKey)
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		ref := stringArg(args, "project")
+		id, choices, err := s.store.InternalProjectLookup(ctx, policy, ref, mcpSlugRef(ref, "project"), &filter)
+		if err == nil {
+			err = s.store.ValidateAccess(ctx, policy)
+		}
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
+		// Without a certified index the ordinary projection reads both together.
+		if id != "" || choices != nil {
+			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" || field == "labels" })
+		}
+	}
 	if len(fields) > 0 {
 		catalog, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, actor.WorkspaceKey, fields...)
 		if err != nil {
@@ -636,9 +668,14 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}
 		data.Users, data.Members = catalog.Users, catalog.Members
-		data.Labels = catalog.Labels
+		if slices.Contains(fields, "labels") {
+			data.Labels = catalog.Labels
+		}
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
-		data.Projects, data.Releases = catalog.Projects, catalog.Releases
+		if slices.Contains(fields, "projects") {
+			data.Projects = catalog.Projects
+		}
+		data.Releases = catalog.Releases
 		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions

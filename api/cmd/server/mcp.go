@@ -798,7 +798,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		err = errors.New(content)
 	} else {
 		result, changes, err = s.callAgentRunTool(r, grant, tool.Name, args)
-		if mcpProjectReadTool(tool.Name) && errors.Is(err, store.ErrResourceAccessChanged) {
+		if mcpProjectReadTool(tool.Name) && errors.Is(err, store.ErrResourceAccessChanged) || retryIssueProject(tool.Name, args, err) {
 			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
 			current, authErr := s.authenticateAgentRunToken(r.Context(), strings.TrimSpace(token))
 			if authErr != nil || current.run.ID != grant.run.ID || current.run.Attempts != grant.run.Attempts || !current.allows(s, tool, readonly) {
