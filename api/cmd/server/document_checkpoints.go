@@ -765,6 +765,10 @@ func (s *server) flushDocumentCheckpointForRef(ctx context.Context, workspace, r
 		if attempt == 4 {
 			return store.ErrDatabaseWriteBusy
 		}
+		// A fold can change the revision page without moving the policy epoch.
+		if h, _ := ctx.Value(documentReadAuthorityKey{}).(*documentReadAuthority); h != nil && h.route == "history" && h.workspace == workspace && h.ref == ref && h.taken.CompareAndSwap(false, true) {
+			h.read.Close()
+		}
 		err = s.foldDocumentCheckpoint(ctx, checkpoint)
 		if err != nil && !errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict) {
 			return err
