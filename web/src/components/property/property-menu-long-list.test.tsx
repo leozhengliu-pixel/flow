@@ -150,3 +150,20 @@ it.each([[60, 61], [61, 60]])('retains the nested standard search from %i to %i'
   expect(input).toHaveFocus()
   expect(input).toHaveValue('Project')
 })
+
+it.each(['Project', 'Assignee', 'Status'])('keeps a live %s choice by ID and waits after removal', label => {
+  const choose = vi.fn()
+  const menu = (rows: typeof projects) => <I18nProvider><PropertyMenu embedded label={label} selectedId="p0"
+    options={[...(label === 'Status' ? [] : [{ id: '', label: 'No ' + label.toLowerCase() }]), ...rows]} onChange={choose}/></I18nProvider>
+  const { rerender } = render(menu(projects.slice(0, 3)))
+  const input = screen.getByRole('textbox')
+  fireEvent.keyDown(input, { key: 'End' })
+  rerender(menu([projects[4], projects[0], { ...projects[2], label: 'Renamed' }]))
+  expect(screen.getByText('Renamed').closest('button')).toHaveAttribute('aria-selected', 'true')
+  rerender(menu([projects[4], projects[0]]))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Home' })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledExactlyOnceWith(label === 'Status' ? 'p4' : '')
+})
