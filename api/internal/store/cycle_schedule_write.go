@@ -506,21 +506,25 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer tx.Rollback()
+		if deleting && tx.dialect == "sqlite" {
+			// Reserve the writer before the first session or coverage read
+			// when repeating a deletion after a snapshot promotion conflict.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := tx.reserveInboxRetry(ctx); err != nil {
+				return err
+			}
+		}
 		if deleting && !sessionDelete {
 			if err := tx.lockIssueFamilySession(ctx, workspace, attempt.data.Workspace.ID); err != nil {
 				return err
 			}
 		}
-		if (sessionDelete || pointDocument && portfolioDocument.create == nil && deleteFence == nil) && tx.dialect == "sqlite" {
-			// A coordinated family can prepare on a read snapshot. After a
-			// promotion conflict reserve the writer before repeating selection.
-			if sessionDelete && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if !sessionDelete || simpleDelete || !optimisticDelete || ctx.Value(sqlitePromotionRetryKey{}) != nil {
-				if err := tx.beginRecordJournal(ctx); err != nil {
-					return err
-				}
+		if tx.dialect == "sqlite" && (sessionDelete && (simpleDelete || !optimisticDelete) ||
+			pointDocument && portfolioDocument.create == nil && deleteFence == nil) {
+			if err := tx.beginRecordJournal(ctx); err != nil {
+				return err
 			}
 		}
 		coveredDelete := deleteFence != nil && tx.dialect == "sqlite" && s.metadataResidency.requireCoverage
@@ -1079,12 +1083,19 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if err != nil {
 				return err
 			}
-			releaseEncoding, err := reserveIssueBatchContentEncoding(ctx, s, persistData)
-			if err != nil {
-				return err
-			}
-			defer releaseEncoding()
 			writeRecords := func() (err error) {
+				// Keep content encoding out of publication preparation and
+				// admit it before taking the family's policy lock.
+				releaseEncoding, err := reserveIssueBatchContentEncoding(ctx, s, persistData)
+				if err != nil {
+					return err
+				}
+				defer releaseEncoding()
+				if deleting && !simpleDelete {
+					if err := lockFamily(); err != nil {
+						return err
+					}
+				}
 				if deleting {
 					deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
 					if err != nil {
@@ -1095,7 +1106,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				if err != nil {
 					return err
 				}
-				releaseEncoding()
 				traceMark(ctx, "records")
 				return nil
 			}
@@ -1113,9 +1123,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 							return err
 						}
 						candidate = nil
-					}
-					if err := lockFamily(); err != nil {
-						return err
 					}
 					return writeRecords()
 				}
