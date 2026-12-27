@@ -2854,17 +2854,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
-  const replaceIssue = (issue: Issue) =>
-    setData((current) =>
-      current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id
-        ? deriveResourceCounts({
-            ...current,
-            issues: current.issueCollectionPaged
-              ? mergeIssueRecords(current.issues,[issue])
-              : current.issues.map((i) => (i.id === issue.id ? issue : i)),
-          })
-        : current,
-    );
+  const replaceIssue = (issue: Issue) => setData(current => current?.issueCollectionPaged
+    ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, [issue]) })
+    : current && mergeRefreshedIssues(current, [issue]));
   const updateIssueAttachments = (issueId: string, update: (attachments: Issue['attachments']) => Issue['attachments']) =>
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, issues: current.issues.map(issue => issue.id === issueId ? { ...issue, attachments: update(issue.attachments ?? []) } : issue) }
@@ -3379,7 +3371,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;
-    const rows = await sendLabelChoices(ids, input, workspace, localRealtimeScope, session, () => dataRef.current!, saved, failed)
+    const rows = await sendLabelChoices(ids, input, workspace, localRealtimeScope, session, saved, failed)
       .catch(error => { failed([...pending], error); return []; });
     if (pending.size) failed([...pending], new Error("Could not update issue"));
     const keep = finishChoice();
@@ -3463,6 +3455,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // A move has to return the new identifier before we replace the issue.
     const optimistic = input.teamId === undefined ? applyOptimisticIssue(current, input, data) : current;
     const burst = pending ?? { pending: 0, latest: optimistic, settled: current };
+    if (current.version > burst.settled.version) burst.settled = current;
     burst.pending += 1;
     burst.latest = optimistic;
     issueEditBursts.current.set(key, burst);
@@ -3491,7 +3484,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         burst.settled = conflict;
         burst.latest = conflict;
       }
-      if (finish() || conflict) replaceIssue(burst.settled);
+      if (finish() || conflict) {
+        const { latest, settled } = burst;
+        if (conflict || settled.version > latest.version) replaceIssue(settled);
+        else setData(data => data && deriveResourceCounts({ ...data, issues: data.issues.map(row => {
+          if (row.id !== issue.id || row.version > latest.version) return row;
+          const undo = (Object.keys(latest) as (keyof Issue)[]).filter(key => row[key] === latest[key] && latest[key] !== settled[key]);
+          return { ...row, ...Object.fromEntries(undo.map(key => [key, settled[key]])) };
+        }) }));
+      }
       if (!(conflict && input.expectedDocumentVersion !== undefined)) {
         reportIssueUpdateError(error,
           conflict

@@ -256,16 +256,17 @@ it.each([
 
 const unsupportedLabel = () => Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
 
-it.each(['Subscribe', 'Label'])('reports a failed full record read for %s and keeps the selection', async action => {
+it.each(['Subscribe', 'Label'])('keeps the selection after a refused %s when full records are unavailable', async action => {
   const { patches, reply, reads } = await openProject(true)
-  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel())
+  if (action === 'Label') reply.mockImplementation(async () => unsupportedLabel())
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  expect(reads).toEqual(['row-2'])
+  if (action === 'Label') await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+  expect(reads).toEqual(action === 'Label' ? [] : ['row-2'])
   expect(error.mock.calls.map(([message]) => message)).toContain(action === 'Label' ? 'Could not update selected issue labels' : 'Could not load issue')
-  expect(patches.map(item => item.change)).toEqual(action === 'Label' ? [{ addedLabelIds: ['extra'] }] : [])
+  expect(patches.map(item => item.change)).toEqual(action === 'Label' ? Array(4).fill({ addedLabelIds: ['extra'] }) : [])
   expect(screen.getByText(action)).toBeVisible()
 })
 
@@ -319,26 +320,27 @@ it.each(['read', 'write'])('respects the new selection during a pending %s', asy
   expect(patches.at(-1)?.id).toBe('row-3')
 })
 
-it.each(['Label', 'Subscribe'])('checks the version that supplied the list for %s', async action => {
+it.each(['Label', 'Subscribe'])('keeps concurrent changes when %s meets a version conflict', async action => {
   const gate = deferred()
   const { issues, stream, patches, reads, reply } = await openProject(false, gate.promise)
-  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel())
+  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel()).mockImplementationOnce(async () =>
+    Response.json({ code: 'VERSION_CONFLICT', current: issues[1] }, { status: 409 }))
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  expect(reads).toEqual(['row-2'])
+  expect(reads).toEqual(action === 'Label' ? [] : ['row-2'])
   const entity = issues[1] = { ...issues[1], version: 3, labels: [], subscriberIds: [] }
   const event = { id: '41', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
   act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
   await act(async () => { await vi.advanceTimersByTimeAsync(100) })
   gate.release()
   await flush()
-  expect(patches.at(-1)?.change.expectedVersion).toBe(2)
   if (action === 'Label') {
-    expect(patches.map(item => item.change)).toEqual([{ addedLabelIds: ['extra'] }, { expectedVersion: 2, labelIds: [label.id, 'extra'] }])
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    expect(patches.map(item => item.change)).toEqual([add('extra'), add('extra')])
     expect(issues[1].labels).toEqual([])
-  }
+  } else expect(patches.at(-1)?.change.expectedVersion).toBe(2)
   expect(error.mock.calls.map(([message]) => message)).toContain('Issue changed in another session')
   expect(screen.getByText('1 selected')).toBeVisible()
 })
@@ -1193,14 +1195,16 @@ it.each([300, 1000, 1001])('checks the label request limit for %i paged issues',
   expect(batches).toEqual([{ issueIds: issues.map(issue => issue.id), update: add('A') }])
 })
 
-it('reads the exact version only for an older peer naming the unsupported field', async () => {
+it('keeps the intent when an updated peer accepts the retry', async () => {
   const { patches, reads, reply, issues } = await openProject()
   await selectRow(2)
   issues[1].version = 8
   reply.mockResolvedValueOnce(unsupportedLabel())
   await pick('A')
-  expect(reads).toEqual(['row-2'])
-  expect(patches.map(item => item.change)).toEqual([add('A'), { labelIds: [label.id, 'A'], expectedVersion: 8 }])
+  await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+  expect(reads).toEqual([])
+  expect(patches.map(item => item.change)).toEqual([add('A'), add('A')])
+  expect(issues[1].labels.map(item => item.id)).toEqual([label.id, 'A'])
 })
 
 it.each([400, 409, 503])('does not repeat a batch after a different %s response', async status => {

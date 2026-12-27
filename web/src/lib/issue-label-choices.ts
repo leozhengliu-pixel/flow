@@ -1,6 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { Issue, IssueLabel, IssueUpdateInput, LabelGroup } from '@/types/flow'
-import { ApiError, isConnectivityError, jsonRequest, request } from './api-client'
+import { abortableDelay, ApiError, isConnectivityError, jsonRequest, request } from './api-client'
 import { queueIssuesWrite } from './issue-mutation-queue'
 import { labelChoice, unsupportedChoice } from './labels'
 import { drainIssueEdits, queueDurableIssueEdit } from './local-store-outbox'
@@ -82,30 +82,19 @@ export function useBulkLabels() {
 }
 
 export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspace: string, scope: LocalStoreScope | undefined,
-  signal: AbortSignal, directory: () => Directory, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void) {
-  const send = <T,>(path: string, init: RequestInit) => request<T>(path, { ...init, signal, headers: { ...init.headers, 'X-Workspace-Key': workspace } })
-  const single = async (id: string, legacy: boolean) => {
-    const path = '/api/issue-records/' + encodeURIComponent(id)
-    const patch = (body: IssueUpdateInput) => send<Issue>(path, jsonRequest('PATCH', body))
-    if (!legacy) {
-      const queued = ids.length === 1 && scope && await queueDurableIssueEdit(scope, id, input)
-      if (queued) {
-        const receipt = await queued.acknowledged
-        return 'issue' in receipt ? receipt.issue : send<Issue>(path, {})
+  signal: AbortSignal, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void) {
+  const send = async <T,>(path: string, init: RequestInit) => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await request<T>(path, { ...init, signal, headers: { ...init.headers, 'X-Workspace-Key': workspace } }) }
+      catch (error) {
+        if (attempt >= 3 || !(error instanceof ApiError && unsupportedChoice(error, input))) throw error
+        await abortableDelay(3000, signal)
       }
-      try { return await patch(input) }
-      catch (error) { if (!(error instanceof ApiError && unsupportedChoice(error, input))) throw error }
     }
-    const row = await send<Issue>(path, {})
-    signal.throwIfAborted()
-    const data = directory()
-    if (!row.version || row.isSummary || row.needsDetailRefresh || !Array.isArray(row.labels) ||
-      [...row.labels.map(label => label.id), ...input.addedLabelIds ?? []].some(key => !data.labels.some(label => label.id === key))) throw new Error('Could not load issue')
-    return patch({ expectedVersion: row.version, labelIds: project(row.labels, input, data).map(label => label.id) })
   }
+  let receipt: Promise<Issue[]> | undefined
   return queueIssuesWrite(ids, input, async () => {
     signal.throwIfAborted()
-    let legacy = false
     if (ids.length > 1) {
       if (scope) await drainIssueEdits(scope, new Set(ids), signal)
       try {
@@ -114,9 +103,7 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
         saved(issues)
         return issues
       } catch (error) {
-        if (!(error instanceof ApiError)) throw error
-        legacy = unsupportedChoice(error, input)
-        if (!legacy && !(error.status === 409 && error.code === 'SEPARATE_EDITS_REQUIRED')) throw error
+        if (!(error instanceof ApiError && error.status === 409 && error.code === 'SEPARATE_EDITS_REQUIRED')) throw error
       }
     }
     const remaining = ids.values(), issues: Issue[] = []
@@ -124,7 +111,18 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
       for (const id of remaining) {
         signal.throwIfAborted()
         try {
-          const issue = await single(id, legacy)
+          const path = '/api/issue-records/' + encodeURIComponent(id)
+          const queued = ids.length === 1 && scope && await queueDurableIssueEdit(scope, id, input)
+          if (queued) {
+            // The outbox orders delivery. Release the queue slot as soon as this choice is on disk.
+            receipt = queued.acknowledged.then(async result => {
+              const row = 'issue' in result ? result.issue : await request<Issue>(path, { signal, headers: { 'X-Workspace-Key': workspace } })
+              saved([row])
+              return [row]
+            })
+            return
+          }
+          const issue = await send<Issue>(path, jsonRequest('PATCH', input))
           signal.throwIfAborted()
           issues.push(issue)
           saved([issue])
@@ -132,7 +130,7 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
       }
     }))
     return issues
-  }, workspace)
+  }, workspace).then(rows => receipt ?? rows)
 }
 
 export const uncertainLabelWrite = (error: unknown) => isConnectivityError(error) || error instanceof ApiError && error.status >= 500

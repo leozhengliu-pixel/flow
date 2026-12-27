@@ -509,9 +509,8 @@ export async function deleteIssueSelection(rows: { id: string; version?: number;
   ids.forEach(id => deleting.add(id))
   try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
-  selectLabel?: boolean
   subscribersLoaded?: boolean
   ids: string[]
   value?: string
@@ -527,10 +526,8 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
-  if (action === 'labels' && value != null) {
-    const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
-    return onUpdateIssues(ids, labelChoice(value, selected))
-  }
+  if (action === 'labels' && value != null)
+    return onUpdateIssues(ids, labelChoice(value, !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))))
   if (action === 'subscribers' && value != null) {
     const cached = (id: string) => { const row = issuesById.get(id); return subscribersLoaded || !row?.isSummary && !row?.needsDetailRefresh ? row : undefined }
     const session = currentReadSession()

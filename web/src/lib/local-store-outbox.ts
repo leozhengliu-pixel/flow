@@ -196,6 +196,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     return { issue, rebaseVersion }
   }
 
+  const retries = new Map<string, { count: number; after: number }>()
   // signal stops the next send, sending also cancels the outstanding one.
   async function flush(signal: AbortSignal, sending = signal, checkViewer?: () => Promise<boolean>) {
     let db = await open()
@@ -207,8 +208,11 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
       if (!edits.length || (checkViewer && !await checkViewer())) return
       if (!await authorized(signal)) return !valid()
       let saved = true
-      for (const { id } of edits) {
+      const deferred = new Set<string>()
+      for (const { id, issueId } of edits) {
         signal.throwIfAborted()
+        const retry = retries.get(id)
+        if (deferred.has(issueId) || (retry && Date.now() < retry.after)) { deferred.add(issueId); saved = false; continue }
         if (!db.valid || !valid()) return
         const edit = await db.markEditSent(id)
         if (!edit) continue
@@ -225,14 +229,16 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         } catch (error) {
           if (sending.aborted || !valid()) return
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
-          if (isLabelChoice(edit.input) && unsupportedChoice(error, edit.input)) {
-            waitUntil = Date.now() + 60_000
-            return false
-          }
           saved = false
+          if (unsupportedChoice(error, edit.input) && (retry?.count ?? 0) < 3) {
+            retries.set(id, { count: (retry?.count ?? 0) + 1, after: Date.now() + 1500 })
+            deferred.add(issueId)
+            continue
+          }
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
         if (sending.aborted || !valid()) return
+        retries.delete(id)
         if (!db.valid) {
           const reopened = await open()
           if (!reopened) return

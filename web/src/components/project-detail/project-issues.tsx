@@ -685,14 +685,12 @@ export function ProjectIssues({
             let ids = selectedRows.map(row => row.id);
             const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
             const session = AbortSignal.any([currentReadSession(), editReads.current!.signal]);
-            const selectLabel = action === "labels" && !selectedRows.every(row => row.labels?.some(label => label.id === value));
             const listEdit = action === "subscribers" || action === "removeSubscribers";
             const writes: Promise<Issue>[] = [];
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
             let records = rowIssues;
-            const needsLists = action === "subscribers";
-            if (issueData.issueCollectionPaged && needsLists) {
+            if (issueData.issueCollectionPaged && action === "subscribers") {
               try {
                 const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !row.subscriberIds.length));
                 records = new Map(rowIssues);
@@ -720,7 +718,7 @@ export function ProjectIssues({
             }
             void executeExplorerBulkAction({
               action, ids, deleteRows,
-              value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
+              value, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
