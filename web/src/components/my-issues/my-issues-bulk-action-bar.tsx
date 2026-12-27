@@ -52,7 +52,7 @@ const actions: { id: MyIssuesBulkAction; label: string; shortcut?: string }[] = 
   { id: 'archive', label: 'Archive' }, { id: 'delete', label: 'Delete', shortcut: '⌘ ⌫' },
 ]
 
-type Choice = { value: string; score: (query: string) => number; select: () => void; render: () => ReactNode }
+type Choice = { key: string; value: string; score: (query: string) => number; select: () => void; render: () => ReactNode }
 type Section = { heading?: string; items: Choice[] }
 
 // cmdk sorts matching nodes in place. Clearing search restores each hidden run
@@ -79,8 +79,8 @@ function restoreChoices(sections: Section[], search: string, labels: boolean): S
 }
 
 // Search and move through the complete command model. Only the visible options join the DOM.
-function CommandWindow({ sections, query, input, label, shortcut, labels, filtered }: {
-  sections: Section[]; query: string; input: ReactNode; label: string; shortcut: KeyboardEventHandler<HTMLDivElement>; labels: boolean; filtered: boolean
+function CommandWindow({ sections, query, input, windowed, label, shortcut, labels, filtered }: {
+  sections: Section[]; query: string; input: ReactNode; windowed: boolean; label: string; shortcut: KeyboardEventHandler<HTMLDivElement>; labels: boolean; filtered: boolean
 }) {
   const list = useRef<VirtuosoHandle>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
@@ -97,9 +97,19 @@ function CommandWindow({ sections, query, input, label, shortcut, labels, filter
     if (query && labels) groups.sort((a, b) => b.matches[0].score - a.matches[0].score)
     return groups.flatMap(({ heading, matches }) => matches.map(({ item }, i) => ({ item, heading: i === 0 ? heading : undefined })))
   }, [cursor.restore, labels, query, sections])
-  const index = cursor.value === undefined ? -1 : Math.max(0, rows.findIndex(row => row.item.value === cursor.value))
-  const move = (value: string) => setCursor({ ...cursor, value })
-  useLayoutEffect(() => { scroller?.scrollTo({ top: 0 }) }, [query, scroller])
+  const first = rows[0]?.item.value
+  const index = cursor.value === '' && first !== 'Remove all labels' && first !== 'none' ? 0 : rows.findIndex(row => row.item.key === cursor.value)
+  const move = (value: string) => setCursor({ ...cursor, value: rows.find(row => row.item.value === value)?.item.key })
+  useLayoutEffect(() => {
+    const input = scroller?.parentElement?.querySelector('input')
+    if (!input || !scroller) return
+    input.id = scroller.parentElement!.querySelector('label')!.htmlFor
+    input.setAttribute('aria-controls', scroller.id)
+    const active = Array.from(scroller.querySelectorAll<HTMLElement>('[cmdk-item]')).find(item => item.dataset.value === rows[index]?.item.value)
+    if (active && index >= 0) input.setAttribute('aria-activedescendant', active.id)
+    else input.removeAttribute('aria-activedescendant')
+  })
+  useLayoutEffect(() => { if (scroller) scroller.scrollTop = 0 }, [query, scroller])
   const keyDown: KeyboardEventHandler<HTMLDivElement> = event => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     shortcut(event)
@@ -112,15 +122,17 @@ function CommandWindow({ sections, query, input, label, shortcut, labels, filter
     const next = event.key === 'Home' || (event.metaKey && up) ? 0 : event.key === 'End' || (event.metaKey && down) || (up && index < 0) ? rows.length - 1
       : (index + (down ? 1 : -1) + rows.length) % rows.length
     move(rows[next].item.value)
-    list.current?.scrollIntoView({ index: next })
+    if (windowed) list.current?.scrollIntoView({ index: next })
+    else scroller?.querySelectorAll<HTMLElement>('[cmdk-item]')[next]?.scrollIntoView({ block: 'nearest' })
   }
   return <Command shouldFilter={false} label={label} className={styles.command} onKeyDown={keyDown} value={rows[index]?.item.value ?? ''} onValueChange={move}>
     {input}
     <Command.List ref={setScroller} className={styles.commandList}>
       {!rows.length ? <Command.Empty className={styles.commandEmpty}>No commands found</Command.Empty> :
+        !windowed ? rows.map(row => <Command.Group key={row.item.key} forceMount className={labels ? 'label-command-group' : undefined} heading={row.heading}>{row.item.render()}</Command.Group>) :
         <Virtuoso ref={list} customScrollParent={scroller ?? undefined} data={rows} initialItemCount={Math.min(12, rows.length)}
           heightEstimates={rows.map(row => 46 + (row.heading ? labels ? 30 : 34 : 0))}
-          computeItemKey={(_, row) => row.item.value} itemContent={(_, row) =>
+          computeItemKey={(_, row) => row.item.key} itemContent={(_, row) =>
             <Command.Group forceMount className={labels ? 'label-command-group' : undefined} heading={row.heading}>{row.item.render()}</Command.Group>}/>}
     </Command.List></Command>
 }
@@ -162,7 +174,9 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const people = pendingAction && ['assign', 'subscribers', 'removeSubscribers'].includes(pendingAction)
   const title = pendingAction ? `Search ${actions.find(action => action.id === pendingAction)?.label}` : 'Command menu'
   const shortcut: KeyboardEventHandler<HTMLDivElement> = event => { if (pendingAction !== 'assign' || event.metaKey || event.ctrlKey || event.altKey || !/^\d$/.test(event.key)) return; const index = options.findIndex((_option, position) => assigneeShortcut(position) === event.key); if (index >= 0) { event.preventDefault(); onAction('assign', selectedIssues, options[index].id); setOpen(false) } }
-  const input = <div className={styles.commandInput}><Command.Input ref={commandInput} key={`${pendingAction ?? 'actions'}:${labelGroup?.id ?? ''}`} {...(pendingAction === 'labels' || windowed ? { value: labelQuery, onValueChange: setLabelQuery } : {})} aria-label={title} placeholder={pendingAction === 'assign' ? 'Assign to…' : pendingAction === 'estimate' ? 'Set estimate to…' : pendingAction ? 'Search...' : 'Type a command...'} autoFocus/>{!pendingAction && <><span>Ask Flow</span><kbd>Tab</kbd></>}</div>
+  const input = <div className={styles.commandInput}>{pendingAction
+    ? <input cmdk-input="" role="combobox" aria-expanded="true" autoComplete="off" value={labelQuery} onChange={event => setLabelQuery(event.target.value)} aria-label={title} placeholder={pendingAction === 'assign' ? 'Assign to…' : pendingAction === 'estimate' ? 'Set estimate to…' : 'Search...'} autoFocus/>
+    : <><Command.Input ref={commandInput} aria-label={title} placeholder="Type a command..." autoFocus/><span>Ask Flow</span><kbd>Tab</kbd></>}</div>
   const personScore = (value: string, name: string, q: string) => {
     const person = directoryPerson(directory.users, value)
     return Number(person ? personMatchesQuery(person, q) : matchesSearch(q, [name], t))
@@ -170,20 +184,20 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const renderWindow = (groups: LabelCommandSection[], first: Choice[] = []) => {
     const sections: Section[] = groups.map(({ heading, items }) => ({ heading, items: items.map(item => {
       const { value = '', keywords, onSelect } = item.props
-      return { value, score: q => people ? personScore(value, value, q) : defaultFilter(value, q, keywords), select: () => onSelect?.(value), render: () => item }
+      return { key: String(item.key), value, score: q => people ? personScore(value, value, q) : defaultFilter(value, q, keywords), select: () => onSelect?.(value), render: () => item }
     }) }))
     if (first.length) sections.unshift({ items: first })
-    return <CommandWindow key={labelGroup?.id} sections={sections} query={labelQuery} label={title} input={input} shortcut={shortcut} filtered={filtered} labels={pendingAction === 'labels'}/>
+    return <CommandWindow key={labelGroup?.id} sections={sections} query={labelQuery} windowed={windowed} label={title} input={input} shortcut={shortcut} filtered={filtered} labels={pendingAction === 'labels'}/>
   }
-  const labelItems = pendingAction === 'labels' && <LabelCommandItems renderSections={windowed ? renderWindow : undefined} labels={options.map(option => ({ id: option.id, name: option.label, color: option.color, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor }))} state={labelId => { const count = selectedIssues.filter(issue => issue.labels?.some(label => label.id === labelId)).length; return count > 0 && count === selectedIssues.length ? true : count > 0 ? 'mixed' : false }} query={labelQuery} groupId={labelGroup?.id} itemClassName={styles.commandItem} onOpenGroup={group => { setLabelGroup(group); setLabelQuery('') }} onToggle={labelId => { onAction('labels', selectedIssues, labelId); setOpen(false) }} onRemoveAll={() => { onAction('labels', selectedIssues, REMOVE_ALL_LABELS); setOpen(false) }}/>
+  const labelItems = pendingAction === 'labels' && <LabelCommandItems renderSections={renderWindow} labels={options.map(option => ({ id: option.id, name: option.label, color: option.color, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor }))} state={labelId => { const count = selectedIssues.filter(issue => issue.labels?.some(label => label.id === labelId)).length; return count > 0 && count === selectedIssues.length ? true : count > 0 ? 'mixed' : false }} query={labelQuery} groupId={labelGroup?.id} itemClassName={styles.commandItem} onOpenGroup={group => { setLabelGroup(group); setLabelQuery('') }} onToggle={labelId => { onAction('labels', selectedIssues, labelId); setOpen(false) }} onRemoveAll={() => { onAction('labels', selectedIssues, REMOVE_ALL_LABELS); setOpen(false) }}/>
   const select = (option: MyIssuesBulkActionOption) => { if (pendingAction) onAction(pendingAction, selectedIssues, option.id); setOpen(false) }
   const renderOption = (option: MyIssuesBulkActionOption, position: number) => {
     const person = people ? directoryPerson(directory.users, option.id) : undefined
     return <PersonHover key={option.id || 'none'} person={person}><Command.Item value={option.id || 'none'} keywords={[option.label, ...translatedKeywords([option.label], t), ...(person ? [personSearchText(person)] : [])]} className={styles.commandItem} onSelect={() => select(option)}><span className={styles.optionLabel}>{people && (option.id ? <UserAvatar avatarUrl={option.avatarUrl ?? person?.avatarUrl} className={`avatar core-person-picker-avatar ${styles.optionAvatar}`} color={avatarColor(option.id)} name={option.label}/> : <NoAssigneeIcon size={16}/>)}{option.icon}{option.color && <i style={{ backgroundColor: option.color }}/>}<span>{option.label}</span></span>{pendingAction === 'assign' && assigneeShortcut(position) && <kbd>{assigneeShortcut(position)}</kbd>}</Command.Item></PersonHover>
   }
   const invite = open && pendingAction === 'assign' && viewerCanInvite() && <Command.Item value="Invite and assign…" keywords={['invite']} className={styles.commandItem} onSelect={() => { setOpen(false); openMemberInvite() }}><span className={styles.optionLabel}><FlowGlyph name="invitePlane" size={16} className={styles.inviteIcon}/><span>Invite and assign…</span></span></Command.Item>
-  const choices: Choice[] = windowed && pendingAction !== 'labels' ? options.map((option, i) => ({
-    value: option.id || 'none', select: () => select(option), render: () => renderOption(option, i),
+  const choices: Choice[] = pendingAction && pendingAction !== 'labels' ? options.map((option, i) => ({
+    key: option.id || 'none', value: option.id || 'none', select: () => select(option), render: () => renderOption(option, i),
     score: q => people ? personScore(option.id, option.label, q) : defaultFilter(option.id || 'none', q, [option.label, ...translatedKeywords([option.label], t)]),
   })) : []
   return <>
@@ -199,12 +213,10 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
       <Dialog.Title className={styles.commandTitle}>{pendingAction === 'labels' && labelGroup ? labelGroup.name : pendingAction ? actions.find(action => action.id === pendingAction)?.label : count === 1 ? `${selectedIssues[0].identifier} · ${selectedIssues[0].title}` : `${count} selected issues`}</Dialog.Title>
       {pendingAction && <button type="button" className={styles.commandBack} aria-label="Back to actions" onClick={() => { if (labelGroup) { setLabelGroup(undefined); setLabelQuery('') } else { setPendingAction(undefined); setLabelQuery('') } }}><ChevronLeft size={13}/>Back</button>}
       <Dialog.Close className={styles.commandClose} aria-label="Close command menu"><span>Backspace</span><kbd>⌫</kbd></Dialog.Close>
-      {windowed ? pendingAction === 'labels' ? labelItems : renderWindow(invite ? [{ heading: 'New user', items: [invite] }] : [], choices)
-        : <Command onKeyDown={shortcut} label={title} className={styles.command} loop filter={people ? (value, q) => personScore(value, options.find(option => (option.id || 'none') === value)?.label ?? value, q) : undefined}>
+      {pendingAction ? pendingAction === 'labels' ? labelItems : renderWindow(invite ? [{ heading: 'New user', items: [invite] }] : [], choices)
+        : <Command label={title} className={styles.command} loop>
           {input}
-          <Command.List className={styles.commandList}><Command.Empty className={styles.commandEmpty}>No commands found</Command.Empty>{pendingAction === 'labels' ? labelItems
-            : pendingAction ? <>{options.map(renderOption)}{invite && <Command.Group heading="New user">{invite}</Command.Group>}</>
-            : availableActions.map(action => <Command.Item key={action.id} value={action.label} keywords={translatedKeywords([action.label], t)} className={styles.commandItem} onSelect={() => { const options = actionOptions?.(action.id); if (options?.length) {
+          <Command.List className={styles.commandList}><Command.Empty className={styles.commandEmpty}>No commands found</Command.Empty>{availableActions.map(action => <Command.Item key={action.id} value={action.label} keywords={translatedKeywords([action.label], t)} className={styles.commandItem} onSelect={() => { const options = actionOptions?.(action.id); if (options?.length) {
               const search = commandInput.current?.value ?? ''
               setFiltered(Boolean(search))
               setLabelQuery(action.id === 'labels' ? '' : search)
