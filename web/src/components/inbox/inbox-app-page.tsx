@@ -28,6 +28,7 @@ import { type InboxFilterCondition, type InboxFilterOptions } from './inbox-filt
 import { INBOX_NOTIFICATION_TYPE_OPTIONS, INBOX_REVIEW_STATUS_OPTIONS, normalizeInboxFilters } from './inbox-filter-types'
 import { inboxActorOptions, inboxNotificationCategory, matchesInboxFilter as notificationMatchesFilter } from './inbox-filter-model'
 import { InboxPage, type InboxPageAdapter } from './inbox-page'
+import { readInboxDisplayOptions } from './inbox-display-options'
 import type { InboxDisplayOptions, InboxTab } from './inbox-page-shell'
 import type { InboxNotificationKind, InboxNotificationRowData, InboxSnoozePreset } from './notification-row'
 import { resolveSnoozeDate } from './snooze-presets'
@@ -42,15 +43,6 @@ import { ProjectAgentReplyInboxView } from './hosts/project-agent-reply-inbox-vi
 import { WorkspaceWelcomeInboxView } from './hosts/workspace-welcome-inbox-view'
 import { issuePath } from '@/lib/app-routes'
 import { documentNotificationKind, documentNotificationLine, isDocumentNotification, notificationDocument } from './hosts/document-inbox-model'
-
-const initialDisplayOptions: InboxDisplayOptions = {
-  ordering: 'newest',
-  showSnoozed: false,
-  showRead: true,
-  showUnreadFirst: false,
-  priorityInbox: false,
-  unreadGrouping: 'none',
-}
 
 interface InboxProjection extends InboxNotificationRowData {
   issueId: string
@@ -578,19 +570,6 @@ function decodeInboxFilters(value: string): unknown {
   const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='))
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
   return JSON.parse(new TextDecoder().decode(bytes))
-}
-
-function readInboxDisplayOptions(): InboxDisplayOptions {
-  if (typeof window === 'undefined') return initialDisplayOptions
-  try {
-    const value = JSON.parse(window.localStorage.getItem('flow.inbox.display-options') ?? '') as Partial<InboxDisplayOptions>
-    if ((value.ordering === 'newest' || value.ordering === 'oldest' || value.ordering === 'priority') && typeof value.showSnoozed === 'boolean' && typeof value.showRead === 'boolean' && typeof value.showUnreadFirst === 'boolean') {
-      return { ...initialDisplayOptions, ...value, priorityInbox: value.priorityInbox === true, unreadGrouping: value.unreadGrouping === 'focus' ? 'focus' : 'none' }
-    }
-  } catch {
-    // Keep the known-good defaults when an older or malformed preference exists.
-  }
-  return initialDisplayOptions
 }
 
 function projectInbox(data: BootstrapData, t: (source: string) => string): InboxProjection[] {
