@@ -1,6 +1,6 @@
 {
   "source": "server/settings_features.go",
-  "unmigrated": 11,
+  "unmigrated": 12,
   "consumers": {
     "connectIntegration": {
       "owner": "P21",
@@ -268,15 +268,14 @@
     },
     "listWorkspaceIssueTemplates": {
       "owner": "P21",
-      "status": "reviewed",
-      "reason": "TestWorkspaceTemplateScope and TestWorkspaceTemplateDifferential compare paged template metadata with the full projection for team visibility and selected-team keys.",
+      "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperatureReason": "The workspace membership check leaves the handler to project issue templates from the installed workspace.",
       "callers": [
-        "GET /api/issue-templates (api/cmd/server/main.go:608)"
+        "GET /api/issue-templates -> listWorkspaceIssueTemplates"
       ]
     },
     "listWorkspaceLabels": {

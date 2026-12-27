@@ -280,3 +280,141 @@ func TestTeamTemplateDifferential(t *testing.T) {
 		}
 	}
 }
+
+func smallReadMux(s *server) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/cycles/{id}/capacity", s.getCycleCapacity)
+	mux.HandleFunc("GET /api/issue-templates", s.listWorkspaceIssueTemplates)
+	mux.HandleFunc("GET /api/teams/{id}/templates", s.listIssueTemplates)
+	mux.HandleFunc("GET /api/notification-deliveries", s.listNotificationDeliveries)
+	return mux
+}
+
+func TestSmallReadRouteParity(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, memberUser := f.join(t, "Member", "member", f.public)
+	inside, privateUser := f.join(t, "Inside", "member", f.public, f.private)
+	guest, guestUser := f.join(t, "Guest", "guest", f.public)
+	outsider, _ := platformDatabaseFixtureScaleRegisteredClient(t, f.resources, f.host.URL, "Outside", f.key+"-outside@example.test")
+	selected := scaleKey(t, f.scalePlatformFixture, []string{"read"}, []string{f.public})
+
+	// Keep an independent copy at the revision before the new rows.
+	stale, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	seedSmallCapacity(t, f)
+	seedSmallTemplates(t, f)
+	seedDeliveryHistory(t, f, f.data.Viewer)
+	public, private := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	seedSmallRead(t, f, func(data *domain.Bootstrap) {
+		now := time.Now().UTC()
+		for _, user := range []domain.User{memberUser, privateUser, guestUser} {
+			for _, issue := range []string{public, private} {
+				id := user.ID + "-" + issue
+				data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: user.ID, Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue, IssueID: issue, Actor: f.data.Viewer, CreatedAt: now, UpdatedAt: now})
+				data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery-" + id, NotificationID: id, RecipientID: user.ID, Channel: "desktop", Status: "delivered", CreatedAt: now, UpdatedAt: now})
+			}
+		}
+	})
+
+	// Use the literal authorizer's paged handoff for the unscoped handler.
+	// The routed request must obtain the same data after bounded authorization.
+	ctx, scope := store.WithColdScope(t.Context(), "small read reference")
+	defer scope.Close()
+	view, err := f.repository.ColdRequestView(ctx, f.key)
+	if err != nil || view.BoundedMetadataEnabled() {
+		t.Fatalf("reference workspace: %v", err)
+	}
+	literal := &server{store: view}
+	mux := smallReadMux(f.service)
+	unscoped := literal.authenticate(mux)
+	routed := f.service.withColdMetadataRouteMux(mux, f.service.authenticate(mux))
+	read := func(h http.Handler, client *http.Client, token, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, f.host.URL+path, nil)
+		req.Header.Set("X-Workspace-Key", f.key)
+		if client != nil {
+			for _, cookie := range client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	paths := []string{"/api/cycles/small-current/capacity", "/api/issue-templates", "/api/teams/" + f.public + "/templates",
+		"/api/notification-deliveries", "/api/cycles/small-private/capacity", "/api/teams/" + f.private + "/templates"}
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+		token  string
+	}{
+		{"member", member, ""}, {"private", inside, ""}, {"outsider", outsider, ""}, {"guest", guest, ""}, {"selected", nil, selected},
+	} {
+		for _, path := range paths {
+			t.Run(tc.name+path, func(t *testing.T) {
+				want := read(unscoped, tc.client, tc.token, path)
+				got := read(routed, tc.client, tc.token, path)
+				compareSmallRead(t, got, want)
+				if tc.client == outsider && got.Code != http.StatusForbidden {
+					t.Errorf("outsider status %d", got.Code)
+				}
+				if tc.client == inside || tc.client == member && path == "/api/cycles/small-current/capacity" || tc.token != "" && path == "/api/notification-deliveries" {
+					if got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) == "[]" {
+						t.Errorf("expected visible data, status %d", got.Code)
+					}
+				}
+			})
+		}
+	}
+
+	// Both admissions must report a failed refresh while the copy stays behind.
+	peer := &server{store: stale, coordinator: f.service.coordinator}
+	if state, err := stale.WorkspacePeerState(t.Context(), f.key); err != nil || state.Current {
+		t.Fatalf("expected peer lag: current=%t err=%v", state.Current, err)
+	}
+	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(f.key)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	close(done)
+	peer.workspaceVersions.loading = map[string]*workspaceReload{f.key: {done: done, err: store.ErrDatabaseUnavailable}}
+	peerMux := smallReadMux(peer)
+	hot := peer.authenticate(peerMux)
+	cold := peer.withColdMetadataRouteMux(peerMux, hot)
+	for _, path := range paths {
+		t.Run("lag"+path, func(t *testing.T) {
+			want := read(cold, inside, "", path)
+			got := read(hot, inside, "", path)
+			compareSmallRead(t, got, want)
+			if got.Code != http.StatusServiceUnavailable {
+				t.Errorf("lagging peer status %d", got.Code)
+			}
+		})
+	}
+}
+
+func TestSmallReadProjectionRefusal(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedSmallCapacity(t, f)
+	mux := smallReadMux(f.service)
+	handler := f.service.withColdMetadataRouteMux(mux, mux)
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, f.data.Viewer)
+	ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}})
+	f.repository.SetLegacyViewQueueForTesting(0, time.Second)
+	defer f.repository.SetLegacyViewQueueForTesting(64, 15*time.Second)
+	defer f.repository.HoldLegacyViewLaneForTesting()()
+	for _, path := range []string{"/api/cycles/small-current/capacity", "/api/issue-templates", "/api/teams/" + f.public + "/templates", "/api/notification-deliveries"} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		req.Header.Set("X-Workspace-Key", f.key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: refused projection status %d, retry %q", path, w.Code, w.Header().Get("Retry-After"))
+		}
+	}
+}

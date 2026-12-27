@@ -724,7 +724,8 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("startIssueCodingSession", "createExport", "listMeetings", "listFeedItems"),
+		cold: compatWrapperBoundaryCounts("startIssueCodingSession", "createExport", "listMeetings", "listFeedItems",
+			"getCycleCapacity", "listWorkspaceIssueTemplates", "listIssueTemplates", "listNotificationDeliveries"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -785,7 +786,7 @@ func workspaceDataCold() map[string]int {
 		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions",
 		"listPushSubscriptions", "createPushSubscription", "deletePushSubscription",
 		"listCustomerTaxonomy", "getCycleGraph",
-		"getCycleCapacity", "listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",
+		"listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",
 		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",
 		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
@@ -793,12 +794,11 @@ func workspaceDataCold() map[string]int {
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",
 		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
 		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
-		"downloadMigrationBundle", "updateNotificationPreferences", "listNotificationDeliveries",
-		"listWorkflowStates", "listIssueTemplates",
+		"downloadMigrationBundle", "updateNotificationPreferences",
+		"listWorkflowStates",
 		"exportOAuthApplicationManifest", "workspaceOAuthApplication",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",
 		"finishPasskeyRegistration", "listReleases", "getRelease", "listReleasePipelines", "getReleasePipeline",
-		"listWorkspaceIssueTemplates",
 		"coldWorkspaceData",
 	)
 }

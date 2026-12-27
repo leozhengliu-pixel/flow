@@ -25,6 +25,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Restoring a customer request after a merge now returns it to the surviving customer.
 - Customer merges keep both customers’ external IDs and domains. If either combined list exceeds 50 entries, the merge stops without changing either customer.
 - Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones.
+- Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
+- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard unchanged.
+- Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones. Labels from a single-choice group still replace each other.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
