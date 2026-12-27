@@ -42,6 +42,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
   const mode = AUTH_MODES.has(requestedMode) ? requestedMode : 'login'
   const inviteToken = mode === 'invite' ? route[1] ?? '' : ''
   const returnTo = params.get('returnTo') || (requestedMode !== mode ? `${location.pathname}${location.search}` : undefined)
+  const invitationToken = returnTo?.match(/^\/invite\/([A-Za-z0-9_-]+)$/)?.[1]
   const [email, setEmail] = useState(params.get('email') ?? '')
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -86,7 +87,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       onAuthenticated(authenticated, returnTo)
     })
     if (mode === 'signup') void run(async () => {
-      const result = await registerAccount({ name: submittedName, email: submittedEmail, password: submittedPassword })
+      const result = await registerAccount({ invitationToken, name: submittedName, email: submittedEmail, password: submittedPassword })
       const next = new URLSearchParams({ email: submittedEmail, ...(returnTo ? { returnTo } : {}) })
       if (result.verificationToken) next.set('token', result.verificationToken)
       navigate(`/verify-email?${next}`)
@@ -130,7 +131,14 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       {token && !message && <button className="auth-primary" disabled={pending} onClick={() => void run(async () => { await verifyEmail(token); setMessage('Email verified. You can now sign in.') })}>{pending ? <GridLoader className="auth-spinner"/> : 'Verify email'}</button>}
       {message && <div className="auth-success" role="status"><Check/>{message}</div>}
       <button className="auth-text-button" onClick={() => navigate(`/login?email=${encodeURIComponent(params.get('email') ?? '')}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ''}`)}>Continue to login</button>
-      <button className="auth-text-button" disabled={pending} onClick={() => void run(async () => { const result = await resendVerification(params.get('email') ?? ''); if (result.verificationToken) navigate(`/verify-email?email=${encodeURIComponent(params.get('email') ?? '')}&token=${encodeURIComponent(result.verificationToken)}`); else setMessage('A new verification email has been sent.'); })}>Resend verification email</button>
+      <button className="auth-text-button" disabled={pending} onClick={() => void run(async () => {
+        const result = await resendVerification(params.get('email') ?? '', invitationToken)
+        if (result.verificationToken) {
+          const next = new URLSearchParams(params)
+          next.set('token', result.verificationToken)
+          navigate(`/verify-email?${next}`)
+        } else setMessage('A new verification email has been sent.')
+      })}>Resend verification email</button>
       {error && <div className="auth-error" role="alert">{error}</div>}
     </AuthShell>
   }

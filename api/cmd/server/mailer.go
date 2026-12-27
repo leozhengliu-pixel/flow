@@ -61,8 +61,15 @@ func smtpMailerFromEnv() *smtpMailer {
 	return &smtpMailer{host: host, port: port, username: os.Getenv("FLOW_SMTP_USERNAME"), password: os.Getenv("FLOW_SMTP_PASSWORD"), from: from, appURL: appURL}
 }
 
-func (m *smtpMailer) sendVerification(ctx context.Context, email, token string) error {
-	return m.send(ctx, email, "Verify your email", "Verify your email address to finish creating your account.", m.appURL+"/verify-email?token="+url.QueryEscape(token)+"&email="+url.QueryEscape(email))
+func (s *server) sendVerification(ctx context.Context, email, token, invitationToken string) error {
+	link := s.mailer.appURL + "/verify-email?token=" + url.QueryEscape(token) + "&email=" + url.QueryEscape(email)
+	if invitationToken != "" {
+		invite, _, err := s.store.InvitationPreview(ctx, invitationToken)
+		if err == nil && strings.EqualFold(invite.Email, strings.TrimSpace(email)) {
+			link += "&returnTo=" + url.QueryEscape("/invite/"+invitationToken)
+		}
+	}
+	return s.mailer.send(ctx, email, "Verify your email", "Verify your email address to finish creating your account.", link)
 }
 
 func (m *smtpMailer) sendPasswordReset(ctx context.Context, email, token string) error {

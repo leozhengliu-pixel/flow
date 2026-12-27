@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Verification emails for invited accounts return to the pending invitation after sign-in.
 - New accounts can accept a mailed workspace invitation before creating a workspace.
 - Public issue links open the shared issue directly.
 - Shared view links open the saved view definition without a session.

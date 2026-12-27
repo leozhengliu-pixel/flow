@@ -188,6 +188,7 @@ export function fetchAuthProviders(): Promise<AuthProviderConfig> {
   return request("/api/auth/providers");
 }
 export function registerAccount(input: {
+  invitationToken?: string;
   name: string;
   email: string;
   password: string;
@@ -203,10 +204,11 @@ export function verifyEmail(token: string): Promise<{ verified: boolean }> {
 }
 export function resendVerification(
   email: string,
+  invitationToken?: string,
 ): Promise<{ sent: boolean; verificationToken?: string }> {
   return request(
     "/api/auth/resend-verification",
-    jsonRequest("POST", { email }),
+    jsonRequest("POST", { email, invitationToken }),
   );
 }
 export function loginAccount(

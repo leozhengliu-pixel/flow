@@ -913,6 +913,7 @@ dialect	./cmd/server	TestInviteJoinWelcomeLargeAnnouncement
 dialect	./cmd/server	TestInviteJoinWorkspaceIssueCount
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestInviteLinkPreviewReadsNoRecords
+dialect	./cmd/server	TestInvitedSignupOpensWorkspaceFromVerificationMail
 dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchAccessChange
