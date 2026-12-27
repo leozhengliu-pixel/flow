@@ -875,3 +875,48 @@ it("opens the linked file, then reviews and expands it without drawing its neigh
     history.replaceState(null, "", before);
   }
 });
+
+it.each(["unified", "split"] as const)("keeps %s selection and anchored replies across layout blocks", async mode => {
+  const { DiffView } = await import("./diff-view");
+  const before = location.href;
+  const selection = window.getSelection()!;
+  try {
+    const files = changedFiles(4);
+    const path = files[3].path;
+    const item: CodeReview = {
+      ...review, id: "distant-" + mode, files,
+      events: [{ id: "far", type: "commented", body: "Last file", actor: teammate, createdAt: review.createdAt,
+        path, line: 1, side: "RIGHT" }],
+    };
+    history.replaceState(null, "", "#comment-far");
+    renderUI(<MemoryRouter><I18nProvider><DiffView review={item} onReload={vi.fn()} mode={mode} /></I18nProvider></MemoryRouter>);
+    await waitFor(() => expect(document.getElementById("comment-far")).toHaveAttribute("data-anchored-active", "true"));
+    const tables = document.querySelectorAll(".review-diff-table");
+    const table = tables[3];
+    expect(table.textContent).toContain("const id = 3;");
+    expect(table.querySelector(".review-word-mark")).toBeInTheDocument();
+    const reply = screen.getByRole("textbox", { name: "Reply" });
+    fireEvent.change(reply, { target: { value: "Unsent reply" } });
+    const button = table.querySelector<HTMLButtonElement>('[aria-label="Comment on line 2"]')!;
+    button.focus();
+    const range = document.createRange();
+    range.setStartBefore(tables[0].querySelector("code")!);
+    range.setEndAfter(table.querySelectorAll("code")[1]);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const text = selection.toString();
+    expect(text).toContain("const id = 2;");
+    fireEvent.scroll(document.querySelector(".review-changes-files")!);
+    expect(selection.toString()).toBe(text);
+    selection.removeAllRanges();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(screen.getByLabelText("Inline comment")).toHaveFocus();
+    expect(reply).toHaveValue("Unsent reply");
+    expect(table.querySelector(".review-diff-block .review-diff-annotation")).toBeNull();
+    expect(tables[2].querySelector<HTMLElement>(".review-diff-block")?.style.containIntrinsicBlockSize).toBe(mode === "split" ? "2lh" : "3lh");
+  } finally {
+    selection.removeAllRanges();
+    history.replaceState(null, "", before);
+  }
+});
