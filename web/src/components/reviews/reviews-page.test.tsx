@@ -875,3 +875,140 @@ it("opens the linked file, then reviews and expands it without drawing its neigh
     history.replaceState(null, "", before);
   }
 });
+
+it.each(["unified", "split"] as const)("matches the 50-line %s markup and render counts before layout blocks", async mode => {
+  const { createHash } = await import("node:crypto");
+  const { DiffView } = await import("./diff-view");
+  const code = vi.spyOn(await import("./review-code"), "ReviewCode");
+  const anchors = vi.spyOn(await import("./pull-request-review-model"), "diffCommentAnchor");
+  const patch = ["@@ -1,25 +1,25 @@", ...["-", "+"].flatMap(sign =>
+    Array.from({ length: 25 }, (_, i) => sign + "row " + i + (sign === "+" ? " new" : " old")))].join("\n");
+  const item = { ...review, id: "small-" + mode, files: [{ ...changedFiles(1)[0], path: "sample.txt", additions: 25, deletions: 25, patch }] };
+  try {
+    const { container } = renderUI(<I18nProvider><DiffView review={item} onReload={vi.fn()} mode={mode} /></I18nProvider>);
+    await waitFor(() => expect(container.querySelectorAll(".review-diff-cell code")).toHaveLength(50));
+    // The split renderer also resolves each side's annotation anchor once per row.
+    expect(anchors).toHaveBeenCalledTimes(mode === "split" ? 150 : 50);
+    expect(code).toHaveBeenCalledTimes(50);
+    // Golden markup captured from 217df89bf, including every gutter, button and word mark.
+    const html = container.querySelector(".review-diff-table")!.outerHTML;
+    const expected = {
+      unified: "450ad0e0c407ddf963b8d1e281a57c9952b4cbcfe56ca54178ab7aba1a6c771e",
+      split: "8f71eb5563620422a13a9f35703b6e1192d21dace741a6c96eceb16dc13e7c40",
+    };
+    expect(createHash("sha256").update(html).digest("hex")).toBe(expected[mode]);
+  } finally {
+    anchors.mockRestore();
+    code.mockRestore();
+  }
+});
+
+// A provider may include only part of a large patch in the review.
+function largeReviewFiles(count: number) {
+  const files = changedFiles(count);
+  files[0].additions += 1000 - 2 * count;
+  return files;
+}
+
+it.each(["unified", "split"] as const)("keeps %s selection and anchored replies across layout blocks", async mode => {
+  const { DiffView } = await import("./diff-view");
+  const before = location.href;
+  const selection = window.getSelection()!;
+  try {
+    const files = largeReviewFiles(4);
+    const path = files[3].path;
+    const item: CodeReview = {
+      ...review, id: "distant-" + mode, files,
+      events: [{ id: "far", type: "commented", body: "Last file", actor: teammate, createdAt: review.createdAt,
+        path, line: 1, side: "RIGHT" }],
+    };
+    history.replaceState(null, "", "#comment-far");
+    renderUI(<MemoryRouter><I18nProvider><DiffView review={item} onReload={vi.fn()} mode={mode} /></I18nProvider></MemoryRouter>);
+    await waitFor(() => expect(document.getElementById("comment-far")).toHaveAttribute("data-anchored-active", "true"));
+    const tables = document.querySelectorAll(".review-diff-table");
+    const table = tables[3];
+    expect(table.textContent).toContain("const id = 3;");
+    expect(table.querySelector(".review-word-mark")).toBeInTheDocument();
+    const reply = screen.getByRole("textbox", { name: "Reply" });
+    fireEvent.change(reply, { target: { value: "Unsent reply" } });
+    const button = table.querySelector<HTMLButtonElement>('[aria-label="Comment on line 2"]')!;
+    button.focus();
+    const range = document.createRange();
+    range.setStartBefore(tables[0].querySelector("code")!);
+    range.setEndAfter(table.querySelectorAll("code")[1]);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const text = selection.toString();
+    expect(text).toContain("const id = 2;");
+    fireEvent.scroll(document.querySelector(".review-changes-files")!);
+    expect(selection.toString()).toBe(text);
+    selection.removeAllRanges();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(screen.getByLabelText("Inline comment")).toHaveFocus();
+    expect(reply).toHaveValue("Unsent reply");
+    expect(table.querySelector(".review-diff-block .review-diff-annotation")).toBeNull();
+    expect(tables[2].querySelector<HTMLElement>(".review-diff-block")?.style.containIntrinsicBlockSize).toBe(mode === "split" ? "2lh" : "3lh");
+  } finally {
+    selection.removeAllRanges();
+    history.replaceState(null, "", before);
+  }
+});
+
+it.each([999, 1000])("uses file totals of %i changes even when a patch is unavailable", async total => {
+  const files: CodeReview["files"] = [
+    ...changedFiles(2),
+    { path: "omitted.ts", status: "modified", additions: 496, deletions: total - 500, patch: "", patchUnavailable: true },
+  ];
+  renderDetail({ ...review, id: "threshold-" + total, files, additions: 5000, deletions: 5000 }, "changes");
+  await waitFor(() => expect(document.querySelectorAll(".review-diff-table")).toHaveLength(2));
+  expect(document.querySelectorAll(".review-diff-block")).toHaveLength(total === 1000 ? 2 : 0);
+});
+
+it.each(["unified", "split"] as const)("renders large wrapped and editable %s diffs without blocks", async mode => {
+  const { DiffView } = await import("./diff-view");
+  const files = largeReviewFiles(2);
+  const item = { ...review, id: "natural-" + mode, files };
+  for (const wrap of [true, false]) {
+    localStorage.setItem("flow:review-diff-preferences", JSON.stringify({ wrap }));
+    const { container, unmount } = renderUI(<I18nProvider><DiffView review={item} onReload={vi.fn()} editable={!wrap} mode={mode} /></I18nProvider>);
+    await waitFor(() => expect(container.querySelectorAll(".review-diff-table")).toHaveLength(2));
+    expect(container.querySelector(wrap ? ".is-wrapped" : ".is-editable")).toBeInTheDocument();
+    expect(container.querySelector(".review-diff-block, [style*='contain-intrinsic']")).toBeNull();
+    if (mode === "unified") expect(container.querySelectorAll(".review-diff-hunk > .review-diff-row")).toHaveLength(6);
+    unmount();
+  }
+});
+
+it("keeps the anchored thread and reply when wrapping changes and the sidebar jumps between files", async () => {
+  const files = largeReviewFiles(12);
+  const path = files.at(-1)!.path;
+  const item: CodeReview = { ...review, files, id: "anchored-wrap", events: [
+    { id: "last", type: "commented", body: "Last change", actor: teammate, createdAt: review.createdAt, path, line: 2 },
+  ] };
+  const user = userEvent.setup();
+  const before = location.href;
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    history.replaceState(null, "", "#comment-last");
+    renderDetail(item, "changes");
+    const reply = await screen.findByRole("textbox", { name: "Reply" });
+    const comment = document.getElementById("comment-last")!;
+    await waitFor(() => expect(comment).toHaveAttribute("data-anchored-active", "true"));
+    expect(scroll.mock.contexts).toContain(comment);
+    await user.type(reply, "unsent reply");
+    await user.click(screen.getByRole("button", { name: /Files\s*12/ }));
+    await user.click(screen.getByRole("button", { name: "part-7.ts" }));
+    expect(scroll.mock.contexts.at(-1)).toBe(document.querySelector('[data-diff-file="part-7.ts"]'));
+    expect(document.querySelectorAll(".review-diff-block")).toHaveLength(11);
+    await user.keyboard("wl");
+    expect(document.querySelector(".review-diff-block")).toBeNull();
+    await user.keyboard("wl");
+    expect(document.querySelectorAll(".review-diff-block")).toHaveLength(11);
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("unsent reply");
+    expect(scroll.mock.contexts.filter(node => node === comment)).toHaveLength(1);
+  } finally {
+    scroll.mockRestore();
+    history.replaceState(null, "", before);
+  }
+});

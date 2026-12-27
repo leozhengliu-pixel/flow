@@ -188,6 +188,7 @@ function hiddenBefore(hunks: DiffHunk[], index: number) {
 export const DiffContentRows = memo(function DiffContentRows({
   path,
   mode,
+  layoutBlocks = false,
   lines,
   splitRows,
   hunks,
@@ -199,6 +200,7 @@ export const DiffContentRows = memo(function DiffContentRows({
 }: {
   path: string;
   mode: "split" | "unified";
+  layoutBlocks?: boolean;
   lines: DiffLine[];
   splitRows: Array<{ left?: DiffLine; right?: DiffLine }>;
   hunks?: DiffHunk[];
@@ -244,19 +246,42 @@ export const DiffContentRows = memo(function DiffContentRows({
       </div>
     );
   };
-  const unifiedRows = (rows: DiffLine[]) =>
-    rows.map((line, index) => (
-      <Fragment key={`${line.oldNumber ?? ""}-${line.newNumber ?? ""}-${index}`}>
-        <div className="review-diff-row">
-          <DiffLineCell line={line} side="unified" path={path} onComment={onComment} editable={editable} dirty={dirtyLines?.has(dirtyKey(line))} onEdit={onEdit} marks={wordMarks.get(line)} />
-        </div>
-        {after(line)}
-      </Fragment>
-    ));
+  // Keep block boundaries stable when a composer opens. Only plain runs have
+  // a fixed height. A thread or composer needs the browser's full layout.
+  const unifiedRows = (rows: DiffLine[]) => {
+    const blocks: ReactNode[] = [];
+    const blockSize = 128;
+    for (let start = 0; start < rows.length; start += blockSize) {
+      let annotated = false;
+      const cells = rows.slice(start, start + blockSize).map((line, index) => {
+        const annotation = after(line);
+        if (annotation) annotated = true;
+        return (
+          <Fragment key={`${line.oldNumber ?? ""}-${line.newNumber ?? ""}-${index}`}>
+            <div className="review-diff-row">
+              <DiffLineCell line={line} side="unified" path={path} onComment={onComment} editable={editable} dirty={dirtyLines?.has(dirtyKey(line))} onEdit={onEdit} marks={wordMarks.get(line)} />
+            </div>
+            {annotation}
+          </Fragment>
+        );
+      });
+      if (!layoutBlocks || annotated) {
+        blocks.push(...cells);
+        continue;
+      }
+      blocks.push(
+        <div key={start} className="review-diff-block" style={{ containIntrinsicBlockSize: `${cells.length}lh` }}>
+          {cells}
+        </div>,
+      );
+    }
+    return blocks;
+  };
   // Split: per run of rows, a grid of fixed gutters and two code columns that each scroll sideways on their own
   // (the rows share the grid's tracks, so a row stays as tall as its taller side). Threads break a run.
   const splitSegment = (rows: Array<{ left?: DiffLine; right?: DiffLine }>, key: string) => (
-    <div className="review-diff-split" key={key}>
+    <div className={layoutBlocks ? "review-diff-split review-diff-block" : "review-diff-split"} key={key}
+      style={layoutBlocks ? { containIntrinsicBlockSize: `${rows.length}lh` } : undefined}>
       {rows.map((row, index) => (
         <Fragment key={`gutter-${index}`}>
           <DiffLineCell part="gutter" line={row.left} side="old" path={path} onComment={onComment} gridRow={index + 1} />

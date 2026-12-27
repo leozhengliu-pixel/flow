@@ -111,6 +111,7 @@ export function DiffView({
   const [commentBody, setCommentBody] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
   const filterInput = useRef<HTMLInputElement>(null);
+  const largeReview = useMemo(() => review.files.reduce((sum, file) => sum + file.additions + file.deletions, 0) >= 1000, [review.files]);
   const { files, ready } = useDiffFilesQuery(review, { variant: "basic", enableAgentContext: true });
   const threads = useMemo(() => reviewCodeThreads(review), [review]);
   const [onlyCommented, setOnlyCommented] = useState(false);
@@ -364,6 +365,7 @@ export function DiffView({
                     <DiffContentRows
                       path={file.path}
                       mode={mode}
+                      layoutBlocks={largeReview && !preferences.wrap && !editable}
                       lines={lines}
                       splitRows={splitRows}
                       hunks={computed?.hunks}
