@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +29,8 @@ type customerMergeRead struct {
 // the request ends. The marked rows keep their IDs and bodies throughout.
 func (read customerMergeRead) unrelatedRows(t *testing.T, db *sql.DB, driver string) int {
 	t.Helper()
-	q := strings.TrimSuffix(strings.TrimSuffix(read.query, " FOR UPDATE"), " FOR SHARE")
+	q := strings.TrimSuffix(read.query, " NOWAIT")
+	q = strings.TrimSuffix(strings.TrimSuffix(q, " FOR UPDATE"), " FOR SHARE")
 	rows, err := db.QueryContext(t.Context(), pinnedRequestRebind(driver, q), read.args...)
 	if err != nil {
 		t.Fatal(err)
@@ -142,5 +145,108 @@ func TestCustomerMergeSkipsUnrelatedRows(t *testing.T) {
 	t.Logf("%s: selects=%d unrelated issues=%d content=%d metadata=%d locked=%d", config.Driver, len(observed), issues, content, metadata, locked)
 	if len(observed) == 0 || issues+content+metadata != 0 || locked != 0 {
 		t.Error("want observed merge reads with zero unrelated rows read or locked")
+	}
+}
+
+// Compare the original writer with warm and SQL-reloaded selections. The
+// shared fixture captures audit, events, both sinks, notifications, the root,
+// ordered metadata rows and the installed image. Include the indexes as well.
+func TestCustomerMergeDifferential(t *testing.T) {
+	f := scaleTeamCreateSetup(t)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer
+	const source, target = "customer_source", "customer_target"
+	fields := []string{"customers", "customerRequests", "projects", "favorites", "subscriptions"}
+	for _, tc := range []struct {
+		name, to                             string
+		status                               int
+		disabled, integration, direct, large bool
+	}{
+		{name: "linked", to: " customer_target ", status: http.StatusOK},
+		{name: "missing", to: "missing", status: http.StatusNotFound},
+		{name: "same", to: source, status: http.StatusBadRequest},
+		{name: "disabled", to: target, disabled: true, status: http.StatusForbidden},
+		{name: "integration", to: target, disabled: true, integration: true, status: http.StatusOK},
+		{name: "direct project link", to: target, direct: true, status: http.StatusOK},
+		{name: "large selection", to: target, large: true, status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := func(t *testing.T) {
+				f.mutate(t, "test.merge_fixture", func(data *domain.Bootstrap) {
+					at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+					data.WorkspaceSettings.FeatureSettings.CustomerManualEdits = !tc.disabled
+					data.Customers = append(data.Customers,
+						domain.Customer{ID: source, Name: "Source", OwnerID: user.ID, LogoURL: "https://example.test/logo", Domains: []string{"shared.test", "old.test"}},
+						domain.Customer{ID: target, Name: "Target", AnnualRevenue: 9000, Domains: []string{"shared.test", "new.test"}})
+					data.Projects = append(data.Projects, domain.Project{ID: "project_link", Name: "Linked", TeamIDs: []string{f.public}, Customers: []string{source, target, source}})
+					data.CustomerRequests = append(data.CustomerRequests,
+						domain.CustomerRequest{ID: "request_issue", CustomerID: source, IssueID: f.visible.ID},
+						domain.CustomerRequest{ID: "request_archived", CustomerID: source, ArchivedAt: &at},
+						domain.CustomerRequest{ID: "request_target", CustomerID: target, IssueID: f.visible.ID})
+					if !tc.direct {
+						data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "request_project", CustomerID: source, ProjectID: "project_link"})
+					}
+					if tc.large {
+						for i := range store.MetadataRecordBatchMaxKeys {
+							data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: fmt.Sprintf("request_extra_%d", i), CustomerID: source})
+						}
+					}
+					data.Favorites = append(data.Favorites, domain.Favorite{ID: "fav_merge", UserID: user.ID, ResourceType: "customer", ResourceID: source})
+					data.Subscriptions = append(data.Subscriptions, domain.Subscription{ID: "sub_merge", UserID: user.ID, ResourceType: "customer", ResourceID: source})
+				})
+			}
+			legacy := true
+			outcomes := f.coldWritersDifferential(t, tc.name, fields, setup, func(service *server) string {
+				var key *domain.APIKey
+				if tc.integration {
+					key = &domain.APIKey{ID: "merge-integration", Scopes: []string{"write"}}
+				}
+				r := f.literalRequest(user, key, customerMergeInput{TargetCustomerID: tc.to})
+				r.SetPathValue("id", source)
+				ctx, cold := store.WithColdScope(r.Context(), "POST /api/customers/{id}/merge")
+				defer cold.Close()
+				if legacy {
+					// An explicit epoch selects the original writer. An empty
+					// epoch keeps the route's ordinary authorization checks.
+					ctx = store.WithExpectedAuthzEpoch(ctx, "")
+				}
+				var full atomic.Bool
+				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "LEFT JOIN issue_records i ON i.workspace_key=?") {
+						full.Store(true)
+					}
+				})
+				r, closeOutput := beginRequestResourceReads(r.WithContext(ctx))
+				defer closeOutput()
+				w := httptest.NewRecorder()
+				service.mergeCustomer(w, r)
+				if w.Code != tc.status {
+					t.Fatalf("merge status %d, want %d", w.Code, tc.status)
+				}
+				wantFull := (legacy || tc.direct || tc.large) && (tc.status == http.StatusOK || tc.status == http.StatusNotFound)
+				if full.Load() != wantFull {
+					t.Fatalf("full issue load = %t, want %t (legacy=%t)", full.Load(), wantFull, legacy)
+				}
+				legacy = false
+				raw, err := json.Marshal([]any{w.Code, json.RawMessage(w.Body.Bytes()),
+					f.rows(t, `SELECT id,owner_id,status,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' ORDER BY resource_id,id`, ws),
+					f.rows(t, `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field IN ('customers','customerRequests','projects') ORDER BY field,record_key`, ws),
+					f.rows(t, `SELECT customer_id,owner_id,status_value,tier_value,revenue,customer_size FROM customer_filter_records WHERE workspace_key=? ORDER BY customer_id`, ws),
+					f.rows(t, `SELECT request_id,issue_id,customer_id,project_id,important FROM customer_request_filter_records WHERE workspace_key=? ORDER BY request_id`, ws)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(raw)
+			})
+			if tc.status == http.StatusOK {
+				got := outcomes[0]
+				if len(got.Webhooks) != 1 || len(got.Realtime) != 1 {
+					t.Fatalf("merge published %d webhooks and %d realtime events", len(got.Webhooks), len(got.Realtime))
+				}
+				if !slices.ContainsFunc(got.State.Events, func(row []any) bool { return row[0] == "customer.merged" && row[1] == source }) ||
+					!slices.ContainsFunc(got.State.Audit, func(row []any) bool { return row[5] == "merged" && row[7] == target }) {
+					t.Fatal("missing merge event or audit")
+				}
+			}
+		})
 	}
 }
