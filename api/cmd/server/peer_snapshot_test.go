@@ -113,6 +113,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
 		{"GET /api/issue-records/{id}/comment-actions", "/api/issue-records/" + issue + "/comment-actions", s.issueRecordAlias(s.listCommentActions)},
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", s.realtimeEvents},
+		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged&sync=2&workspaceId=" + f.data.Workspace.ID + "&surface=projects-page&authzEpoch=old%3A1", s.realtimeEvents},
 		{"GET /api/issue-records/bootstrap", "", s.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap)).ServeHTTP},
 		{"POST /api/recent", "", s.recordRecentResource},
 		{"POST /api/realtime/presence", "/api/realtime/presence?issues=paged", s.updatePresence},

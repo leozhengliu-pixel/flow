@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestRealtimeSummaryDuringPeerLag(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws := p.data.Workspace
+	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member")
+	second, viewer := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Viewer", idgen.New("viewer-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	addProject := func(name string) {
+		t.Helper()
+		if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.sync_changes", "", nil, func(data *domain.Bootstrap) error {
+			data.Projects = append(data.Projects, domain.Project{ID: idgen.New("project-"), Name: name, TeamIDs: []string{p.data.Teams[0].ID}})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := p.head(t)
+	addProject("Before registration")
+	first := p.head(t)
+	base := p.host.URL + "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&sync=2&workspaceId=" + ws.ID
+	connect := func(client *http.Client, query string, atHead func(), done func(string) bool, status int) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if atHead != nil && strings.Contains(q, "SELECT head FROM workspace_record_journal_heads WHERE workspace_id") {
+				change := atHead
+				atHead = nil
+				change()
+			}
+		})
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, base+query, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		for _, cookie := range client.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if done == nil || done(rec.Body.String()) {
+				cancel()
+			}
+		}}, req)
+		body := rec.Body.String()
+		if rec.Code != status || ctx.Err() == context.DeadlineExceeded || atHead != nil {
+			t.Fatalf("summary opening status=%d want=%d err=%v missed head=%t", rec.Code, status, ctx.Err(), atHead != nil)
+		}
+		if status == http.StatusOK {
+			if rec.Header().Get("X-Flow-Sync") != "summary" || strings.Count(body, `"type":"connected"`) != 1 || strings.Contains(body, "retry:") {
+				t.Fatal("expected a single summary greeting without a retry")
+			}
+		} else if strings.Contains(body, "connected") || strings.Contains(body, "sync.delta") {
+			t.Fatal("unexpected stream on refusal")
+		}
+		return body
+	}
+	epoch, err := p.repository.AuthzEpoch(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := "&surface=projects-page&authzEpoch=" + url.QueryEscape(epoch) + "&since=" + start
+	body := connect(p.admin, window, nil, func(body string) bool { return strings.Contains(body, "sync.delta") }, http.StatusOK)
+	if !strings.Contains(body, "Before registration") || !strings.Contains(body, `"cursor":"`+first+`"`) {
+		t.Fatal("expected the current project summary and journal head")
+	}
+
+	// Queue the next wake while the replay tail is being flushed.
+	var next string
+	body = connect(p.admin, "&since="+start, nil, func(body string) bool {
+		if next == "" && strings.Contains(body, "Before registration") {
+			addProject("During replay")
+			next = p.head(t)
+			p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "wake", Type: "project.updated", Seq: 1})
+			p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "personal", Type: "notifications.batch_updated", ActorID: p.data.Viewer.ID, Payload: []byte("{}")})
+		}
+		return strings.Contains(body, `"txId":"personal"`)
+	}, http.StatusOK)
+	if next == "" || next == first || strings.Count(body, "id: "+first+"\n") != 1 || strings.Count(body, "id: "+next+"\n") != 1 ||
+		strings.Count(body, "During replay") != 1 || strings.Count(body, "sync.delta") != 3 || strings.Contains(body, "resync_required") {
+		t.Fatal("expected replay and live summaries in order with one cursor per journal transaction")
+	}
+	body = connect(p.admin, "&surface=initiatives-page&authzEpoch=old%3A1&since="+start, nil, func(body string) bool {
+		return strings.Contains(body, "workspace.resync_required")
+	}, http.StatusOK)
+	if strings.Contains(body, "sync.delta") || strings.Count(body, `"cursor":"`+next+`"`) != 2 {
+		t.Fatal("expected a reset at the current journal head")
+	}
+	connect(p.admin, "-other&since="+start, nil, nil, http.StatusNotFound)
+	body = connect(second, "&since="+start, nil, func(body string) bool {
+		if strings.Contains(body, "sync.delta") {
+			return true
+		}
+		if err := p.repository.RemoveMember(t.Context(), ws.ID, viewer.ID); err != nil {
+			t.Fatal(err)
+		}
+		return false
+	}, http.StatusOK)
+	if strings.Contains(body, "sync.delta") || strings.Contains(body, "resync_required") {
+		t.Fatal("unexpected replay after membership ended at the greeting")
+	}
+	connect(member, window, func() {
+		if err := p.repository.RemoveMember(t.Context(), ws.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}, nil, http.StatusForbidden)
+	p.assertBehind(t)
+}
