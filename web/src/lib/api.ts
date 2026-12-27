@@ -3207,7 +3207,7 @@ export function updateCycleSettings(
 export function deleteIssue(issueId: string, options: { keepSubIssues?: boolean } = {}): Promise<void> {
   const workspaceKey = typeof window === 'undefined' ? '' : decodeURIComponent(window.location.pathname.split('/').filter(Boolean)[0] ?? '');
   return request<void>(`/api/issues/${issueId}${options.keepSubIssues ? '?subIssues=keep' : ''}`, { method: "DELETE" }).then(()=>{
-    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey,issueId}}));
+    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey,issueId,removedIssueIds:[issueId]}}));
   });
 }
 export function toggleIssueReaction(

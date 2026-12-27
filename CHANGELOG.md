@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue pages and group selections keep newer edits and respect removals while loading.
 - Application webhooks issue the first signing key even when the installation count is unavailable. The settings page flags saves that need confirmation.
 - When loading more projects fails, Flow waits a few seconds before trying again. Scrolling retries at once.
 - Queued coding messages keep the same request key on retry. After a permanent refusal, the message and files wait for you to press Send.

@@ -51,14 +51,18 @@ export class PagedIssueCache {
   }
   /** A cached page without marking it as recently used. */
   peek(group: string, page: number) { return this.pages.get(this.key(group, page)) }
-  put(group: string, page: number, value: IssuePageBlock, cursor?: string) {
+  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = []) {
+    if (removed?.size) {
+      const keep = (issue: Issue) => !removed.has(issue.id)
+      value = { ...value, items: value.items.filter(keep), related: value.related?.filter(keep) }
+    }
     const key = this.key(group, page)
     const starts = this.starts.get(group) ?? [0]
     starts[page + 1] = starts[page] + value.items.length
     this.starts.set(group, starts)
     const latest = new Map(issuePageHierarchy(value).map(issue => [issue.id, issue]))
-    for (const block of this.pages.values()) {
-      for (const cached of issuePageHierarchy(block)) {
+    for (const rows of [details, ...Array.from(this.pages.values(), issuePageHierarchy)]) {
+      for (const cached of rows) {
         const incoming = latest.get(cached.id)
         if (incoming && (cached.version ?? 0) > (incoming.version ?? 0)) latest.set(cached.id, cached)
       }
@@ -76,6 +80,7 @@ export class PagedIssueCache {
       this.bytes -= this.sizes.get(oldest) ?? 0
       this.sizes.delete(oldest); this.pages.delete(oldest)
     }
+    return value
   }
   pageKeys() { return [...this.pages.keys()] }
   /** Forgets the pages after `page` of a group: once a page changed length their offsets are unknown. The cursor to the next page stays. */
