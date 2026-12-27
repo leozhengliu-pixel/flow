@@ -25,7 +25,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	extra := map[string]string{
 		// Legacy calls still use the cold projection. The browser paths read
 		// only connection records or the current viewer's subscriptions.
-		"GET /api/integrations":                            "cold: server/server.listIntegrations",
+		"GET /api/integrations":                            "cold: server/server.settingsFields",
 		"GET /api/push-subscriptions":                      "cold: server/server.listPushSubscriptions",
 		"POST /api/issue-records/visibility":               "hot",
 		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
