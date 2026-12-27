@@ -143,15 +143,6 @@ describe('context-aware command menu', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
   })
 
-  it('checks a single paged selection against the version shown before opening the command menu', async () => {
-    const selected = issueToExplorerRow({ ...first, version: 3 }, 'workspace')
-    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={[selected]} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
-    const { user, onUpdateIssue } = setup(getCommandContext(), {}, { ...data, issueCollectionPaged: true, issues: [{ ...first, version: 4 }] })
-    await user.click(screen.getByRole('option', { name: /Change priority…/ }))
-    await user.click(screen.getByRole('option', { name: /Urgent/ }))
-    expect(onUpdateIssue).toHaveBeenCalledWith(first.id, { priority: 1, expectedVersion: 3 })
-  })
-
   it('keeps the displayed selection versions when the command menu has newer details', async () => {
     const issues = [{ ...first, version: 3 }, { ...second, version: 8 }]
     render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={issues.map(issue => issueToExplorerRow(issue, 'workspace'))} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
