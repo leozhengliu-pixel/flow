@@ -25,8 +25,8 @@ func TestIssueSettingsAuditSingleConnection(t *testing.T) {
 	view := coldIncrementalReloadedView(t, f, ws)
 	view.SetWebhookSink(func(string, domain.DomainEvent) {})
 	view.forgetChatSnapshotFlag(ws)
+	defer view.db.SetMaxOpenConns(view.db.Stats().MaxOpenConnections)
 	view.db.SetMaxOpenConns(1)
-	defer view.db.SetMaxOpenConns(4)
 	ctx, cancel := context.WithTimeout(ContextWithActor(t.Context(), f.data.Viewer), 10*time.Second)
 	defer cancel()
 	start, done := make(chan struct{}), make(chan error, 8)
@@ -69,14 +69,16 @@ func writeConnection343(ctx context.Context, s *SQLiteStore, ws string) error {
 }
 
 func TestIssueSettingsInlineConnection(t *testing.T) {
-	for _, large := range []bool{false, true} {
+	for _, shape := range []string{"inline", "duplicate", "large"} {
 		f := journalScaleDatabase(t)
 		ws := f.data.Workspace.URLKey
 		first := domain.IntegrationConnection{ID: "chat_saved", Name: "First"}
 		second := domain.IntegrationConnection{ID: "chat_saved", Name: "Second"}
-		if large {
-			first.LastError = strings.Repeat("x", 2<<20)
+		if shape != "duplicate" {
 			second.ID = strings.Repeat("x", 200)
+		}
+		if shape == "large" {
+			first.LastError = strings.Repeat("x", 2<<20)
 		}
 		ctx := WithColdWork(t.Context(), "inline connection fixture")
 		if err := f.MutateWorkspace(WithMetadataFields(ctx, "integrationConnections"), ws, "test.seed", "", nil, func(data *domain.Bootstrap) error {
@@ -84,6 +86,9 @@ func TestIssueSettingsInlineConnection(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, ws, "integrationConnections"); err != nil || !inline {
+			t.Fatalf("%s fixture inline=%t err=%v", shape, inline, err)
 		}
 		scaleCompleteWorkspaceCatalog(t, f, ws)
 		view := coldIncrementalReloadedView(t, f, ws)
@@ -94,7 +99,7 @@ func TestIssueSettingsInlineConnection(t *testing.T) {
 		}
 		got := scaleColdTeamNative(t, coldIncrementalReloadedView(t, f, ws), ws).IntegrationConnections
 		if locks != 1 || len(got) != 2 || got[0].Name != "Saved" || got[0].LastError != first.LastError || got[1].Name != "Second" {
-			t.Fatalf("large=%t locks=%d rows=%d", large, locks, len(got))
+			t.Fatalf("%s locks=%d rows=%d", shape, locks, len(got))
 		}
 	}
 }
@@ -113,7 +118,7 @@ func TestIssueSettingsPeerChange(t *testing.T) {
 			}
 			peer, view, ws := coldIncrementalSeed(t, f)
 			ctx := ContextWithActor(t.Context(), f.data.Viewer)
-			p := issueCreateFixture{store: view, data: f.data, input: domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, Title: "Create"}}
+			p := issueCreateFixture{store: view, data: f.data, input: domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, Title: "Create", StateID: &f.data.States[0].ID}}
 			if name == "create" || name == "expiry" {
 				ctx = WithProjectResourceCredential(ctx, key, func(*domain.Bootstrap, string, []string) bool { return true })
 				var err error
@@ -135,6 +140,10 @@ func TestIssueSettingsPeerChange(t *testing.T) {
 				n, err := p.create(ctx, nil)
 				if !checked || !errors.Is(err, ErrAuthForbidden) || n == 0 {
 					t.Fatalf("checked=%t number=%d err=%v", checked, n, err)
+				}
+				var count int
+				if err := view.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?", ws, fmt.Sprintf("issue_%d", n)).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("rows=%d err=%v", count, err)
 				}
 				return
 			}
