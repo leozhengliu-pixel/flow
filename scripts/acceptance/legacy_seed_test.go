@@ -129,6 +129,19 @@ func TestAcceptanceSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if profile == "groups" {
+		// Triage would keep the backlog rows these journeys select out of the lists.
+		if err := repo.MutateWorkspace(ctx, workspace, "acceptance.triage", "", nil, func(data *domain.Bootstrap) error {
+			for _, id := range teamIDs {
+				settings := data.TeamSettings[id]
+				settings.TriageEnabled = false
+				data.TeamSettings[id] = settings
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	historyStart := now.Truncate(24*time.Hour).AddDate(0, 0, -points+1)
 	cycles := make([]domain.Cycle, 0, len(teamIDs)*12)

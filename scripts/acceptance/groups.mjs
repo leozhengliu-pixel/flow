@@ -312,7 +312,7 @@ async function restore(t) {
   await button(row, 'Open actions').click()
   const restore = role(page, 'menuitem', 'Restore')
   await step('Restore the issue from its row menu', {
-    click: restore, feedback: gone(restore), done: gone(row), write: post(/^\/api\/trash\/[^/]+\/restore$/, 204),
+    click: restore, feedback: gone(restore), done: gone(row), write: post(/^\/api\/trash\/[^/]+\/restore$/, 200),
   })
   await open(t, 'Reopen the restored issue', `${root}/issue/${item.identifier}`, issueTitle(page).filter({ hasText: title }))
 }
