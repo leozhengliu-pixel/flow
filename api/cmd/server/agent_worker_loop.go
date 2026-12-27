@@ -147,10 +147,10 @@ func (s *server) reserveWorkerLoopRun(ctx context.Context, workspace string, lim
 		}
 		if start != nil && item.Workspace == workspace && item.LoopID == start.LoopID {
 			run, err := s.store.LoopRun(ctx, workspace, item.ID)
-			if err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
+			if storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) {
 				return errors.Join(store.ErrEventReceiversUnavailable, err)
 			}
-			if run.Status == "running" && run.EntityID == start.EntityID {
+			if err == nil && run.Status == "running" && run.EntityID == start.EntityID {
 				return errConflict
 			}
 		}
@@ -561,12 +561,14 @@ func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, in
 		runCtx, runErr = canceled, context.Canceled
 	}
 	switch {
-	case status == store.AgentRunCanceled:
+	case status == store.AgentRunCanceled && run.CancelRequested:
 		cancelWith(errLoopRunCancelled)
 	case rec.stateErr != nil:
 		runErr = errors.New("The saved loop run state could not be read.")
 	case state.FailReason != "":
 		runErr = &loopRunError{reason: state.FailReason, message: state.FailMessage}
+	case status == store.AgentRunCanceled:
+		cancelWith(errLoopRunCancelled)
 	case status == store.AgentRunInterrupted:
 		cancelWith(errLoopLeaseLost)
 	case status == store.AgentRunFailed && info.TimeoutMS > 0 && time.Since(time.UnixMilli(info.Started)) >= time.Duration(info.TimeoutMS)*time.Millisecond:
