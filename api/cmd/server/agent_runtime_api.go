@@ -326,7 +326,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	if isChat {
 		var err error
 		reply, err = s.workerChatReplyFor(r.Context(), run, chat)
-		if err != nil && writeStoreReadUnavailable(w, err) {
+		if err != nil && writeWorkerChatUnavailable(w, err) {
 			return
 		}
 	}

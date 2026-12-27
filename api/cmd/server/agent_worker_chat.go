@@ -543,6 +543,18 @@ const workerChatUpdateAttempts = 20
 // errWorkerChatStale: the saved reply changed after it was read.
 var errWorkerChatStale = errors.New("the worker chat reply kept changing while it was updated")
 
+func writeWorkerChatUnavailable(w http.ResponseWriter, err error) bool {
+	if writeStoreReadUnavailable(w, err) {
+		return true
+	}
+	if authorizationRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) || errors.Is(err, store.ErrTransactionWriteBudget) ||
+		errors.Is(err, store.ErrAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved) {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return true
+	}
+	return false
+}
+
 // workerChatReplyFor is the reply run writes. errAgentLiveSkip: the conversation no longer holds it streaming.
 func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (*workerChatReply, error) {
 	principal, err := decodeAgentRunPrincipal(run)
@@ -1230,13 +1242,13 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err != nil {
-		if !writeStoreReadUnavailable(w, err) && !writeReceiverConflict(w, err) {
+		if !writeWorkerChatUnavailable(w, err) && !writeReceiverConflict(w, err) {
 			writeError(w, http.StatusConflict, "the run's reply cannot be written")
 		}
 		return
 	}
 	stored, err := reply.resolve(ctx, input)
-	if err != nil && writeStoreReadUnavailable(w, err) {
+	if err != nil && writeWorkerChatUnavailable(w, err) {
 		return
 	}
 	var data []byte
@@ -1268,7 +1280,7 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 			settled, err = true, nil
 		}
 		if err != nil {
-			if input.Seq > 0 && writeStoreReadUnavailable(w, err) {
+			if input.Seq > 0 && writeWorkerChatUnavailable(w, err) {
 				return
 			}
 			log.Printf("worker chat run %s: reply not updated: %v", run.ID, err)

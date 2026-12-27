@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -52,6 +53,20 @@ func postWorkerAnswer(t *testing.T, s *server, run store.AgentRun, info workerCh
 	}
 }
 
+func TestWorkerChatReadRefusals(t *testing.T) {
+	for _, cause := range []error{store.ErrMetadataWorkBudget, store.ErrMetadataPageBudget, store.ErrTransactionWriteBudget, store.ErrDatabaseWriteBusy, store.ErrDatabaseUnavailable, store.ErrResourceAccessChanged, store.ErrAccessChanged, store.ErrAccessPolicyMoved} {
+		w := httptest.NewRecorder()
+		if !writeWorkerChatUnavailable(w, fmt.Errorf("read: %w", cause)) || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%v: %d %v", cause, w.Code, w.Header())
+		}
+	}
+	for _, err := range []error{errAgentLiveSkip, store.ErrAuthForbidden} {
+		if writeWorkerChatUnavailable(httptest.NewRecorder(), err) {
+			t.Errorf("retrying %v", err)
+		}
+	}
+}
+
 func TestWorkerChatReplyReadRetries(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		for _, refusals := range []int{1, 3} {
@@ -81,7 +96,14 @@ func TestWorkerChatReplyReadRetries(t *testing.T) {
 					t.Fatalf("refused update finished=%t err=%v", finished, err)
 				}
 				for range refusals {
-					postWorkerAnswer(t, s, run, info, complete, 503)
+					postWorkerAnswer(t, s, run, info, complete, http.StatusServiceUnavailable)
+					current, err := repo.AgentRun(ctx, run.ID)
+					if err != nil || current.LeaseOwner != run.LeaseOwner || current.Status != run.Status {
+						t.Fatalf("refusal changed the run: %s %v", current.Status, err)
+					}
+					if rows, err := repo.AgentRunActivities(ctx, run.ID, run.Attempts, 0); err != nil || len(rows) != 0 && !complete {
+						t.Fatalf("activity count after refusal=%d err=%v", len(rows), err)
+					}
 				}
 				restore()
 				if !complete {
