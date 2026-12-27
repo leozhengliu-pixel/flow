@@ -80,6 +80,18 @@ describe('complete issue grouping', () => {
     } finally { build.mockRestore() }
   })
 
+  it('skips hidden groups between the ends of a Shift selection', () => {
+    const data = dataWithGroups(1, 2)
+    data.issues[2].priority = 3
+    render(page({ ...data, teamSettings: {} }, { defaultDisplayOverrides: { grouping: 'priority', hiddenGroupIds: ['priority-2'] } }))
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    expect(boxes).toHaveLength(2)
+    fireEvent.click(boxes[0])
+    fireEvent.click(boxes[1], { shiftKey: true })
+    const context = getCommandContext()
+    expect(context?.kind === 'issues' && context.issues.map(issue => issue.id).sort()).toEqual(['issue-0', 'issue-2'])
+  })
+
   it('keeps prior selections and anchors Shift at the last group row', async () => {
     render(page({ ...dataWithGroups(3, 3), teamSettings: {} }))
     const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })

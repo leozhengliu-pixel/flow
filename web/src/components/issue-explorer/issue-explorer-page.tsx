@@ -274,7 +274,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
     filter: scopedDisplayQuery.filter,
   }))
-  const selection = useMyIssuesSelection(groups, !usesPagedList)
+  const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
+  const selection = useMyIssuesSelection(listGroups, !usesPagedList)
   const bulkRows = drillRows ? selection.selectedIssues.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined) : issueRecords
   const estimateDrillSelection = async (value: number) => {
     const generation = refreshGeneration.current
@@ -398,7 +399,6 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .catch(() => toast.error('Could not save team default'))
   } : undefined
   const menuGroups = usesPagedList ? pagedGroups : groupSummaries(groups)
-  const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const displayModified = !issueDisplayEqual(display, viewDefault)
   const displayMenuProps = {
     phoneIssueMenu: true,
