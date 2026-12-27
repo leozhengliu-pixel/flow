@@ -1304,8 +1304,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					err = store.ErrPeerSnapshotRequired
 				}
 			}
+			if ok := err == nil && s.authorizeResourceRequest(w, r, key, user.ID, &err); err == nil {
+				return ok
+			}
 			if err != nil {
-				anchor := strings.HasPrefix(pattern, "GET /api/documents/") || pattern == "GET /api/initiatives/{id}/history"
+				anchor := strings.HasPrefix(pattern, "GET /api/documents/") || strings.HasPrefix(pattern, "GET /api/initiatives/")
 				if !errors.Is(err, store.ErrPeerSnapshotRequired) || !anchor && r.Context().Value(issueReadRetryKey{}) != nil {
 					issueRecordsErrorFor(w, r, err)
 					return false
@@ -1333,9 +1336,6 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
 		return s.authorizeAfterDocumentCheckpoints(w, r, key, user)
 	}
-	if historySnapshot {
-		return true
-	}
 	if err := s.documentCheckpointBarrier(r, key); err != nil {
 		writeSyncError(w, err)
 		return false
@@ -1348,7 +1348,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string) bool {
+func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string, sourceErr ...*error) bool {
 	if writeRequestCanceled(w, r.Context().Err()) {
 		return false
 	}
@@ -1389,7 +1389,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if allowed {
 		return true
 	}
-	if !writeResourceAuthorizationFailure(w, r) {
+	if !writeResourceAuthorizationFailure(w, r, sourceErr...) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 	}
 	return false

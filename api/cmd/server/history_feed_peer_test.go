@@ -337,6 +337,14 @@ func TestDocumentHistoryRetryWork(t *testing.T) {
 }
 
 func TestBrowserResourceAuthorizationRetry(t *testing.T) {
+	t.Run("exhausted", func(t *testing.T) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, initiativeActivity, nil)
+		noteAuthorizationError(r, store.ErrPeerSnapshotRequired)
+		w := httptest.NewRecorder()
+		if !writeResourceAuthorizationFailure(w, r) || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("exhausted resource authorization returned %d", w.Code)
+		}
+	})
 	for _, path := range []string{"/api/documents/missing/history?limit=200", "/api/initiatives/missing/history?limit=200", "/api/initiatives/missing", "/api/initiatives/missing/updates"} {
 		t.Run(path, func(t *testing.T) {
 			p := newBrowserPeer(t)

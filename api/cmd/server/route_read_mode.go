@@ -58,7 +58,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	_, pattern := mux.Handler(r)
 	switch pattern {
 	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
-		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}/history",
+		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/initiatives/{id}/history",
 		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
 		"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}":
 		if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.anchorRetry {
