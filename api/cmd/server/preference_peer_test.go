@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -308,4 +309,49 @@ func TestPickerPolicyChangesDuringPeerLag(t *testing.T) {
 	if used := p.peer.store.MetadataWorkUsedForTesting(); used != 0 {
 		t.Fatalf("picker retained %d work bytes", used)
 	}
+}
+
+func TestPickerLargeSettingsDuringPeerLag(t *testing.T) {
+	scaleOptions(t)
+	p := newBrowserPeer(t)
+	key := p.data.Workspace.URLKey
+	client, viewer := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Viewer", idgen.New("viewer-")+"@example.test", "member", p.data.Teams[0].ID)
+	p.repository.SeedAgentBudgetMembersForTesting(t, key, p.data.Workspace.ID, 40)
+	handler := holdBrowserPeer(t, p)
+	until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.pickerSettings", "", nil, func(data *domain.Bootstrap) error {
+		if data.UserSettings == nil {
+			data.UserSettings = make(map[string]domain.UserSettings)
+		}
+		if data.Settings == nil {
+			data.Settings = make(map[string]any)
+		}
+		data.UserSettings[viewer.ID] = domain.UserSettings{UserID: viewer.ID, JobTitle: "Picker viewer"}
+		data.Settings["calendarAvailability"] = map[string]any{viewer.ID: until}
+		// Each 64 KiB string costs at least 128 KiB in the logical source.
+		for i := range 40 {
+			id := key + "-member" + strconv.Itoa(i)
+			data.UserSettings[id] = domain.UserSettings{UserID: id, JobTitle: strings.Repeat("x", 64<<10)}
+			data.Settings["unrelated-"+id] = strings.Repeat("y", 64<<10)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/resource-windows/members?collection=users&limit=50"
+	if err := p.repository.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := p.repository.WorkspacePeerState(t.Context(), key); err != nil || !state.Current {
+		t.Fatalf("picker fixture not installed: %v", err)
+	}
+	want := browserPeerGET(t, p, p.host.Config.Handler, client, path)
+	got := browserPeerGET(t, p, handler, client, path)
+	if want.Code != 200 || got.Code != 200 || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) {
+		t.Fatalf("picker pages differ or failed (installed %d, snapshot %d)", want.Code, got.Code)
+	}
+	if !strings.Contains(got.Body.String(), "Picker viewer") || !strings.Contains(got.Body.String(), until) {
+		t.Fatal("picker omitted viewer settings or calendar availability")
+	}
+	p.assertBehind(t)
 }

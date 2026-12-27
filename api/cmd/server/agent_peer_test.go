@@ -129,3 +129,98 @@ func TestAgentConversationDuringPeerLag(t *testing.T) {
 		t.Fatalf("retained %d work bytes", used)
 	}
 }
+
+func TestAgentTaskDetailInstalledRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status, attempts int
+	}{
+		{"other role during wait", 200, 2},
+		{"viewer suspended during wait", 403, 1},
+		{"other role after admission", 503, 2},
+		{"sign out during snapshot", 401, 1},
+		{"sign out after admission", 401, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			key, id, team := p.data.Workspace.URLKey, p.data.Workspace.ID, p.data.Teams[0].ID
+			join := func(name string) (*http.Client, domain.User) {
+				return resourceAccessScaleJoin(t, p.scalePlatformFixture, name, idgen.New("task-reader-")+"@example.test", "member", team)
+			}
+			client, viewer := join("Viewer")
+			_, other := join("Other")
+			project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Task project", "teamIds": []string{team}}, key, 201)
+			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "project", ResourceID: project.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.assertBehind(t)
+			if _, err := p.peer.coordinator.CacheIncr(t.Context(), p.peer.workspaceVersionKey(key)); err != nil {
+				t.Fatal(err)
+			}
+			release := holdRouteRefresh(t, p.peer, key)
+			joined := make(chan struct{})
+			v := &p.peer.workspaceVersions
+			v.mu.Lock()
+			v.loading[key].reader = joined
+			v.mu.Unlock()
+
+			// Only the installed retry joins the in-flight refresh.
+			stop, done := make(chan struct{}), make(chan error, 1)
+			defer close(stop)
+			go func() {
+				select {
+				case <-stop:
+					return
+				case <-joined:
+				}
+				var err error
+				switch tc.name {
+				case "other role during wait":
+					err = p.repository.UpdateMemberRole(t.Context(), id, other.ID, "admin")
+				case "viewer suspended during wait":
+					err = p.repository.SuspendMember(t.Context(), id, viewer.ID)
+				}
+				if err == nil {
+					err = p.peer.store.ReloadPeerWorkspace(t.Context(), key)
+				}
+				done <- err
+				release()
+			}()
+
+			calls := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/agent-tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
+				if pinned != (calls == 1) {
+					t.Fatalf("attempt %d pinned=%t", calls, pinned)
+				}
+				if pinned && tc.name == "sign out during snapshot" || !pinned && tc.name == "sign out after admission" {
+					authRequest[any](t, client, "POST", p.host.URL+"/api/auth/logout", nil, "", http.StatusNoContent)
+				}
+				if !pinned && tc.name == "other role after admission" {
+					if err := p.repository.UpdateMemberRole(t.Context(), id, other.ID, "admin"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.peer.getApplicationAgentTask(w, r)
+			})
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			w := browserPeerGET(t, p, handler, client, "/api/agent-tasks/"+task.ID+"?after=")
+			if tc.name != "sign out during snapshot" {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatal("installed retry did not wait for refresh")
+				}
+			}
+			if calls != tc.attempts || w.Code != tc.status || strings.Contains(w.Body.String(), task.ID) != (tc.status == 200) {
+				t.Fatalf("got %d attempts and status %d, want %d and %d with matching task visibility", calls, w.Code, tc.attempts, tc.status)
+			}
+		})
+	}
+}

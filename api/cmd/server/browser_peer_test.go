@@ -75,6 +75,7 @@ func browserPeerGET(t *testing.T, p syncChangesPair, handler http.Handler, clien
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+path, nil)
+	req.Header.Set("X-Request-ID", "browser-peer-comparison")
 	req.Header.Set("X-Workspace-Key", p.data.Workspace.URLKey)
 	for _, cookie := range client.Jar.Cookies(req.URL) {
 		req.AddCookie(cookie)

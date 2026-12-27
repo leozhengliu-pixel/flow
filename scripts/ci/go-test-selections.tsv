@@ -172,6 +172,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
+dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory
@@ -1038,6 +1039,7 @@ dialect	./cmd/server	TestPersonalRoutesDuringPeerLag
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPickerIdentitiesDuringPeerLag
 dialect	./cmd/server	TestPickerLargeCoreDuringPeerLag
+dialect	./cmd/server	TestPickerLargeSettingsDuringPeerLag
 dialect	./cmd/server	TestPickerPolicyChangesDuringPeerLag
 dialect	./cmd/server	TestPinnedCommitRaces
 dialect	./cmd/server	TestPinnedDocumentWorkspaceMissing
