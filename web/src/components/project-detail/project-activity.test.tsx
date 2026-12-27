@@ -407,6 +407,20 @@ describe('ProjectActivity', () => {
     expect(screen.getByLabelText('Project update')).not.toHaveTextContent('Chosen')
   })
 
+  it.each(['post', 'discard'])('clears a device-only draft after a %s across tab switches', async action => {
+    const data = makeBootstrap()
+    announceSessionChange(viewer.id)
+    try {
+      writeComposerDraft({ userId: viewer.id, type: 'project_update', resourceId: project.id, body: 'Local update', updatedAt: '2026-09-01' }, data.workspace.id)
+      render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      expect(screen.getByLabelText('Project update')).toHaveTextContent('Local update')
+      await userEvent.click(screen.getByRole('button', { name: action === 'post' ? 'Post update' : 'Cancel' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
+      expect(screen.getByLabelText('Project update')).toHaveTextContent(/^$/)
+    } finally { announceSessionChange() }
+  })
+
   it.each(['comment', 'project_update'] as const)('opens the server card after leaving a local %s mirror', async type => {
     const original = location.href
     const data = makeBootstrap()

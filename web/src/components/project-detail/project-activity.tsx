@@ -59,11 +59,10 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => selectedDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
-  const [openingDrafts] = useState(parentDrafts)
-  const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment, parentDrafts === openingDrafts ? 'open' : 'refresh'),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update, parentDrafts === openingDrafts ? 'open' : 'refresh'),
-  }), [openingDrafts, parentDrafts, project.id, workspaceId])
+  const [draftAutosaves, setDraftAutosaves] = useState(() => ({
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
+  }))
   const initialDraft = draftAutosaves[draftType].latest ?? selectedDraft
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
@@ -169,13 +168,15 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     ...(phone ? propertyEvents.map(event => ({ type: 'property' as const, createdAt: event.time, event })) : []),
   ].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)), [feed, phone, propertyEvents])
 
+  const input = useMemo(() => ({ type: draftType, resourceId: project.id, title: project.name, body, metadata: { resourceType: 'project', health, bodyData: composerMode === 'comment' ? commentData : undefined } }), [body, commentData, composerMode, draftType, health, project.id, project.name])
+  const posting = useRef<typeof input | null>(null)
   useEffect(() => {
-    if (saving) return
+    if (posting.current?.type === draftType) { posting.current = input; return }
     const autosave = draftAutosaves[draftType]
     if (!body.trim()) { autosave.cancelPending(); return }
     // The autosave debounces, sends one request at a time and skips content the server already has.
-    autosave.schedule({ type: draftType, resourceId: project.id, title: project.name, body: body.trim(), metadata: { resourceType: 'project', health, bodyData: composerMode === 'comment' ? commentData : undefined } })
-  }, [body, commentData, composerMode, draftAutosaves, draftType, health, project.id, project.name, saving])
+    autosave.schedule({ ...input, body: body.trim() })
+  }, [body, draftAutosaves, draftType, input, saving])
   // Leaving the project saves what is still waiting for the autosave delay.
   const draftAutosavesRef = useLatestRef(draftAutosaves)
   useEffect(() => () => { draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.project_update.flush() }, [draftAutosavesRef, project.id])
@@ -184,7 +185,10 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
     const saved = parentDrafts[nextType]
-    const nextDraft = draftAutosaves[nextType].latest ?? (wasDiscardedDraft(serverDraftId(saved)) ? undefined : saved)
+    const pending = posting.current?.type === nextType ? posting.current : undefined
+    const autosave = pending ? draftAutosaves[nextType] : composerDraftAutosave(nextType, 'project', project.id, workspaceId, saved)
+    if (autosave !== draftAutosaves[nextType]) setDraftAutosaves(current => ({ ...current, [nextType]: autosave }))
+    const nextDraft = pending ?? autosave.latest ?? (serverDraftId(saved) ? undefined : readComposerDraft(nextType, project.id, workspaceId))
     setComposerMode(next)
     setEditorKey(key => key + 1)
     setBody(nextDraft?.body ?? '')
@@ -196,6 +200,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     if (!body.trim() || saving || pendingUploads > 0) return
     const owner = currentWriteSession()
     setSaving(true)
+    posting.current = input
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
@@ -215,7 +220,12 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       sentDraft.restore()
       toast.error('Could not post to project', { description: error instanceof Error ? error.message : undefined })
     }
-    finally { setSaving(false) }
+    finally {
+      const edit = posting.current
+      posting.current = null
+      if (!owner.aborted && edit.body !== body && edit.body.trim()) draftAutosaves[savedType].schedule({ ...edit, body: edit.body.trim() })
+      setSaving(false)
+    }
   }
 
   const cancel = () => {
