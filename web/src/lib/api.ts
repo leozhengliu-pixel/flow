@@ -2545,7 +2545,7 @@ export function getAnalyticsOverview(
   );
 }
 export function exportDownloadUrl(id: string) {
-  return `/api/exports/${id}/download`;
+  return `/api/exports/${encodeURIComponent(id)}/download?workspace=${encodeURIComponent(currentWorkspaceKey())}`;
 }
 export function previewMigration(file: File): Promise<MigrationJob> {
   const body = new FormData();
@@ -4636,7 +4636,7 @@ export function shareDashboard(
   });
 }
 export function dashboardExportURL(id: string): string {
-  return `/api/dashboards/${encodeURIComponent(id)}/export`;
+  return `/api/dashboards/${encodeURIComponent(id)}/export?workspace=${encodeURIComponent(currentWorkspaceKey())}`;
 }
 export function fetchPosts(cursor = ""): Promise<CursorPage<WorkspacePost>> {
   return request(
