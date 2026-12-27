@@ -48,6 +48,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  ApiError,
   createEmailIntakeAddress,
   createTriageResponsibility,
   createTriageRule,
@@ -2754,6 +2755,7 @@ function StatusesSettings({
   const [editing, setEditing] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const lastReorder = useRef(0);
+  const pending = useRef<WorkflowState[][]>([]);
   const [deleteTarget, setDeleting] = useState<WorkflowState | null>(null);
   const deleting = deleteTarget && (states.find(state => state.id === deleteTarget.id ||
     (!deleteTarget.teamId && state.id === `${team.id}_${deleteTarget.id}`)) ?? deleteTarget);
@@ -2774,11 +2776,12 @@ function StatusesSettings({
   });
   useEffect(() => {
     if (inherited) return;
+    const generation = lastReorder.current;
     let active=true;
     const controller=new AbortController();
     void Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
-      .then(([next,usage])=>{if(active){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
-      .catch(error=>{if(active)setLoadError(message(error))})
+      .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
+      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length)setLoadError(message(error))})
       .finally(()=>{if(active)setLoading(false)});
     return ()=>{active=false;controller.abort()};
   }, [data, inherited, team.id, loadRetry]);
@@ -2789,7 +2792,9 @@ function StatusesSettings({
       await onReload();
       return;
     }
+    const generation = lastReorder.current;
     const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]);
+    if (generation !== lastReorder.current || pending.current.length) return;
     setStates(next);
     setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])));
     await onReload();
@@ -2802,20 +2807,24 @@ function StatusesSettings({
       toast.error(t(message(error)));
     }
   };
-  const reorder = (next: WorkflowState[]) => {
-    const attempt = ++lastReorder.current;
+  const reorder = async (next: WorkflowState[]) => {
     setStates(next);
-    void run(async () => {
+    if (pending.current.push(next) > 1) return;
+    let confirmed = states;
+    for (const move of pending.current) {
       try {
-        const saved = await reorderWorkflowStates(team.id, next.map(item => item.id));
-        if (attempt !== lastReorder.current) return;
-        setStates(saved);
-        setCounts(current => Object.fromEntries(saved.map((state, i) => [state.id, current[next[i].id] ?? current[state.id]])));
+        const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
+        confirmed = await reorderWorkflowStates(team.id, ids);
       } catch (error) {
-        if (attempt === lastReorder.current) setStates(states);
-        throw error;
+        toast.error(t(message(error)));
+        if (error instanceof ApiError && error.status === 409) break;
       }
-    });
+    }
+    pending.current = [];
+    lastReorder.current++;
+    setStates(confirmed);
+    setCounts(current => Object.fromEntries(confirmed.map(({ id }) => [id, current[id] ?? (id.startsWith(`${team.id}_`) ? current[id.slice(team.id.length + 1)] : 0)])));
+    refreshAfterConfirmedWrite(reload);
   };
   const move = (state: WorkflowState, delta: number) => {
     const group = states.filter(
@@ -2919,9 +2928,9 @@ function StatusesSettings({
               </header>
               {groupStates.map((state) => {
                 const usage = loading||loadError ? undefined : counts[state.id]??0;
-                return editing === state.id ? (
+                return editing && (editing === state.id || state.id === `${team.id}_${editing}`) ? (
                   <IssueStateEditor
-                    key={state.id}
+                    key={editing}
                     state={state}
                     onCancel={() => setEditing(null)}
                     onSave={async (input) => {
