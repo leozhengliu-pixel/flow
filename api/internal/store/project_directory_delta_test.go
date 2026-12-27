@@ -36,7 +36,7 @@ func projectDeltaFixture(t *testing.T, cfg DatabaseConfig, size int) (scaleFixtu
 		d.Customers = []domain.Customer{{ID: "buyer", Name: "Buyer"}}
 		d.CustomerRequests = []domain.CustomerRequest{
 			{ID: "direct", CustomerID: "buyer", ProjectID: ref.ID},
-			{ID: "private", CustomerID: "buyer", IssueID: "hidden", Important: true},
+			{ID: "private", CustomerID: "buyer", IssueID: "hidden", Priority: 1},
 		}
 		return nil
 	}); err != nil {
@@ -80,7 +80,7 @@ func TestProjectDirectoryDeltaTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if read.Page.Total != 2499 || read.Page.Items[0].Name != "Changed" {
+	if read.Page.Total != 2499 || len(read.Page.Items) != query.Limit || read.Page.Items[0].Name != "Changed" {
 		t.Fatal("expected the single edit and all visible projects")
 	}
 	// Include the key, order and version scan in the total transport.
@@ -97,7 +97,7 @@ func TestProjectDirectoryDeltaAdmission(t *testing.T) {
 	defer snap.Close()
 	ctx, cancel := context.WithCancel(snap.Context())
 	defer cancel()
-	probe := &refreshWaitProbe{Context: ctx, match: ".acquire", ready: make(chan struct{})}
+	probe := &refreshWaitProbe{Context: ctx, match: "metadataWorkBudget).acquire", ready: make(chan struct{})}
 	var release func()
 	hold := func() {
 		var err error
@@ -169,7 +169,7 @@ func TestProjectDirectorySourceLifetime(t *testing.T) {
 				t.Fatalf("counts=%t refs=%d want=%d error=%v", counts, sourceRefs(source), before, err)
 			}
 			if mode == "success" {
-				if read.owner.source != nil || read.Page.Items[0].ID != projects[0].ID {
+				if read.owner.source != nil || len(read.Page.Items) != query.Limit || read.Page.Items[0].ID != projects[0].ID {
 					t.Fatal("expected independent page output")
 				}
 			} else if read != nil || view.MetadataWorkUsedForTesting() != work {
@@ -229,13 +229,13 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			page := read.Page
+			page := cloneSnapshotValue(reflect.ValueOf(read.Page)).Interface().(ProjectRecordPage)
 			if read.owner.source != nil {
 				t.Error("page retained its input")
 			}
 			read.Close()
 			derived := SnapshotRecoveryStatsForTesting()["derived"] - before["derived"]
-			if (path == "derived") != (derived == 1) || (path == "full") != full {
+			if derived > 1 || (path == "derived") != (derived == 1) || (path == "full") != full {
 				t.Fatalf("want %s, derived=%d full=%t", path, derived, full)
 			}
 			result = append(result, page)
@@ -264,7 +264,7 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		installed := pages(t, key, "installed")
-		if !reflect.DeepEqual(held, installed) || held[0].Total != int64(total) || held[0].Items[0].Name != projects[0].Name {
+		if !reflect.DeepEqual(held, installed) || held[0].Total != int64(total) || held[len(held)-1].Items[0].Name != projects[0].Name {
 			t.Fatalf("held and installed pages differ or unexpected total %d, want %d", held[0].Total, total)
 		}
 	}
@@ -310,6 +310,10 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		compare(t, ws, "derived", len(projects)-1)
+		projects[0].Name = "Pinned policy"
+		writeProjectFixture(t, f, projects[0])
+		snap, access, query := projectDeltaAccess(t, t.Context(), view, ws, viewer)
+		defer snap.Close()
 		tx = projectFixtureTx(t, f)
 		team.Private = true
 		journalScalePut(t, tx, ws, "teams", team.ID, team)
@@ -317,6 +321,24 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 		journalScalePut(t, tx, ws, "projects", projects[0].ID, projects[0])
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
+		}
+		// The earlier snapshot still includes the closing team. The live
+		// delivery check must reject its page before the next read.
+		read, err := view.BeginProjectDirectoryQueryWithAccess(snap.Context(), access, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Page.Total != int64(len(projects)-1) ||
+			!slices.ContainsFunc(read.Page.Items, func(p domain.Project) bool { return p.Name == "Pinned policy" }) ||
+			!slices.ContainsFunc(read.Page.Items, func(p domain.Project) bool { return p.ID == projects[3].ID }) {
+			t.Error("page changed policy or project revision during the pinned read")
+		}
+		read.Close()
+		if _, err := snap.End(); err != nil {
+			t.Fatal(err)
+		}
+		if err := snap.Validate(); !errors.Is(err, ErrResourceAccessChanged) {
+			t.Fatalf("expected a live policy change, got %v", err)
 		}
 		compare(t, ws, "derived", len(projects)-2)
 	})
@@ -332,6 +354,10 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		compare(t, next.URLKey, "full", len(projects)-2)
+		total := len(projects) - 1
+		if projects[3].TeamIDs[0] == "closing" {
+			total--
+		}
+		compare(t, next.URLKey, "full", total)
 	})
 }
