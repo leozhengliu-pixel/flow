@@ -55,12 +55,12 @@ function list(notifications: Notification[]): NotificationList {
   return { notifications, unreadCount: notifications.filter(item => !item.readAt).length }
 }
 
-function renderInbox(reviews: CodeReview[] = []) {
+function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn()) {
   const noop = vi.fn(async () => undefined)
   const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
   const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
     </TooltipProvider></I18nProvider>
   )
   const view = render(element('all'))
@@ -699,6 +699,15 @@ it.each(['full', 'private'])('keeps Inbox choices with %s storage and a second t
     expect(screen.queryByLabelText(next)).toBeInTheDocument()
     expect(titles()[0]).toBe(mode === 'private' ? 'Alpha' : 'Charlie')
   } finally { get.mockRestore(); set.mockRestore() }
+})
+
+it('returns to all from the empty Other tab', async () => {
+  const change = vi.fn()
+  const view = renderInbox([], change)
+  await screen.findByText('Alpha')
+  view.change('other')
+  await userEvent.click(await screen.findByRole('button', { name: 'Show all notifications' }))
+  expect(change).toHaveBeenCalledExactlyOnceWith('all')
 })
 
 it('keeps priority rule edits from both tabs before and after storage events', async () => {
