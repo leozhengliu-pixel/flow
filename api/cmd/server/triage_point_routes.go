@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -93,28 +92,15 @@ func (s *server) triageRunStatus(workspace, issueID string) (running bool, faile
 	return running, failedAt, hasFailure, keySeq
 }
 
-func (s *server) triageRefreshSeqKey(workspace string) string {
-	return s.coordinator.CacheKey(workspace, "triage-refresh-seq", "")
+func (s *server) triageRefreshSeqKey(workspace, issueID string) string {
+	return s.coordinator.CacheKey(workspace, "triage-refresh-seq", issueID)
 }
 
-func (s *server) sharedTriageRefreshSeq(ctx context.Context, workspace string) (uint64, bool) {
-	if s.coordinator == nil || workspace == "" {
-		return 0, false
-	}
+func (s *server) sharedTriageRefreshSeq(ctx context.Context, workspace, issueID string) (string, bool) {
 	status, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	raw, err := s.coordinator.CacheGet(status, s.triageRefreshSeqKey(workspace))
-	if err != nil {
-		return 0, false
-	}
-	if len(raw) == 0 {
-		return 0, true
-	}
-	seq, err := strconv.ParseUint(string(raw), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return seq, true
+	raw, err := s.coordinator.CacheGet(status, s.triageRefreshSeqKey(workspace, issueID))
+	return string(raw), err == nil
 }
 
 type triagePointReadKey struct{}
@@ -125,7 +111,7 @@ type triagePointRead struct {
 	ref             string
 	seq             uint64
 	sharedWorkspace string
-	sharedSeq       uint64
+	sharedSeq       string
 	hasSharedSeq    bool
 }
 
@@ -141,15 +127,15 @@ func pointTriageReference(r *http.Request) (string, bool) {
 }
 
 func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead, error) {
-	return s.readPointTriageFor(r, ref, workspaceKey(r))
+	return s.readPointTriageFor(r, ref, workspaceKey(r), ref)
 }
 
-func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace string) (*triagePointRead, error) {
+func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace, sharedID string) (*triagePointRead, error) {
 	seq := s.triageRunSequence()
-	var sharedSeq uint64
+	var sharedSeq string
 	var hasSharedSeq bool
 	if s.coordinator != nil && r.Method != http.MethodPost && sharedWorkspace != "" {
-		sharedSeq, hasSharedSeq = s.sharedTriageRefreshSeq(r.Context(), sharedWorkspace)
+		sharedSeq, hasSharedSeq = s.sharedTriageRefreshSeq(r.Context(), sharedWorkspace, sharedID)
 	}
 	collections := []string{"issueSuggestions", "projects"}
 	if r.Method != http.MethodPost {
@@ -236,7 +222,7 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 					}
 				}
 				if current.hasSharedSeq && current.sharedWorkspace == workspace {
-					if afterSharedSeq, ok := s.sharedTriageRefreshSeq(status, workspace); ok && afterSharedSeq != current.sharedSeq {
+					if afterSharedSeq, ok := s.sharedTriageRefreshSeq(status, workspace, issue.ID); ok && afterSharedSeq != current.sharedSeq {
 						stale = true
 					}
 				}
@@ -257,7 +243,8 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		ref := firstNonEmpty(current.ref, issue.ID)
-		fresh, err := s.readPointTriageFor(r, ref, workspace)
+		// Keep resolving aliases under the point policy, using the resolved ID for the stamp.
+		fresh, err := s.readPointTriageFor(r, ref, workspace, issue.ID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				writeError(w, http.StatusForbidden, "This resource is outside your teams")
@@ -383,7 +370,7 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 			_ = s.coordinator.CacheDel(status, failureKey)
 		}
 		if bumpSeq {
-			_, _ = s.coordinator.CacheIncr(status, s.triageRefreshSeqKey(workspace))
+			_ = s.coordinator.CacheSet(status, s.triageRefreshSeqKey(workspace, id), []byte(claim), triageRefreshStatusTTL)
 		}
 		_ = s.coordinator.CacheDeleteClaim(status, sharedKey, claim)
 	}

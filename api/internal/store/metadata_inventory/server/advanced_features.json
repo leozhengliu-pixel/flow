@@ -386,7 +386,7 @@
     "runAdvancedSchedulePass": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The delivery sweep uses the same clock for the common pass and the single SLA-only pass after a size refusal. Bounded dispatch reads installed scheduler headers through BeginAdvancedScheduleRead and releases preflight ownership before the closed mutation. Both modes select at most 100 due SLA issue IDs from the write snapshot and recheck project settings in the callback. TestDeliverySweepMaintainsAdvancedSchedules covers multiple workspaces, idempotence, and read-only bootstrap in both SQLite modes. The advanced schedule differential covers warm and reloaded bounded headers, native writes and publication.",
+      "reason": "The delivery sweep uses the same clock for the common pass and the single SLA-only pass after a size refusal. Bounded dispatch reads installed scheduler headers through BeginAdvancedScheduleRead and releases preflight ownership before the closed mutation. Both modes select at most 100 due SLA issue IDs from the write snapshot and recheck project settings in the callback. Each rule advances its first clock and retires overdue duplicates without additional events. TestDeliverySweepMaintainsAdvancedSchedules covers multiple workspaces, idempotence, and read-only bootstrap in both SQLite modes. The advanced schedule differential covers warm and reloaded bounded headers, native writes and publication.",
       "accessors": [
         "BeginAdvancedScheduleRead",
         "Bootstrap",

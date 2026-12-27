@@ -2671,7 +2671,18 @@ func applySLARules(data *domain.Bootstrap, issue *domain.Issue, now time.Time) {
 	}
 	winner := slaWinner(data.SLARules, *issue)
 	for _, rule := range data.SLARules {
-		index := slices.IndexFunc(data.IssueSLAs, func(item domain.IssueSLA) bool { return item.IssueID == issue.ID && item.RuleID == rule.ID })
+		index := -1
+		for i, item := range data.IssueSLAs {
+			if item.IssueID != issue.ID || item.RuleID != rule.ID {
+				continue
+			}
+			if index < 0 {
+				index = i
+			} else if item.Status == "active" && now.After(item.DueAt) {
+				// Only the first clock for this rule owns lifecycle events.
+				data.IssueSLAs[i].Status = "removed"
+			}
+		}
 		// Only the winning rule keeps an SLA on the issue, and only when it adds one.
 		matches := winner != nil && winner.ID == rule.ID && !rule.Removes()
 		if !matches {
