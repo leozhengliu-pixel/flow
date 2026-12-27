@@ -73,6 +73,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
     if (url.startsWith('/api/sync/records?kind=projects')) {
       const query = JSON.parse(new URL(url, location.origin).searchParams.get('window')!)
       const ids: string[] = query.filters[0].values
+      expect(new Headers(init.headers).get('X-Workspace-Key')).toBe(data.workspace.urlKey)
       windows.push(ids)
       const items = ids.filter(id => id !== 'p2').map(id => ({ id }))
       return Response.json({ schema: 1, revision: '1', authzEpoch: 'epoch', items, offset: 0, total: items.length, hasMore: false,

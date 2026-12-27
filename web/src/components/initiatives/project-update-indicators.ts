@@ -1,0 +1,85 @@
+import { createContext, useContext, useEffect, useState } from 'react'
+import { useLatestRef } from '@/hooks/use-latest-ref'
+import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
+import { entityUpdatesEventTarget } from '@/lib/entity-updates'
+import { projectHasUpdates } from '@/lib/project-has-updates'
+import { readQueryWindow, type ProjectServerWindowPage } from '@/lib/query-window-api'
+import type { BootstrapData, RealtimeEvent } from '@/types/flow'
+
+const empty = new Map<string, boolean>()
+export const ProjectUpdateIndicators = createContext<ReadonlyMap<string, boolean> | undefined>(undefined)
+
+export function useProjectHasUpdates(rows?: ReadonlyMap<string, boolean>, complete = false): typeof projectHasUpdates {
+  const shared = useContext(ProjectUpdateIndicators)
+  const indicators = rows ?? shared
+  return (project, updates) => {
+    if (complete || updates?.[project.id]) return Boolean(updates?.[project.id]?.length)
+    return indicators?.get(project.id) ?? projectHasUpdates(project, updates)
+  }
+}
+
+// Keep existence separate from history. Only an opened preview needs bodies,
+// and a later edit or a loaded empty history takes precedence over this read.
+export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
+  const histories = useLatestRef(data.projectUpdates)
+  const workspace = data.workspace.urlKey
+  const epoch = data.sync?.authzEpoch
+  const key = data.issueCollectionPaged && ids.length ? JSON.stringify({ workspace, viewer: data.viewer.id, epoch, ids }) : ''
+  const [state, setState] = useState<{ key: string; values: Map<string, boolean> }>()
+  useEffect(() => {
+    if (!key) return
+    const requested = new Set<string>(JSON.parse(key).ids)
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, currentReadSession()])
+    const pending = new Set(requested)
+    async function load(values: string[]) {
+      const query = { schema: 1 as const, display: { grouping: 'No grouping', subGrouping: 'No grouping', showClosed: 'All' },
+        filters: [{ field: 'project', operator: 'is', values }] }
+      let cursor: string | undefined
+      // A large row can shorten the first page to fit the byte budget.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const page = await singleReadAttempt(signal, () => readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query, cursor, signal))
+        if (signal.aborted || (epoch && page.authzEpoch !== epoch)) return
+        const entries = page.items.filter(({ id }) => values.includes(id) && !pending.has(id))
+        if (entries.length) setState(previous => {
+          const next = new Map(previous?.key === key ? previous.values : undefined)
+          for (const { id } of entries) next.set(id, Boolean(page.latestUpdates?.[id]))
+          return { key, values: next }
+        })
+        if (!page.hasMore) break
+        cursor = page.nextCursor
+      }
+    }
+    // Coalesce activity received during a read. A newer event takes
+    // precedence over the outstanding answer for just that project.
+    let running = false
+    async function drain() {
+      if (running) return
+      running = true
+      while (pending.size && !signal.aborted) {
+        const values: string[] = []
+        for (const id of pending) {
+          pending.delete(id)
+          if (!histories.current?.[id]) values.push(id)
+          if (values.length === 100) break
+        }
+        // Unavailable windows keep the usual health fallback for those rows.
+        if (values.length) await load(values).catch(() => undefined)
+      }
+      running = false
+    }
+    const onActivity = (event: Event) => {
+      const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
+      if (target?.kind !== 'project' || !requested.has(target.id)) return
+      pending.add(target.id)
+      queueMicrotask(drain)
+    }
+    window.addEventListener('flow:pulse-activity', onActivity)
+    void drain()
+    return () => {
+      controller.abort()
+      window.removeEventListener('flow:pulse-activity', onActivity)
+    }
+  }, [epoch, histories, key, workspace])
+  return key ? state?.key === key ? state.values : empty : undefined
+}

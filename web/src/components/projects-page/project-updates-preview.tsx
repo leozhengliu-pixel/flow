@@ -1,3 +1,4 @@
+import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -38,6 +39,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
 }) {
   const { t } = useI18n()
   const window = useProjectUpdateWindow(project.id, legacyUpdates)
+  useRequestEntityUpdates('project', [window.enabled ? undefined : project.id])
   const updates = window.items
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)

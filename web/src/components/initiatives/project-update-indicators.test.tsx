@@ -1,0 +1,71 @@
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { makeBootstrap, project } from '@/test/fixtures'
+import type { ProjectUpdate } from '@/types/flow'
+import { useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
+
+afterEach(() => vi.unstubAllGlobals())
+
+function page(ids: string[], latestUpdates = {}, nextCursor?: string) {
+  return Response.json({
+    schema: 1, revision: '1', authzEpoch: 'epoch', items: ids.map(id => ({ id })), offset: 0,
+    total: ids.length, hasMore: Boolean(nextCursor), nextCursor, latestUpdates,
+    versions: Object.fromEntries(ids.map(id => [id, '1'])),
+  })
+}
+
+const paged = makeBootstrap({ issueCollectionPaged: true })
+const at = '2026-09-01T00:00:00Z'
+
+it('keeps successful windows after a refusal and uses only returned, requested rows', async () => {
+  const ids = Array.from({ length: 201 }, (_, i) => 'p' + i)
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(page(['p0', 'p200'], { p0: at, p1: at, p200: at }))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+    .mockResolvedValueOnce(page(['p200']))
+  vi.stubGlobal('fetch', fetch)
+  const { result } = renderHook(() => useProjectUpdateIndicators(paged, ids))
+  await waitFor(() => expect(result.current).toEqual(new Map([['p0', true], ['p200', false]])))
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('uses the cursor for a shortened page, with loaded histories taking precedence', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(page(['one'], {}, 'second')).mockResolvedValueOnce(page(['two'], { two: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result } = renderHook(() => useProjectHasUpdates(useProjectUpdateIndicators(paged, ['one', 'two'])))
+  const one = { ...project, id: 'one', health: 'onTrack' as const }
+  const two = { ...project, id: 'two', health: 'noUpdate' as const }
+  await waitFor(() => expect(result.current(two, {})).toBe(true))
+  expect(fetch.mock.calls[1][0]).toContain('cursor=second')
+  expect(result.current(one, {})).toBe(false)
+  expect(result.current(one, { one: [{} as ProjectUpdate] })).toBe(true)
+  expect(result.current(two, { two: [] })).toBe(false)
+})
+
+it('refreshes just changed projects and ignores a superseded response', async () => {
+  let finish!: (response: Response) => void
+  const first = new Promise<Response>(resolve => { finish = resolve })
+  const fetch = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce(page(['one']))
+  vi.stubGlobal('fetch', fetch)
+  const { result } = renderHook(() => useProjectUpdateIndicators(paged, ['one', 'two']))
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: { type: 'project.update_deleted', aggregateId: 'one' } }))
+    finish(page(['one', 'two'], { one: at, two: at }))
+  })
+  expect(result.current).toEqual(new Map([['two', true], ['one', false]]))
+  const query = JSON.parse(new URL(fetch.mock.calls[1][0], location.origin).searchParams.get('window')!)
+  expect(query.filters[0].values).toEqual(['one'])
+})
+
+it('cancels on a viewer change and skips full bootstraps, hidden rows and loaded histories', async () => {
+  const fetch = vi.fn().mockResolvedValue(page(['one'], { one: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result, rerender } = renderHook(({ data, ids }) => useProjectUpdateIndicators(data, ids), { initialProps: { data: paged, ids: ['one'] } })
+  await waitFor(() => expect(result.current?.get('one')).toBe(true))
+  rerender({ data: { ...paged, viewer: { ...paged.viewer, id: 'someone-else' }, projectUpdates: { one: [] } }, ids: ['one'] })
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(result.current?.has('one')).toBe(false)
+  rerender({ data: paged, ids: [] })
+  rerender({ data: makeBootstrap(), ids: ['one'] })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

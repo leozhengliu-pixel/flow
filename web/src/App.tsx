@@ -2326,12 +2326,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEntityUpdatesLoader(data, setData);
   useRequestEntityUpdates("project", selectedProject ? [selectedProject.id] : []);
   useRequestEntityUpdates("initiative", selectedInitiative ? [selectedInitiative.id] : []);
-  useRequestEntityUpdates(
-    "project",
-    selectedInitiative && data
-      ? data.projects.filter((project) => project.initiatives.includes(selectedInitiative.id) || selectedInitiative.projectIds?.includes(project.id)).map((project) => project.id)
-      : [],
-  );
   const cycleTeam =
     "teamKey" in route &&
     (route.kind === "team-cycles" ||
