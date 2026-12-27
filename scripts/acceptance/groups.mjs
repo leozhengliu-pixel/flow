@@ -73,7 +73,7 @@ async function bulkEdit(t) {
   const title = n => `Bulk row ${String(n).padStart(3, '0')}`
   const row = n => rows(page).filter({ hasText: title(n) })
   const bottom = () => list.evaluate(node => { node.scrollTop = node.scrollHeight })
-  const batch = '/api/issues/batch'
+  const batch = '/api/issue-records/batch'
   const edits = []
   page.on('request', request => {
     const path = new URL(request.url()).pathname
@@ -340,7 +340,7 @@ async function memberEdit(t) {
       await visible(row(title).getByRole('checkbox', { checked: true }))()
     }
     await step('Apply priority to the live selection', {
-      click: await chooseBulk(page, 2, 'priority', 'Medium'), write: post('/api/issues/batch', 200),
+      click: await chooseBulk(page, 2, 'priority', 'Medium'), write: post('/api/issue-records/batch', 200),
       feedback: gone(role(page, 'option', 'Medium')), done: gone(page.locator('[data-my-issues-bulk-bar]')),
     })
     await page.reload({ waitUntil: 'commit' })
