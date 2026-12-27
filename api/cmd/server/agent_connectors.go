@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
