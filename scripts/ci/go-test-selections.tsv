@@ -2660,6 +2660,8 @@ dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashLostReply
 dialect	./internal/store	TestIssueDeleteLinkedDuringEdit
+dialect	./internal/store	TestIssueDeleteLinkedRetryLimit
+dialect	./internal/store	TestIssueDeleteLinkedWriterPairs
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
