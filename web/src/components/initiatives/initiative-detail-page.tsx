@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { projectHasUpdates } from '@/lib/project-has-updates'
@@ -150,6 +151,7 @@ export function InitiativeDetailPage(props: Props) {
     if (props.viewer.active) ids.add(props.viewer.id)
     return ids
   }, [props.presence, props.viewer.active, props.viewer.id])
+  const dependencyUsers = useMemo(() => firstById(props.users), [props.users])
   const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds), [onlineUserIds, props.invitations, props.users])
   const desktop = useDesktopSettings()
   const [detailsOpen, setDetailsOpen] = useStoredBoolean(`flow:initiative:${initiative.id}:details`, desktop)
@@ -292,7 +294,7 @@ export function InitiativeDetailPage(props: Props) {
           status: project.status.name,
           milestone: (project.milestones ?? [])[0]?.name,
           team: (project.teamIds ?? []).map(id => props.teams.find(team => team.id === id)?.name).filter(Boolean).join(', '),
-          lead: project.lead?.displayName, member: (project.memberIds ?? []).map(id => props.users.find(user => user.id === id)?.displayName).find(Boolean), memberId: (project.memberIds ?? []).find(id => props.users.some(user => user.id === id)), memberAvatarUrl: (project.memberIds ?? []).map(id => props.users.find(user => user.id === id)?.avatarUrl).find(Boolean),
+          lead: project.lead?.displayName, member: (project.memberIds ?? []).map(id => dependencyUsers.get(id)?.displayName).find(Boolean), memberId: (project.memberIds ?? []).find(id => dependencyUsers.has(id)), memberAvatarUrl: (project.memberIds ?? []).map(id => dependencyUsers.get(id)?.avatarUrl).find(Boolean),
           priority: project.priorityLabel,
           targetDate: project.targetDate,
           progress: Math.round(project.progress * 100),
