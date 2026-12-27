@@ -131,7 +131,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   // Composite options share the legacy counting rules. Load their scoped summaries only when opened.
   // Relations shows counts only in search results.
   const needsRecords = Boolean(pagedIssueCounts && open && activeField && countFromRecords.has(activeField) && (activeField !== 'relations' || query.trim()))
-  const scoped = useScopedIssueRecords(issueCountData, issueCountScope?.query ?? {}, undefined, needsRecords)
+  const scoped = useScopedIssueRecords(issueCountData, issueCountScope?.query ?? {}, undefined, needsRecords, false, true)
   const scopedOptions = useMemo(() => needsRecords && issueCountData && !scoped.loading && !scoped.error
     ? explorerPropertyOptions(issueCountData, scoped.issues) : undefined,
   [needsRecords, issueCountData, scoped.issues, scoped.loading, scoped.error])

@@ -195,3 +195,34 @@ it.each(['patch', 'revision'])('keeps the last count refresh for a %s between tw
     expect(read).toHaveBeenCalledTimes(3)
   } finally { read.mockRestore(); vi.useRealTimers() }
 })
+
+it.each(['full patch', 'invalidations'])('refreshes subscriber counts once for %s', async mode => {
+  let current = makeBootstrap({ issueCollectionPaged: true, issues: [makeIssue({ id: '1', subscriberIds: [] })] })
+  const reads = vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => ({
+    items: current.issues, hasMore: false, total: current.issues.length,
+  }))
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const menu = () => <I18nProvider><MyIssuesFilterMenu open trigger={<button>Filter</button>}
+    onOpenChange={vi.fn()} onToggle={vi.fn()} issueCountScope={{ data: current, query: {} }}
+    availableFields={['subscribers']} options={() => [{ id: '', label: 'No subscribers' }]}/></I18nProvider>
+  try {
+    const view = render(menu())
+    vi.useFakeTimers()
+    fireEvent.mouseMove(screen.getByRole('option', { name: /^Subscribers/ }))
+    await advance(0)
+    const label = () => screen.getByRole('option', { name: /^No subscribers/ })
+    expect(label()).toHaveTextContent('1 issue')
+    const issue = makeIssue({ id: '2', subscriberIds: [] })
+    const result = applyRealtimePatch(current, { type: 'issue.updated', id: issue.id, actorId: 'other', createdAt: issue.updatedAt, payload: { issue } })
+    if (!result.handled) throw new Error('Expected an issue patch')
+    current = result.data
+    if (mode === 'full patch') view.rerender(menu())
+    else for (let n = 0; n < 3; n++) {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: current.workspace.urlKey, issueId: String(n) } }))
+      await advance(400)
+    }
+    await advance(5000)
+    expect(label()).toHaveTextContent('2 issues')
+    expect(reads).toHaveBeenCalledTimes(2)
+  } finally { reads.mockRestore(); vi.useRealTimers() }
+})

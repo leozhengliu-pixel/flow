@@ -34,10 +34,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (detail.issueId) ids.push(detail.issueId)
         if (ids.length) return patch.current(ids)
       }
-      if (queueCounts.current) {
-        if (!detail.force) queueCounts.current()
-        return
-      }
+      if (queueCounts.current) return detail.force ? undefined : queueCounts.current()
       clearTimeout(timer)
       timer = undefined
       if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
