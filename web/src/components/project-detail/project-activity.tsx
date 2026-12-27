@@ -300,7 +300,7 @@ function UpdateEntry({ changes, onComment, onDelete, onDeleteAttachment, onEdit,
   const { comment } = draft
   const postComment = () => {
     if (comment.trim()) void onComment(comment.trim(), draft.data).then(() => {
-      setDraft(current => current === draft ? { comment: '' } : current)
+      setDraft(current => current.comment === comment ? { comment: '' } : current)
     })
   }
   const composerSelectionActions = useComposerSelectionActions()
