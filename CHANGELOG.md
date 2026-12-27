@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The agent switch and overview now use the same workspace preference as the sidebar.
 - Review comments follow the current coding session preference when sending a comment to an agent.
 - Moving an issue now checks the destination team’s inherited estimate scale.
 - The Priority inbox switch in Notifications now updates the same preference as the Inbox display menu.
