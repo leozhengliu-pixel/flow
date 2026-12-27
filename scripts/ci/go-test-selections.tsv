@@ -2012,6 +2012,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo
 dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
+dialect	./cmd/server	TestWorkerChatRecoveredPayload
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatReplacementCancelsResume
 dialect	./cmd/server	TestWorkerChatReplyReadRetries

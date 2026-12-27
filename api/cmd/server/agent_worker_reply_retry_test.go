@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -176,5 +177,47 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 				t.Fatalf("headers %v, want %v", counts, baseline)
 			}
 		})
+	}
+}
+
+func TestWorkerChatRecoveredPayload(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, saved := range []bool{false, true} {
+			run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			if saved {
+				h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "response", "activityId": "end", "body": "Ready."}, 200)
+			}
+			expiry := time.UnixMilli(run.LeaseUntil + 1)
+			queued, _, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
+			if err != nil || len(queued) != 1 || queued[0].ID != run.ID {
+				t.Fatalf("release: %d %v", len(queued), err)
+			}
+			if !h.s.recoverWorkerChatRun(ctx, queued[0], true) {
+				t.Fatal("expected chat recovery")
+			}
+			claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: expiry})
+			if err != nil || len(claims) != 1 || claims[0].ID != run.ID || claims[0].Attempts != 2 {
+				t.Fatalf("reclaim: %d %v", len(claims), err)
+			}
+			call := runtimeCall{method: http.MethodGet, path: "/internal/agent-runtime/runs/" + run.ID + "/payload", worker: run.LeaseOwner}
+			payload := runtimeJSON[struct {
+				Settled bool `json:"settled"`
+			}](t, h.handler, call, 200)
+			if payload.Settled != saved {
+				t.Fatalf("saved=%t settled=%t", saved, payload.Settled)
+			}
+			if !saved {
+				h.call(t, claims[0], "/activities", map[string]any{"seq": 1, "type": "response", "activityId": "end", "body": "Ready."}, 200)
+			}
+			h.call(t, claims[0], "/complete", map[string]string{"status": "done"}, 200)
+			checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Ready.")
+			if saved {
+				if rows, err := repo.AgentRunActivities(ctx, run.ID, 2, 0); err != nil || len(rows) != 0 {
+					t.Fatalf("repeated activities=%d err=%v", len(rows), err)
+				}
+			}
+		}
 	}
 }

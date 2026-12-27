@@ -433,6 +433,17 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		return
 	}
 	response := map[string]any{"run": run, "principal": map[string]any{"mode": principal.Mode, "userId": principal.UserID, "appUserId": principal.AppUserID, "tools": principal.Tools}}
+	if info, ok := workerChatInfo(run); ok && run.Attempts > 1 {
+		if _, err := s.workerChatReplyFor(r.Context(), run, info); err != nil {
+			if errors.Is(err, errAgentLiveSkip) {
+				response["settled"] = true
+				writeJSON(w, http.StatusOK, response)
+			} else if !writeWorkerChatUnavailable(w, err) {
+				writeReceiverFailure(w, err, "the saved reply could not be read")
+			}
+			return
+		}
+	}
 	// Connector tools are discovered for the run here (once per run; /mcp serves them), so what discovery noticed
 	// (a selected connector that was skipped) comes with the payload, as an in-process loop run records it up front.
 	grant := &agentRunGrant{run: run, principal: principal}

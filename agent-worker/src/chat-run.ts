@@ -119,7 +119,7 @@ export class ChatActivityPoster {
 
   constructor(
     private readonly post: ChatPost,
-    private readonly options: { intervalMs?: number; retryDelaysMs?: number[]; onError?: (error: unknown) => void; onSettled?: () => void } = {},
+    private readonly options: { intervalMs?: number; retryDelaysMs?: number[]; onError?: (error: unknown, activity: ChatActivity) => void; onSettled?: () => void } = {},
   ) {}
 
   push(activity: FlowActivity) {
@@ -205,7 +205,7 @@ export class ChatActivityPoster {
           this.options.onSettled?.()
         }
       })
-      .catch(error => this.options.onError?.(error))
+      .catch(error => this.options.onError?.(error, numbered))
   }
 
   /** Posts one numbered activity, again with the same number while it fails in a way a retry may fix. */

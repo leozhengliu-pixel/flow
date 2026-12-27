@@ -18,6 +18,7 @@ type Start = {
   stall?: boolean
   finishLoop?: boolean
   responseErrors?: number[]
+  earlyDelta?: boolean
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -111,6 +112,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
     send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
+      if (start?.earlyDelta) sink({ type: 'text.delta', at: 0, delta: 'Ready', ephemeral: true })
       if (start?.responseErrors) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
       if (start?.finishLoop) {
         resolve(options.guard!({ op: 'finish', phase: 'reply', text: 'report' }).then(answer =>
@@ -452,5 +454,27 @@ for (const refusals of [1, 3, 4]) {
       seq: 1, type: 'response', activityId: 'end', body: 'Ready.',
     }))
     assert.deepEqual(result.completions, refusals === 4 ? [] : ['done'])
+  })
+}
+
+const chatDetails = { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } }
+
+test('chat completes after a refused delta and a saved response', async t => {
+  const result = await startup(t, { kind: 'chat', details: chatDetails, earlyDelta: true, responseErrors: Array(4).fill(503) })
+  assert.equal(result.activities.length, 5)
+  assert.deepEqual(result.activities.at(-1), { seq: 2, type: 'response', activityId: 'end', body: 'Ready.' })
+  assert.deepEqual(result.completions, ['done'])
+})
+
+for (const settled of [false, true]) {
+  test(`recovered chat checks settlement before opening a session (${settled})`, async t => {
+    const completions: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/complete')) completions.push(JSON.parse(String(init.body)).status)
+      return Response.json(url.endsWith('/token') ? { token: 'test' } : {})
+    })
+    const result = await startup(t, { kind: 'chat', attempts: 2, details: { ...chatDetails, settled } })
+    assert.equal(result.sessions, settled ? 0 : 1)
+    assert.deepEqual(completions, ['done'])
   })
 }

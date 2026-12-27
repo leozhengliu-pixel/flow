@@ -73,6 +73,7 @@ export type RunPayload = {
   run: AgentRun
   principal: { mode: string; userId: string; tools?: string[] }
   context?: { system: string; latestPrompt: string; messages?: PromptMessage[] }
+  settled?: boolean
   chat?: ChatRunInfo
   thread?: ThreadRunInfo
   loop?: LoopRunInfo

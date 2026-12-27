@@ -107,6 +107,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     await complete('canceled')
     return
   }
+  if (run.kind === 'chat' && run.attempts > 1 && details?.settled) return complete('done')
   for (const notice of details?.notices ?? []) log(`${run.id} notice${isLoop ? '' : `: ${notice}`}`)
   // A chat reply (chat-run.ts): its conversation comes from Flow, and its activities write the reply on Flow.
   const chat = run.kind === 'chat' ? details?.chat : undefined
@@ -141,8 +142,8 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
   const poster: { push(activity: FlowActivity): void; drain(): Promise<void> } | undefined = chat
     ? new ChatActivityPoster(activity => client.activity(run.id, activity), {
-      onError(error) {
-        if (retryablePostError(error)) activityUnavailable = true
+      onError(error, activity) {
+        if (activity.type === 'response' && retryablePostError(error)) activityUnavailable = true
         onError(error)
       },
       // The reply was settled on Flow (stopped, edited away): the run stops too.
