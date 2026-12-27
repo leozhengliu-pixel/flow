@@ -69,7 +69,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	if (pattern == "GET /api/issue-records" || pattern == "GET /api/issue-records/groups") &&
 		r.URL.RawPath == "" && r.Header.Get("X-Workspace-Key") == workspace {
-		if q := r.URL.Query(); q.Get("includeStatusHistory") == "true" && q.Get("releaseId") == "" && !connectionRequested(r) {
+		if q := r.URL.Query(); (q.Get("includeStatusHistory") == "true" || q.Get("releaseId") != "") && !connectionRequested(r) {
 			rule = routeReadRule{mode: snapshotOnly, cookie: true, early: true}
 		}
 	}

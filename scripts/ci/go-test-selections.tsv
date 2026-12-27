@@ -811,6 +811,7 @@ dialect	./cmd/server	TestIssueRecordAuthorizationDifferential
 dialect	./cmd/server	TestIssueReferenceDeletion
 dialect	./cmd/server	TestIssueRelatedDuringPeerLag
 dialect	./cmd/server	TestIssueRelationRoutesDifferential
+dialect	./cmd/server	TestIssueReleasePagesDuringPeerLag
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent

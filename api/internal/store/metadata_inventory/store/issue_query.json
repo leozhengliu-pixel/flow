@@ -5,7 +5,7 @@
     "releaseAssociatedIssueIDs": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Without a legacy view, bounded issue queries read the releases field through the scoped metadata accessor. The release ID and slug matching and the resulting issue scope stay the same.",
+      "reason": "Pinned browser pages and groups select matching release IDs, slugs and issue IDs at the transaction stamp. Bounded queries without a workspace read use the scoped metadata accessor. Both paths sort the same membership IDs for cursor scope.",
       "accessors": ["WorkspaceMetadataFieldsScoped"]
     },
     "PagedWorkspaceMetadata": {

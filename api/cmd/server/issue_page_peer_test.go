@@ -94,3 +94,44 @@ func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
 	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-previous")
 }
+
+func TestIssueReleasePagesDuringPeerLag(t *testing.T) {
+	p, client, user := issuePagePeer(t, func(data *domain.Bootstrap) {
+		data.Releases = append(data.Releases,
+			domain.Release{ID: "page-release", SlugID: "orchard", Name: "Orchard", IssueIDs: []string{"page-second", "page-hidden", "page-first"}},
+			domain.Release{ID: "other-release", SlugID: "calendar", Name: "Calendar", IssueIDs: []string{"page-third", "page-first"}})
+	})
+	groupClient, groupUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Group reader", idgen.New("groups-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/issue-records?projection=list&releaseId=page-release&limit=1&sort=title&includeTotal=true"
+	w := compareIssuePeerPage(t, p, handler, client, path, "page-first", "page-hidden", "page-second", "page-third")
+	page := decodeRecorder[store.IssueRecordPage](t, w, http.StatusOK)
+	if page.Total != 2 || len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatal("expected two visible release issues across two pages")
+	}
+	next := path + "&cursor=" + url.QueryEscape(page.NextCursor)
+	compareIssuePeerPage(t, p, handler, client, next, "page-second", "page-first", "page-third", "page-hidden")
+	compareIssuePeerPage(t, p, handler, client, "/api/issue-records?projection=list&releaseId=orchard&includeStatusHistory=true", "statusIntervals", "page-third", "page-hidden")
+	compareIssuePeerPage(t, p, handler, client, "/api/issue-records?projection=list&releaseId=unknown&includeTotal=true", `"total":0`, "page-first")
+	const groups = "/api/issue-records/groups?groupBy=team&releaseId=orchard,other-release&aggregate=estimatePoints"
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":3`, p.private)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.release", "", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Releases {
+			if data.Releases[i].ID == "page-release" {
+				data.Releases[i].IssueIDs = []string{"page-third"}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []http.Handler{p.host.Config.Handler, handler} {
+		if changed := browserPeerGET(t, p, h, client, next); changed.Code != http.StatusBadRequest {
+			t.Fatalf("cursor after release membership changed: %d", changed.Code)
+		}
+	}
+	compareIssuePeerPage(t, p, handler, client, path, "page-third", "page-first", "page-second")
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":2`, p.private)
+	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
+	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-third")
+}
