@@ -77,7 +77,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     stream = options
     return () => {}
   })
-  const cache = new PagedIssueCache(mode === 'loaded' || mode === 'filtered' ? 2 : 1)
+  const cache = new PagedIssueCache(mode === 'offscreen' ? 3 : mode === 'loaded' || mode === 'filtered' ? 2 : 1)
   vi.spyOn(lists, 'issueListState').mockReturnValue({ cache, groups: [] })
   const createdAt = '2026-08-01T00:00:00Z'
   const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
@@ -89,8 +89,9 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const estimating = mode === 'cycle' || mode === 'points'
   if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true }))
   if (mode === 'cycle') await CycleDetailPage.preload()
-  const issues = Array.from({ length: mode === 'many' ? 10 : 3 }, (_, i) => i + 1).map(number => makeIssue({
+  const issues = Array.from({ length: mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
     ...(mode === 'cycle' && { cycleId: cycle.id }),
+    ...(mode === 'offscreen' && { estimate: 3 }),
     ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
     ...(nested && (number === 1 ? { state: backlog, subIssueIds: ['row-2'] } : number === 2 ? { parentId: 'row-1' } : {})),
     id: `row-${number}`, identifier: `TST-${number}`, number, version: number, title: `Task ${number}`, project,
@@ -114,7 +115,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const records = '/api/issue-records'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams } = new URL(url, location.origin)
-    if (init.method === 'DELETE') deletes.push(path)
+    if (init.method === 'DELETE') { deletes.push(path); return new Response(null, { status: 204 }) }
     if (path === '/api/auth/session') return Response.json({ user: viewer })
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (path === records + '/bootstrap') return Response.json(data)
@@ -694,4 +695,75 @@ it('drops a cached selection when its required label is deleted', async () => {
   expect(screen.getByText('1 selected')).toBeVisible()
   act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', labelIds: [label.id] } })) })
   expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it.each(['offscreen', 'collapsed', 'moved', 'archived'])('rechecks the %s selection after delete confirmation', async mode => {
+  if (mode === 'collapsed') filterHighPriority()
+  else localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'points', field: 'estimate', fieldLabel: 'Estimate', value: '3', valueLabel: '3', operator: 'is' },
+  ]))
+  const { cache, issues, reads, deletes } = await openProject(false, undefined, undefined, mode === 'collapsed' ? 'loaded' : 'offscreen')
+  const error = vi.spyOn(toast, 'error')
+  const gate = deferred()
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  await selectRow(1)
+  await selectRow(2)
+  const index = mode === 'collapsed' ? 1 : 0
+  if (mode === 'collapsed') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueIds: ['row-2'] } })) })
+    fireEvent.click(screen.getByLabelText('Collapse group'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  }
+  expect(cache.contains(issues[index].id)).toBe(true)
+  expect(screen.queryByText(issues[index].title)).toBeNull()
+  expect(screen.getByText('2 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Delete selection'))
+  expect(confirm).toHaveBeenCalledWith('Delete 2 issues?', expect.anything())
+  expect(reads).toEqual([])
+  const change = mode === 'collapsed' ? { priority: 4 as const } : mode === 'moved' ? { project: undefined }
+    : mode === 'archived' ? { archivedAt: new Date().toISOString() } : { estimate: 5 }
+  issues[index] = { ...issues[index], version: 5, ...change }
+  gate.release()
+  await flush()
+  expect(deletes).toEqual(['/api/issue-records/' + issues[1 - index].id])
+  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(error).toHaveBeenCalledWith('Issue changed in another session')
+  expect(screen.queryByText('Delete selection')).toBeNull()
+})
+
+it('keeps the selection when a confirmed delete read fails', async () => {
+  const { deletes } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  await selectRow(1)
+  await selectRow(2)
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(deletes).toEqual([])
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it.each([1, 2])('clears just the successful priority edits with %i offscreen', async count => {
+  const gate = deferred()
+  const { patches, cache } = await openProject(false, undefined, gate.promise, 'offscreen')
+  const rows = count === 1 ? [2, 3] : [1, 2]
+  for (const number of rows) await selectRow(number)
+  if (count === 2) {
+    fireEvent.click(screen.getByText('Scroll'))
+    await flush()
+  }
+  for (const number of rows) expect(cache.contains('row-' + number)).toBe(true)
+  expect(screen.getByText('2 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id).sort()).toEqual(rows.map(number => 'row-' + number))
+  if (count === 1) await selectRow(4)
+  gate.release()
+  await flush()
+  if (count === 1) {
+    expect(screen.getByText('1 selected')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Select issue' })).toBeChecked()
+  } else expect(screen.queryByText('Prioritize')).toBeNull()
 })
