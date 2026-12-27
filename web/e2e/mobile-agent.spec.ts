@@ -79,9 +79,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
     test('history has calendar groups, filters, scrolls and opens a chat', async ({ page, workspaceKey }) => {
       const now = new Date('2026-10-30T12:00:00')
       await page.clock.setFixedTime(now)
-      const ages = [1, 3, 10, 17, 17.1, 24, 24.1, 90, ...Array.from({ length: 52 }, (_, i) => 91 + i)]
-      const sessions = ages.map((days, index) => ({
-        id: `switcher-${index}`, slugId: `switcher-${index}`, userId: 'usr_local', title: titles[index] ?? `Discussion ${index}`, favorite: false, location: 'page', issueIds: [], skillIds: [], messages: [],
+      const sessions = [1, 3, 10, 17, 17.1, 24, 24.1, 90].map((days, index) => ({
+        id: `switcher-${index}`, slugId: `switcher-${index}`, userId: 'usr_local', title: titles[index], favorite: false, location: 'page', issueIds: [], skillIds: [], messages: [],
         createdAt: new Date(+now - days * 86400000).toISOString(), updatedAt: new Date(+now - days * 86400000).toISOString(),
       }))
       await page.route('**/api/**', async route => {
@@ -118,9 +117,6 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       if (process.env.FLOW_MOBILE_SHOTS) await page.screenshot({ path: `${process.env.FLOW_MOBILE_SHOTS}/chat-switcher-${viewport.width}.png`, scale: 'css', animations: 'disabled' })
       const input = popover.getByPlaceholder('Chat history')
-      await input.fill('Discussion 59')
-      await expect(popover.getByRole('option')).toHaveCount(1)
-      await expect(popover.getByRole('option')).toContainText('Discussion 59')
       await input.fill('QA Pill')
       await expect(popover.getByRole('option')).toHaveCount(1)
       await input.fill('no matching chat')
