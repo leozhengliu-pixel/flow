@@ -672,16 +672,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
           if (!removed.has(issue.id) && (unique.get(issue.id)?.version ?? -1) < (issue.version ?? 0)) unique.set(issue.id, issue)
         }
         const current = dataRef.current
-        const refreshed = new Map(cache.records().map(issue => [issue.id, issue]))
+        const refreshed = new Map(cache.records(true).map(issue => [issue.id, issue]))
         for (const issue of current.issues) if ((issue.version ?? 0) >= (refreshed.get(issue.id)?.version ?? 0)) refreshed.set(issue.id, issue)
-        const filter = { and: [query.filter ?? {}, ...(query.nested ? [] : [pagedGroupFilter(query, group.value, current)])] }
+        const filter = { and: [query.filter ?? {}, pagedGroupFilter(query, group.value, current)] }
         const scope = { ...query, filter }
+        const nestedIds = query.nested ? new Set(unique.keys()) : undefined
         for (const [id, issue] of refreshed) {
           const original = unique.get(id)
           if (!original || (issue.version ?? 0) <= (original.version ?? 0)) continue
-          const unchanged = () => !issueQueryChanged(original, issue, scope, 'filter')
-          if ((query.q && (original.title !== issue.title || original.description !== issue.description)) ||
-            !issueMayMatchQuery(issue, scope, current, unchanged)) unique.delete(id)
+          const nestedChild = issue.parentId && nestedIds?.has(issue.parentId)
+          if (!issueMayMatchQuery(issue, nestedChild ? query : scope, current)) unique.delete(id)
         }
         pages.forEach(({ page, cursor, removed }, index) => {
           const items = page.items.flatMap(({ id }) => {
