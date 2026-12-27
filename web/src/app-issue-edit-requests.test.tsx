@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { Fragment, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
+import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
 import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
@@ -291,9 +292,9 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   const assigned = !local && page === 'assigned'
   const byPriority = !local && page === 'list'
   const byOrder = !local && page === 'board'
-  const chart = cycleBoard ? { [graph]: 1 } : {}
-  const single = { ...shared(1), ...chart }
-  expect(await measure('status')).toEqual({ ...single, ...((assigned || byPriority || byOrder) && refresh(1)) })
+  const chart = page === 'cycle' ? { [graph]: 1 } : {}
+  const single = shared(1)
+  expect(await measure('status')).toEqual({ ...single, ...chart, ...((assigned || byPriority || byOrder) && refresh(1)) })
   if (page === 'cycle') expect(document.querySelector('[data-cycle-progress]')).toHaveTextContent('Started1')
   expect(await measure('priority')).toEqual({ ...single, ...((assigned || byPriority) && refresh(1)) })
   expect(await measure('order')).toEqual({ ...single, ...((assigned || byOrder) && refresh(1)) })
@@ -301,7 +302,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unreadCount))
   if (detail) expect(document.body.textContent).toContain('New reply')
-  expect(await measure('burst')).toEqual({ ...shared(10), ...chart, ...((assigned || byPriority) && refresh(10)) })
+  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(10)) })
   expect(inboxUnread.state.count).toBe(unreadCount)
   expect(disk.shadowWrites).toEqual([])
   if (journal) expect(disk.head()).toBe(String(seq))
@@ -327,4 +328,38 @@ it('counts issue action reads when the writer replaces an optimistic comment', a
   expect(reads.splice(0)).toEqual([endpoint])
   await act(async () => view.rerender(timeline([{ ...temporary, id: 'comment-1', version: 1 }])))
   expect(reads).toEqual([endpoint])
+})
+
+it('keeps the first graph deadline, reads the last change and drops pending reads on access or scope changes', async () => {
+  vi.useFakeTimers()
+  const reads: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    reads.push(url)
+    return Response.json({})
+  })
+  const view = renderHook(({ id, key }: { id?: string; key: string }) => useCycleGraph(id, key),
+    { initialProps: { id: 'one', key: 'initial' } })
+  await advance(250)
+  reads.length = 0
+  for (let i = 0; i < 11; i++) {
+    view.rerender({ id: 'one', key: String(i) })
+    await advance(200)
+    if (i === 1) expect(reads).toEqual(['/api/cycles/one/graph'])
+    if (i === 5) expect(reads.length).toBeGreaterThan(1)
+  }
+  const before = reads.length
+  await advance(250)
+  expect(reads.length).toBe(before + 1)
+  reads.length = 0
+  view.rerender({ id: 'one', key: 'pending' })
+  view.rerender({ id: undefined, key: 'lost access' })
+  await advance(1000)
+  expect(reads).toEqual([])
+  view.rerender({ id: 'one', key: 'pending' })
+  view.rerender({ id: 'two', key: 'new workspace' })
+  await advance(250)
+  view.rerender({ id: 'two', key: 'pending' })
+  view.unmount()
+  await advance(1000)
+  expect(reads).toEqual(['/api/cycles/two/graph'])
 })

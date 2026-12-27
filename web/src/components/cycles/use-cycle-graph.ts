@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { getCycleGraph, type CycleGraphData } from '@/lib/api'
 
@@ -9,14 +9,18 @@ import { getCycleGraph, type CycleGraphData } from '@/lib/api'
  */
 export function useCycleGraph(cycleId: string | undefined, refreshKey = '') {
   const [state, setState] = useState<{ cycleId?: string; graph?: CycleGraphData; error?: boolean }>({})
+  const deadline = useRef(0)
+  useEffect(() => { deadline.current = 0 }, [cycleId])
   useEffect(() => {
     if (!cycleId) return
     let cancelled = false
+    deadline.current ||= Date.now() + (refreshKey ? 250 : 0)
     const timer = window.setTimeout(() => {
+      deadline.current = 0
       getCycleGraph(cycleId)
         .then(graph => { if (!cancelled) setState({ cycleId, graph }) })
         .catch(() => { if (!cancelled) setState(current => current.cycleId === cycleId ? { ...current, error: true } : { cycleId, error: true }) })
-    }, refreshKey ? 250 : 0)
+    }, Math.max(0, deadline.current - Date.now()))
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [cycleId, refreshKey])
   const current = state.cycleId === cycleId ? state : {}

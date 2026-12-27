@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cycle boards skip graph requests when the panel is closed or only priority or issue order changes.
 - Creating, editing or deleting a meeting no longer loads every issue and discussion in the workspace.
 - Agent comment tools skip unrelated issues and comments when writing to documents, project updates and initiative updates.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
