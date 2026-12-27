@@ -42,7 +42,7 @@ func (s *server) listDrafts(w http.ResponseWriter, r *http.Request) {
 	if !s.validateResourceWindowAccess(w, r, access) {
 		return
 	}
-	writeJSON(w, http.StatusOK, drafts)
+	s.writeIssueRead(w, r, drafts)
 }
 
 func (s *server) draftRecordValidator(r *http.Request, repo *store.SQLiteStore) (func(*domain.Bootstrap, domain.Draft) error, error) {

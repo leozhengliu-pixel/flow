@@ -17,6 +17,7 @@ type issueReadRetryKey struct{}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
+	detached                      context.Context
 	request                       http.Request
 	collections                   store.WriteCollections
 	detail                        issueDetailStart
@@ -90,7 +91,10 @@ func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any
 // credential and epoch. False means a denial or retry took over the response.
 func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, beforeRetry func()) bool {
 	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
-		live, err := read.End()
+		live, err := read.detached, error(nil)
+		if live == nil {
+			live, err = read.End()
+		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return false

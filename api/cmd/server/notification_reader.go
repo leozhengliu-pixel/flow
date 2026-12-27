@@ -25,7 +25,7 @@ func (s *server) readNotificationsWithRetries(ctx context.Context, query store.N
 		return read(query)
 	}
 	err := s.readNotificationsOnce(ctx, query, read)
-	for attempt := 0; attempt < retries && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
+	for attempt := 0; attempt < retries && ctx.Value(issueReadSnapshotKey{}) == nil && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
 		err = s.readNotificationsOnce(ctx, query, read)
 	}
 	return err

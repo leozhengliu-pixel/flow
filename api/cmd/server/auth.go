@@ -1198,7 +1198,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
-	if streamRead {
+	if streamRead || snapshot && (r.URL.Path == "/api/notifications" || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
@@ -1625,7 +1625,7 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
-	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) {
+	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.
 	}
 	if _, matched := scaleEscapedRouteParts(r, "/api/teams/{id}/default-favorites"); matched {

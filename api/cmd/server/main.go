@@ -3043,6 +3043,9 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		result, err = s.queryReadableNotifications(r.Context(), query)
+		if (err == nil || errors.Is(err, store.ErrResourceAccessChanged)) && !s.validateIssueRead(w, r, nil) {
+			return
+		}
 		if err != nil && s.writePolicyMoved(w, r, &err) {
 			return
 		}

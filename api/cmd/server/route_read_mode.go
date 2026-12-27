@@ -22,6 +22,7 @@ type routeReadRule struct {
 	mode   routeReadMode
 	reason string
 	waitIf func(*server, *http.Request) string
+	cookie bool
 }
 
 func waitForInstall(reason string) routeReadRule {
@@ -50,6 +51,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		if key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
 			return waitForInstall("application grants require current team and registration directories")
 		}
+	}
+	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: &routeWriteRule{}}).bindCredential(r)) {
+		return waitForInstall("personal snapshots require a browser session")
 	}
 	if rule.waitIf != nil {
 		if reason := rule.waitIf(s, r); reason != "" {
@@ -174,7 +178,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/documents/{id}/history/{revisionId}":   waitResources,
 	"GET /api/documents/{id}/permissions":            waitResources,
 	"GET /api/documents/{id}/subscribers":            waitResources,
-	"GET /api/drafts":                                waitResources,
+	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},
 	"GET /api/initiatives/{id}":                      waitResources,
 	"GET /api/initiatives/{id}/history":              waitResources,
 	"GET /api/initiatives/{id}/relations":            waitResources,
@@ -237,20 +241,20 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/loop-config":                                             waitSettings,
 	"GET /api/loop-templates":                                          waitSettings,
 	"GET /api/notification-preferences":                                waitSettings,
-	"GET /api/notifications":                                           waitSettings,
+	"GET /api/notifications":                                           {mode: snapshotOnly, cookie: true},
 	"GET /api/notifications/state":                                     waitSettings,
 	"GET /api/oauth-applications":                                      waitSettings,
 	"GET /api/oauth-applications/{id}":                                 waitSettings,
 	"GET /api/oauth-applications/{id}/webhook":                         waitSettings,
 	"GET /api/oauth/installation":                                      waitSettings,
 	"GET /api/oauth/installation-teams":                                waitSettings,
-	"GET /api/pulse/capabilities":                                      waitSettings,
+	"GET /api/pulse/capabilities":                                      {mode: snapshotOnly, cookie: true},
 	"GET /api/pulse/feed":                                              waitSettings,
 	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     waitSettings,
 	"GET /api/pulse/subscriptions/{type}/{id}":                         waitSettings,
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,
 	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
-	"GET /api/pulse/unread":                                            waitSettings,
+	"GET /api/pulse/unread":                                            {mode: snapshotOnly, cookie: true},
 	"GET /api/resource-windows/members":                                waitSettings,
 	"GET /api/resource-windows/trash":                                  waitSettings,
 	"GET /api/reviews":                                                 waitSettings,

@@ -665,7 +665,7 @@ func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
 	defer read.Close()
 	snapshot := read.Snapshot
 	count, latest := rules.pulseUnread(viewer, pulseLastSeen(snapshot, viewer.ID), now)
-	writeJSON(w, http.StatusOK, map[string]any{"count": count, "latestAt": latest})
+	s.writeIssueRead(w, r, map[string]any{"count": count, "latestAt": latest})
 }
 
 // postPulseSeen moves the viewer's Pulse last-seen time forward. It writes

@@ -133,22 +133,30 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 		}
 		return &PulseRead{Snapshot: snapshot, store: s, workspace: workspace}, true, nil
 	}
-	owner, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
-	if err != nil || !found {
-		return nil, found, err
-	}
-	read := &PulseRead{Snapshot: &PulseFeedSnapshot{}, store: s, owner: owner, workspace: workspace}
+	read := &PulseRead{Snapshot: &PulseFeedSnapshot{}, store: s, workspace: workspace}
 	defer func() {
 		if err != nil {
 			read.Close()
 		}
 	}()
-	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); schedule && batch != nil && batch.owner.source != nil {
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && selection == pulseReadUnread {
+		stamp, _, ok := s.pinnedSnapshotStamp(ctx, binding.reader, workspace)
+		if !ok {
+			return nil, false, ErrPeerSnapshotRequired
+		}
+		owner := &ResourceRead{store: s}
+		read.releases = append(read.releases, owner.Close)
+		fields := strings.Fields("workspace workspaceSettings userSettings teamSettings users teams projects initiatives initiativeRelations subscriptions projectUpdates initiativeUpdates")
+		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, stamp, fields)
+		read.source, owner.source = owner.source, nil
+	} else if read.owner, found, err = s.BeginInstalledMetadataRead(ctx, workspace); err != nil || !found {
+		return nil, found, err
+	} else if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); schedule && batch != nil && batch.owner.source != nil {
 		if err = batch.owner.source.Retain(); err == nil {
 			read.source = batch.owner.source
 		}
 	} else {
-		read.source, err = owner.retainSource(ctx, owner.workspace)
+		read.source, err = read.owner.retainSource(ctx, read.owner.workspace)
 	}
 	if err != nil {
 		return nil, true, err

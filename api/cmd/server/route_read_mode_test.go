@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
+		waitEvents.reason:    8, waitResources.reason: 37, waitSettings.reason: 72,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	for pattern, temperature := range scaleRouteTemperature {
@@ -49,9 +49,10 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	// The inbox checks visibility against installed workspace policy.
-	if rule := routeReadModes["GET /api/notifications"]; rule.mode != installedWait || rule.reason != waitSettings.reason {
-		t.Error("review the inbox wait when its access check changes")
+	for _, path := range []string{"notifications", "drafts", "pulse/unread", "pulse/capabilities"} {
+		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
+			t.Errorf("%s needs browser snapshot admission", path)
+		}
 	}
 	if !maps.Equal(waits, expected) {
 		t.Errorf("installed wait registrations %v, reviewed %v", waits, expected)
@@ -68,6 +69,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
+		"POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
 		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
@@ -180,10 +183,27 @@ func TestRouteReadModeVariants(t *testing.T) {
 	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
 	check(inbox, "workspace", installedWait)
 	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
-	check(inbox, "workspace", installedWait)
+	check(inbox, "workspace", snapshotOnly)
 	check(inbox.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "other", Active: true})), "workspace", installedWait)
+	for _, path := range []string{"/api/drafts", "/api/pulse/capabilities", "/api/pulse/unread"} {
+		req := inbox.Clone(session)
+		req.URL.Path = path
+		check(req, "workspace", snapshotOnly)
+		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+	}
+	for _, path := range []string{"/api/recent", "/api/realtime/presence"} {
+		req := httptest.NewRequestWithContext(session, http.MethodPost, path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+		if rule := svc.routeWriteRule(req); rule == nil || rule.keys || rule.grant == nil {
+			t.Errorf("%s needs browser write admission", path)
+		}
+		req.URL.RawQuery = "other=1"
+		if svc.routeWriteRule(req) != nil {
+			t.Errorf("%s admitted outside the point route", path)
+		}
+	}
 	state := inbox.Clone(session)
 	state.URL.Path = "/api/notifications/state"
 	check(state, "workspace", installedWait)
