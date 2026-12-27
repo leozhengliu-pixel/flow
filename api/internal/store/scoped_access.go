@@ -515,9 +515,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
-		addMember := false
 		if joining && hasActor && join.checkedID == workspaceID {
-			join.Role, join.Added = "", false
 			if tx.dialect != "sqlite" {
 				if s.metadataResidency.requireCoverage {
 					if err := lockDocumentJournalMode(ctx, tx); err != nil {
@@ -532,14 +530,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			var status string
-			err := tx.QueryRowContext(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, actor.ID).Scan(&join.Role, &status)
+			err := tx.QueryRowContext(ctx, "SELECT status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, actor.ID).Scan(&status)
 			if err == nil && status != "active" {
 				return ErrAuthForbidden
 			}
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			addMember = err != nil
 		}
 		var sessionStart, sessionEnd string
 		if isSummary {
@@ -727,7 +724,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			loadScope, inlineFields, inputLimit, releaseInline, err := s.prepareScopedInlineSelection(ctx, tx, workspace, logicalSource, scope)
 			if joining && err == ErrMetadataWorkBudget && slices.Contains(scope.Fields, "users") {
-				join.Full = true
+				*join.full = true
 				return ErrNoMutation
 			}
 			if err != nil {
@@ -891,14 +888,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			if joining {
 				const total = "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND scope_id=''"
-				if err := tx.QueryRowContext(ctx, total, workspace).Scan(&join.Count); err != nil {
+				if err := tx.QueryRowContext(ctx, total, workspace).Scan(join.count); err != nil {
 					return err
-				}
-				if addMember {
-					if join.Role, err = s.addInviteLinkMember(ctx, tx, workspaceID, workspace, actor.ID); err != nil {
-						return err
-					}
-					join.Added = true
 				}
 			}
 			traceMark(ctx, "callback")
@@ -1558,63 +1549,14 @@ func scanMetadataHeaders(ctx context.Context, tx *sqlTx, workspace, kind string,
 type inviteLinkJoinKey struct{}
 type inviteLinkJoin struct {
 	checkedID string
-	*InviteLinkResult
+	count     *int
+	full      *bool
 }
 
-// InviteLinkResult reports a scoped join.
-type InviteLinkResult struct {
-	Count int    // issues in the workspace, or -1
-	Full  bool   // the directory needs the complete writer
-	Role  string // the stored membership, empty if the write did not check it
-	Added bool   // the membership is new
-}
-
-// WithInviteLinkJoin binds the member precheck, membership and response count
-// to the scoped join only. Ordinary callbacks still receive the issues.
-func WithInviteLinkJoin(ctx context.Context, checkedID string, result *InviteLinkResult) context.Context {
-	return context.WithValue(WithScopedSelectionWrite(ctx), inviteLinkJoinKey{}, inviteLinkJoin{checkedID, result})
-}
-
-// addInviteLinkMember stores the membership together with the join.
-func (s *SQLiteStore) addInviteLinkMember(ctx context.Context, tx *sqlTx, workspaceID, workspace, userID string) (string, error) {
-	var enabled sql.NullBool
-	err := tx.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings' AND record_key='scimEnabled'", workspace).Scan(&enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_id=?", workspaceID).Scan(&enabled)
-	}
-	if err != nil {
-		return "", err
-	}
-	role := "member"
-	if enabled.Bool {
-		if role, err = joiningDirectoryRole(ctx, tx, workspaceID, userID, role); err != nil {
-			return "", err
-		}
-	}
-	now := formatStoredTime(time.Now())
-	added, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", now, now)
-	if err != nil {
-		return "", err
-	}
-	if n, err := added.RowsAffected(); err != nil {
-		return "", err
-	} else if n == 0 {
-		return "", ErrConcurrentWrite
-	}
-	return role, nil
-}
-
-// joiningDirectoryRole keeps the role of a person the directory manages.
-func joiningDirectoryRole(ctx context.Context, tx *sqlTx, workspaceID, userID, role string) (string, error) {
-	var direct string
-	err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
-	if errors.Is(err, sql.ErrNoRows) {
-		return role, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+// WithInviteLinkJoin binds the member precheck and response count to the
+// scoped join only. Ordinary callbacks still receive the issues themselves.
+func WithInviteLinkJoin(ctx context.Context, checkedID string, count *int, full *bool) context.Context {
+	return context.WithValue(WithScopedSelectionWrite(ctx), inviteLinkJoinKey{}, inviteLinkJoin{checkedID, count, full})
 }
 
 // Use the locked generation because the filter index omits archived and unlinked requests.

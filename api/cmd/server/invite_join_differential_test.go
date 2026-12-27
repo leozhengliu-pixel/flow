@@ -81,12 +81,9 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 	}
 	if err == nil {
 		// The stored membership decides access and the answered role.
-		if _, _, missing := repo.WorkspaceRole(ctx, ws.ID, user.ID); errors.Is(missing, store.ErrAuthForbidden) {
-			joined, err = true, repo.EnsureWorkspaceMembership(ctx, ws.ID, user.ID)
-		}
-		if err == nil {
-			answer.Role, _, err = repo.WorkspaceRole(ctx, ws.ID, user.ID)
-		}
+		var added bool
+		answer.Role, added, err = repo.AddInviteLinkMember(ctx, ws.ID, user.ID)
+		joined = joined || added
 	}
 	if err == nil && joined {
 		d, ok := repo.WorkspaceMetadata(ws.URLKey)
@@ -159,8 +156,20 @@ func TestInviteJoinDifferential(t *testing.T) {
 			if tc.name == "same person" {
 				people = append(people, user)
 			}
+			db := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), key: ws.URLKey}
+			db.query(t, "SELECT 1 FROM workspace_states WHERE workspace_key=?", ws.URLKey).Close()
+			defer func() { _ = db.reader.Close() }()
+			var newcomers []string
+			for _, user := range people {
+				if _, _, err := repo.WorkspaceRole(ctx, ws.ID, user.ID); errors.Is(err, store.ErrAuthForbidden) {
+					newcomers = append(newcomers, user.ID)
+				}
+			}
 			var want string
 			for _, full := range []bool{true, false} {
+				for _, id := range newcomers {
+					metadataReloadSourceExec(t, db, "DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, id)
+				}
 				err := repo.MutateWorkspace(ctx, ws.URLKey, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
 					d.Users = []domain.User{owner}
 					d.Members = []domain.WorkspaceMember{{User: owner, Role: "owner", Status: "active", JoinedAt: ws.CreatedAt}}

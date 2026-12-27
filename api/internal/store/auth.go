@@ -2369,8 +2369,16 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			restore = restore && domain.InheritsParentTeams(role)
 		}
 		if joining && enabled.Bool {
-			if role, err = joiningDirectoryRole(ctx, tx, workspaceID, userID, role); err != nil {
+			var direct string
+			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if err == nil {
+				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		var allowed []string

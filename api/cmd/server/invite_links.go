@@ -188,6 +188,10 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Authentication required")
 		return
 	}
+	if user.App {
+		respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+		return
+	}
 	// A workspace created on another server a moment ago holds the link too.
 	if err := s.store.LoadMissingWorkspaces(r.Context()); err != nil {
 		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
@@ -211,6 +215,15 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 		if err == nil && status != "active" {
 			respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
 			return false
+		}
+		if err != nil {
+			if _, err := s.store.InviteLinkRole(r.Context(), workspaceID, user.ID); errors.Is(err, store.ErrAuthForbidden) {
+				respondMutation(w, err, http.StatusOK, nil)
+				return false
+			} else if err != nil {
+				writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+				return false
+			}
 		}
 		return true
 	}
@@ -304,7 +317,6 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			found = true
 			return nil
 		}
-		var result store.InviteLinkResult
 		apply := func() error {
 			scope := store.MetadataRecordScope{
 				Fields: []string{"workspaceInviteLink"},
@@ -314,14 +326,14 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				// Email matching needs the current directory even with no members.
 				scope.Fields = append(scope.Fields, "members", "users")
 			}
-			result = store.InviteLinkResult{Count: -1}
-			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &result)
+			count, full := -1, false
+			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &count, &full)
 			err := s.store.MutateWorkspaceScoped(ctx, key, "workspace_invite_link.joined", "", nil, scope, join)
-			if err == nil && (needDates || result.Full) {
+			if err == nil && (needDates || full) {
 				return s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
 			}
-			if result.Count >= 0 {
-				membership.IssueCount = result.Count
+			if count >= 0 {
+				membership.IssueCount = count
 			}
 			return err
 		}
@@ -335,14 +347,11 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			err = apply()
 		}
 		if err == nil && found && !s.authDisabled {
-			if result.Role == "" {
-				// The complete writer changes only the directory.
-				if err = s.store.EnsureWorkspaceMembership(r.Context(), membership.Workspace.ID, user.ID); err == nil {
-					result.Role, _, err = s.store.WorkspaceRole(r.Context(), membership.Workspace.ID, user.ID)
-				}
-			}
-			membership.Role = result.Role
-			if result.Added {
+			// The directory above lists people; the membership gives access.
+			// If only the first write succeeds, joining again completes it.
+			var added bool
+			membership.Role, added, err = s.store.AddInviteLinkMember(context.WithoutCancel(r.Context()), membership.Workspace.ID, user.ID)
+			if added {
 				joined, joinedUserID = true, user.ID
 			}
 		}
