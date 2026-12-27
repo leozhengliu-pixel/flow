@@ -4,6 +4,7 @@ import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as dialogs from '@/components/ui/action-dialog-service'
+import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
@@ -19,7 +20,7 @@ import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
+import { CommandMenu, CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
 import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
@@ -45,7 +46,7 @@ vi.mock('react-virtuoso', async original => ({
 }))
 
 beforeAll(async () => {
-  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage].map(page => page.preload()))
+  await Promise.all([CommandMenu, DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage].map(page => page.preload()))
 })
 
 afterEach(() => {
@@ -110,8 +111,9 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority?: number }; labelIdsByIssue?: Record<string, string[]> }
+type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority?: number; stateId?: string }; labelIdsByIssue?: Record<string, string[]> }
 type Probe = {
+  editBatch?: (body: Batch, rows: Issue[]) => Promise<Response>
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
   switched?: boolean
@@ -140,6 +142,8 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   let issue = row(1, { assignee: page === 'unaffected' ? teammate : viewer })
   const rest = [row(2, { state: todo, priority: 1, priorityLabel: 'Urgent' }), row(3)]
+  const third = { ...started, id: 'testing', name: 'Testing' }
+  if (probe.editBatch) rest[1].state = third
   const cycleBoard = page === 'cycle' || page === 'closed'
   const v2 = page === 'issue-v2'
   const detail = page === 'issue' || v2
@@ -153,6 +157,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  if (probe.editBatch) {
+    data.states.push(third)
+    data.labels = ['Apricot', 'Berry', 'Cherry'].map(id => ({ ...data.labels[0], id, name: id, groupId: undefined }))
+    localStorage.setItem('workspace:issue-explorer:team:team-1:active:display', JSON.stringify({ grouping: 'status', properties: ['id', 'labels'] }))
+  }
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
   const team = issue.team.key
@@ -250,6 +259,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
     if (path === graph) return Response.json({ cycleId: cycle.id, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
       days: [], breakdown: { assignees: [], labels: [], projects: [] } })
+    if (probe.editBatch) {
+      if (path === records + '/batch') return probe.editBatch(JSON.parse(String(init.body)), [issue, ...rest])
+      const row = rest.find(row => path === records + '/' + row.id)
+      if (row) return Response.json(row)
+    }
     if (path === records + '/batch' && probe.batches) {
       const body: Batch = JSON.parse(String(init.body))
       if (!probe.batches.length) issue = { ...issue, priority: 4, priorityLabel: 'Low', version: 2 }
@@ -425,6 +439,131 @@ it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according
   expect(batches).toHaveLength(1)
   if (state === 'unrelated') expect(batches[0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
   else expect(batches[0]).not.toHaveProperty('expectedVersions')
+})
+
+it.each(['success', 'refused', 'concurrent'])('shows rapid label choices in Cmd+K and on three rows during a slow batch (%s)', async outcome => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const batches: Batch[] = []
+  const { reads, groups } = await openPage({ page: 'list', local: false, inbox: 'none' }, {
+    editBatch: async (body, rows) => {
+      batches.push(body)
+      if (batches.length === 1) await gate
+      if (batches.length === (outcome === 'refused' ? 1 : outcome === 'concurrent' ? 2 : -1)) {
+        rows[0].labels = [{ id: 'Cherry', name: 'Cherry', color: '#123456' }]
+        rows[0].version++
+      }
+      const current = rows.filter(row => row.version !== body.expectedVersions?.[row.id])
+      if (current.length) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current, staleIds: current.map(row => row.id) }, { status: 409 })
+      for (const row of rows) {
+        row.labels = body.labelIdsByIssue![row.id].map(id => ({ id, name: id, color: '#123456' }))
+        row.version++
+      }
+      return Response.json(rows)
+    },
+  })
+  const ids = ['issue-1', 'issue-2', 'issue-3']
+  const row = (id: string) => document.querySelector(`[data-issue-row-id="${id}"]`)!
+  for (const id of ids) fireEvent.click(row(id).querySelector('[role="checkbox"]')!)
+  fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
+  await advance(250)
+  const option = (name: string) => screen.getByRole('option', { name: new RegExp(name) })
+  fireEvent.click(option('Add labels'))
+  await advance(100)
+  const click = async (name: string) => { fireEvent.click(option(name)); await advance(20) }
+  const cached = vi.spyOn(PagedIssueCache.prototype, 'update')
+  await click('Apricot')
+  expect(batches).toHaveLength(1)
+  expect.soft(option('Apricot')).toHaveAttribute('aria-checked', 'true')
+  for (const id of ids) expect.soft(row(id).querySelector('[aria-label*="Apricot"]')).not.toBeNull()
+  await click('Berry')
+  expect.soft(option('Berry')).toHaveAttribute('aria-checked', 'true')
+  await click('Apricot')
+  expect.soft(option('Apricot')).toHaveAttribute('aria-checked', 'false')
+  expect(batches).toHaveLength(1)
+  await advance(250)
+  expect.soft(reads(groups)).toBe(0)
+  expect.soft(cached.mock.calls.filter(([row]) => row.labels.length)).toHaveLength(0)
+  release()
+  await advance(500)
+  if (outcome === 'success') {
+    expect(batches.map(body => body.labelIdsByIssue)).toEqual([['Apricot'], ['Apricot', 'Berry'], ['Berry']].map(list => Object.fromEntries(ids.map(id => [id, list]))))
+    expect(batches.map(body => body.expectedVersions)).toEqual([1, 2, 3].map(v => Object.fromEntries(ids.map(id => [id, v]))))
+    expect(notice).not.toHaveBeenCalled()
+    expect(option('Berry')).toHaveAttribute('aria-checked', 'true')
+  } else {
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Issue changed in another session', { description: 'Review the selected issues and try again.' })
+    expect(option('Cherry')).toHaveAttribute('aria-checked', 'mixed')
+    expect(option('Berry')).toHaveAttribute('aria-checked', 'false')
+    expect(row('issue-1').querySelector('[aria-label*="Cherry"]')).not.toBeNull()
+  }
+})
+
+it.each([
+  ['Apricot', 'Berry'], ['Apricot', 'Medium'], ['Medium', 'Apricot'], ['Apricot', 'Done'], ['Done', 'Apricot'],
+])('bulk bar queues %s then %s on the same three rows', async (first, second) => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const batches: Batch[] = []
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  await openPage({ page: 'list', local: false, inbox: 'none' }, {
+    editBatch: async (body, rows) => {
+      batches.push(body)
+      if (batches.length === 1) await gate
+      for (const row of rows) {
+        if (body.labelIdsByIssue) row.labels = body.labelIdsByIssue[row.id].map(id => ({ id, name: id, color: '#123456' }))
+        if (body.update.priority) row.priority = 3
+        if (body.update.stateId) row.state = completed
+        row.version++
+      }
+      return Response.json(rows)
+    },
+  })
+  const ids = ['issue-1', 'issue-2', 'issue-3']
+  const check = (id: string) => fireEvent.click(document.querySelector(`[data-issue-row-id="${id}"] [role="checkbox"]`)!)
+  const choose = async (option: string) => {
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    fireEvent.click(screen.getByText(option === 'Medium' ? 'Change priority...' : option === 'Done' ? 'Change status...' : 'Change or add labels...'))
+    fireEvent.click(screen.getByRole('option', { name: new RegExp(option) }))
+    await advance(250)
+  }
+  ids.forEach(check)
+  await choose(first)
+  fireEvent.click(screen.getByLabelText('Clear selected'))
+  ids.forEach(check)
+  await choose(second)
+  expect(batches).toHaveLength(1)
+  release()
+  await advance(500)
+  expect(batches).toHaveLength(2)
+  expect(notice).not.toHaveBeenCalled()
+  for (const [i, option] of [first, second].entries()) {
+    const labels = option === 'Berry' ? ['Apricot', 'Berry'] : ['Apricot']
+    const body = batches[i]
+    expect(body.issueIds.slice().sort()).toEqual(ids)
+    // Independent fields retain their own displayed version for field history checks.
+    expect(body.expectedVersions).toEqual(Object.fromEntries(ids.map(id => [id, option === 'Berry' ? 2 : 1])))
+    if (option === 'Done') expect(body.update.stateId).toBe(completed.id)
+    else if (option === 'Medium') expect(body.update.priority).toBe(3)
+    else expect(body.labelIdsByIssue).toEqual(Object.fromEntries(ids.map(id => [id, labels])))
+  }
+})
+
+it.each([400, 413])('reports a label batch limit and restores the selection on HTTP %i', async status => {
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const error = status === 400 ? 'batch updates are limited to 1000 issues' : 'JSON request exceeds 16 MiB'
+  await openPage({ page: 'list', local: false, inbox: 'none' }, {
+    editBatch: async () => Response.json({ error }, { status }),
+  })
+  for (const i of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${i}"] [role="checkbox"]`)!)
+  fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+  fireEvent.click(screen.getByText('Change or add labels...'))
+  fireEvent.click(screen.getByRole('option', { name: /Apricot/ }))
+  await advance(500)
+  expect(notice).toHaveBeenCalledExactlyOnceWith('Could not update issues', { description: error })
+  expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+  expect(document.querySelector('[data-issue-row-id] [aria-label*="Apricot"]')).toBeNull()
 })
 
 it.each(['list', 'assigned'] as const)('retries the whole label selection with the conflict version on %s', async page => {

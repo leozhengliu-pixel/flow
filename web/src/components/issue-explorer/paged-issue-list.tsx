@@ -181,6 +181,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   if (!data.issueCollectionPaged) dependencies.push(data.issues)
   const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
+    const preview = issueIndex(data.issues).get(issue.id)
+    if (preview?.pendingLabels && preview.version >= issue.version) issue = preview
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
     if (cached && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
@@ -393,6 +395,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     observedIssues.current = details
     let foreign = true, refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
+      if (issue.pendingLabels) continue
       const oldRecord = oldRecords.get(issue.id)
       if (oldRecord === issue) continue
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false

@@ -93,6 +93,7 @@ export function setGroupedLabelSelected<T extends { id: string; groupId?: string
 /** Keep each complete replacement paired with the version that supplied its other labels. */
 export function batchLabelEdit(issues: Issue[], labels: IssueLabel[], labelId: string, selected: boolean): IssueBatchEdit {
   return {
+    labelChoice: { issues, labelId, selected },
     labelIdsByIssue: Object.fromEntries(issues.map(issue => [issue.id,
       setGroupedLabelSelected(issue.labels.map(label => label.id), labelId, labels, selected)])),
     expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),

@@ -128,7 +128,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy, sessionWrite } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -3408,13 +3408,22 @@ export function batchUpdateIssues(
   edit: IssueBatchEdit,
   workspace?: string,
   versions?: Record<string, number>,
+  prepare?: () => Promise<IssueBatchEdit>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  const { labelIdsByIssue, expectedVersions: base, ...update } = edit;
+  const { labelChoice: _choice, labelIdsByIssue, expectedVersions: base, ...update } = edit;
   const fields = labelIdsByIssue ? { ...update, labelIds: [] } : update;
-  return queueIssuesWrite(issueIds, fields, expectedVersions =>
-    send("/api/issues/batch", jsonRequest("POST", { issueIds, update, labelIdsByIssue, expectedVersions })),
-    workspace, base ?? versions, Boolean(labelIdsByIssue));
+  return queueIssuesWrite(issueIds, fields, async expectedVersions => {
+    let replacements = labelIdsByIssue;
+    const submit = () => send<Issue[]>("/api/issues/batch", jsonRequest("POST", { issueIds, update, labelIdsByIssue: replacements, expectedVersions }));
+    if (!prepare || !expectedVersions) return submit();
+    const resume = sessionWrite(submit, currentWriteSession(), true);
+    const ready = await prepare();
+    // The queue records the exact versions sent for each field.
+    Object.assign(expectedVersions, ready.expectedVersions);
+    replacements = ready.labelIdsByIssue;
+    return resume();
+  }, workspace, base ? { ...base } : versions, Boolean(labelIdsByIssue));
 }
 
 export async function createComment(

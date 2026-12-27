@@ -219,6 +219,7 @@ describe('context-aware command menu', () => {
     await user.click(screen.getByRole('option', { name: /Type/ }))
     await user.click(screen.getByRole('option', { name: /Feature/ }))
     await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], {
+      labelChoice: { issues, labelId: 'label-1', selected: true },
       expectedVersions: { 'issue-1': 5, 'issue-2': 7 }, labelIdsByIssue: { 'issue-1': ['label-1'], 'issue-2': ['label-1'] },
     }))
     expect(onUpdateIssue).not.toHaveBeenCalled()

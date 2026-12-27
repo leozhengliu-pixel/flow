@@ -527,12 +527,14 @@ it('sends one versioned replacement per selected issue, preserving unrelated lab
   await executeExplorerBulkAction(args)
   expect(onUpdateIssue).not.toHaveBeenCalled()
   expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
+    labelChoice: { issues, labelId: 'next', selected: true },
     expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
     labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, [i % 2 ? 'b' : 'a', 'next']])),
   })
   onUpdateIssues.mockClear()
   await executeExplorerBulkAction({ ...args, selectLabel: false })
   expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(ids, {
+    labelChoice: { issues, labelId: 'next', selected: false },
     expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
     labelIdsByIssue: Object.fromEntries(ids.map((id, i) => [id, i % 2 ? ['b'] : ['a', 'old']])),
   })
