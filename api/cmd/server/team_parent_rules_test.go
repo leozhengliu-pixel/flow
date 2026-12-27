@@ -1451,3 +1451,70 @@ func TestTeamMemberAuditWithoutNames(t *testing.T) {
 	}
 	requireAudit(t, entries[0], "removed", map[string]any{"teamId": f.public, "userId": id})
 }
+
+func TestTeamMemberAuditCancellation(t *testing.T) {
+	for _, mode := range []string{"rollback", "put", "delete", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			withTeamRules(t, func(t *testing.T, f teamRulesFixture) {
+				_, person := f.person(t)
+				users := []string{person.ID}
+				base := f.host.URL + "/api/teams/" + f.public + "/members/"
+				method, path, body := http.MethodPut, f.teams()+"/"+f.public+"/members/"+person.ID, `{"member":false,"role":"member"}`
+				switch mode {
+				case "delete":
+					method, path, body = http.MethodDelete, base+person.ID, ""
+				case "sync":
+					_, second := f.person(t)
+					users = append(users, second.ID)
+					method, path, body = http.MethodPost, base+"sync", `{"members":[],"removeOrigins":["invitation"]}`
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var deletes atomic.Int32
+				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.HasPrefix(query, "DELETE FROM team_memberships WHERE workspace_id=") {
+						deletes.Add(1)
+						if mode == "rollback" {
+							cancel()
+						}
+					}
+					// Workspace resolution starts cleanup after the removal commits.
+					if int(deletes.Load()) == len(users) && query == "SELECT workspace_key FROM workspace_states WHERE workspace_id=?" {
+						cancel()
+					}
+				})
+				req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Workspace-Key", f.key)
+				for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+					req.AddCookie(cookie)
+				}
+				rec := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(rec, req)
+				if ctx.Err() == nil || rec.Code != http.StatusInternalServerError {
+					t.Fatalf("deletes=%d canceled=%v status=%d", deletes.Load(), ctx.Err(), rec.Code)
+				}
+				want := 1
+				if mode == "rollback" {
+					want = 0
+				}
+				for _, id := range users {
+					if removed := f.role(t, f.public, id) == ""; removed != (want == 1) {
+						t.Fatalf("removed=%t for %s", removed, id)
+					}
+					entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.host.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+id, nil, f.key, http.StatusOK)
+					count := 0
+					for _, entry := range entries {
+						if entry.Action == "removed" && entry.Metadata["teamId"] == f.public {
+							requireAudit(t, entry, "removed", map[string]any{"userId": id})
+							count++
+						}
+					}
+					if count != want {
+						t.Errorf("removal audits for %s=%d want %d", id, count, want)
+					}
+				}
+			})
+		})
+	}
+}

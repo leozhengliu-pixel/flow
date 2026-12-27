@@ -143,6 +143,7 @@ func (s *SQLiteStore) removeTeamMembership(ctx context.Context, request TeamMemb
 		return err
 	}, nil)
 	if err != nil || len(result.Changes) == 0 {
+		result.Changes = nil // Only confirmed removals survive a cleanup error.
 		return result, err
 	}
 	workspaceKey, err := s.memberWorkspaceKey(ctx, request.WorkspaceID)

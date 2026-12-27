@@ -281,7 +281,8 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		return
 	}
 	// The change is committed, so it is recorded even when the request has ended.
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	names := s.teamMemberNames(ctx, workspace, changes...)
 	defer names.closeUnscoped()
 	if names.err != nil {
@@ -404,7 +405,7 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 		checkTeamMembershipGains(r, &request)
 	}
 	result, err := s.store.ChangeTeamMembership(r.Context(), request)
-	if err == nil && !request.DryRun {
+	if !request.DryRun && (err == nil || !request.Member && len(result.Changes) > 0) {
 		declared := request.Origin
 		if len(request.RequireOrigins) == 1 {
 			declared = request.RequireOrigins[0]
@@ -820,12 +821,12 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 			result.Kept = append(result.Kept, *changed.Kept)
 			continue
 		}
+		result.Removed = append(result.Removed, changed.Changes...)
 		if err != nil {
 			audit(append(slices.Clone(result.Added), result.Removed...))
 			writeTeamMemberError(w, err, nil)
 			return
 		}
-		result.Removed = append(result.Removed, changed.Changes...)
 	}
 	wanted := append(slices.Clone(result.Added), result.Removed...)
 	for _, list := range [][]domain.TeamMemberKept{result.Kept, result.Skipped} {
