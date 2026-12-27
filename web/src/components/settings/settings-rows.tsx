@@ -1,0 +1,64 @@
+import { Children, isValidElement, useState, type ReactNode, type SyntheticEvent } from "react";
+import { Virtuoso, type ListProps } from "react-virtuoso";
+
+type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode };
+
+export function SettingsRows<T>({ items, itemKey, height, children }: {
+  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode;
+}) {
+  if (items.length <= 80) return items.map(children);
+  return <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} />;
+}
+
+// Keep the row owning focus or a portalled menu mounted under the same key.
+// Include its neighbours and the two ends so Tab can cross the window boundary.
+function RowList({ context, children, style, ...props }: ListProps & { context: WindowProps }) {
+  const { items, height, renderRow } = context;
+  const [anchor, setAnchor] = useState<string>();
+  const remember = (event: SyntheticEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>("[data-index]");
+    if (row) setAnchor(items[Number(row.dataset.index)]);
+  };
+  const rows = new Map<number, ReactNode>();
+  Children.forEach(children, child => {
+    if (isValidElement<{ "data-index": number }>(child)) rows.set(child.props["data-index"], child);
+  });
+  const index = anchor ? items.indexOf(anchor) : -1;
+  for (const i of [0, items.length - 1, index - 1, index, index + 1]) {
+    const item = items[i];
+    if (!item || rows.has(i)) continue;
+    rows.set(i, (
+      <div data-index={i} key={item} style={{ position: "absolute", top: i * height, width: "100%" }}>
+        {renderRow(i)}
+      </div>
+    ));
+  }
+  return (
+    <div {...props} style={{ ...style, position: "relative" }} onFocusCapture={remember} onPointerDownCapture={remember}>
+      {[...rows].sort(([a], [b]) => a - b).map(([, row]) => row)}
+    </div>
+  );
+}
+
+const rowComponents = { List: RowList };
+
+function RowWindow(props: WindowProps) {
+  const [parent, setParent] = useState<HTMLElement | null>(null);
+  return (
+    <div className="settings-member-window" style={{ height: props.items.length * props.height }}
+      ref={node => { if (node) setParent(node.closest<HTMLElement>(".settings-main")); }}>
+      {parent && (
+        <Virtuoso
+          customScrollParent={parent}
+          data={props.items}
+          context={props}
+          components={rowComponents}
+          fixedItemHeight={props.height}
+          increaseViewportBy={200}
+          computeItemKey={(_, key) => key}
+          itemContent={props.renderRow}
+        />
+      )}
+    </div>
+  );
+}
