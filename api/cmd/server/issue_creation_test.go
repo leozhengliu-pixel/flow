@@ -244,6 +244,35 @@ func issueCreationInstalled(t *testing.T, repo *store.SQLiteStore, workspace str
 	return raw
 }
 
+func TestIssueCreationRepeatedLabels(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.creation_labels", "", nil, func(data *domain.Bootstrap) error {
+				for _, id := range []string{"routed", "first", "shared"} {
+					data.Labels = append(data.Labels, domain.IssueLabel{ID: id, Name: id, Scope: "workspace", ResourceType: "issue"})
+				}
+				settings := teamSettings(data, team)
+				settings.TriageEnabled = true
+				data.TeamSettings[team] = settings
+				data.TriageResponsibilities = []domain.TriageResponsibility{{ID: "duty", TeamID: team, Enabled: true, UserIDs: []string{f.data.Viewer.ID}}}
+				data.TriageRoutingRules = []domain.TriageRoutingRule{{ID: "route", TeamID: team, Enabled: true, ResponsibilityID: "duty", LabelIDs: []string{"routed", "shared"}}}
+				return nil
+			}))
+			for _, ids := range [][]string{{"first", "shared"}, {"first", "shared", "first"}} {
+				created := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+					map[string]any{"title": "Label order", "teamId": team, "labelIds": ids}, ws, http.StatusCreated)
+				stored, err := repo.IssueRecord(t.Context(), ws, created.ID)
+				personalCheck(t, err)
+				if got := issueLabelIDs(stored.Labels); !slices.Equal(got, []string{"first", "shared", "routed"}) {
+					t.Errorf("submitted %v, stored %v", ids, got)
+				}
+			}
+		})
+	}
+}
+
 func TestIssueCreationAutomationDifferential(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
