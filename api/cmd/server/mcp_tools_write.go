@@ -1194,7 +1194,13 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 			return nil, fmt.Errorf("comment parent is required")
 		}
 		if doc == "" && initiative == "" && update == "" {
-			if issue, err := mcpFindIssue(data, ref); err == nil {
+			if field == "projectId" {
+				project, err := mcpFindProject(data, ref)
+				if err != nil {
+					return nil, missing
+				}
+				ref = project.ID
+			} else if issue, err := mcpFindIssue(data, ref); err == nil {
 				ref = issue.ID
 			}
 			return save(ref, "create")
@@ -1304,7 +1310,7 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	eventType, aggregateID, updateID := mcpCommentEvent(data, targetID, operation)
 	if check != nil {
 		if updateID != "" || strings.HasPrefix(eventType, "document.") || strings.HasPrefix(eventType, "initiative.") {
-			// Only the target IDs and authorship survive the lookup.
+			// Mention nodes already own their target strings. Copy the IDs and authorship too.
 			targetID, aggregateID, updateID = strings.Clone(targetID), strings.Clone(aggregateID), strings.Clone(updateID)
 			comment = domain.Comment{ID: strings.Clone(comment.ID), User: domain.User{ID: strings.Clone(comment.User.ID)}}
 		}
