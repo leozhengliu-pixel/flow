@@ -11,7 +11,7 @@ import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { Composer } from '@/components/editor/composer'
@@ -872,11 +872,14 @@ it.each([true, false])('waits for one former key lookup and uses the latest addr
   const data = makeBootstrap({ userSettings: {} })
   const account = { viewer, workspaces: [{ workspace: data.workspace }] }
   const path = myIssuesPath('old', 'created')
-  let navigate!: ReturnType<typeof useNavigate>
+  const suffix = '?filter=a%26b#last'
   function Address() {
-    navigate = useNavigate()
     const { pathname, search, hash } = useLocation()
-    return <output data-testid="address">{pathname + search + hash}</output>
+    return <>
+      <output data-testid="address">{pathname + search + hash}</output>
+      <Link to={path + suffix}>Filter issues</Link>
+      <Link to={path + '#another'}>Another section</Link>
+    </>
   }
   let answer!: () => void
   const pending = new Promise<void>(resolve => { answer = resolve })
@@ -896,15 +899,14 @@ it.each([true, false])('waits for one former key lookup and uses the latest addr
   await act(async () => {
     render(<MemoryRouter initialEntries={[path]}><I18nProvider><Address/><App/></I18nProvider></MemoryRouter>)
   })
-  const suffix = '?filter=a%26b#last'
-  await act(async () => { await navigate(path + suffix) })
+  await act(async () => { fireEvent.click(screen.getByText('Filter issues')) })
   expect.soft(document.querySelector('.organization-not-found')).toBeNull()
   await act(async () => answer())
   if (found) {
     expect(screen.getByTestId('address')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
   } else {
     expect(screen.getByText('This workspace does not exist.')).toBeVisible()
-    await act(async () => { await navigate(path + '#another') })
+    await act(async () => { fireEvent.click(screen.getByText('Another section')) })
   }
   expect(lookup).toHaveBeenCalledOnce()
 })
