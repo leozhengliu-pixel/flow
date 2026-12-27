@@ -510,7 +510,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -894,7 +895,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -919,7 +921,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",

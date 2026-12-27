@@ -21,6 +21,9 @@
       "temperature": "hot",
       "temperatureReason": "Reachable from audited HOT server/advanced_features.go:maintainAdvancedSchedulesAt",
       "callers": [
+        "server/server.updateWorkspace",
+        "server/server.uploadWorkspaceLogo",
+        "server/server.deleteWorkspaceLogo",
         "server/server.maintainAdvancedSchedulesAt",
         "server/server.purgeDeletedAgentSessions",
         "server/server.agentRunOwnedBy",

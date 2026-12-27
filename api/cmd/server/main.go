@@ -2008,7 +2008,7 @@ func (s *server) createWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	data, ok := s.store.BootstrapFor(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -2073,11 +2073,7 @@ func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	read := s.store.WorkspaceSettingsMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.BootstrapFor
-	}
-	data, ok := read(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -2253,11 +2249,7 @@ func validateWorkspaceLogoSVG(payload []byte) error {
 
 func (s *server) deleteWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	read := s.store.WorkspaceSettingsMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.BootstrapFor
-	}
-	data, ok := read(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
