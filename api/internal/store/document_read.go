@@ -386,6 +386,26 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	if err != nil {
 		return nil, err
 	}
+	// Resource windows select the document first, then its linked projects.
+	// The native reader visits the matching projects from one owned source.
+	if request.Suffix && request.ReadOnly && len(scope.Write) > 1 && len(scope.Write)+len(scope.Read) > MetadataRecordBatchMaxKeys {
+		scope.Write = scope.Write[:1]
+		scope.Fields = append(scope.Fields, "projects")
+		if !current {
+			// Summary pages outside the installed source compare the revision with the current body.
+			request.AuthorizationOnly = false
+			if recovered == "" && !s.documentCanonicalRefused.Load() {
+				if source.Stamp().workspaceID != stamp.workspaceID {
+					return nil, ErrAuthForbidden
+				}
+				fields := append(scope.Fields, "workspace", "viewer", "documents", "trash")
+				if err = owner.recoverSnapshotSource(snapshot, tx, workspace, stamp, fields); err != nil {
+					return nil, err
+				}
+				recovered = DocumentReadCanonical
+			}
+		}
+	}
 	valid := selected && validateMetadataRecordScope(scope) == nil
 	fallback := !valid
 	if fallback && !request.ProjectionFallback {
