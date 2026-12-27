@@ -55,14 +55,18 @@ func (s *server) listPasskeys(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
-	passkeys, _, ok := s.accountPanel(w, r, actor.ID, true)
+	ctx, release := beginIndependentMetadataOutputReads(r.Context())
+	defer release()
+	passkeys, _, ok := s.accountPanel(w, r.WithContext(ctx), actor.ID, true)
 	if !ok {
 		return
 	}
 	for _, item := range passkeys {
 		items = append(items, passkeyPublic(item))
 	}
-	s.writeIssueRead(w, r, items)
+	if s.validateIssueRead(w, r, release) {
+		writeJSON(w, http.StatusOK, items)
+	}
 }
 
 func webAuthnForRequest(r *http.Request) (*webauthn.WebAuthn, string, error) {

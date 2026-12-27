@@ -330,12 +330,12 @@ func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 }
 
 func TestDocumentHistoryRetryWork(t *testing.T) {
-	checkDocumentRetryWork(t, historyList, "panel-revision", "?projection=summary&limit=200", "/panel-revision")
+	checkPanelRetryWork(t, historyList, "panel-revision", "?projection=summary&limit=200", "/panel-revision")
 }
 
 func TestDocumentPermissionsRetryWork(t *testing.T) {
 	const base = "/api/documents/panel-doc"
-	checkDocumentRetryWork(t, base, "panel-grant", "/permissions")
+	checkPanelRetryWork(t, base, "panel-grant", "/permissions")
 	for _, exit := range []string{"cancel", "error"} {
 		t.Run(exit, func(t *testing.T) {
 			p := newBrowserPeer(t)
@@ -371,18 +371,31 @@ func TestDocumentPermissionsRetryWork(t *testing.T) {
 	}
 }
 
-func checkDocumentRetryWork(t *testing.T, base, want string, tails ...string) {
+func TestPanelProjectionRetryWork(t *testing.T) {
+	checkPanelRetryWork(t, "/api/", "[", "application-installations")
+	checkPanelRetryWork(t, "/api/account/", "Reader device", "passkeys")
+	checkPanelRetryWork(t, "/api/account/", "Reader signature", "signing-key")
+}
+
+func checkPanelRetryWork(t *testing.T, base, want string, tails ...string) {
 	t.Helper()
 	for _, tail := range tails {
 		t.Run(tail, func(t *testing.T) {
 			p := newBrowserPeer(t)
 			_, other := peerReaders(t, p)
-			seedDocumentPanels(t, p, p.data.Viewer.ID)
+			if strings.HasPrefix(base, "/api/documents/") {
+				seedDocumentPanels(t, p, p.data.Viewer.ID)
+			} else if base == "/api/account/" {
+				seedAccountPanelKeys(t, p, p.data.Viewer)
+			}
 			installBrowserPrincipals(t, p)
 			holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
 			mux := http.NewServeMux()
 			calls := 0
 			for pattern, handle := range map[string]http.HandlerFunc{
+				"GET /api/application-installations":           p.peer.listApplicationInstallations,
+				"GET /api/account/passkeys":                    p.peer.listPasskeys,
+				"GET /api/account/signing-key":                 p.peer.getCommitSigningKey,
 				"GET /api/documents/{id}/permissions":          p.peer.listDocumentPermissions,
 				"GET /api/documents/{id}/history":              p.peer.documentContentHistory,
 				"GET /api/documents/{id}/history/{revisionId}": p.peer.scaleRevision,
@@ -390,7 +403,7 @@ func checkDocumentRetryWork(t *testing.T, base, want string, tails ...string) {
 				mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 					calls++
 					if r.Context().Value(issueReadSnapshotKey{}) == nil {
-						t.Fatal("expected pinned document read")
+						t.Fatal("expected pinned panel read")
 					}
 					handle(w, r)
 				})
@@ -400,7 +413,7 @@ func checkDocumentRetryWork(t *testing.T, base, want string, tails ...string) {
 			moved := false
 			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
-					// Compare the first stamp query of each attempt, before either selects a document.
+					// Compare the first stamp query of each attempt, before either selects panel data.
 					if len(opened) == calls && (calls == 0 || moved) && strings.HasPrefix(q, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") && strings.Contains(q, "workspace_authz_epochs") {
 						opened = append(opened, p.peer.store.MetadataWorkUsedForTesting())
 					}

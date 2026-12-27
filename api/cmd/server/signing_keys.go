@@ -67,15 +67,19 @@ func (s *server) signingKeyNeedsReupload(ctx context.Context, userID string) boo
 }
 
 func (s *server) getCommitSigningKey(w http.ResponseWriter, r *http.Request) {
-	_, settings, ok := s.accountPanel(w, r, requestActor(s, r).ID, false)
+	ctx, release := beginIndependentMetadataOutputReads(r.Context())
+	defer release()
+	_, settings, ok := s.accountPanel(w, r.WithContext(ctx), requestActor(s, r).ID, false)
 	if !ok {
 		return
 	}
-	if settings.CommitSigningKey == nil {
-		s.writeIssueRead(w, r, nil)
-		return
+	var response any
+	if settings.CommitSigningKey != nil {
+		response = commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)}
 	}
-	s.writeIssueRead(w, r, commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)})
+	if s.validateIssueRead(w, r, release) {
+		writeJSON(w, http.StatusOK, response)
+	}
 }
 
 func (s *server) addCommitSigningKey(w http.ResponseWriter, r *http.Request) {

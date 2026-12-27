@@ -29,7 +29,9 @@ func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Req
 		}
 		workspace = data.Workspace.URLKey
 	}
-	items, err := s.store.ListApplications(r.Context(), workspace)
+	ctx, release := beginIndependentMetadataOutputReads(r.Context())
+	defer release()
+	items, err := s.store.ListApplications(ctx, workspace)
 	if err != nil {
 		respondMutation(w, err, 200, nil)
 		return
@@ -41,7 +43,9 @@ func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Req
 			items[index].AvatarURL = ""
 		}
 	}
-	s.writeIssueRead(w, r, items)
+	if s.validateIssueRead(w, r, release) {
+		writeJSON(w, http.StatusOK, items)
+	}
 }
 
 func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http.Request) {

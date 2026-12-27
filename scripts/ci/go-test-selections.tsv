@@ -1051,6 +1051,7 @@ dialect	./cmd/server	TestOverlongIssueTitlesAreRefusedOnEveryPath
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
 dialect	./cmd/server	TestPackedDocumentSaveLowerWorkLimit
+dialect	./cmd/server	TestPanelProjectionRetryWork
 dialect	./cmd/server	TestParentByIssueToolNeedsEditorOfSubIssue
 dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
 dialect	./cmd/server	TestParentRelationKeepsRoles

@@ -5,7 +5,7 @@
     "accountPanel": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The signed-in viewer selects saved settings or passkeys in the policy snapshot. Both handlers check delivery.",
+      "reason": "The signed-in viewer selects saved settings or passkeys in the policy snapshot. Both handlers own the projection through encoding and release it before a policy retry.",
       "accessors": ["BeginPinnedAccountRead"],
       "temperature": "hot",
       "temperatureReason": "Account settings panel."
