@@ -406,6 +406,7 @@ import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
 import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
+import { isDraftOlder } from '@/lib/draft-autosave'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -1247,10 +1248,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     pending.loading = true;
     const signal = currentReadSession();
     void loadViewerDrafts(requestedWorkspaceKey, signal)({ ...snapshot }).then(({ drafts }) => {
-      pending.loading = false;
-      if (signal.aborted || drafts === directoryDrafts || dataRef.current?.drafts !== directoryDrafts) return;
-      pendingViewerDrafts.delete(directoryDrafts);
-      setData(current => current?.drafts === directoryDrafts ? { ...current, drafts } : current);
+      if (signal.aborted || drafts === directoryDrafts) { pending.loading = false; return; }
+      setData(current => {
+        if (!current?.drafts || pendingViewerDrafts.get(current.drafts) !== pending) return current;
+        const merged = new Map(current.drafts.map(draft => [draft.id, draft]));
+        for (const draft of drafts) {
+          const held = merged.get(draft.id);
+          if (!pending.deleted.has(draft.id) && (!held || isDraftOlder(held.updatedAt, draft.updatedAt))) merged.set(draft.id, draft);
+        }
+        return { ...current, drafts: [...merged.values()] };
+      });
     });
   }, [online, directoryDrafts, location.key, requestedWorkspaceKey, session?.user.id, setData]);
   const themeSyncRef = useRef<string>("");
@@ -2607,7 +2614,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (action.kind === 'entity') {
         // Documents, projects, initiatives and team renames apply from the viewer's projected payload (realtime-entity-sync).
         await runEntityPlan(action.plan, event, {
-          update: apply => setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? apply(current) : current),
+          update: apply => setData(current => {
+            if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
+            const pending = pendingViewerDrafts.get(current.drafts), next = apply(current);
+            if (pending && action.plan.op === 'remove-user-draft') pending.deleted.add(action.plan.id);
+            if (pending && action.plan.op === 'remove-user-drafts') for (const id of action.plan.ids) pending.deleted.add(id);
+            if (pending && next.drafts !== current.drafts) pendingViewerDrafts.set(next.drafts, pending);
+            return next;
+          }),
           snapshot: () => { const current = dataRef.current; return current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? current : undefined; },
           reload: () => reloadWorkspaceMetadata(workspace, realtimeMetadataBootstrap),
           listDrafts: () => listDrafts(workspace),

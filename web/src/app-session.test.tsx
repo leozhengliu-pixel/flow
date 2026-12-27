@@ -22,7 +22,7 @@ import { ActionDialogHost } from '@/components/ui/action-dialogs'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
-let receive: (event: { type: string; payload: { entity: typeof saved } }) => Promise<void>
+let receive: (event: { type: string; aggregateId?: string; payload: { entity?: typeof saved; draftIds?: string[] } }) => Promise<void>
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
   receive = onRemoteSync
   return { connected: false, presence: [] }
@@ -586,7 +586,7 @@ const saved = {
   title: 'Test issue', metadata: { resourceType: 'issue' }, createdAt: '', updatedAt: '',
 }
 
-async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved') {
+async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved', rows = [saved]) {
   resetDraftAutosaves()
   const path = '/workspace/my-issues'
   window.history.replaceState(null, '', path)
@@ -606,7 +606,7 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
     if (key !== 'workspace') return []
     if (start !== 'ordinary') await pending
     if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
-    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
+    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, ...rows]
   })
   if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
   vi.stubGlobal('fetch', async (url: string) => {
@@ -632,6 +632,26 @@ it.each(['prepared', 'resumed', 'ordinary'] as const)('loads viewer drafts once 
   await finish()
   expect(screen.getByRole('main')).toHaveTextContent(saved.body)
   expect(screen.getByRole('main')).not.toHaveTextContent('Other account')
+  expect(list).toHaveBeenCalledOnce()
+})
+
+it('merges startup drafts by revision and remembers single and bulk deletions', async () => {
+  const row = (id: string, body: string, revision: number) => ({ ...saved, id, body, updatedAt: `2026-01-01T00:00:00.00000000${revision}Z` })
+  const { list, finish } = await openStoredIssues('prepared', 'saved', [
+    saved, row('a', 'Old page', 1), row('b', 'New page', 2),
+    row('c', 'Deleted singly', 1), row('d', 'Deleted together', 1),
+  ])
+  await act(async () => {
+    await receive({ type: 'draft.deleted', aggregateId: 'c', payload: {} })
+    await receive({ type: 'draft.created', payload: { entity: row('new', 'Just created', 1) } })
+    await receive({ type: 'draft.updated', payload: { entity: row('a', 'New event', 2) } })
+    await receive({ type: 'draft.updated', payload: { entity: row('b', 'Old event', 1) } })
+    await receive({ type: 'drafts.deleted', payload: { draftIds: ['d'] } })
+  })
+  await finish()
+  const page = screen.getByRole('main')
+  for (const body of [saved.body, 'Just created', 'New event', 'New page']) expect(page.textContent?.split(body)).toHaveLength(2)
+  expect(page).not.toHaveTextContent(/Old page|Old event|Deleted singly|Deleted together|Other account/)
   expect(list).toHaveBeenCalledOnce()
 })
 
