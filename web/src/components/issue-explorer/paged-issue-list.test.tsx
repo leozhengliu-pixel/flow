@@ -224,6 +224,25 @@ describe('server-backed issue groups', () => {
       expect(screen.getByLabelText('13 estimate points')).toBeVisible()
     })
 
+    it('checks the last edit when an older page replaces the cached estimate', async () => {
+      const { update, server } = await mount()
+      let finish!: (result: Awaited<ReturnType<typeof listIssueRecords>>) => void
+      vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const sorted = foreign(row, { priority: 1 })
+      update({ issues: [sorted, other] })
+      await advance(80)
+      const estimated = foreign(sorted, { estimate: 8 })
+      server.points = 13
+      update({ issues: [estimated, other] })
+      await advance()
+      expect(screen.getByLabelText('13 estimate points')).toBeVisible()
+      await act(async () => { finish({ items: [sorted, other], hasMore: false, total: 2 }) })
+      server.points = 8
+      update({ issues: [foreign(estimated, { estimate: 3 }), other] })
+      await advance(1000)
+      expect(screen.getByLabelText('8 estimate points')).toBeVisible()
+    })
+
     it('checks nested parent membership after a child changes order', async () => {
       const child = { ...row, parentId: other.id }
       const { update, server } = await mount({ nested: true }, 'list', [other, child])
