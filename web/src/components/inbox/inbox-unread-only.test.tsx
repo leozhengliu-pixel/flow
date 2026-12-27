@@ -1095,3 +1095,19 @@ it.each(['workspace switch', 'sign-out', 'unmount'])('retires queued Inbox write
   await act(async () => finish({ ...unread[0], readAt: READ_AT }))
   expect(writes).toHaveBeenCalledTimes(1)
 })
+
+it('retries the queued deletion after a receipt and a deletion both fail', async () => {
+  let fail!: (cause: Error) => void
+  writes.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ...unread[0], deletedAt: READ_AT })
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  press('Delete')
+  await act(async () => fail(new Error('receipt failed')))
+  expect(row('Alpha')).toHaveAttribute('data-read', 'false')
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(writes.mock.calls).toEqual([['n-1', { read: true }], ['n-1', { deleted: true }], ['n-1', { deleted: true }]])
+  expect(queryRow('Alpha')).toBeUndefined()
+})

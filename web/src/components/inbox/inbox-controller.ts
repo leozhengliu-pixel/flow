@@ -67,11 +67,12 @@ export function useInboxController(options: InboxControllerOptions) {
     setError(null)
     commit(optimistic(latestRef.current))
 
+    let receiptFailed = false
     const attempt = async () => {
       if ((kind === 'delete' || kind === 'snooze') && selection.current === id) onSelectedIdChange(null)
       const prior = writes.current.get(id)
       const send = sessionWrite(() => writes.current.has(id) && currentWorkspaceKey() === workspace ? persist() : Promise.resolve(), session)
-      const write = prior ? prior.then(send, send) : persist()
+      const write = prior ? prior.then(send, () => { receiptFailed = true; return send() }) : persist()
       writes.current.set(id, write)
       try {
         const apply = await write
@@ -81,7 +82,8 @@ export function useInboxController(options: InboxControllerOptions) {
         setError(null)
       } catch (cause) {
         if (session.aborted || writes.current.get(id) !== write) return
-        commit(rollback(latestRef.current))
+        const restored = rollback(latestRef.current)
+        commit(receiptFailed ? patchItem(restored, id, { read: false }) : restored)
         if (previousSelected === id && !selection.current && (kind === 'delete' || kind === 'snooze')) onSelectedIdChange(id)
         const nextError = {
           id,
