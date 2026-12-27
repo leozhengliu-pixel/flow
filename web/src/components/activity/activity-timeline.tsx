@@ -6,6 +6,7 @@ import { PersonCardHover } from '@/components/property/assignee-hover-card'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
 import { activityActor, attributedActorAvatar, attributedActorName, sameActivityActor } from '@/lib/actor-attribution'
+import { useEditorPrinting } from '@/components/editor/editor-viewport'
 import { Composer } from '@/components/editor/composer'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
@@ -13,7 +14,7 @@ import { useActivityPage, hasAgentThread, useAgentCommentThreadIds, useStandalon
 import { toast } from '@/lib/toast'
 import { useActivityHighlight, useActivityHighlightTarget, type ActivityHighlightTarget } from './activity-highlight'
 import { EmojiPicker, ReactionPills } from '@/components/reactions/emoji-picker'
-import { RichComment } from './rich-comment'
+import { ActivityComment } from './rich-comment'
 import { ResolvedComment } from './resolved-comment'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -85,6 +86,7 @@ export function ActivityTimeline({
   renderAgentSession?: (taskId: string) => ReactNode
 }) {
   const { t, locale } = useI18n()
+  const printing = useEditorPrinting()
   const page = useActivityPage()
   const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
   const now = useCurrentTimeMs(30_000)
@@ -179,7 +181,7 @@ export function ActivityTimeline({
           }
         }}
       >
-        {blocks.map((block, index) => block[0].kind === 'event' ? <ActivityHistoryBlock key={block[0].id} entries={block.filter(item => item.kind === 'event')} context={context} now={now} position={blocks.length === 1 ? 'only' : index === 0 ? 'first' : index === blocks.length - 1 ? 'last' : 'middle'} nextCommentDate={blocks[index + 1]?.[0].createdAt} targetId={target?.id}/> : block.map((item) => {
+        {blocks.flatMap((block, index) => block[0].kind === 'event' ? <ActivityHistoryBlock key={block[0].id} entries={block.filter(item => item.kind === 'event')} context={context} now={now} position={blocks.length === 1 ? 'only' : index === 0 ? 'first' : index === blocks.length - 1 ? 'last' : 'middle'} nextCommentDate={blocks[index + 1]?.[0].createdAt} targetId={target?.id}/> : block.map((item) => {
           return <Fragment key={`${item.kind}-${item.id}`}>{item.kind === 'agentSession' ? (
           <div className="timeline-item agent-session" data-activity-anchor={`comment-${item.id}`} key={`agent-session-${item.id}`}>{renderAgentSession?.(item.id)}</div>
         ) : (
@@ -201,6 +203,9 @@ export function ActivityTimeline({
             ) : (
               <ResolvedComment
                 comment={item}
+                keepMounted
+                printing={printing}
+                revealKey={targetComment && (targetComment.id === item.id || targetComment.parentId === item.id) ? target?.key : undefined}
                 activitySummary={resolvedSummary(item, replies.get(item.id) ?? [], t)}
                 threadSummariesEnabled={threadSummariesEnabled}
                 busy={busy === item.id}
@@ -273,7 +278,7 @@ export function ActivityTimeline({
                       />
                     ) : (
                       <div className="comment-body">
-                        <RichComment body={item.body} data={item.bodyData} version={item.version} />
+                        <ActivityComment body={item.body} data={item.bodyData} version={item.version} />
                       </div>
                     )}
                     <ReactionPills
@@ -320,7 +325,7 @@ export function ActivityTimeline({
                         />
                       ) : (
                         <div className="comment-body reply-body">
-                          <RichComment body={reply.body} data={reply.bodyData} version={reply.version} />
+                          <ActivityComment body={reply.body} data={reply.bodyData} version={reply.version} />
                         </div>
                       )}
                       <ReactionPills

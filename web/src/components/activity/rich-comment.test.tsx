@@ -2,7 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { registerAppNavigator } from '@/lib/app-navigation'
-import { RichComment } from './rich-comment'
+import { editorViewport } from '@/test/editor-viewport'
+import { ActivityComment, RichComment } from './rich-comment'
 
 const markdown = `## Heading
 
@@ -117,4 +118,42 @@ describe('RichComment links', () => {
       open.mockRestore()
     }
   })
+})
+
+it.each(['hidden', 'offscreen'])('keeps searchable and copyable text before and after activating a %s comment', layout => {
+  const simple = [
+    'plain', 'two words', '123', '中文', 'مرحبا', 'mañana', 'A1 B2', 'Only **marks**',
+    '**Observation 250**', '**bold** then', 'two **bold words** here', 'Progress **report 1**',
+  ]
+  const other = [
+    'foo_bar_baz', '*strong*', '***strong***', '**foo *strong* bar**', 'a_b_c_d', '_one_',
+    'a **b**c', 'a*b*c', '__bold__', '**a** **b**', '* a\n* b', 'A &amp; B', '&lt;text&gt;',
+    '&#38;', '&#x41;', 'ftp://example.org/file', 'mailto:a@example.org', 'tel:123', 'sms:123',
+    'https://example.org', 'www.example.org', 'a@example.org', '[label](/path)', 'a  b', '  before',
+    'line  \nbreak', 'a\nb', '> quote', '- list', '# Title', '~~strike~~', '`a_b`', 'x\\*y',
+    'a\tb', '✅', 'R&D', 'one &nbsp; two', 'file:///notes', 'end.', '---',
+  ]
+  const show = editorViewport()
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(layout === 'hidden' ? new DOMRect() : new DOMRect(0, 4000, 600, 50))
+  try {
+    const bodies = [...simple, ...other]
+    const { container } = render(<>{bodies.map(body => <article key={body}>
+      <section><ActivityComment body={body}/></section>
+      <aside><RichComment body={body} immediate/></aside>
+    </article>)}</>)
+    const rows = [...container.querySelectorAll('article')]
+    const compare = () => rows.forEach((row, i) => {
+      const preview = row.querySelector('section')!
+      const mounted = row.querySelector('aside')!
+      expect.soft(preview.textContent, bodies[i]).toBe(mounted.textContent)
+      expect.soft(preview.querySelector('a')?.getAttribute('href'), bodies[i]).toBe(mounted.querySelector('a')?.getAttribute('href'))
+    })
+    compare()
+    expect(rows[7].querySelector('section [contenteditable]')).toBeNull()
+    show(rows)
+    compare()
+  } finally {
+    bounds.mockRestore()
+    vi.unstubAllGlobals()
+  }
 })

@@ -1,4 +1,7 @@
 import { useRouteNavigation } from "@/hooks/use-route-navigation"
+import { Editor } from "@tiptap/core";
+import { editorViewport } from "@/test/editor-viewport";
+import { ReviewThread } from "./review-thread";
 import { targetCommentHash } from "@/lib/review-comment-navigation"
 import { parseAppRoute, reviewPath } from "@/lib/app-routes"
 import { fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
@@ -539,6 +542,33 @@ it('shows author actions instead of review submission on a draft the viewer open
   renderDetail({ ...review, author: viewer, reviewerIds: [], draft: true });
   expect(screen.getByRole('button', { name: 'Ready for review' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Submit review' })).not.toBeInTheDocument();
+});
+
+it('opens only nearby review comment editors and preserves the pending reply', async () => {
+  const show = editorViewport();
+  const mounts = vi.spyOn(Editor.prototype, 'mount');
+  const [root, ...replies] = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i), type: 'commented' as const, body: `**Comment ${i}**`, actor: teammate, createdAt: '2026-09-01T01:00:00Z',
+  }));
+  try {
+    render(<I18nProvider><ReviewThread review={review} thread={{ root, replies, resolved: false }} viewer={viewer} onReload={vi.fn()}/></I18nProvider>);
+    const first = document.querySelector('[data-review-comment-id="0"]')!;
+    const last = document.querySelector('[data-review-comment-id="19"]')!;
+    expect(mounts).not.toHaveBeenCalled();
+    show([first]);
+    expect(mounts).toHaveBeenCalledTimes(1);
+    expect(last.querySelector('[data-mention-body] p strong')).toHaveTextContent('Comment 19');
+    const reply = screen.getByRole('textbox', { name: 'Reply' });
+    await userEvent.setup().type(reply, 'unsent');
+    show([last]);
+    show([first]);
+    expect(mounts).toHaveBeenCalledTimes(2);
+    expect(reply).toHaveFocus();
+    expect(reply).toHaveValue('unsent');
+  } finally {
+    mounts.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('renders inline threads with suggestions, replies to the thread and resolves it', async () => {

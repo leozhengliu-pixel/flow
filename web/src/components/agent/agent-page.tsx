@@ -1143,7 +1143,7 @@ function AgentMessageText({ autoLinkEmails = true, changeCards, changedKeys, con
     {draftCard}
   </>;
   return <>
-    {answer.markdown && <AgentAnswerText className={`${styles.messageDocument} agent-chat-document`} data={data} markdown={answer.markdown}/>}
+    {answer.markdown && <AgentAnswerText alreadyLinked className={`${styles.messageDocument} agent-chat-document`} data={data} markdown={answer.markdown}/>}
     {!streaming && <AgentReferencedResources data={data} exclude={changedKeys} references={answer.references}/>}
     {changeCards}
     {draftCard}

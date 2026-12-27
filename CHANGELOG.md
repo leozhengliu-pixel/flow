@@ -44,6 +44,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While the filter menu is open, list updates reuse choices for inactive fields.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
+- Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
+- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
+- Long review threads open faster while keeping comments searchable.
+- The floating initiative updates panel opens faster with long lists.
+- Opening updates from the initiative list keeps distant text available without starting every editor.
+- Long document comment threads open faster while keeping all replies searchable.
+- Project update previews open faster, including updates with long comment threads.
+- Pulse opens faster and keeps post and comment text available while scrolling.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
 - The status history of an issue includes the type of each status for members too.

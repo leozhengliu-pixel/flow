@@ -1,4 +1,6 @@
 import { parseAppRoute } from "@/lib/app-routes"
+import { Editor } from '@tiptap/core'
+import { editorViewport } from '@/test/editor-viewport'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -27,6 +29,41 @@ function Panel({ data, onClose, onComment, onCreate, updates = [] }: { data: Ret
 }
 
 describe('ProjectUpdatesPreview mentions', () => {
+  it('mounts just the nearby update and comment while retaining the reply draft', async () => {
+    const show = editorViewport()
+    const data = mentionFixture()
+    const user = data.viewer
+    const createdAt = new Date().toISOString()
+    const comments = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i), version: 1, body: `**Reply ${i}**`, user, createdAt, reactions: {},
+    }))
+    const updates: ProjectUpdate[] = Array.from({ length: 20 }, (_, i) => ({
+      id: String(i), projectId: data.projects[0].id, user, createdAt, health: 'onTrack', body: `**Update ${i}**`,
+      comments: i ? [] : comments, reactions: {}, attachments: [],
+    }))
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    try {
+      render(<Panel data={data} updates={updates} onClose={vi.fn()} onComment={vi.fn()}/>)
+      const first = screen.getByText('Update 0').closest('article')!
+      const last = screen.getByText('Update 19').closest('article')!
+      expect(mounts).not.toHaveBeenCalled()
+      show([first])
+      expect(mounts).toHaveBeenCalledTimes(1)
+      const reader = userEvent.setup()
+      await reader.click(within(first).getByRole('button', { name: '10 comments' }))
+      const box = await screen.findByRole('textbox', { name: 'Add comment' })
+      expect(screen.getByText('Reply 9').tagName).toBe('STRONG')
+      expect(mounts).toHaveBeenCalledTimes(2)
+      await reader.click(box)
+      await reader.keyboard('unsent')
+      show([last])
+      show([screen.getByText('Reply 9').closest('article')!])
+      expect(mounts).toHaveBeenCalledTimes(4)
+      expect(box).toHaveFocus()
+      expect(box).toHaveTextContent('unsent')
+    } finally { mounts.mockRestore() }
+  })
+
   it('posts a project update holding a mention and a pasted Flow URL without closing the panel', async () => {
     const user = userEvent.setup()
     const data = mentionFixture()

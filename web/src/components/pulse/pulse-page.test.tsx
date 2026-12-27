@@ -1,4 +1,6 @@
 import { parseAppRoute } from "@/lib/app-routes"
+import { Editor } from '@tiptap/core'
+import { editorViewport } from '@/test/editor-viewport'
 import { pulseUpdateLink } from "./pulse-card-model"
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
@@ -116,6 +118,40 @@ afterEach(() => {
 })
 
 describe('Pulse page', () => {
+  it('keeps distant posts and replies searchable without opening their editors', async () => {
+    const show = editorViewport()
+    const items = updates(20)
+    for (const item of items) item.update.body = `**Post ${item.id}**`
+    const first = items[0]
+    first.update.comments = Array.from({ length: 30 }, (_, i) => ({
+      id: String(i), version: 1, body: `**Response ${i}**`, createdAt: first.update.createdAt, user: teammate, reactions: {},
+    }))
+    vi.mocked(fetchPulseFeed).mockResolvedValue(page(items))
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    try {
+      const { container, handlers } = renderPage()
+      const post = await screen.findByText('Post 1')
+      const card = post.closest<HTMLElement>('[data-pulse-item]')!
+      expect(screen.getByText('Post 6').tagName).toBe('STRONG')
+      expect(mounts).not.toHaveBeenCalled()
+      show([card])
+      expect(mounts).toHaveBeenCalledTimes(1)
+      fireEvent.click(within(card).getByRole('button', { name: 'Open comments' }))
+      const box = await within(card).findByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+      expect(mounts).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('Response 29')).toBeInTheDocument()
+      act(() => { box.editor.commands.insertContent('Unsent reply') })
+      show([container.querySelector('.pulse-feed-sentinel')!])
+      show([screen.getByText('Post 16').closest('[data-pulse-item]')!])
+      expect(mounts).toHaveBeenCalledTimes(3)
+      show([card.querySelector('.pulse-post-body')!])
+      expect(box).toHaveTextContent('Unsent reply')
+      fireEvent.click(card.querySelector('.pulse-post-byline')!)
+      expect(card.querySelector('.pulse-post-byline')).toHaveAttribute('href', pulseUpdateLink(first))
+      expect(handlers.onNavigate).toHaveBeenCalledWith(`${first.source.url}#update-${first.update.id}`)
+    } finally { mounts.mockRestore() }
+  })
+
   it('loads the For me tab from the feed API and switches tabs with 1–3 and custom feeds with 4', async () => {
     vi.mocked(fetchPulseFeed).mockResolvedValue(page([pulseItem('a', new Date().toISOString())]))
     const { handlers } = renderPage()

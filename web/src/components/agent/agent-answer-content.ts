@@ -108,7 +108,7 @@ export function linkAgentEntities(markdown: string, data?: BootstrapData, option
     }
     return match
   })).join('')
-  const mentions = all ? userMentionPattern(data) : undefined
+  const mentions = all && linked.includes('@') ? userMentionPattern(data) : undefined
   const result = mentions
     ? linked.split(PROTECTED).map((segment, index) => index % 2 ? segment : segment.replace(mentions.pattern, (_match: string, lead: string, name: string) => {
       const user = mentions.byName.get(name.toLowerCase())
@@ -118,10 +118,20 @@ export function linkAgentEntities(markdown: string, data?: BootstrapData, option
   return { markdown: result, issues, references }
 }
 
+// Bootstrap and member changes replace the list. Unrelated updates keep it.
+const mentionPatterns = new WeakMap<User[], ReturnType<typeof buildMentionPattern>>()
+
 /** People a text can @mention by name, longest names first (shared with the editors' mention conversion). */
 export function userMentionPattern(data: BootstrapData) {
+  const { users } = data
+  if (!users?.length) return undefined
+  if (!mentionPatterns.has(users)) mentionPatterns.set(users, buildMentionPattern(users))
+  return mentionPatterns.get(users)
+}
+
+function buildMentionPattern(users: User[]) {
   const byName = new Map<string, User>()
-  for (const user of data.users ?? []) {
+  for (const user of users) {
     if (user.active === false || user.app) continue
     for (const name of [user.displayName, user.name, user.username]) {
       const key = name?.trim().toLowerCase()
