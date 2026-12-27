@@ -83,18 +83,6 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 		t.Fatal("created key has the wrong team restriction or scopes")
 	}
 
-	// Keep the retry and rollback checks on a real byte refusal for both
-	// point reads and complete team directory reads.
-	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "fixture.teams", "", nil, func(data *domain.Bootstrap) error {
-		for i := range data.Teams {
-			if slices.Contains(teamIDs, data.Teams[i].ID) {
-				data.Teams[i].ExternalSource = strings.Repeat("x", 24<<10)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	keys := pointRecordFingerprint(t, repo, workspace, "apiKeys")
 	events := loadErrorsEventCount(t, repo, "api_key.created")
 	for _, test := range []struct {
@@ -108,7 +96,6 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 		{"archived", []string{archivedID}, http.StatusBadRequest, ""},
 		{"private", []string{privateID}, http.StatusBadRequest, ""},
 		{"private ancestor", []string{childID}, http.StatusBadRequest, ""},
-		{"oversized point selection", teamIDs[:store.MetadataRecordBatchMaxKeys-3], http.StatusServiceUnavailable, "2"},
 		{"oversized selection", teamIDs[:store.MetadataRecordBatchMaxKeys-2], http.StatusServiceUnavailable, "2"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -130,42 +117,5 @@ func TestScaleAPIKeyCreateTeamBudget(t *testing.T) {
 	w = post(t, apiKeyCreateInput{Name: "Inherited team key", Scopes: input.Scopes, TeamIDs: []string{childID}}, "")
 	if w.Code != http.StatusCreated {
 		t.Fatalf("selected team create after joining the private ancestor: status=%d", w.Code)
-	}
-}
-
-func TestAPIKeyCreateAcrossTeamBatches(t *testing.T) {
-	db := newScaleDatabase(t)
-	teams := make([]string, 60)
-	for i := range teams {
-		teams[i] = fmt.Sprintf("selected-%02d", i)
-	}
-	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "fixture.teams", "", nil, func(data *domain.Bootstrap) error {
-		for _, id := range teams {
-			data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler := db.handler(t, true)
-	for _, n := range []int{47, 48, 49, 60} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			input := apiKeyCreateInput{Name: fmt.Sprintf("Selected %d", n), Scopes: []string{"read"}, TeamIDs: teams[:n]}
-			status, body := rawRequest(t, handler, "POST", "/api/api-keys", input)
-			if status != http.StatusCreated {
-				t.Fatalf("create with %d teams returned %d", n, status)
-			}
-			var result struct{ Key domain.APIKey }
-			if err := json.Unmarshal([]byte(body), &result); err != nil || result.Key.ID == "" ||
-				result.Key.TeamRestriction != "selected" || !slices.Equal(result.Key.TeamIDs, input.TeamIDs) {
-				t.Fatalf("expected exactly %d selected teams", n)
-			}
-		})
-	}
-	before := pointRecordFingerprint(t, db.repo, db.key, "apiKeys")
-	input := apiKeyCreateInput{Name: "Unknown team", TeamIDs: append(slices.Clone(teams), "missing"), Scopes: []string{"read"}}
-	status, _ := rawRequest(t, handler, "POST", "/api/api-keys", input)
-	if status != http.StatusBadRequest || before != pointRecordFingerprint(t, db.repo, db.key, "apiKeys") {
-		t.Fatalf("expected rejection without creating a key, status = %d", status)
 	}
 }

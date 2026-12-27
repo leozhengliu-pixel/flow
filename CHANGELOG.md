@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Fixed errors when viewing history for documents linked to many projects, deleting widely used labels or label groups, and creating API keys for 48 or more teams.
 - Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
