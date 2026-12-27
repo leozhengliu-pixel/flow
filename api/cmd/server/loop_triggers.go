@@ -187,10 +187,10 @@ func loopEventCandidate(event domain.DomainEvent) bool {
 	return false
 }
 
-func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool) {
+func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool, error) {
 	entityType, action, found := strings.Cut(event.Type, ".")
 	if !found || event.AggregateID == "" || !loopEventCandidate(event) {
-		return loopEvent{}, false
+		return loopEvent{}, false, nil
 	}
 	previous := map[string]json.RawMessage{}
 	if len(event.PreviousValues) > 0 {
@@ -208,35 +208,25 @@ func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data do
 			}
 		}
 		if request == nil || request.IssueID == "" {
-			return loopEvent{}, false
+			return loopEvent{}, false, nil
 		}
 		if event.Type == "customer_request.updated" {
 			if _, moved := previous["issueId"]; !moved {
-				return loopEvent{}, false
+				return loopEvent{}, false, nil
 			}
 		}
 		result = loopEvent{EntityType: "issue", EntityID: request.IssueID, Kind: "customerRequest"}
 	case (entityType == "project" || entityType == "initiative") && action == "update_created":
 		result.Kind = "update"
-	case entityType == "issue" || entityType == "project" || entityType == "initiative" || entityType == "release" || entityType == "team":
-		if action != "created" && action != "updated" {
-			return loopEvent{}, false
-		}
-	case entityType == "cycle":
-		if action != "created" && action != "updated" && action != "started" && action != "completed" {
-			return loopEvent{}, false
-		}
-	default:
-		return loopEvent{}, false
 	}
 	if result.EntityType == "issue" {
 		record, err := s.store.IssueRecord(ctx, workspace, result.EntityID)
 		if err != nil {
-			return loopEvent{}, false
+			return loopEvent{}, false, err
 		}
 		result.Issue = &record
 	}
-	return result, true
+	return result, true, nil
 }
 
 // loopTriggerReason says why an event started a run: a stable code the web
@@ -621,7 +611,10 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		}
 		return fmt.Errorf("entity: %w", err)
 	}
-	resolved, ok := s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	resolved, ok, err := s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	if err != nil && !isNoRows(err) {
+		return errors.Join(store.ErrEventReceiversUnavailable, err)
+	}
 	if !ok {
 		return nil
 	}
@@ -737,7 +730,7 @@ func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) 
 	if err == nil {
 		_, err = s.startLoopRun(ctx, e.workspace, e.start.loopID, e.start.trigger, "")
 	}
-	if !last && store.MetadataWorkContended(err) {
+	if !last && !store.MayHaveCommitted(err) && (store.MetadataWorkContended(err) || !e.finalRead() && errors.Is(err, store.ErrEventReceiversUnavailable)) {
 		return err
 	}
 	if err != nil && !errors.Is(err, errConflict) {

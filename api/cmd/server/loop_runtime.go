@@ -1513,7 +1513,12 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 		if !s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now), &loop) || next == nil {
 			continue
 		}
-		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
+		trigger := loopTrigger{Kind: "schedule", ScheduledAt: *next}
+		_, err = s.startLoopRun(context.Background(), workspace, loop.ID, trigger, "")
+		if !store.MayHaveCommitted(err) && (errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) ||
+			errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, store.ErrLoopStartChanged)) {
+			s.startLoopRunAfterRefresh(store.WithDeliveryWorkspace(context.Background(), s.store.MustWorkspaceID(workspace)), workspace, "", loop.ID, trigger)
+		} else if err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}

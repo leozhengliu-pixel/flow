@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Loops check existing document content, earlier appends and external sync status before making changes.
+- Scheduled and event-triggered loops retry starts after temporary read failures.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.
