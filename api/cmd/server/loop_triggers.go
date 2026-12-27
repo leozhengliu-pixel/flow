@@ -657,6 +657,16 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		}
 		owners[loop.OwnerID], refused = owner, errors.Join(refused, err)
 	}
+	changes := make([]loopEvent, max(1, len(e.bulk)))
+	changes[0] = resolved
+	for i, change := range e.bulk {
+		var issue domain.Issue
+		changes[i] = resolved
+		changes[i].Issue = nil // Unreadable changes match nothing.
+		if json.Unmarshal(change.Snapshot, &issue) == nil && json.Unmarshal(change.PreviousValues, &changes[i].Previous) == nil {
+			changes[i].Issue, changes[i].EntityID = &issue, issue.ID
+		}
+	}
 	e.bulkRetry = []waitingLoopStart{} // After matching, only unfinished starts may be retried.
 	for _, loop := range data.Loops {
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
@@ -665,16 +675,12 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		owner := owners[loop.OwnerID]
 		var matches []loopTrigger
 		runID, count := "", 0
-		for i := range max(1, len(e.bulk)) {
+		for _, resolved := range changes {
 			if len(e.bulk) > 0 {
-				var issue domain.Issue
-				resolved.Previous = nil
-				if json.Unmarshal(e.bulk[i].Snapshot, &issue) != nil || json.Unmarshal(e.bulk[i].PreviousValues, &resolved.Previous) != nil ||
-					!s.authDisabled && (!owner.ViewerActive() || owner.WorkspaceID != e.workspaceID || !owner.TeamContentVisible(issue.Team.ID)) {
+				if resolved.Issue == nil || !s.authDisabled && (!owner.ViewerActive() || owner.WorkspaceID != e.workspaceID || !owner.TeamContentVisible(resolved.Issue.Team.ID)) {
 					continue
 				}
-				resolved.Issue, resolved.EntityID = &issue, issue.ID
-				runID = "loop_run_" + chatKey(event.ID, issue.ID, loop.ID)
+				runID = "loop_run_" + chatKey(event.ID, resolved.EntityID, loop.ID)
 			}
 			matched, reason := matchLoopEvent(data, loop, resolved)
 			if !matched || !loopScopeMatches(data, loop, loopEntityTeams(data, resolved.EntityType, resolved.EntityID, resolved.Issue)) || sourceKey != "" && !loopSourceTrusted(data.WorkspaceSettings, loop, sourceKey) {
