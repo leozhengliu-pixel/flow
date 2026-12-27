@@ -224,6 +224,37 @@ func TestInboxPageDifferential(t *testing.T) {
 					page.Cursor = got.NextCursor
 				}
 			}
+			t.Run("borrowed", func(t *testing.T) {
+				want, err := f.originalInboxPage(t.Context(), q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
+				judge := q.Judge
+				borrowed := q
+				borrowed.Judge = func(ctx context.Context, sources []domain.Notification) (map[string]bool, error) {
+					if reader, ok := heldWorkspaceReader(ctx, f.SQLiteStore, workspace); !ok || reader != tx {
+						t.Fatal("source check replaced the caller's reader")
+					}
+					visible, err := f.VisibleIssueRecordIDs(ctx, IssueRecordQuery{Workspace: workspace, Access: q.Issues}, []string{issues[1].ID})
+					if err != nil || role == "guest" && !visible[issues[1].ID] {
+						t.Fatalf("shared issue lookup: %v, %v", visible, err)
+					}
+					return judge(ctx, sources)
+				}
+				if got, err := f.QueryNotifications(ctx, borrowed); err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("borrowed page differs, err=%v", err)
+				}
+				var one int
+				if err := tx.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+					t.Fatalf("caller lost its reader: %v", err)
+				}
+			})
 			q.Cursor = "invalid"
 			if _, err := f.QueryNotifications(t.Context(), q); !errors.Is(err, ErrIssueQuery) {
 				t.Fatalf("invalid cursor: %v", err)

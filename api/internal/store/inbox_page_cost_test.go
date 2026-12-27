@@ -258,13 +258,22 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 	keys := strings.Contains(left, "ORDER BY k.created_at")
 	switch f.dialect {
 	case "mysql":
-		var plan string
-		if err := f.db.QueryRowContext(t.Context(), "EXPLAIN ANALYZE "+v.query, v.args...).Scan(&plan); err != nil {
-			t.Fatal(err)
+		explain := func(query string) string {
+			var plan string
+			if err := f.db.QueryRowContext(t.Context(), "EXPLAIN ANALYZE "+query, v.args...).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(strings.Fields(plan), " ")
 		}
-		// Preserve estimates and actual rows per loop, including both
-		// access paths of the rejoin and every issue lookup.
-		return "plan=" + strings.Join(strings.Fields(plan), " ")
+		plan := explain(v.query)
+		if keys {
+			// Compare the key scan with MySQL's own choice on the same data.
+			if !strings.Contains(plan, "content_owner_idx") {
+				t.Fatal("missing owner index in inbox key plan")
+			}
+			plan += " unhinted_plan=" + explain(strings.Replace(v.query, " FORCE INDEX (content_owner_idx)", "", 1))
+		}
+		return "plan=" + plan
 	case "postgres":
 		scans := 1
 		if count {
@@ -300,7 +309,7 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		var listed, unread int
+		var listed, unread, visible int
 		for rows.Next() {
 			var rank int
 			var id, date string
@@ -309,14 +318,30 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 			if err := rows.Scan(&rank, &id, &date, &judged, &raw); err != nil {
 				t.Fatal(err)
 			}
+			if judged {
+				t.Fatal("unexpected source check")
+			}
 			if rank == 0 {
 				unread++
 			} else {
 				listed++
+				if raw != nil {
+					visible++
+					item, err := decodeListedNotification(raw, q.UserID)
+					if err != nil || item.ID != id || rank <= len(want.Notifications) && id != want.Notifications[rank-1].ID {
+						t.Fatalf("SQLite probe position %d: id=%s err=%v", rank, id, err)
+					}
+					if want.HasMore && rank == q.Limit && (contentCursor{Date: date, ID: id}).encode() != want.NextCursor {
+						t.Fatal("SQLite probe cursor differs")
+					}
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
+		}
+		if want.HasMore && visible <= q.Limit || !want.HasMore && (keys && visible != 0 || !keys && visible != 1) {
+			t.Fatalf("SQLite probe returned %d visible rows", visible)
 		}
 		if listed == 0 || visits[0] < listed || visits[1] < unread || count && unread != want.UnreadCount || keys && (listed != q.pageSize()+1 || visits[2] < listed) {
 			t.Fatalf("SQLite visits=%v listed=%d unread=%d", *visits, listed, unread)
