@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -44,14 +43,6 @@ func (s *server) startBackgroundWorkers() {
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		s.goWorker(s.runDocumentCheckpoints)
 	}
-	s.backgroundWork().afterFunc(time.Minute, func() {
-		ctx := s.coldWorkerContext(s.backgroundWork().serving)
-		for _, workspace := range s.store.WorkspaceKeys() {
-			if err := s.store.QueueProjectEstimateBackfill(ctx, workspace); err != nil && ctx.Err() == nil {
-				slog.Warn("project estimate backfill deferred", "error", err)
-			}
-		}
-	})
 	if s.store.ProjectProgressCompactionEnabled() {
 		s.goWorker(s.runProjectProgressCompaction)
 	}

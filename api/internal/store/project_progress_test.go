@@ -81,10 +81,6 @@ func TestProjectProgressEstimateReplay(t *testing.T) {
 				}
 				var project domain.Project
 				refreshProjectProgressForm(&project, issues, nil, events, settings, start.AddDate(0, 0, 14), compact)
-				var queued domain.Project
-				if _, err := rebuildQueuedHistory(t.Context(), &queued, issues, nil, events, settings, start, start.AddDate(0, 0, 14), compact); err != nil || !sameProjectProgressHistories(queued, project) {
-					t.Fatalf("compact=%t worker history %+v differs from %+v: %v", compact, queued.ProgressHistory, project.ProgressHistory, err)
-				}
 				for i, want := range tc.want {
 					if got := progressSampleAt(project.ProgressHistory, start.AddDate(0, 0, 7*i)).ScopeEstimate; got != want {
 						t.Errorf("compact=%t week=%d got %v want %v", compact, i, got, want)
