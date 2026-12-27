@@ -1094,6 +1094,7 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 		return nil, err
 	}
 	prepared.source = source
+	source.checkSessionLayout(ctx, after)
 	markBuildPhase(ctx, "delta.policy")
 	data, cost, err := s.metadataLogicalPolicyFromBase(ctx, source, base.source, func(size uint64) error {
 		return prepared.owner.reserve(ctx, size)

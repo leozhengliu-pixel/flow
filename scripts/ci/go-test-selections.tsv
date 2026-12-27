@@ -2156,6 +2156,10 @@ dialect	./internal/store	TestAgentRunStateSwapLocksRunFirstMySQL
 dialect	./internal/store	TestAgentRunTerminalApprovalInput
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
+dialect	./internal/store	TestAgentSessionPointAfterDocumentSave
+dialect	./internal/store	TestAgentSessionPointDifferential
+dialect	./internal/store	TestAgentSessionPointLayoutFallback
+dialect	./internal/store	TestAgentSessionPointTwoWriters
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
 dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
 dialect	./internal/store	TestAgentTaskContextCostSplit
