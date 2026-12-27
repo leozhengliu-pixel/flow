@@ -25,6 +25,27 @@ func draftIDs(drafts []domain.Draft) []string {
 	return ids
 }
 
+func TestDraftFormAnswersOnTitleEdit(t *testing.T) {
+	answers := map[string]any{"steps": "Open"}
+	draft := domain.Draft{Type: "issue", Metadata: map[string]any{"templateId": "form", "formValues": answers}}
+	input := draftInput{Metadata: map[string]any{"templateId": "form", "title": "Edited"}}
+	edited := draft
+	applyDraftInput(&edited, input)
+	if edited.Metadata["title"] != "Edited" || !reflect.DeepEqual(edited.Metadata["formValues"], answers) {
+		t.Fatal("a title edit should keep omitted answers")
+	}
+	if _, ok := input.Metadata["formValues"]; ok {
+		t.Fatal("the input must remain reusable")
+	}
+	for _, metadata := range []map[string]any{{"templateId": "other"}, {"templateId": "form", "formValues": nil}} {
+		edited = draft
+		applyDraftInput(&edited, draftInput{Metadata: metadata})
+		if edited.Metadata["formValues"] != nil {
+			t.Fatal("expected a template switch or explicit clear to remove answers")
+		}
+	}
+}
+
 func TestDraftFormAnswersPrivate(t *testing.T) {
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {

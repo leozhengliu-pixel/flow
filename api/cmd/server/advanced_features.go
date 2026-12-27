@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -2885,7 +2886,15 @@ func applyDraftInput(item *domain.Draft, input draftInput) {
 		item.ContentData = input.ContentData
 	}
 	if input.Metadata != nil {
+		// Older issue editors omit answers even when saving the same form.
+		template, _ := item.Metadata["templateId"].(string)
+		answers := item.Metadata["formValues"]
 		item.Metadata = input.Metadata
+		if _, sent := input.Metadata["formValues"]; !sent && item.Type == "issue" && answers != nil &&
+			template != "" && input.Metadata["templateId"] == template {
+			item.Metadata = maps.Clone(input.Metadata)
+			item.Metadata["formValues"] = answers
+		}
 	}
 	if input.ClientKey != nil && strings.TrimSpace(*input.ClientKey) != "" {
 		item.ClientKey = strings.TrimSpace(*input.ClientKey)

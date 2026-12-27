@@ -527,7 +527,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (open) draftSession.current = currentWriteSession()
     return () => { draftSession.current = undefined }
   }, [open])
-  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId, formValues: savedAnswers }
+  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId, formValues: savedAnswers ?? (serverDraft?.metadata?.formValues ? null : undefined) }
   const fields = { ...metadata, formValues, files }
   const latest = useLatestRef(fields)
   const saveDraft = async () => {
