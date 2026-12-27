@@ -15,7 +15,8 @@ import { isConnectivityError } from '@/lib/api-client'
 import { agentApprovalChoices, agentApprovalMarkdown } from './agent-approval-model'
 import { AgentCommentGlyph } from './agent-comment-glyph'
 import { agentThreadItems, agentThreadReactions, agentWorkingPhase } from './agent-thread-items'
-import { CommentThreads, StandaloneSessions, TaskDirectory, type AgentThreadControls, type Directory, type StandaloneAgentSession } from './issue-agent-task-context'
+import { issuePath, parseAppRoute } from '@/lib/app-routes'
+import { ActivityPage, CommentThreads, StandaloneSessions, TaskDirectory, type AgentThreadControls, type Directory, type StandaloneAgentSession } from './issue-agent-task-context'
 import { FlowGlyph, type FlowGlyphName } from '@/components/ui/menu-glyphs'
 import { toast } from '@/lib/toast'
 import '@/components/project-detail/project-action-menu.css'
@@ -26,7 +27,7 @@ import './issue-agent-thread.css'
 // coding sessions (track G)
 import { AgentTaskCodingSession, CodingSessionActivityCard } from '@/components/coding-sessions/agent-task-coding-session'
 
-type Resource = Pick<Issue, 'id' | 'delegate' | 'agentSessionId'>
+type Resource = Pick<Issue, 'id' | 'delegate' | 'agentSessionId'> & Partial<Pick<Issue, 'identifier' | 'title'>>
 type ResourceType = 'issue' | 'document' | 'project'
 
 const taskFallbackPollMs = 10_000
@@ -85,7 +86,10 @@ export function IssueAgentTasksProvider({ issue, data, resourceType = 'issue', c
   const ids = useMemo(() => new Set(idsKey ? idsKey.split(',') : []), [idsKey])
   const standaloneKey = byCreation(directory.tasks.filter(task => !task.commentId)).map(task => `${task.id}|${taskCreatedAt(task)}|${task.appUserId}`).join(',')
   const standalone = useMemo<StandaloneAgentSession[]>(() => standaloneKey ? standaloneKey.split(',').map(item => { const [id, createdAt, agentId] = item.split('|'); return { id, createdAt, agentId } }) : [], [standaloneKey])
-  return <TaskDirectory.Provider value={{ ...directory, onUpload }}><CommentThreads.Provider value={ids}><StandaloneSessions.Provider value={standalone}>{children}</StandaloneSessions.Provider></CommentThreads.Provider></TaskDirectory.Provider>
+  const route = parseAppRoute(location.pathname)
+  const page = resourceType === 'issue' && issue.identifier && (route.kind !== 'issue' || route.identifier !== issue.identifier)
+    ? issuePath(data.workspace.urlKey, { identifier: issue.identifier, title: issue.title ?? '' }) : ''
+  return <ActivityPage.Provider value={page}><TaskDirectory.Provider value={{ ...directory, onUpload }}><CommentThreads.Provider value={ids}><StandaloneSessions.Provider value={standalone}>{children}</StandaloneSessions.Provider></CommentThreads.Provider></TaskDirectory.Provider></ActivityPage.Provider>
 }
 
 const taskCreatedAt = (task: ApplicationTask) => task.createdAt || task.updatedAt
