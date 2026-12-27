@@ -1,0 +1,101 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestIssueBatchAssignmentStatements(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	team, key := f.data.Teams[0], f.data.Workspace.URLKey
+	_, member := resourceAccessScaleJoin(t, f, "Assignee", idgen.New("assignee-")+"@example.test", "member", team.ID)
+	at := time.Now().UTC().Add(-time.Hour)
+	input := domain.BatchIssueUpdateInput{Update: domain.IssueUpdateInput{AssigneeID: &member.ID}, ExpectedVersions: domain.IssueVersions{}}
+	issues := make([]domain.Issue, 100)
+	for i := range issues {
+		id := fmt.Sprintf("issue_%s_%05d", key, i+1)
+		issues[i] = domain.Issue{ID: id, Number: i + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, i+1), Title: "Assign", Version: 1,
+			Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+		input.IssueIDs = append(input.IssueIDs, id)
+		input.ExpectedVersions[id] = 1
+	}
+	if err := repo.ImportIssues(t.Context(), key, issues); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Int64
+	ctx := store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) })
+	const path = "/api/issues/batch"
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+	r.Header = scaleSmallReadRequest(f, path).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	var got []domain.Issue
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != 100 {
+		t.Fatalf("status=%d issues=%d", w.Code, len(got))
+	}
+	for _, issue := range got {
+		if issue.Assignee == nil || issue.Assignee.ID != member.ID || issue.Version != 2 || input.ExpectedVersions[issue.ID] != 1 {
+			t.Fatalf("unexpected assignment for %s at version %d", issue.ID, issue.Version)
+		}
+		delete(input.ExpectedVersions, issue.ID)
+	}
+	if n := count.Load(); n == 0 || n > 160 {
+		t.Fatalf("100 assignments took %d statements, want 1..160", n)
+	}
+}
+
+func TestIssueBatchAccessChange(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	viewer := f.principals[4].user
+	ids := []string{f.visible.ID, f.hidden.ID}
+	f.editBaseline = func(data *domain.Bootstrap) {
+		pinIssueFixtureAges(false, ids...)(data)
+		for i := range data.Issues {
+			if slices.Contains(ids, data.Issues[i].ID) {
+				data.Issues[i].SubscriberIDs = []string{viewer.ID}
+				data.Issues[i].Priority = 0
+			}
+		}
+		data.Notifications, data.NotificationDeliveries = nil, nil
+	}
+	s := f.reset(t, "warm")
+	r := f.literalRequest(viewer, nil, nil)
+	_, query, err := s.issueRecordsQuery(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, ids); err != nil || !visible[f.hidden.ID] || !visible[f.visible.ID] {
+		t.Fatalf("expected both issues at admission: %v", err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	w := f.batch(s, f.principals[1].user, nil, ids, map[string]any{"priority": 3}, false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch status=%d", w.Code)
+	}
+	var notified []string
+	for _, row := range f.rows(t, "SELECT owner_id,resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='notification'", f.data.Workspace.URLKey) {
+		if row[0] == viewer.ID {
+			notified = append(notified, row[1].(string))
+		}
+	}
+	if !slices.Equal(notified, []string{f.visible.ID}) {
+		t.Fatalf("subscriber notified for %v, want only the public issue", notified)
+	}
+}

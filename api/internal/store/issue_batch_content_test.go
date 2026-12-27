@@ -1,0 +1,226 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+type issueBatchSnapshot struct {
+	issues, content, actors, cycles, versions, events [][]string
+	signals                                           []notificationSignal
+	change                                            CommittedChange
+}
+
+// Roll back both arms so every row starts at the same version. The journal
+// transaction ID is generated independently of the mutation.
+func issueBatchSnapshotFor(t *testing.T, f scaleFixture, data domain.Bootstrap, grouped bool) issueBatchSnapshot {
+	t.Helper()
+	key := f.data.Workspace.URLKey
+	ctx := context.WithValue(t.Context(), legacyContentWriteBudgetKey{}, f.SQLiteStore)
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.batchIssueJournal = grouped
+	if grouped {
+		_, err = f.writeIssueRecordBatch(ctx, tx, key, data.Issues, data, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		for _, issue := range data.Issues {
+			if err := f.writeIssueRecord(ctx, tx, key, issue, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := syncContentRecords(ctx, tx, key, "activity", data.Activities, data); err != nil {
+		t.Fatal(err)
+	}
+	tx.beginIssueInbox()
+	if err := tx.writeIssueInbox(ctx, key, data); err != nil {
+		t.Fatal(err)
+	}
+	journalScalePut(t, tx, key, "projects", "batch-project", domain.Project{ID: "batch-project", Name: "Assignment"})
+	event := domainEventRow{ID: "evt_" + key, WorkspaceKey: key, WorkspaceID: f.data.Workspace.ID, Type: "issue.batch_updated", AggregateID: "issue_batch_test",
+		CreatedAt: data.Issues[0].UpdatedAt.Format(time.RFC3339Nano)}
+	ids := make([]string, len(data.Issues))
+	for i, issue := range data.Issues {
+		ids[i] = issue.ID
+	}
+	event.Payload, err = json.Marshal(domain.BatchIssueUpdateInput{IssueIDs: ids, Update: domain.IssueUpdateInput{AssigneeID: &data.Viewer.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := insertDomainEvent(ctx, tx, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.flushRecordJournal(); err != nil {
+		t.Fatal(err)
+	}
+	result := issueBatchSnapshot{
+		issues:   noticeResultRows(t, tx, key, "SELECT id,version,data FROM issue_records WHERE workspace_key=? ORDER BY id"),
+		content:  noticeResultRows(t, tx, key, "SELECT kind,resource_id,id,created_at,data,owner_id,parent_id,status,next_attempt_at,record_version FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,id"),
+		actors:   noticeResultRows(t, tx, key, "SELECT issue_id,user_id,last_at FROM issue_actor_records WHERE workspace_key=? ORDER BY issue_id,user_id"),
+		cycles:   noticeResultRows(t, tx, key, "SELECT issue_id,activity_id,cycle_id FROM issue_activity_cycles WHERE workspace_key=? ORDER BY issue_id,activity_id,cycle_id"),
+		versions: noticeResultRows(t, tx, key, "SELECT field,record_key,version,deleted FROM record_versions WHERE workspace_key=? ORDER BY field,record_key"),
+		events:   noticeResultRows(t, tx, event.ID, "SELECT event_type,aggregate_id,payload,COALESCE(previous_values,''),created_at FROM domain_events WHERE id=?"),
+		signals:  slices.Clone(tx.signals),
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT j.payload FROM record_journal j JOIN record_journal_events e ON e.journal_id=j.id AND e.workspace_id=j.workspace_id WHERE e.event_id=?`, event.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &result.change); err != nil {
+		t.Fatal(err)
+	}
+	result.change.TxID = ""
+	if len(result.events) != 1 || len(result.signals) != len(data.Notifications) || len(result.cycles) != 2 || len(noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")) != 0 {
+		t.Fatalf("events=%d signals=%d links=%d or dirty records left", len(result.events), len(result.signals), len(result.cycles))
+	}
+	return result
+}
+
+func TestIssueBatchContentDifferential(t *testing.T) {
+	f := journalScaleDatabase(t)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	oldCycle, newCycle := "old", "new"
+	issues := make([]domain.Issue, 100)
+	for i := range issues {
+		issues[i] = domain.Issue{ID: fmt.Sprintf("batch-%03d", i), Identifier: fmt.Sprintf("%s-%d", f.data.Teams[0].Key, i+1), Number: i + 1,
+			Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, Title: "Assign", Version: 1, CreatedAt: at, UpdatedAt: at}
+	}
+	issues[0].CycleID = &oldCycle
+	if err := f.ImportIssues(t.Context(), f.data.Workspace.URLKey, issues); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Hour)
+	for _, count := range []int{1, 10, 100} {
+		for _, notify := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/notify=%t", count, notify), func(t *testing.T) {
+				data := f.data
+				data.Issues = slices.Clone(issues[:count])
+				data.Activities = map[string][]domain.ActivityEvent{}
+				data.Notifications, data.NotificationDeliveries = nil, nil
+				for i, issue := range slices.Backward(data.Issues) {
+					issue.Assignee, issue.Version, issue.UpdatedAt = &data.Viewer, 2, at
+					activity := domain.ActivityEvent{ID: "edit-" + issue.ID, Actor: data.Viewer, Type: "issue.updated", CreatedAt: at}
+					if i == 0 {
+						issue.CycleID = &newCycle
+						activity.Metadata = map[string]string{"cycleBefore": oldCycle, "cycle": newCycle}
+					}
+					data.Issues[i] = issue
+					data.Activities[issue.ID] = []domain.ActivityEvent{activity}
+					if !notify {
+						continue
+					}
+					n := domain.Notification{ID: "notice-" + issue.ID, IssueID: issue.ID, RecipientID: data.Viewer.ID, OccurrenceCount: 1, Type: "assignment", CreatedAt: at, UpdatedAt: at}
+					data.Notifications = append(data.Notifications, n)
+					for _, channel := range []string{"email", "desktop"} {
+						data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: n.ID + "-" + channel, NotificationID: n.ID, RecipientID: n.RecipientID, Channel: channel, Status: "pending", CreatedAt: at, UpdatedAt: at})
+					}
+				}
+				want, got := issueBatchSnapshotFor(t, f, data, false), issueBatchSnapshotFor(t, f, data, true)
+				if !reflect.DeepEqual(want, got) {
+					t.Fatalf("equal to scalar writes: issues=%t content=%t actors=%t cycles=%t versions=%t events=%t journal=%t signals=%t",
+						reflect.DeepEqual(want.issues, got.issues), reflect.DeepEqual(want.content, got.content), reflect.DeepEqual(want.actors, got.actors), reflect.DeepEqual(want.cycles, got.cycles),
+						reflect.DeepEqual(want.versions, got.versions), reflect.DeepEqual(want.events, got.events), reflect.DeepEqual(want.change, got.change), slices.Equal(want.signals, got.signals))
+				}
+			})
+		}
+	}
+}
+
+func TestIssueBatchNotificationRetry(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	at := time.Now().UTC()
+	n := domain.Notification{ID: "notice", IssueID: "issue", RecipientID: f.data.Viewer.ID, Type: "assignment", CreatedAt: at, UpdatedAt: at}
+	d := domain.NotificationDelivery{ID: "delivery", NotificationID: n.ID, RecipientID: n.RecipientID, Channel: "desktop", Status: "pending", CreatedAt: at, UpdatedAt: at}
+	var published []notificationSignal
+	sink := func(signals []notificationSignal) { published = append(published, signals...) }
+	defer f.db.notified.Store(f.db.notified.Swap(&sink))
+	calls := 0
+	err := mutationAttempts(t.Context(), fullMutationAttempts, func(ctx context.Context) error {
+		calls++
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		tx.batchIssueJournal = true
+		tx.beginIssueInbox()
+		data := domain.Bootstrap{Notifications: []domain.Notification{n}, NotificationDeliveries: []domain.NotificationDelivery{d}}
+		if calls == 2 {
+			if len(published) != 0 || len(noticeResultRows(t, tx, key, "SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='delivery'")) != 0 {
+				t.Fatal("first attempt published or left a delivery")
+			}
+			if f.dialect != "sqlite" {
+				var raw []byte
+				if err := tx.QueryRowContext(ctx, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", key, n.IssueID, n.ID).Scan(&raw); err != nil {
+					return err
+				}
+				tx.recordInboxRow("notification", n.IssueID, n.ID, raw)
+				if err := json.Unmarshal(raw, &data.Notifications[0]); err != nil || data.Notifications[0].ReadAt == nil {
+					t.Fatal("missing peer read")
+				}
+				if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
+					return err
+				}
+			}
+		}
+		observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if calls != 1 || !strings.HasPrefix(q, contentRecordUpsertPrefix) || args[1] != "notification" {
+				return
+			}
+			// SQLite has one writer. Inject the same collision on its connection.
+			peer := tx
+			if f.dialect != "sqlite" {
+				peer, err = f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer peer.Rollback()
+			}
+			other := n
+			other.ReadAt = &at
+			if err := writeContentRecord(ctx, peer, key, "notification", n.IssueID, other); err != nil {
+				t.Fatal(err)
+			}
+			if peer != tx {
+				if err := peer.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		err = tx.writeIssueInbox(context.WithValue(observed, legacyContentWriteBudgetKey{}, f.SQLiteStore), key, data)
+		if calls == 1 && !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("expected retry, got %v", err)
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}, nil)
+	if err != nil || calls != 2 {
+		t.Fatalf("attempts=%d err=%v", calls, err)
+	}
+	wantSignals := 0
+	if f.dialect == "sqlite" {
+		wantSignals = 1
+	}
+	var rows int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery')", key).Scan(&rows); err != nil || rows != 2 || len(published) != wantSignals {
+		t.Fatalf("rows=%d signals=%d err=%v", rows, len(published), err)
+	}
+}

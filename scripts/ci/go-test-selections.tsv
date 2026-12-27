@@ -774,6 +774,8 @@ dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestInviteLinkPreviewReadsNoRecords
 dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
+dialect	./cmd/server	TestIssueBatchAccessChange
+dialect	./cmd/server	TestIssueBatchAssignmentStatements
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag
@@ -2693,8 +2695,10 @@ dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
 dialect	./internal/store	TestIssueAuthorizationParentReadFailure
 dialect	./internal/store	TestIssueAutomationNumbering
+dialect	./internal/store	TestIssueBatchContentDifferential
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership
+dialect	./internal/store	TestIssueBatchNotificationRetry
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary
