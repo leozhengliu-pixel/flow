@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue, milestone and release date pickers follow the chosen first day of the week.
 - Numbered cycle links and issue breadcrumbs use the cycle from the team in the URL.
 - Opening a copied issue template link selects the template’s team and workflow.
 - Verification emails for invited accounts return to the pending invitation after sign-in.

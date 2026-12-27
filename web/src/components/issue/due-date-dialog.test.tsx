@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import { setRuntimePreferences } from '@/lib/runtime-preferences'
 import { DueDateDialogHost } from './due-date-dialog'
 import { requestDueDate } from './due-date-dialog-service'
 
@@ -42,4 +43,18 @@ describe('DueDateDialog', () => {
     expect(screen.getByRole('table', { name: 'November 2026' })).toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'December 2026' })).toBeInTheDocument()
   })
+})
+
+it('starts both due date months on the chosen weekday', async () => {
+  setRuntimePreferences({ firstDay: 'Thursday' })
+  try {
+    const result = open('2026-10-22')
+    const tables = await screen.findAllByRole('table')
+    for (const table of tables) expect(table.querySelector('th')).toHaveAccessibleName('Thursday')
+    const first = tables[0].querySelector('td button')!
+    expect(first).toHaveTextContent(/^1$/)
+    expect(first.parentElement).toBe(tables[0].querySelector('td'))
+    await userEvent.click(first)
+    await expect(result).resolves.toBe('2026-10-01')
+  } finally { act(() => setRuntimePreferences({})) }
 })
