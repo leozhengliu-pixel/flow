@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import type { Initiative, User } from '@/types/flow'
+import { InitiativeProperties } from './initiative-shared'
 import { InitiativeRowMenu, type InitiativeRowMenuProps } from './initiative-row-menu'
 
 const viewer = { id: 'user-1', name: 'Dev User', displayName: 'Dev User', email: 'dev@flow.test' } as User
@@ -106,4 +107,24 @@ it('offers active initiative owners in the row menu after suspension', async () 
   expect(screen.queryByText('Former')).toBeNull()
   await userEvent.click(screen.getByText('No owner'))
   expect(props.onUpdate).toHaveBeenCalledWith({ ownerId: '' })
+})
+
+it.each(['row', 'properties'])('shows and clears the current suspended owner in %s', async surface => {
+  const owner = { ...viewer, active: false }
+  const users = [owner, { ...viewer, id: '2', displayName: 'Active', active: true }]
+  const onUpdate = vi.fn()
+  if (surface === 'row') {
+    renderMenu({ users, initiative: { ...initiative, owner }, onUpdate })
+    await userEvent.click(screen.getByRole('menuitem', { name: /^Owner/ }))
+  } else {
+    render(<I18nProvider><InitiativeProperties only="owner" initiative={{ ...initiative, owner }} users={users} onUpdate={onUpdate}/></I18nProvider>)
+    await userEvent.click(screen.getByRole('button', { name: 'Dev User' }))
+  }
+  const menu = within(surface === 'row' ? screen.getByRole('menu', { name: 'Owner' }) : screen.getByRole('listbox'))
+  expect(menu.getByText('Active')).toBeVisible()
+  const option = menu.getByText('Dev User').closest('[role=option],[role=menuitem]')
+  if (surface === 'row') expect(option).toHaveAttribute('data-disabled')
+  else expect(option).toBeDisabled()
+  await userEvent.click(menu.getByText('No owner'))
+  expect(onUpdate).toHaveBeenCalledWith({ ownerId: '' })
 })

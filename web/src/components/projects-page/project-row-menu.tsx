@@ -110,7 +110,13 @@ function ProjectRowMenuContent({ project, options, integration, manualOrdering, 
       memberOptions.push({ value: id, label: member.user.displayName, avatarUrl: member.user.avatarUrl })
     }
   }
-  const people = (property: 'lead' | 'members'): FlowMenuOption[] => (property === 'members' ? memberOptions : options.lead).map(option => ({
+  const leadOptions = [...options.lead]
+  const lead = project.lead
+  if (lead && directory.members.get(lead.id)?.status === 'suspended' && !leadOptions.some(option => option.value === lead.id)) {
+    leadOptions.push({ value: lead.id, label: lead.name, avatarUrl: lead.avatarUrl })
+  }
+  const people = (property: 'lead' | 'members'): FlowMenuOption[] => (property === 'members' ? memberOptions : leadOptions).map(option => ({
+    disabled: property === 'lead' && directory.members.get(option.value)?.status === 'suspended',
     id: option.value,
     label: option.label,
     translate: !option.value,

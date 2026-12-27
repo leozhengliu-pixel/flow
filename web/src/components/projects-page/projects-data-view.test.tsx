@@ -326,3 +326,19 @@ it('keeps suspended members removable in the project row menu', async () => {
   await user.click(screen.getByText('Teammate'))
   expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'members', '')
 })
+
+it('shows the suspended project lead while allowing No lead', async () => {
+  const onPropertyChange = vi.fn()
+  const lead = { ...teammate, active: false }
+  render(<I18nProvider><PeopleProvider users={[lead]} members={[{ user: lead, status: 'suspended', role: 'member', joinedAt: '' }]}>
+    <ProjectsDataView groups={[{ id: 'all', name: '', projects: [{ ...project, lead: { id: lead.id, name: lead.displayName } }] }]}
+      propertyOptions={{ lead: [{ value: '', label: 'No lead' }] }} onPropertyChange={onPropertyChange}/>
+  </PeopleProvider></I18nProvider>)
+  fireEvent.contextMenu(screen.getByRole('row', { name: project.name }))
+  await userEvent.click(screen.getByRole('menuitem', { name: /^Project lead/ }))
+  const current = screen.getByRole('menuitem', { name: /Teammate/ })
+  expect(current).toHaveAttribute('aria-checked', 'true')
+  expect(current).toHaveAttribute('data-disabled')
+  await userEvent.click(screen.getByText('No lead'))
+  expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'lead', '')
+})
