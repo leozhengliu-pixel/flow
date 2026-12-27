@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { PropertyMenu } from './property-menu'
@@ -17,4 +17,72 @@ it.each(['Project', 'Labels'])('measures the %s popover before mounting a long l
   fireEvent.click(screen.getByRole('combobox'))
   expect(screen.getByRole('listbox').querySelectorAll('[role=option]')).toHaveLength(projects.length)
   expect(counts[0]).toBe(0)
+})
+
+it.each(['Project', 'Labels'])('keeps every %s button in bounded layout blocks starting at 200 rows', label => {
+  const menu = (count: number) => <I18nProvider><PropertyMenu embedded label={label} multiple={label === 'Labels'} options={projects.slice(0, count)}/></I18nProvider>
+  const { rerender } = render(menu(199))
+  const list = screen.getByRole('listbox')
+  expect(list.querySelectorAll(':scope > button')).toHaveLength(199)
+  rerender(menu(200))
+  const blocks = Array.from(list.querySelectorAll<HTMLElement>(':scope > [role=presentation]'))
+  expect(blocks.length).toBeGreaterThan(1)
+  expect(list.querySelectorAll('button')).toHaveLength(200)
+  for (const block of blocks) {
+    expect(block.childElementCount).toBeLessThanOrEqual(32)
+    expect(block.style.contentVisibility).toBe('auto')
+    expect(block.style.containIntrinsicBlockSize).toBe(`${block.childElementCount * 32}px`)
+  }
+})
+
+it('keeps the selection, focus and keyboard order through live changes and search', () => {
+  const choose = vi.fn()
+  const create = vi.fn()
+  const menu = (rows: typeof projects) => <I18nProvider><PropertyMenu embedded label="Project" selectedId="p42" teamName="Test"
+    options={[{ id: '', label: 'No project' }, ...rows]} onChange={choose} onCreate={create}/></I18nProvider>
+  const { rerender } = render(menu(projects))
+  const list = screen.getByRole('listbox')
+  const input = screen.getByRole('textbox')
+  const active = () => document.getElementById(input.getAttribute('aria-activedescendant')!)
+  expect(list.firstElementChild).toHaveTextContent('No project')
+  expect(active()).toHaveAttribute('aria-checked', 'true')
+  expect(active()?.nextElementSibling).toHaveTextContent('Projects in Test team')
+  fireEvent.keyDown(input, { key: 'End' })
+  expect(active()).toHaveTextContent('Project 239')
+  fireEvent.keyDown(input, { key: 'Home' })
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(active()).toHaveTextContent(/^Project 0$/)
+  const first = list.querySelector<HTMLButtonElement>('[aria-selected=true]')!
+  fireEvent.pointerMove(first.nextElementSibling!)
+  expect(active()).toHaveTextContent(/^Project 1$/)
+  act(() => first.focus())
+  rerender(menu(projects.slice(0, 198)))
+  expect(document.activeElement).toHaveTextContent(/^Project 0$/)
+  rerender(menu(projects))
+  expect(document.activeElement).toHaveTextContent(/^Project 0$/)
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Project 218' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledWith('p218')
+  fireEvent.click(screen.getByRole('option', { name: 'Create new project…' }))
+  expect(create).toHaveBeenCalledWith('')
+})
+
+it('retains an open label group and its search when a live update crosses the threshold', () => {
+  const group = { id: 'red', label: 'Red', groupLabel: 'Color', groupId: 'color' }
+  const menu = (count: number) => <I18nProvider><PropertyMenu embedded label="Labels" multiple options={[group, ...projects.slice(0, count)]}/></I18nProvider>
+  const { rerender } = render(menu(198))
+  fireEvent.click(screen.getByText('Color'))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Color' }), { target: { value: 're' } })
+  rerender(menu(199))
+  expect(screen.getByRole('textbox', { name: 'Color' })).toHaveValue('re')
+})
+
+it.each([[20, 40], [240, 240]])('opens %i projects with at most %i project row renders', (count, budget) => {
+  const rendered = vi.fn()
+  const options = projects.slice(0, count).map(project => ({ ...project, get icon() { rendered(); return null } }))
+  render(<I18nProvider><PropertyMenu label="Project" selectedId="p0" options={options}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  expect(rendered.mock.calls.length).toBeLessThanOrEqual(budget)
+  expect(screen.getByRole('listbox').querySelectorAll('button')).toHaveLength(count)
 })
