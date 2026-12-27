@@ -51,7 +51,7 @@ export interface MyIssuesPageProps {
   onPersistDisplay?: (view: MyIssuesView, options: MyIssuesDisplayOptions) => Promise<void>
   onPersistFilters?: (view: MyIssuesView, filters: MyIssuesAppliedFilter[]) => Promise<void>
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
-  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput) => Promise<Issue[]>
+  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Issue[]) => Promise<Issue[]>
   onConvertIssue?: (issue: Issue, kind: IssueConversionKind) => Promise<void>
 }
 
@@ -100,12 +100,13 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       navigate: href => onNavigateView?.(viewFromHref(href), href),
       persistDisplay: (view, options) => onPersistDisplay?.(view, options) ?? Promise.resolve(),
       persistFilters: onPersistFilters,
-      executeBulk: async (action, ids, value) => (await executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }))?.map(issue => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView))),
+      executeBulk: async (action, ids, value) => (await executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues: bulkUpdate, onDeleteIssues }))?.map(issue => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView))),
     },
   })
   const usesPagedList = data.issueCollectionPaged && !controller.useScopedDisplay && !drillRows
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
+  const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
   const rowOptions = useMemo(() => explorerPropertyOptions(data, issueRecords), [data, issueRecords])
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)

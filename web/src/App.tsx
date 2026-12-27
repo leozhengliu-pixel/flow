@@ -4945,21 +4945,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   };
   const batchUpdate = async (input: IssueUpdateInput) => {
-    const updated = await run(
-      () => batchUpdateIssues([...selected], input),
-      "Could not update selected issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issues: current.issues.map(
-              (i) => updated.find((x) => x.id === i.id) || i,
-            ),
-          }
-        : current,
-    );
-    setSelected(new Set());
+    await updateIssuesFromPage([...selected], input, data?.issues, "Could not update selected issues")
+      .then(() => { if (sameWorkspace(dataRef.current)) setSelected(new Set()); }, () => {});
   };
   const batchToggleLabel = async (labelId: string) => {
     if (!data) return;
@@ -5085,25 +5072,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     return settings;
   };
-  const updateIssuesFromPage = async (
-    ids: string[],
-    input: IssueUpdateInput,
-  ) => {
-    const issues = await run(
-      () => batchUpdateIssues(ids, input),
-      "Could not update issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issues: current.issueCollectionPaged ? [...issues, ...current.issues.filter(issue => !issues.some(updated => updated.id === issue.id))].slice(0, 2000) : current.issues.map(
-              (issue) =>
-                issues.find((updated) => updated.id === issue.id) ?? issue,
-            ),
-          }
-        : current,
-    );
+  const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows = data?.issues ?? [], message = "Could not update issues") => {
+    const selection = new Set(ids), versions = Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
+    const apply = (issues: Issue[]) => setData(current => current?.issueCollectionPaged
+      ? { ...current, issues: mergeIssueRecords(current.issues, issues) } : current && mergeRefreshedIssues(current, issues));
+    const issues = await batchUpdateIssues(ids, input, data?.workspace.urlKey, versions).catch(error => {
+      if (!sameWorkspace(dataRef.current)) throw error;
+      const conflict = error instanceof ApiError && error.status === 409 && error.code === "VERSION_CONFLICT";
+      if (conflict && Array.isArray(error.current)) apply(error.current);
+      toast.error(conflict ? "Issue changed in another session" : message, { description: error instanceof Error ? error.message : undefined });
+      throw error;
+    });
+    apply(issues);
     return issues;
   };
   const deleteIssuesFromPage = async (ids: string[]) => {

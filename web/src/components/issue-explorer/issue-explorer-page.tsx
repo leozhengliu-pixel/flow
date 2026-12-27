@@ -102,7 +102,7 @@ export interface IssueExplorerPageProps {
   onOpenSidebar?: () => void
   onCreateIssue?: (context?: MyIssuesCreateContext) => void
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
-  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput) => Promise<Issue[]>
+  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Issue[]) => Promise<Issue[]>
   onDeleteIssues: (issueIds: string[]) => Promise<void>
   onConvertIssue?: (issue: Issue, kind: IssueConversionKind) => Promise<void>
   /** Replaces the view-summary details panel (member profiles show a profile aside beside the list). */
@@ -906,7 +906,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection()) }} onClear={selection.clearSelection}/>}
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged ? (ids, input) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {}) }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }
 

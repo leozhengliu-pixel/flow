@@ -141,6 +141,14 @@ describe('context-aware command menu', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
   })
 
+  it('passes the paged selection shown in the command menu to the bulk update', async () => {
+    const issues = [{ ...first, version: 3 }, { ...second, version: 8 }]
+    const { user, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues }, {}, { ...data, issueCollectionPaged: true, issues: [] })
+    await user.click(screen.getByRole('option', { name: /Change priority…/ }))
+    await user.click(screen.getByRole('option', { name: /Urgent/ }))
+    expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 }, issues)
+  })
+
   describe('status page across team workflows', () => {
     const team = (id: string) => ({ id, key: id.toUpperCase(), name: id, color: '#5e6ad2' })
     const ready = { id: 'custom-ready', name: 'Ready', color: '#888', type: 'unstarted', position: 0, teamId: 'custom' }

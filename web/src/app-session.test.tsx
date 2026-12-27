@@ -45,7 +45,7 @@ vi.mock('@/lib/route-pages', async () => {
       onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
       onNavigateView: (view: string, href: string) => void
     }) => <main>
-      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 })}>Edit batch</button>
+      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 }).catch(() => {})}>Edit batch</button>
       <button onClick={() => onNavigateView('assigned', '/other/my-issues')}>Switch</button>
       <button onClick={() => onNavigateView('assigned', '/workspace/issue/TST-12')}>Open issue</button>
       {data.drafts?.map(draft => draft.body)}
@@ -551,14 +551,16 @@ it('assigns older issue drafts only after startup verifies the session and accou
   expect(localStorage.getItem(key)).toBeNull()
 })
 
-it.each([true, false])('applies a paged batch reply only in its original workspace (switch: %s)', async change => {
+it.each([[true, false], [false, false], [true, true], [false, true]])('applies a paged batch reply only in its original workspace (switch: %s, conflict: %s)', async (change, conflict) => {
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
   const first = makeBootstrap({ issueCollectionPaged: true, userSettings: {}, issues: [] })
   const other = { ...first, workspace: { ...first.workspace, id: 'second', urlKey: 'other' } }
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
   const batch = vi.fn(async () => {
     await pending
-    return Response.json([makeIssue({ title: 'Batch reply' })])
+    const current = [makeIssue({ title: 'Batch reply', version: 2 })]
+    return conflict ? Response.json({ code: 'VERSION_CONFLICT', current }, { status: 409 }) : Response.json(current)
   })
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -576,6 +578,7 @@ it.each([true, false])('applies a paged batch reply only in its original workspa
   await act(async () => { finish() })
   if (change) expect(page).not.toHaveTextContent('Batch reply')
   else expect(page).toHaveTextContent('Batch reply')
+  expect(notice).toHaveBeenCalledTimes(conflict && !change ? 1 : 0)
 })
 
 const saved = {

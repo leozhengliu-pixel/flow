@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api-client'
 import { normalizeStoredFilters } from '@/components/issue-explorer/advanced-filter'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { MyIssuesBulkAction } from './my-issues-bulk-action-bar'
@@ -125,6 +126,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
       if (saved) setGroups(current => replaceIssues(current, saved))
       visibleSelection.clearSelection()
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'VERSION_CONFLICT' && Array.isArray(error.current)) return
       setGroups(snapshot)
       setBulkError(error instanceof Error ? error.message : 'Could not update selected issues')
     } finally { setBulkLoading(false) }
