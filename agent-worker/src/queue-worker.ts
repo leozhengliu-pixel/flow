@@ -66,7 +66,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   cancels.started()
   let refusal: number | undefined
   let requestError: unknown
-  let lost = false
+  let lost = false, activityUnavailable = false
   async function retry<T>(request: () => Promise<T>, completing = false) {
     const remaining = () => {
       if (lost || (!completing && (canceled || abort.signal.aborted))) return 0
@@ -92,6 +92,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     try { return await send(controller.signal) } finally { clearTimeout(timer) }
   }
   async function complete(status: RunStatus, extra?: Parameters<FlowRuntimeClient['complete']>[2]) {
+    if (activityUnavailable) return // Leave the chat to lease recovery.
     requestError = undefined
     await retry(() => withinLease(signal => client.complete(run.id, status, extra, signal)), true)
     if (requestError) log(`${run.id} completion failed${errorDetail(requestError)}`)
@@ -140,7 +141,10 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
   const poster: { push(activity: FlowActivity): void; drain(): Promise<void> } | undefined = chat
     ? new ChatActivityPoster(activity => client.activity(run.id, activity), {
-      onError,
+      onError(error) {
+        if (retryablePostError(error)) activityUnavailable = true
+        onError(error)
+      },
       // The reply was settled on Flow (stopped, edited away): the run stops too.
       onSettled: () => session?.stop(),
     })

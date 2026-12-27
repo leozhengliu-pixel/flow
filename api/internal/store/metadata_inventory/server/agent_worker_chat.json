@@ -46,7 +46,7 @@
     "workerChatStoredReply": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "The literal legacy and internal-conversation bodies remain unchanged. Bounded raw reads delegate to the proven installed FirstMessage selector with an independent output owner spanning final use. Boolean guards close after observing streaming; bounded draft attempts keep ownership through draft/use; resume keeps it through approval decisions and actual run enqueue. Contextless legacy lookup remains Background even when the processing context is canceled. worker reply passes 44 table rows (88 source executions) for all native message fields, duplicate/deleted/empty/NUL/slug identity, warm/reload/current source versus request pins, replacement and cancellation after return, internal-record flags, actual resume effects and lifetime, missing/unowned/closed/budget cases and release. Its final update-writer case requires full legacy/bounded outcome equality and a persisted save effect; the shared save writer is certified by agent session lifecycle. Zero whole metadata decodes and retained work are observed.",
+      "reason": "Writers propagate read refusals and polls stay open until the saved status is available. Bounded raw reads delegate to the proven installed FirstMessage selector with an independent output owner spanning final use. Boolean guards close after observing streaming; bounded draft attempts keep ownership through draft/use; resume keeps it through approval decisions and actual run enqueue. Contextless legacy lookup remains Background even when the processing context is canceled. worker reply passes 44 table rows (88 source executions) for all native message fields, duplicate/deleted/empty/NUL/slug identity, warm/reload/current source versus request pins, replacement and cancellation after return, internal-record flags, actual resume effects and lifetime, missing/unowned/closed/budget cases and release. Its final update-writer case requires full legacy/bounded outcome equality and a persisted save effect; the shared save writer is certified by agent session lifecycle. Zero whole metadata decodes and retained work are observed.",
       "accessors": [
         "WorkspaceMetadataFields"
       ],
@@ -55,7 +55,8 @@
       "callers": [
         "server/server.runAgentSessionOnWorker",
         "server/server.workerChatReplyFor",
-        "server/workerChatReply.update",
+        "server/workerChatReply.updateOnce",
+        "server/server.workerChatStoredReplyStreaming",
         "server/server.workerChatStoredReplyOf"
       ]
     },
@@ -66,7 +67,7 @@
       "accessors": ["BeginAgentSessionRead"],
       "temperature": "hot",
       "temperatureReason": "Selected saved reply used by worker guards, draft updates and resume decisions.",
-      "callers": ["server/agent_worker_chat.go:workerChatStoredReply", "server/agent_worker_chat.go:workerChatStoredReplyOf"]
+      "callers": ["server/agent_worker_chat.go:workerChatStoredReply"]
     }
   }
 }

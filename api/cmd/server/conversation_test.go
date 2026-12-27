@@ -102,11 +102,11 @@ func TestScaleConversationIdentityGolden(t *testing.T) {
 	}
 	replyCtx, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
-	reply, streaming := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-live", actor.User.ID, "p18-message")
+	reply, streaming, _ := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-live", actor.User.ID, "p18-message")
 	if !streaming || reply.Content != "Complete reply" {
 		t.Fatal("worker ID was shadowed by another session's slug")
 	}
-	if reply, streaming := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-deleted", actor.User.ID, "p18-old-message"); reply.Content != "Deleted reply" || streaming {
+	if reply, streaming, _ := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-deleted", actor.User.ID, "p18-old-message"); reply.Content != "Deleted reply" || streaming {
 		t.Fatal("worker recovery lost a deleted session")
 	}
 	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, actor.WorkspaceKey)

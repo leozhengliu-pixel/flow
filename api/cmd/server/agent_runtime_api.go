@@ -321,10 +321,22 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
 		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 	}
+	// Check the reply while the worker can still repeat completion under this lease.
+	var reply *workerChatReply
+	if isChat {
+		var err error
+		reply, err = s.workerChatReplyFor(r.Context(), run, chat)
+		if err != nil && writeStoreReadUnavailable(w, err) {
+			return
+		}
+	}
 	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
 	if err == nil && isChat {
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
-		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
+		if reply != nil {
+			reply.run = run
+			reply.settle(r.Context(), run.Status, input.Error)
+		}
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).

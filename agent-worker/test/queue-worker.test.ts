@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type RunStatus } from '../src/runtime-client.js'
-import { FlowAgentWorker, type SessionOptions } from '../src/worker.js'
+import { FlowAgentWorker, type ActivitySink, type SessionOptions } from '../src/worker.js'
 
 type Answer = number | Error | 'cancel' | 'ok' | 'slow' | 'hang'
 type Start = {
@@ -17,6 +17,7 @@ type Start = {
   cancel?: boolean
   stall?: boolean
   finishLoop?: boolean
+  responseErrors?: number[]
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -89,6 +90,13 @@ async function queue(t: TestContext, answers: Answer[], options: {
     return { cancel: answer === 'cancel', leaseUntil: 100_000 }
   })
   const completions: RunStatus[] = [], posts: number[] = []
+  const activities: unknown[] = []
+  if (start?.responseErrors) t.mock.method(client, 'activity', async (_: string, activity: unknown) => {
+    activities.push(activity)
+    const code = start.responseErrors!.shift()
+    if (code) throw new RuntimeApiError(code, 'busy')
+    return {}
+  })
   let stoppedAt: number | undefined
   const errors: string[] = [], prompts: string[] = []
   if (!start?.attempts && !options.stallRequests) t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
@@ -100,9 +108,10 @@ async function queue(t: TestContext, answers: Answer[], options: {
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
   const session = t.mock.method(FlowAgentWorker.prototype, 'session', (options: SessionOptions) => ({
-    send: (prompt: string) => new Promise(resolve => {
+    send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
+      if (start?.responseErrors) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
       if (start?.finishLoop) {
         resolve(options.guard!({ op: 'finish', phase: 'reply', text: 'report' }).then(answer =>
           answer.error ? { status: 'error', body: answer.error } : { status: 'response' }))
@@ -130,7 +139,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   }
   await running
   const optionsUsed = session.mock.calls[0]?.arguments[0]
-  return { beats, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: optionsUsed?.suspended, optionsUsed }
+  return { beats, activities, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: optionsUsed?.suspended, optionsUsed }
 }
 
 const startup = (t: TestContext, start: Start) => queue(t, [], { start })
@@ -432,3 +441,16 @@ test('queue aborts stalled heartbeat and completion before lease expiry', async 
   assert.deepEqual(aborted, sent)
   assert.ok(performance.now() < leaseMs)
 })
+
+for (const refusals of [1, 3, 4]) {
+  test(`chat retries the same response across ${refusals} refusals before completion`, async t => {
+    const result = await startup(t, {
+      kind: 'chat', responseErrors: Array(refusals).fill(503),
+      details: { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } },
+    })
+    assert.deepEqual(result.activities, Array(Math.min(refusals + 1, 4)).fill({
+      seq: 1, type: 'response', activityId: 'end', body: 'Ready.',
+    }))
+    assert.deepEqual(result.completions, refusals === 4 ? [] : ['done'])
+  })
+}

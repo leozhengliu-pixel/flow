@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Chat replies now retry when the server is temporarily too busy to read the conversation.
 - Streaming replies save faster in workspaces with many chats.
 - Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
 - Deleting an issue and its sub-issues skips rebuilding unchanged link records when their contents and order are preserved.
