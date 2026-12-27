@@ -300,19 +300,23 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     })
   }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
   const now = useCurrentTimeMs()
+  const unreadFirst = displayOptions.showUnreadFirst || displayOptions.unreadGrouping === 'focus'
+  const [openedUnread, setOpenedUnread] = useState(NO_RETAINED_IDS)
+  if (!unreadFirst && openedUnread.size) setOpenedUnread(NO_RETAINED_IDS)
   const visibleNotifications = useMemo(() => {
     let visible = tabNotifications.filter(notification => {
       if (!displayOptions.showSnoozed && notification.snoozedUntil && new Date(notification.snoozedUntil).getTime() > now) return false
       return (displayOptions.showRead || !notification.read || retainedIds.has(notification.id)) && filters.every(filter => notificationMatchesFilter(notification, filter))
     })
+    const read = (row: InboxProjection) => row.read && !openedUnread.has(row.id)
     visible = [...visible].sort((left, right) => {
-      if ((displayOptions.showUnreadFirst || displayOptions.unreadGrouping === 'focus') && left.read !== right.read) return left.read ? 1 : -1
+      if (unreadFirst && read(left) !== read(right)) return read(left) ? 1 : -1
       if (displayOptions.ordering === 'priority') return sortablePriority(left.issuePriority) - sortablePriority(right.issuePriority) || new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime()
       const delta = new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime()
       return displayOptions.ordering === 'newest' ? delta : -delta
     })
     return visible
-  }, [displayOptions, filters, now, retainedIds, tabNotifications])
+  }, [displayOptions, filters, now, openedUnread, retainedIds, tabNotifications, unreadFirst])
   const filterHiddenCount = useMemo(() => {
     const withoutFilters = tabNotifications.filter(notification => notificationVisibleForDisplay(notification, displayOptions, retainedIds))
     return Math.max(0, withoutFilters.length - withoutFilters.filter(notification => filters.every(filter => notificationMatchesFilter(notification, filter))).length)
@@ -336,7 +340,13 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
-    onSelectedIdChange={id => { setLinkedId(null); setSelectedId(id) }}
+    onSelectedIdChange={id => {
+      if (unreadFirst && id && visibleNotifications.some(row => row.id === id && !row.read)) {
+        setOpenedUnread(current => new Set(current).add(id))
+      }
+      setLinkedId(null)
+      setSelectedId(id)
+    }}
     adapter={adapter}
     displayOptions={displayOptions}
     onDisplayOptionsChange={setDisplayOptions}
