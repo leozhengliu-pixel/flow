@@ -156,6 +156,38 @@ describe('complete issue grouping', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['priority', 'estimate'] as const)('keeps the second selection while two bulk %s edits overlap', async action => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { panel.mockRestore(); bar.mockRestore() })
+    const data = dataWithGroups(0, 2)
+    data.teamSettings = { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as BootstrapData['teamSettings'][string] }
+    const finish: (() => void)[] = []
+    const onUpdateIssues = vi.fn((ids: string[]) => new Promise<typeof data.issues>(resolve => {
+      finish.push(() => resolve(data.issues.filter(issue => ids.includes(issue.id))))
+    }))
+    render(page(data, { onUpdateIssues }))
+    if (action === 'estimate') {
+      fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+      act(() => panel.mock.lastCall![0].onDrillChange!(data.issues.map(issue => model.issueToExplorerRow(issue, data.workspace.urlKey))))
+    }
+    const props = () => bar.mock.lastCall![0]
+    const submit = () => act(() => { props().onAction(action, props().selectedIssues, '1') })
+    const [first, second] = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    fireEvent.click(first)
+    submit()
+    fireEvent.click(first)
+    fireEvent.click(second)
+    submit()
+    expect(finish).toHaveLength(2)
+    const selection = props().selectedIssues
+    expect(selection).toHaveLength(1)
+    await act(async () => finish[0]())
+    expect(props().selectedIssues).toEqual(selection)
+    await act(async () => finish[1]())
+    expect(props().selectedIssues).toEqual([])
+  })
+
   it.each(['success', 'conflict', 'disabled'])('sets estimates for selected drill rows outside the list (%s)', async outcome => {
     const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
     const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)

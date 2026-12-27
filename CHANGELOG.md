@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Finishing a bulk issue edit keeps any selection made while the edit was saving.
 - Loading a list page preserves newer edits to issues already in the list.
 - Cycle charts on the timeline refresh when cycle dates or team estimate settings change.
 - Bulk estimates in Insights include issues outside the current list page. If some updates fail, Flow shows the count and keeps those issues selected.

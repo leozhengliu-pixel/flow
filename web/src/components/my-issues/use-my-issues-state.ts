@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { MyIssuesGroupData, MyIssuesRowData } from './my-issues-list'
 
 export interface MyIssuesSelectionState {
@@ -27,6 +28,12 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
     return positions
   }, [visibleIssues])
   const [selectedIds, updateSelectedIds] = useState<Set<string>>(() => new Set())
+  const latestSelection = useLatestRef(selectedIds)
+  // A completed bulk edit owns only the selection it started with.
+  const replaceSelection = (ids: Iterable<string>) => {
+    const next = new Set(ids)
+    updateSelectedIds(current => current === selectedIds ? next : current)
+  }
   const [previewIssueId, setPreviewIssueId] = useState<string | undefined>(undefined)
   const rangeAnchor = useRef<string | undefined>(undefined)
 
@@ -72,7 +79,11 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
     selectedIssues,
     previewIssue: preview === undefined ? undefined : visibleIssues[Array.isArray(preview) ? preview[0] : preview],
     previewIssueId,
-    clearSelection: () => { updateSelectedIds(new Set()); rangeAnchor.current = undefined },
+    clearSelection: () => {
+      if (latestSelection.current !== selectedIds) return
+      replaceSelection([])
+      rangeAnchor.current = undefined
+    },
     closePreview: () => setPreviewIssueId(undefined),
     openPreview: issue => setPreviewIssueId(issue.id),
     selectIssue,
@@ -81,7 +92,7 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
       updateSelectedIds(current => new Set([...current, ...ids]))
       rangeAnchor.current = ids.at(-1)
     },
-    setSelectedIds: ids => updateSelectedIds(new Set(ids)),
+    setSelectedIds: replaceSelection,
   }
 }
 
