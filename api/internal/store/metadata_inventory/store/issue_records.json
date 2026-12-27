@@ -88,7 +88,6 @@
         "server/server.updateIssueSuggestionState",
         "server/server.runTriageIntelligence",
         "server/server.enqueueWebhookEvent",
-        "server/server.sendWelcomeMessage",
         "store/SQLiteStore.SetLastWorkspace",
         "store/SQLiteStore.IntegrationConnections",
         "store/SQLiteStore.createIssueRecords",

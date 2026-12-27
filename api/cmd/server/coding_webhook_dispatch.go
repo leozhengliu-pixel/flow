@@ -369,6 +369,15 @@ func (n *codingTriggerNotifier) ApprovalRequested(ctx context.Context, session d
 	}); err != nil {
 		return err
 	}
+	// Retries check the inbox under the session issue or, without one,
+	// the agent task. A request-only issue still controls who can read it.
+	if session.IssueID != "" {
+		ctx = withIssueScope(ctx, &session.IssueID)
+	} else if session.AgentSessionID != "" {
+		ctx = store.WithMutationScope(ctx, store.MutationScope{
+			IssueIDs: scopeIDs(&request.IssueID), Resources: []string{session.AgentSessionID},
+		})
+	}
 	return n.notifyApprovers(ctx, session, request, source)
 }
 

@@ -12,7 +12,7 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "codingTriggers registers codingTriggerNotifier (coding_webhook_dispatch.go:80); coding.Triggers approval expiry/decision -> notifier().ApprovalResolved (internal/coding/triggers_approval.go:144,161)",
-        "notifyCodingApprovalExpired -> codingTriggerNotifier.ApprovalResolved (coding_webhook_dispatch.go:479)"
+        "notifyCodingApprovalExpired -> codingTriggerNotifier.ApprovalResolved (coding_webhook_dispatch.go:525)"
       ]
     },
     "ResolveCommenter": {
@@ -72,7 +72,7 @@
         "MutateWorkspace"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Approval requests and retries run as cold work. ApprovalRequested selects the session issue or agent task for existing notices and the issue used for recipient checks.",
       "callers": [
         "server/codingTriggerNotifier.ApprovalRequested"
       ]

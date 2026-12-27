@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent comment tools skip unrelated issues and comments when writing to documents, project updates and initiative updates.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
 - Project pages make fewer requests after an issue changes status and refresh the chart when progress history is ready.
+- Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
