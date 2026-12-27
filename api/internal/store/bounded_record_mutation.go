@@ -33,7 +33,7 @@ func residentRecordEvent(event string) bool {
 // write (a point edit of resident records) rather than refusing it.
 func residentRecordWriterReady(ctx context.Context, eventType string) bool {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
+	if !scoped || len(scope.Write) != 1 || !residentRecordEvent(eventType) {
 		return false
 	}
 	_, content := mutationScopeFromContext(ctx)
@@ -44,7 +44,7 @@ func residentRecordWriterReady(ctx context.Context, eventType string) bool {
 
 func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
+	if !scoped || len(scope.Write) != 1 || !residentRecordEvent(eventType) {
 		return fmt.Errorf("%w: mutation %q has no migrated point writer", ErrBoundedMetadataCoverage, eventType)
 	}
 	if _, content := mutationScopeFromContext(ctx); content {
@@ -111,10 +111,24 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		if raw == nil {
 			return ErrMetadataPageBudget
 		}
-		if _, _, err := residentMetadataRoot(raw); err != nil {
+		var inline []string
+		if _, shapes, err := residentMetadataRootForPolicy(raw, projectRecordSelectionEnabled(ctx)); err != nil {
 			return err
+		} else if shapes["users"] == "" {
+			selection.Read = slices.DeleteFunc(selection.Read, func(k RecordKey) bool {
+				if k.Kind == "users" {
+					inline = append(inline, k.ID)
+				}
+				return k.Kind == "users"
+			})
 		}
 		before, err := s.decodeWorkspaceMetadata(WithMetadataRecords(ctx, selection), workspace, raw, tx)
+		if err == nil && len(inline) > 0 {
+			read := &ResourceRead{store: s}
+			defer read.Close()
+			slices.Sort(inline)
+			err = read.inlineProjectPageUsers(ctx, tx, workspace, inline, func(u domain.User) error { before.Users = append(before.Users, u); return nil })
+		}
 		if err != nil {
 			return err
 		}
@@ -242,7 +256,7 @@ func lockResidentRecordWrites(ctx context.Context, tx *sqlTx, workspace string, 
 				return err
 			}
 			for _, user := range []*domain.User{parent.Lead, parent.Creator, parent.Owner} {
-				if user != nil && user.ID != "" && validMetadataKey(RecordKey{"users", user.ID}) && !metadataRecordSelected(*scope, "users", user.ID, false) {
+				if user != nil && user.ID != "" && !metadataRecordSelected(*scope, "users", user.ID, false) {
 					scope.Read = append(scope.Read, RecordKey{"users", user.ID})
 				}
 			}

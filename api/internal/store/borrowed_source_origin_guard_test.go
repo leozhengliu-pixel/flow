@@ -274,7 +274,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "a936b263c72f18a9faa24640ba9689c4b251358d02b464a539d304727ffe71e1",
-		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
+		"metadata_record_scope.go":                            "ae8e0e7a3a73d583bccf8cc054b865f74412e0fd606a9e951890899f4657fac1",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "63b7cb57b3f4914f4b7b9a75f2861d864df7b64ecacb7fc2f4556f37930b2e2d",
 		"record_peer_state.go":                                "d77ec04d796fe0d599e68e25fc20eb8ddb76a5b2670eb4a0e12147d8a1336dba",

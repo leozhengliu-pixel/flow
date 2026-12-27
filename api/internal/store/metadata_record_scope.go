@@ -422,7 +422,7 @@ func (s *SQLiteStore) loadScopedMetadataRecordRows(ctx context.Context, workspac
 					keys = append(keys, key.ID)
 				}
 			}
-			clause, values := bindList("record_key", keys)
+			clause, values := bindBootstrapRecordKeys("record_key", keys, s.dialect == "sqlite" && slices.Contains([]string{"users", "teams", "teamSettings"}, field) && projectRecordSelectionEnabled(ctx))
 			where += " AND " + clause
 			args = append(args, values...)
 		}
