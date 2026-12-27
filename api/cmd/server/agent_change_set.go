@@ -108,6 +108,7 @@ func agentChangeTarget(tool string, args map[string]any) (entity, action string,
 }
 
 type agentEntitySnapshot struct {
+	teamID   string
 	ID       string
 	ParentID string
 	Label    string
@@ -250,7 +251,7 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 	case "deleted":
 		change.Undoable = change.EntityID != "" && agentChangeTrashTypes[capture.entity]
 	case "updated":
-		if capture.entity == "issue" && stringArg(capture.args, "team") != "" {
+		if capture.entity == "issue" && capture.before != nil && capture.after != nil && capture.before.teamID != capture.after.teamID {
 			change.Note = agentMoveNote
 			break
 		}
@@ -422,7 +423,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
-		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Fields: map[string]any{
+		snapshot = agentEntitySnapshot{ID: issue.ID, teamID: issue.Team.ID, Label: issue.Identifier, Fields: map[string]any{
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
@@ -765,9 +766,28 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	defer finish()
 	change := *call.Change
 	if change.EntityType == "issue" && change.Action == "updated" {
-		// Earlier snapshots omitted the team. The original call retains the requested destination.
-		var args map[string]any
-		if slices.Contains(change.Fields, "team") || json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" {
+		// Earlier cards omit the team. Check for renumbering, implicit move edits and changes of workflow owner.
+		var args, after map[string]any
+		moved := change.Note == agentMoveNote || slices.Contains(change.Fields, "team")
+		if !moved && json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" && json.Unmarshal(change.After, &after) == nil {
+			id := normalizeAgentReference(stringArg(args, "id"), true)
+			moved = issueIdentifierPattern.MatchString(id) && issueIdentifierPattern.MatchString(change.Label) && !strings.EqualFold(id, change.Label)
+			for _, field := range []string{"estimate", "cycle", "project", "labels"} {
+				implicit := slices.Contains(change.Fields, field) && !hasAnyArg(args, field)
+				moved = moved || implicit && (field == "labels" || after[field] == nil || after[field] == "")
+			}
+			var before struct{ State string }
+			if !moved && slices.Contains(change.Fields, "state") && json.Unmarshal(change.Before, &before) == nil {
+				catalog, err := s.issueWorkflowCatalog(ctx, actor.WorkspaceKey)
+				if err != nil {
+					return change, err
+				}
+				from := findWorkflowState(catalog.States, before.State, "")
+				to := findWorkflowState(catalog.States, stringArg(after, "state"), "")
+				moved = from != nil && to != nil && from.TeamID != to.TeamID
+			}
+		}
+		if moved {
 			return change, agentChangeConflict{agentMoveNote}
 		}
 	}
