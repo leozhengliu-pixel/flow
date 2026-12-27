@@ -5,7 +5,9 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { toast } from '@/lib/toast'
-import { backlog, started, makeBootstrap, makeIssue } from '@/test/fixtures'
+import * as api from '@/lib/api'
+import { clearPagedIssueListCache } from './paged-issue-list-cache'
+import { backlog, started, label, project, viewer, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
@@ -31,6 +33,65 @@ function dataWithGroups(first: number, second: number) {
 
 describe('complete issue grouping', () => {
   beforeEach(() => localStorage.clear())
+
+  it('renders incoming row fields and elapsed time from loaded records', async () => {
+    const item = makeIssue({ project, version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
+    const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    onTestFinished(() => { records.mockRestore(); groups.mockRestore(); now.mockRestore(); clearPagedIssueListCache() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const properties = new Set(['status', 'timeInStatus', 'labels', 'project'] as const)
+    const view = (issues: BootstrapData['issues']) => <I18nProvider>
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+        <paged.PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'none' }} displayProperties={properties} onOpenIssueRecord={vi.fn()}/>
+      </VirtuosoMockContext.Provider>
+    </I18nProvider>
+    const { rerender } = render(view([]))
+    expect(await screen.findByLabelText('0m in status')).toBeVisible()
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    rerender(view([]))
+    expect(screen.getByLabelText('1m in status')).toBeVisible()
+    rerender(view([{ ...item, version: 2, title: 'Edited', state: backlog,
+      labels: [{ ...label, name: 'Renamed label' }], project: { ...project, name: 'Renamed project' } }]))
+    expect(screen.getByText('Edited')).toBeVisible()
+    expect(screen.getByLabelText('Change status. Current status is Backlog')).toBeVisible()
+    expect(screen.getByText('Renamed label')).toBeVisible()
+    expect(screen.getByText('Renamed project')).toBeVisible()
+  })
+
+  it('redraws a stable row with fresh directory options and agent permissions', () => {
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const item = makeIssue({ project })
+    const row = model.issueToExplorerRow(item, data.workspace.urlKey, [], data)
+    let reads = 0
+    const watched = { ...row, get title() { reads++; return row.title } }
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+      <issueList.MyIssuesRow issue={watched} propertyOptions={propertyOptions}/>)
+    onTestFinished(() => list.mockRestore())
+    const options = () => list.mock.calls.at(-1)![0].propertyOptions!
+    const { rerender } = render(page(data))
+    expect(reads).toBeGreaterThan(0)
+    let current = data
+    const update = (patch: Partial<BootstrapData>) => {
+      reads = 0
+      current = { ...current, ...patch }
+      rerender(page(current))
+      expect(reads).toBeGreaterThan(0)
+      return options()
+    }
+    expect(update({ labels: [{ ...label, name: 'Renamed' }] }).labels[0].label).toBe('Renamed')
+    expect(update({ labels: [{ ...label, name: 'Renamed', color: '#123456' }] }).labels[0].color).toBe('#123456')
+    expect(update({ users: [{ ...viewer, displayName: 'New name' }] }).assignee[1].label).toBe('New name')
+    expect(update({ users: [{ ...viewer, active: false }] }).assignee.map(option => option.id)).not.toContain(viewer.id)
+    expect(update({ projects: [{ ...project, name: 'New project' }] }).project[1].label).toBe('New project')
+    expect(update({ states: [{ ...started, name: 'Working' }] }).status[0].label).toBe('Working')
+    const agent = { ...viewer, id: 'agent', app: true, appScopes: ['app:assignable'] }
+    const allowed = update({ users: [viewer, agent], workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: true } })
+    expect(allowed.assignee.map(option => option.id)).toContain(agent.id)
+    expect(update({ viewerRole: 'guest' }).assignee.map(option => option.id)).not.toContain(agent.id)
+  })
+
 
   it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
     const list = vi.spyOn(issueList, 'MyIssuesList')
