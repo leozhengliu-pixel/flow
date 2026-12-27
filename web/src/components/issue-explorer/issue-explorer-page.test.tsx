@@ -9,6 +9,9 @@ import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
 import { getCommandContext } from '@/components/command/command-context'
+import * as bulk from '@/components/my-issues/my-issues-bulk-action-bar'
+import * as panels from './saved-view-panels'
+import * as paged from './paged-issue-list'
 import * as model from './issue-explorer-model'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
 
@@ -150,6 +153,30 @@ describe('complete issue grouping', () => {
     render(page(data, { savedView: { ...savedView, id: 'new' } }))
     expect(screen.getByRole('button', { name: 'Toggle details' })).toHaveAttribute('aria-pressed', 'false')
     vi.unstubAllGlobals()
+  })
+
+  it('retries a drill selection with the refreshed version', async () => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { panel.mockRestore(); list.mockRestore(); bar.mockRestore() })
+    const data = makeBootstrap({ issues: [], favorites: [], teamSettings: {}, issueCollectionPaged: true })
+    const issue = makeIssue({ version: 3, state: started })
+    const onUpdateIssues = vi.fn().mockRejectedValue(new Error('Conflict'))
+    const view = render(page(data, { onUpdateIssues }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    act(() => panel.mock.calls.at(-1)![0].onDrillChange!([model.issueToExplorerRow(issue, data.workspace.urlKey)]))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select issue' }))
+    const submit = () => act(async () => {
+      const props = bar.mock.calls.at(-1)![0]
+      props.onAction('priority', props.selectedIssues, '1')
+    })
+    await submit()
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { priority: 1 }, [expect.objectContaining({ id: issue.id, version: 3 })])
+    view.rerender(page({ ...data, issues: [{ ...issue, version: 4, title: 'Updated drill row' }] }, { onUpdateIssues }))
+    expect(screen.getByText('Updated drill row')).toBeInTheDocument()
+    await submit()
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { priority: 1 }, [expect.objectContaining({ id: issue.id, version: 4 })])
   })
 
   it('opens workspace insights without a saved view and restores the list after closing a drill', async () => {

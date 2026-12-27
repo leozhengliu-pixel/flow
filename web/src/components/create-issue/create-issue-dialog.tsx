@@ -228,7 +228,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const initializedKeyRef = useRef('')
   const prefix = issueDraftPrefix(data.viewer.id, data.workspace.id)
   const draftKey = prefix + (teamId || data.teams[0]?.key || 'default')
-  const openingKey = useRef(draftKey)
   const resumeLocal = !!draftId?.startsWith('local:')
   const resumedServerDraft = !!serverDraftId && serverDraftId === draftId
   const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey, resumeLocal) : undefined, [draftKey, open, resumeLocal])
@@ -264,9 +263,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!localDraft || resumedServerDraft || !hasDraftContent) return scheduleDraft()
     const persist = () => {
       // An extra slot follows this draft even if the team's own slot becomes free.
-      const origin = previous?.key ?? openingKey.current
-      const key = origin.startsWith(prefix + 'extra:') ? origin
-        : origin !== draftKey && issueDraft(draftKey).value ? prefix + 'extra:' + Date.now() + '-' + Math.random().toString(36).slice(2)
+      const origin = previous?.key
+      const key = origin?.startsWith(prefix + 'extra:') ? origin
+        : origin !== draftKey && issueDraft(draftKey, !!previous).value ? prefix + 'extra:' + Date.now() + '-' + Math.random().toString(36).slice(2)
         : draftKey
       const saved = writeStoredDraft(key, {
         title, description, stateId, priority, estimate, assigneeId, projectId,

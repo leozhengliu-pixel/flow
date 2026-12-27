@@ -60,6 +60,72 @@ func TestDraftFormAnswersPrivate(t *testing.T) {
 	}
 }
 
+func TestDraftEventFields(t *testing.T) {
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, drafts := f.data.Workspace.URLKey, f.host.URL+"/api/drafts"
+	// Exercise previous values as well as the request fields.
+	repo.SetWebhookSink(func(string, domain.DomainEvent) {})
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.events", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "hook_draft", URL: "https://example.test", Enabled: true})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	live := make(chan domain.RealtimeEvent, 3)
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "draft.created" || event.Type == "draft.updated" {
+			live <- event
+		}
+	})
+	var draft domain.Draft
+	for _, edit := range []struct {
+		method, kind string
+		status       int
+	}{{http.MethodPost, "draft.created", http.StatusCreated}, {http.MethodPatch, "draft.updated", http.StatusOK}} {
+		url := drafts
+		if draft.ID != "" {
+			url += "/" + draft.ID
+		}
+		input := map[string]any{"type": "issue", "title": "Title " + edit.kind, "body": "Body " + edit.kind,
+			"contentData": map[string]any{"text": "Content " + edit.kind},
+			"metadata":    map[string]any{"formValues": map[string]any{"steps": "Answer " + edit.kind}}}
+		draft = authRequest[domain.Draft](t, f.admin, edit.method, url, input, workspace, edit.status)
+		select {
+		case event := <-live:
+			var payload map[string]any
+			if event.Type != edit.kind || event.AggregateID != draft.ID || json.Unmarshal(event.Payload, &payload) != nil {
+				t.Fatal("expected live event", edit.kind)
+			}
+			entity, _ := payload["entity"].(map[string]any)
+			for field, want := range input {
+				if !reflect.DeepEqual(payload[field], want) || !reflect.DeepEqual(entity[field], want) {
+					t.Fatalf("%s missing live %s", edit.kind, field)
+				}
+			}
+		default:
+			t.Fatal("missing live event", edit.kind)
+		}
+	}
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts+"/"+draft.ID, nil, workspace, http.StatusNoContent)
+	events, err := repo.Events(t.Context(), draft.ID)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("draft events = %d, %v", len(events), err)
+	}
+	for _, event := range events {
+		var fields map[string]any
+		if len(event.PreviousValues) != 0 || json.Unmarshal(event.Payload, &fields) != nil {
+			t.Fatalf("unexpected draft event fields for %s", event.Type)
+		}
+		if event.Type == "draft.deleted" && len(fields) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(fields, map[string]any{"type": "issue"}) {
+			t.Fatalf("expected only draft type for %s", event.Type)
+		}
+	}
+}
+
 func TestDraftDiscardRevision(t *testing.T) {
 	f := resourceAccessScaleFixture(t, scaleServerStore(t))
 	workspace, drafts := f.data.Workspace.URLKey, f.host.URL+"/api/drafts"

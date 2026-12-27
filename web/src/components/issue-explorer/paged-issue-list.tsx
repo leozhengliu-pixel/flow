@@ -293,7 +293,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (target) {
       const id = typeof target === 'string' ? target : target.id
       if (!selectedIds.has(id)) return
-      if (loadedIssues.some(row => row.id === id)) {
+      if (loadedIssues.some(row => row.id === id) || (typeof target !== 'string' && groupSelection.current.records.has(id))) {
         if (typeof target === 'string') return
         if (target.isSummary || target.needsDetailRefresh) return requestRefresh()
         if (issueMayMatchQuery(target, query, data)) return

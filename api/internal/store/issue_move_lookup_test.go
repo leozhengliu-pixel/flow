@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -71,6 +72,48 @@ func TestIssueMoveDocumentSelection(t *testing.T) {
 	}
 }
 
+func TestIssueMoveSelectionBudget(t *testing.T) {
+	ctx := t.Context()
+	src := logicalCloneSource(t, domain.Bootstrap{Documents: []domain.Document{
+		{ID: "a", IssueID: "target"}, {ID: "a", IssueID: "other"}, {ID: "a", IssueID: "target"},
+	}})
+	field, _, _ := metadataLogicalField("documents")
+	points, err := buildDocumentPointIndex(ctx, src.fields[field], nil, nil)
+	if err != nil || points == nil {
+		t.Fatal("points", err)
+	}
+	src.prepareIssueRows(ctx, "documents")
+	entry := int(reflect.TypeFor[metadataLogicalIndexed]().Size())
+	for _, limit := range []int{2*entry - 1, 2*entry + 1024 + 8 + 3*entry - 1} {
+		store := &SQLiteStore{metadataResidency: newMetadataResidency()}
+		t.Cleanup(store.SetMetadataWorkLimitForTesting(limit))
+		var refused []int
+		observe := func(_ context.Context, cost int, denied bool) {
+			if denied {
+				refused = append(refused, cost)
+			}
+		}
+		store.metadataResidency.work.observeAdmission = &observe
+		if err := src.Retain(); err != nil {
+			t.Fatal(err)
+		}
+		read := &issueHotInputs{store: store, source: src}
+		err := read.loadMoveDocuments(ctx, map[string]bool{"target": true}, points)
+		read.close()
+		if err != ErrMetadataWorkBudget || store.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("limit %d: %v, held %d", limit, err, store.MetadataWorkUsedForTesting())
+		}
+		if limit < 2*entry {
+			// The directory declines, then the walk asks for the first document header.
+			if len(refused) != 2 || refused[0] != 2*entry || refused[1] < 4096 {
+				t.Fatalf("attached rows and walk: %v", refused)
+			}
+		} else if !slices.Equal(refused, []int{3 * entry}) {
+			t.Fatalf("all positions of the distinct document ID: %v", refused)
+		}
+	}
+}
+
 func TestIssueRowWriteMoveLookup(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	issue := f.seedIssue(t, "lookup-move", 9181, nil)
@@ -122,7 +165,7 @@ func TestIssueRowWriteMoveLookup(t *testing.T) {
 	ctx := WithSQLStatementObserver(counter, func(query string) {
 		obs.record(query)
 		if strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
-			_, ready = frame.issueRows(nil)
+			_, ready = frame.issueRows(t.Context(), nil, nil)
 			counter.checks.Store(0)
 		}
 	})

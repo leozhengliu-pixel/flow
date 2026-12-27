@@ -332,7 +332,7 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 		loaded[issue.ID] = true
 	}
 	slaIndex, _, _ := metadataLogicalField("issueSlas")
-	if rows, ok := source.fields[slaIndex].issueRows(loaded); ok {
+	if rows, ok := source.fields[slaIndex].issueRows(ctx, read.issueHotInputs, loaded); ok {
 		for _, row := range rows {
 			read.ordinals["issueSlas"] = append(read.ordinals["issueSlas"], row.position)
 		}
@@ -346,7 +346,7 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 		return nil, err
 	}
 	suggestions, _, _ := metadataLogicalField("issueSuggestions")
-	if rows, ok := source.fields[suggestions].issueRows(loaded); ok {
+	if rows, ok := source.fields[suggestions].issueRows(ctx, read.issueHotInputs, loaded); ok {
 		for _, row := range rows {
 			if err := read.appendOrdinal(ctx, "issueSuggestions", suggestions, row.position, row.node); err != nil {
 				return nil, err

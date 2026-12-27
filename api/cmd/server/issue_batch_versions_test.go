@@ -137,6 +137,37 @@ func TestBatchVersionsAtomic(t *testing.T) {
 	}
 }
 
+func TestBatchVersionsRenamedLabel(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	label := domain.IssueLabel{ID: "label_batch", Name: "Original", Scope: "workspace"}
+	f.editBaseline = func(data *domain.Bootstrap) {
+		issue, err := issueByID(data, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.Labels = append(data.Labels, label)
+		issue.Labels = []domain.IssueLabel{label}
+	}
+	s := f.reset(t, "installed")
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "label.updated", label.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Labels {
+			if data.Labels[i].ID == label.ID {
+				data.Labels[i].Name = "Renamed"
+				return nil
+			}
+		}
+		return errNotFound
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := f.batchRequest(t.Context(), s, f.data.Viewer, nil, []string{id}, map[string]any{"priority": 2}, map[string]int64{id: 99}, false)
+	row := batchConflictRows(t, w, id)[0]
+	if len(row.Labels) != 1 || row.Labels[0].ID != label.ID || row.Labels[0].Name != "Renamed" {
+		t.Fatalf("current labels = %+v", row.Labels)
+	}
+}
+
 func TestBatchVersionsProjection(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	id := scaleIssueBatchBulk(t, f, 3)[2]

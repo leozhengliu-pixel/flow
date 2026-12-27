@@ -78,12 +78,15 @@ func (s *metadataLogicalSource) prepareMoveDocuments(ctx context.Context, team *
 func (r *issueHotInputs) loadMoveDocuments(ctx context.Context, issues map[string]bool, points *documentPointIndex) error {
 	index, _, _ := metadataLogicalField("documents")
 	frame := r.source.fields[index]
-	attached, ok := frame.issueRows(issues)
-	if !ok || points == nil || points.frame != frame {
+	if points == nil || points.frame != frame {
+		return r.loadIssueDocuments(ctx, issues)
+	}
+	attached, ok := frame.issueRows(ctx, r, issues)
+	if !ok {
 		return r.loadIssueDocuments(ctx, issues)
 	}
 	seen := map[string]bool{}
-	var selected []metadataLogicalIndexed
+	count := 0
 	for _, row := range attached {
 		id := points.rows[row.position].id
 		if seen[id] {
@@ -93,6 +96,15 @@ func (r *issueHotInputs) loadMoveDocuments(ctx context.Context, issues map[strin
 			return err
 		}
 		seen[id] = true
+		count += len(points.byID[id])
+	}
+	if count > 0 {
+		if err := r.reserve(ctx, uint64(count)*uint64(reflect.TypeFor[metadataLogicalIndexed]().Size())); err != nil {
+			return err
+		}
+	}
+	selected := make([]metadataLogicalIndexed, 0, count)
+	for id := range seen {
 		for _, position := range points.byID[id] {
 			selected = append(selected, metadataLogicalIndexed{position, points.rows[position].node})
 		}

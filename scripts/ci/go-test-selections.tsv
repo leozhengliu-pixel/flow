@@ -255,6 +255,7 @@ dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
+dialect	./cmd/server	TestBatchVersionsRenamedLabel
 dialect	./cmd/server	TestBatchVersionsRetryPatch
 dialect	./cmd/server	TestBatchVersionsRevoked
 dialect	./cmd/server	TestBatchVersionsRouter
@@ -637,6 +638,7 @@ dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
 dialect	./cmd/server	TestDraftDiscardAllRevisions
 dialect	./cmd/server	TestDraftDiscardRevision
+dialect	./cmd/server	TestDraftEventFields
 dialect	./cmd/server	TestDraftFormAnswersPrivate
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange

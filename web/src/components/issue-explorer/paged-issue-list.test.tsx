@@ -397,19 +397,22 @@ describe('server-backed issue groups', () => {
     const row = makeIssue({ version: 1, state: backlog })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [row], hasMore: false, total: 1 })
-    const records = vi.fn(), data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const select = vi.fn(), records = vi.fn(), data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     const put = vi.spyOn(PagedIssueCache.prototype, 'put')
     try {
       const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }}
-        selectedIds={new Set([row.id])} onGroupCollapsedChange={vi.fn()} onSelectIssue={vi.fn()} onLoadedIssuesChange={records} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+        selectedIds={new Set([row.id])} onGroupCollapsedChange={vi.fn()} onSelectIssue={select} onLoadedIssuesChange={records} onOpenIssueRecord={vi.fn()}/></I18nProvider>
       const { rerender } = render(view([]))
       fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
       await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
       const cache = put.mock.contexts[0] as PagedIssueCache
       cache.clear()
+      rerender(view([]))
+      select.mockClear()
       rerender(view([{ ...row, version: 2 }]))
       expect(records).toHaveBeenLastCalledWith([expect.objectContaining({ id: row.id, version: 2 })])
+      expect(select).not.toHaveBeenCalledWith(row.id, false, false)
     } finally { put.mockRestore() }
   })
 

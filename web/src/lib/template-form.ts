@@ -15,7 +15,8 @@ export function currentFormAnswers(fields: TemplateFormField[], values: Template
     const value = values[field.id]
     if (field.type === 'checkboxes' && Array.isArray(value)) {
       answers[field.id] = value.filter(option => field.options?.includes(option))
-    } else if (typeof value === 'string' && (['text', 'longText', 'date'].includes(field.type) ||
+    } else if (typeof value === 'string' && (field.type === 'text' || field.type === 'longText' ||
+      field.type === 'date' && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toJSON()?.slice(0, 10) === value ||
       field.type === 'dropdown' && field.options?.includes(value))) {
       answers[field.id] = value
     }
