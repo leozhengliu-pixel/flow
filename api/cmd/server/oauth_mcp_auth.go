@@ -233,8 +233,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 		}
 	}
 	authorizationID := idgen.New("oauth_authorization_")
-	ownWorkspace, ownApplication := s.store.OAuthApplicationHome(client.ClientID)
-	if !(ownApplication && ownWorkspace == workspace.Workspace.URLKey) && !applicationApproved(&workspace, client.ClientID, scopes) {
+	if client.HomeWorkspaceKey != workspace.Workspace.URLKey && !applicationApproved(&workspace, client.ClientID, scopes) {
 		err := s.store.RequestOAuthApplicationApproval(r.Context(), workspace.Workspace.URLKey, client.ClientID, func(data *domain.Bootstrap) error {
 			items := applicationPolicies(data)
 			index := slices.IndexFunc(items, func(item applicationPolicy) bool { return item.ID == client.ClientID })
@@ -271,7 +270,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 	if input.NoTeamAccess {
 		grant.TeamIDs, grant.AllPublicTeams = nil, false
 	}
-	grant.Realtime = s.applicationRealtime(client.ClientID)
+	grant.Realtime = client.Realtime
 	// Without PKCE only the client secret proves the redeemer is the client.
 	grant.ClientAuthRequired = input.CodeChallenge == ""
 	_, err = s.store.CreateOAuthAuthorizationGrant(r.Context(), code, grant, domain.OAuthAuthorization{ID: authorizationID, ClientID: client.ClientID, ClientName: client.ClientName, UserID: actor.ID, Scopes: scopes, CreatedAt: time.Now().UTC()}, applicationApproved)

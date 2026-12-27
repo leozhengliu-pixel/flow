@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,7 +75,9 @@ func TestMemberRefreshApplicationReadRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.gitlab.mu.Lock()
 	f.gitlab.refresh["fixture"] = true
+	f.gitlab.mu.Unlock()
 	if err := f.server.writeCodeHostTokens(ctx, account.ID, codeHostAccountTokens{AccessToken: "expired", RefreshToken: "fixture", ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
 		t.Fatal("seed member tokens")
 	}
@@ -152,6 +158,9 @@ func TestSigningKeyRemovalReadRecovery(t *testing.T) {
 	const ws = "test-workspace"
 	user := repo.DefaultViewer()
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.signing", "", nil, func(b *domain.Bootstrap) error {
+		if b.UserSettings == nil {
+			b.UserSettings = map[string]domain.UserSettings{}
+		}
 		b.UserSettings[user.ID] = domain.UserSettings{UserID: user.ID, CommitSigningKey: &domain.CommitSigningKey{Name: "fixture", Type: "ssh"}}
 		return nil
 	}); err != nil {
@@ -182,5 +191,156 @@ func TestSigningKeyRemovalReadRecovery(t *testing.T) {
 	}
 	if w := oauthClientLookupServe(r, s.removeCommitSigningKey); w.Code != 404 {
 		t.Fatalf("repeat returned %d", w.Code)
+	}
+}
+
+func TestConsentClientReadRecovery(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		t.Run(map[bool]string{true: "home", false: "realtime"}[review], func(t *testing.T) {
+			repo := selectedFixtureStore(t)
+			const ws = "test-workspace"
+			owner := repo.DefaultViewer()
+			app := domain.OAuthApplication{ID: "app-read", ClientID: "client-read", Name: "Fixture", CreatorID: owner.ID, RedirectURIs: []string{oauthTestRedirect}, Scopes: []string{"read"}, WebhookEnabled: true, WebhookURL: "https://hooks.example.test/event", CreatedAt: time.Now().UTC()}
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.consent", "", nil, func(b *domain.Bootstrap) error {
+				b.OAuthApplications = append(b.OAuthApplications, app)
+				b.WorkspaceSettings.ReviewThirdPartyApplications = review
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &server{store: view, authDisabled: true}
+			body, _ := json.Marshal(oauthAuthorizationRequest{ClientID: app.ClientID, WorkspaceKey: ws, RedirectURI: oauthTestRedirect, ResponseType: "code", Scope: "read", Actor: "app", AllPublicTeams: true, Approve: true, CodeChallenge: strings.Repeat("a", 43), CodeChallengeMethod: "S256"})
+			authorize := func(refuse bool) {
+				r := oauthClientLookupRequest(s, "POST", "/api/oauth/authorization-request", bytes.NewReader(body), ws, owner)
+				r, closeReads := beginRequestResourceReads(r)
+				defer closeReads()
+				var restore func()
+				if refuse {
+					// Refuse redundant application reads between the installation
+					// check and the next SQL write. The client is already validated.
+					ownerCtx := r.Context()
+					ctx := store.WithMetadataOutputOwner(ownerCtx, func(close func()) bool {
+						if calledFrom(".ListApplications") && restore == nil {
+							restore = view.SetMetadataWorkLimitForTesting(1)
+							if _, found, err := view.LookupOAuthApplicationHome(t.Context(), app.ClientID); found || !errors.Is(err, store.ErrMetadataWorkBudget) {
+								t.Error("expected home lookup refusal")
+							}
+							if _, found := view.OAuthApplicationByClientID(app.ClientID); found {
+								t.Error("expected full application read refusal")
+							}
+						}
+						return registerRequestReadClose(ownerCtx, close)
+					})
+					var once sync.Once
+					recoverReads := func() {
+						if restore != nil {
+							once.Do(restore)
+						}
+					}
+					defer recoverReads()
+					r = r.WithContext(store.WithSQLStatementObserver(ctx, func(string) { recoverReads() }))
+				}
+				w := oauthClientLookupServe(r, s.decideOAuthAuthorization)
+				if refuse && restore == nil {
+					t.Fatal("installation read was not reached")
+				}
+				if w.Code != 200 {
+					t.Fatalf("consent returned %d", w.Code)
+				}
+			}
+			for _, refuse := range []bool{true, false} {
+				authorize(refuse)
+				read, err := view.BeginApplicationListRead(t.Context(), ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var count int
+				for _, item := range read.Applications {
+					if item.ClientID == app.ClientID && item.Active && !item.WithoutRealtime {
+						count++
+					}
+				}
+				read.Close()
+				if count != 1 {
+					t.Fatalf("active installations with realtime = %d", count)
+				}
+			}
+		})
+	}
+}
+
+func TestApplicationSigningReadRecovery(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	<-s.backgroundWork().stop()
+	const ws = "test-workspace"
+	owner := repo.DefaultViewer()
+	app := domain.OAuthApplication{ID: "app-signing", ClientID: "client-signing", Name: "Fixture", CreatorID: owner.ID, WebhookEnabled: true, WebhookURL: "https://hooks.example.test/event", WebhookSecretPrefix: "existing", CreatedAt: time.Now().UTC()}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.application", "", nil, func(b *domain.Bootstrap) error {
+		b.OAuthApplications = append(b.OAuthApplications, app)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.ApplicationWebhookSecretRef(app.ClientID)
+	if err := repo.SetWebhookSigningSecret(t.Context(), ref, ws, "fixture"); err != nil {
+		t.Fatal("seed webhook signing")
+	}
+	for _, manifest := range []bool{false, true} {
+		for _, refuse := range []bool{true, false} {
+			r := oauthClientLookupRequest(s, "PUT", "/", strings.NewReader(`{"enabled":true}`), ws, owner)
+			r.SetPathValue("id", app.ID)
+			r = r.WithContext(workspaceFixtureContext(r.Context()))
+			fault := failSettingsRead(r.Context(), ".WebhookSigningSecret", context.DeadlineExceeded)
+			if refuse {
+				r = r.WithContext(fault)
+			}
+			handler := s.updateApplicationWebhook
+			if manifest {
+				handler = func(w http.ResponseWriter, r *http.Request) { s.respondManifestApplication(w, r, 200, app, "") }
+			}
+			w := oauthClientLookupServe(r, handler)
+			if w.Code != 200 || fault.fired.Load() != refuse || (w.Header().Get("Warning") != "") != refuse {
+				t.Errorf("manifest=%t refused=%t status=%d", manifest, refuse, w.Code)
+			}
+			if !manifest {
+				var settings applicationWebhookSettings
+				if json.Unmarshal(w.Body.Bytes(), &settings) != nil || !settings.SigningEnabled || settings.Secret != "" {
+					t.Error("expected the existing signing settings")
+				}
+			}
+			if value, found, err := repo.WebhookSigningSecret(t.Context(), ref); err != nil || !found || value != "fixture" {
+				t.Fatal("expected unchanged signing material")
+			}
+		}
+	}
+	// A first enablement with no stored key can be retried on the saved application.
+	if err := repo.DeleteWebhookSigningSecret(t.Context(), ref); err != nil {
+		t.Fatal("clear fixture")
+	}
+	var issued int
+	for attempt := range 3 {
+		r := oauthClientLookupRequest(s, "PUT", "/", nil, ws, owner)
+		r = r.WithContext(workspaceFixtureContext(r.Context()))
+		if attempt == 0 {
+			r = r.WithContext(failSettingsRead(r.Context(), ".WebhookSigningSecret", context.DeadlineExceeded))
+		}
+		w := httptest.NewRecorder()
+		s.respondManifestApplication(w, r, http.StatusOK, app, "")
+		var response manifestApplicationResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatalf("manifest update returned %d", w.Code)
+		}
+		if response.WebhookSecret != "" {
+			issued++
+		}
+		if issued != min(attempt, 1) {
+			t.Fatalf("attempt %d issued %d secrets in total", attempt, issued)
+		}
 	}
 }

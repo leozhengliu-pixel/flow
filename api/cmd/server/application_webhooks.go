@@ -41,14 +41,14 @@ type applicationWebhookInput = publicapi.ApplicationWebhookInput
 type applicationWebhookSettings = publicapi.ApplicationWebhookSettings
 
 func (s *server) applicationWebhookSettings(ctx context.Context, app domain.OAuthApplication) (applicationWebhookSettings, error) {
-	_, signing, _ := s.store.WebhookSigningSecret(ctx, store.ApplicationWebhookSecretRef(app.ClientID))
-	settings := applicationWebhookSettings{ApplicationID: app.ID, ClientID: app.ClientID, Enabled: app.WebhookEnabled, URL: app.WebhookURL, ResourceTypes: app.WebhookResourceTypes, SecretPrefix: app.WebhookSecretPrefix, SigningEnabled: signing}
+	_, signing, signingErr := s.store.WebhookSigningSecret(ctx, store.ApplicationWebhookSecretRef(app.ClientID))
+	settings := applicationWebhookSettings{ApplicationID: app.ID, ClientID: app.ClientID, Enabled: app.WebhookEnabled, URL: app.WebhookURL, ResourceTypes: app.WebhookResourceTypes, SecretPrefix: app.WebhookSecretPrefix, SigningEnabled: signing || signingErr != nil && app.WebhookSecretPrefix != ""}
 	if settings.ResourceTypes == nil {
 		settings.ResourceTypes = []string{}
 	}
 	count, err := s.store.ApplicationWebhookWorkspaceCount(ctx, app.ClientID)
 	settings.Installations = count
-	return settings, err
+	return settings, errors.Join(signingErr, err)
 }
 
 func (s *server) readApplicationWebhookSettings(w http.ResponseWriter, r *http.Request) *store.ResourceRead {
@@ -163,21 +163,14 @@ func (s *server) updateApplicationWebhook(w http.ResponseWriter, r *http.Request
 	}
 	settings, err := s.applicationWebhookSettings(r.Context(), updated)
 	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	if updated.WebhookEnabled && !settings.SigningEnabled {
+		w.Header().Set("Warning", `199 Flow "Settings saved. Retry to confirm webhook signing."`)
+	} else if updated.WebhookEnabled && !settings.SigningEnabled {
 		secret, err := s.storeApplicationWebhookSecret(r, updated, "")
 		if err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}
-		settings, err = s.applicationWebhookSettings(r.Context(), updated)
-		if err != nil {
-			respondMutation(w, err, http.StatusOK, nil)
-			return
-		}
-		settings.SecretPrefix, settings.Secret = secret[:min(len(secret), 17)], secret
+		settings.SigningEnabled, settings.SecretPrefix, settings.Secret = true, secret[:min(len(secret), 17)], secret
 		s.auditAPIKeyCredential(r, "webhook_secret_issued", updated)
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -202,12 +195,8 @@ func (s *server) rotateApplicationWebhookSecret(w http.ResponseWriter, r *http.R
 	}
 	app := data.OAuthApplications[index]
 	app.WebhookSecretPrefix = secret[:min(len(secret), 17)]
-	settings, err := s.applicationWebhookSettings(r.Context(), app)
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	settings.Secret = secret
+	settings, _ := s.applicationWebhookSettings(r.Context(), app)
+	settings.SigningEnabled, settings.Secret = true, secret
 	s.auditAPIKeyCredential(r, "webhook_secret_rotated", app)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, settings)
