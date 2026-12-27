@@ -31,6 +31,8 @@ type teamSlackMessage struct {
 	teamID string
 	key    string
 	text   string
+
+	id, label, state string
 }
 
 // teamSlackEvent reports whether teamSlackMessages can write a message for the
@@ -48,8 +50,8 @@ func teamSlackEvent(event domain.DomainEvent) bool {
 // dispatchTeamSlackEvent posts to each affected team's Slack channel when the
 // team opted into that notification and the workspace has Slack connected.
 func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) error {
-	workspace, event := e.workspace, e.event
-	if !teamSlackEvent(event) {
+	workspace, event, language := e.workspace, e.event, e.bulkLocale
+	if len(e.bulk) == 0 && !teamSlackEvent(event) {
 		return nil
 	}
 	if s.store.BoundedMetadataEnabled() {
@@ -108,16 +110,28 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	if !ok || !connected {
 		return nil
 	}
-	type delivery struct{ channel, text string }
+	type delivery struct {
+		channel  string
+		messages []teamSlackMessage
+	}
+	group := map[string]int{}
 	deliveries := []delivery{}
 	var issue domain.Issue
-	if event.Type == "comment.created" || event.Type == "issue.created" || event.Type == "issue.updated" {
+	if len(e.bulk) == 0 && (event.Type == "comment.created" || event.Type == "issue.created" || event.Type == "issue.updated") {
 		var err error
 		if issue, err = s.store.IssueRecord(ctx, workspace, event.AggregateID); err != nil {
 			return teamAlertReadError(err)
 		}
 	}
 	messages := teamSlackMessages(workspace, data, event, issue)
+	for _, change := range e.bulk {
+		var current domain.Issue
+		if err := json.Unmarshal(change.Snapshot, &current); err != nil {
+			return err
+		}
+		change.Type = event.Type
+		messages = append(messages, teamSlackMessages(workspace, data, change, current)...)
+	}
 	if read != nil {
 		teams := make([]store.SlackNotificationTeam, 0, len(messages))
 		for _, message := range messages {
@@ -138,7 +152,12 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		if !exists || channel == "" || !settings.SlackNotifications[message.key] {
 			continue
 		}
-		deliveries = append(deliveries, delivery{channel, message.text})
+		if i, ok := group[channel]; ok && len(e.bulk) > 0 {
+			deliveries[i].messages = append(deliveries[i].messages, message)
+			continue
+		}
+		group[channel] = len(deliveries)
+		deliveries = append(deliveries, delivery{channel, []teamSlackMessage{message}})
 	}
 	if len(deliveries) == 0 {
 		return nil
@@ -156,7 +175,10 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	if read != nil {
 		var inputBytes uint64
 		for _, item := range deliveries {
-			inputBytes += uint64(len(item.channel)) + uint64(len(item.text)) + uint64(len(token))
+			inputBytes += uint64(len(item.channel)) + uint64(len(token))
+			for _, message := range item.messages {
+				inputBytes += uint64(len(message.text))
+			}
 		}
 		if err := read.ReservePosts(ctx, len(deliveries), inputBytes); err != nil {
 			return fmt.Errorf("output: %w", err)
@@ -171,10 +193,24 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 		var posts sync.WaitGroup
 		for _, item := range deliveries {
 			posts.Go(func() {
-				ctx, cancel := context.WithTimeout(lifetime, 10*time.Second)
-				defer cancel()
-				if err := postSlackMessage(ctx, token, item.channel, item.text); err != nil && lifetime.Err() == nil {
-					log.Printf("Flow team Slack notification workspace=%s channel=%s event=%s: %v", workspace, item.channel, event.Type, err)
+				messages := item.messages
+				if len(messages) > 10 {
+					messages = []teamSlackMessage{{text: bulkChannelSummary(workspace, language, messages)}}
+				}
+				for i, message := range messages {
+					if i > 0 {
+						select {
+						case <-lifetime.Done():
+							return
+						case <-time.After(time.Second):
+						}
+					}
+					ctx, cancel := context.WithTimeout(lifetime, 10*time.Second)
+					err := postSlackMessage(ctx, token, item.channel, message.text)
+					cancel()
+					if err != nil && lifetime.Err() == nil {
+						log.Printf("Flow team Slack notification workspace=%s channel=%s event=%s: %v", workspace, item.channel, event.Type, err)
+					}
 				}
 			})
 		}
@@ -256,9 +292,25 @@ func teamSlackMessages(workspace string, data domain.Bootstrap, event domain.Dom
 		case "triage":
 			messages = append(messages, teamSlackMessage{teamID: issue.Team.ID, key: slackTeamIssueTriage, text: fmt.Sprintf("%s was added to the triage queue", link)})
 		}
+		for i := range messages {
+			messages[i].id, messages[i].label, messages[i].state = issue.ID, issue.Identifier, issue.State.Name
+		}
 		return messages
 	}
 	return nil
+}
+
+func bulkChannelSummary(workspace, language string, messages []teamSlackMessage) string {
+	messages = slices.CompactFunc(messages, func(a, b teamSlackMessage) bool { return a.id == b.id })
+	var links []string
+	for _, m := range messages[:min(3, len(messages))] {
+		links = append(links, slackLink(fmt.Sprintf("%s/%s/issue/%s", slackAppURL(), workspace, m.label), m.label))
+	}
+	text := chatT(language, "bulk.mixed", len(messages))
+	if state := messages[0].state; state != "" && !slices.ContainsFunc(messages, func(m teamSlackMessage) bool { return m.state != state }) {
+		text = chatT(language, "bulk.status", len(messages), state)
+	}
+	return text + "\n" + strings.Join(links, chatT(language, "list_separator"))
 }
 
 // slackStateChanged reports whether an issue update changed its workflow state.

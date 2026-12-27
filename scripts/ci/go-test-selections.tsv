@@ -297,6 +297,7 @@ dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
 dialect	./cmd/server	TestBulkChannelsChineseSummary
+dialect	./cmd/server	TestBulkChannelsCommittedFlags
 dialect	./cmd/server	TestBulkChannelsDisconnected
 dialect	./cmd/server	TestBulkChannelsElevenAndPrivate
 dialect	./cmd/server	TestBulkChannelsFailedCommit

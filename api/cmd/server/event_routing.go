@@ -34,6 +34,7 @@ type webhookPass struct{ only, retry map[string]bool }
 type routedEvent struct {
 	bulk        []domain.DomainEvent
 	bulkBytes   int
+	bulkLocale  string
 	bulkRetry   []waitingLoopStart
 	workspace   string
 	workspaceID string
@@ -123,7 +124,7 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 	resource, _ := classifyWebhookEvent(e.event.Type)
 	ctx, done := s.store.WithEventReceivers(ctx, store.EventReach{
 		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
-		Slack:    e.step <= 2 && teamSlackEvent(e.event),
+		Slack:    e.step <= 2 && (len(e.bulk) > 0 || teamSlackEvent(e.event)),
 		Loops:    loopEventCandidate(e.event),
 	}, last, e.event)
 	defer func() {

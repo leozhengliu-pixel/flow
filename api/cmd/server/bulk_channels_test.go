@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,14 +75,14 @@ func newBulkChannels(t *testing.T, connected bool, private int, closed bool) bul
 			return nil, err
 		}
 		f.posts <- body
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		return chatTestResponse(http.StatusOK, `{"ok":true}`), nil
 	})
 	return f
 }
 
 func (f bulkChannelFixture) sent(t *testing.T) map[string][]string {
 	t.Helper()
-	bulkLoopRuns(t, f.service, f.data.Workspace.URLKey, "unused", 0)
+	waitBulkDispatch(t, f.service)
 	got := map[string][]string{}
 	for len(f.posts) > 0 {
 		post := <-f.posts
@@ -214,5 +213,39 @@ func TestBulkChannelsDisconnected(t *testing.T) {
 	w := f.batchRequest(ctx, f.service, f.data.Viewer, nil, f.ids, map[string]any{"stateId": "state_todo"}, nil, false)
 	if w.Code != 200 || len(f.sent(t)) != 0 || extra.Load() != 0 || background.Load() != 0 {
 		t.Fatalf("status=%d extra=%d background=%d", w.Code, extra.Load(), background.Load())
+	}
+}
+
+func TestBulkChannelsCommittedFlags(t *testing.T) {
+	f := newBulkChannels(t, true, 0, false)
+	ws := f.data.Workspace.URLKey
+	var edited bool
+	f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "issue.batch_updated" && !edited {
+			edited = true
+			w := f.patch(f.service, f.data.Viewer, nil, f.ids[0], map[string]any{"stateId": "state_todo", "title": "Later title"}, false)
+			if w.Code != 200 {
+				t.Errorf("later edit: %d", w.Code)
+			}
+		}
+	})
+	w := f.batch(f.service, f.data.Viewer, nil, f.ids[:1], map[string]any{"stateId": "state_done", "title": "Committed title"}, false)
+	if w.Code != 200 || !edited {
+		t.Fatalf("batch %d, second edit %v", w.Code, edited)
+	}
+	// Completion messages are off. Only the opted-in status message should be sent.
+	got := f.sent(t)["open"]
+	if len(got) != 1 || !strings.Contains(got[0], "Committed title> moved to Done") {
+		t.Fatalf("expected the committed notification: %v", got)
+	}
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.channel_flags", "", nil, func(data *domain.Bootstrap) error {
+		data.TeamSettings[f.public].SlackNotifications[slackTeamIssueStatus] = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = f.batch(f.service, f.data.Viewer, nil, f.ids, map[string]any{"stateId": "state_done"}, false)
+	if w.Code != 200 || len(f.sent(t)) != 0 {
+		t.Fatal("disabled notifications should produce no summary")
 	}
 }

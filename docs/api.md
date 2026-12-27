@@ -301,6 +301,12 @@ For [bulk edits](domain-model.md#6-implemented-issue-aggregate), send up to 1,00
 On `409 VERSION_CONFLICT`, review `current` for `staleIds` before retrying. Other batches may have succeeded.
 If you lose read access, you can get `403` instead of conflict details.
 
+After a successful bulk edit, each team channel receives the status notifications enabled for its team.
+Up to 10 messages per channel go out individually. Above 10, the channel receives one summary with
+the number of distinct issues, their new status when shared, and links to the first three issues.
+The summary follows the request’s `Accept-Language` header and defaults to English.
+Only changed, selected issues count. Delivery shares the in-memory 2 MiB snapshot limit with issue loops.
+
 ## People who left the workspace
 
 People removed from or suspended in the workspace keep their place on the
