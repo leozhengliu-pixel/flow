@@ -79,12 +79,12 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const count = selectedIssues.length
   const options = pendingAction ? actionOptions?.(pendingAction) ?? [] : []
   return <>
-    <div className={styles.bar} role="toolbar" aria-label={`${count} selected issues`} data-my-issues-bulk-bar="true" data-error={Boolean(error)}>
-      <span className={styles.count}>{loading ? 'Updating...' : <><span className={styles.countNumber}>{count}</span>{' selected'}</>}</span>
+    <div className={styles.bar} role="toolbar" aria-label={t(`${count} selected ${count === 1 ? 'issue' : 'issues'}`)} data-my-issues-bulk-bar="true" data-error={Boolean(error)}>
+      <span className={styles.count}>{loading ? t('Updating...') : <><span className={styles.countNumber}>{count}</span>{' '}{t('selected')}</>}</span>
       <button className={styles.actionsButton} aria-label={t('Open command menu')} aria-expanded={open} disabled={loading} onClick={() => setOpen(true)}>{t('Actions')}<span className={styles.desktopShortcut} aria-hidden="true"><CommandIcon size={14}/></span><ChevronRight className={styles.phoneChevron} size={12}/></button>
       <button className={styles.iconButton} aria-label="Ask Flow" tabIndex={-1} disabled={loading} onClick={() => { setAgentIssues([...selectedIssues]); setAgentOpen(true); onAskFlow?.(selectedIssues) }}><AgentPointerIcon/></button>
       <button className={styles.clearButton} aria-label="Clear selected" disabled={loading} onClick={onClear}><X size={15}/></button>
-      {error && <span className={styles.error} role="alert">{error}</span>}
+      {error && <span className={styles.error} role="alert">{t(error)}</span>}
     </div>
     <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay}/><Dialog.Content data-flow-motion="dialog" className={styles.commandDialog} aria-describedby={undefined}>
       <Dialog.Title className={styles.commandTitle}>{pendingAction === 'labels' && labelGroup ? labelGroup.name : pendingAction ? actions.find(action => action.id === pendingAction)?.label : count === 1 ? `${selectedIssues[0].identifier} · ${selectedIssues[0].title}` : `${count} selected issues`}</Dialog.Title>

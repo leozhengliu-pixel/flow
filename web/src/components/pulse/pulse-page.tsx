@@ -256,7 +256,7 @@ export function PulsePage(props: Props) {
     <section className="pulse-content" onScroll={event => { if (newestLoadedAt && event.currentTarget.scrollTop < 80) markTopReached() }} ref={contentRef}>
       {feed.newItemsCount > 0 && <div className="pulse-new-items-anchor"><button className="pulse-new-items" onClick={() => { void feed.showNewItems().then(() => contentRef.current?.scrollTo?.({ top: 0 })) }} type="button"><span className="pulse-new-items-count">{feed.newItemsCount}</span><span>{feed.newItemsCount === 1 ? t('New update available') : t('New updates available')}</span></button></div>}
       {showWelcome && !empty && !creating && !editing && <PulseWelcomeBanner cadence={schedule} containerRef={contentRef} onConfirm={dismissWelcome}/>}
-      {feed.loading && feed.items.length === 0 ? <PulseFeedSkeleton/> : feed.error && feed.items.length === 0 ? <div className="pulse-empty"><strong>{t('Could not load Pulse')}</strong><p>{feed.error}</p><div><button onClick={() => void feed.reload()} type="button">{t('Retry')}</button></div></div> : empty ? (
+      {feed.loading && feed.items.length === 0 ? <PulseFeedSkeleton/> : feed.error && feed.items.length === 0 ? <div className="pulse-empty"><strong>{t('Could not load Pulse')}</strong><p>{t(feed.error)}</p><div><button onClick={() => void feed.reload()} type="button">{t('Retry')}</button></div></div> : empty ? (
         <PulseEmptyState copy={emptyCopy(tab, initiativesEnabled, t, phone)} onCreate={() => setComposerOpen(true)}/>
       ) : <PulseFeedList activeReply={replyRequest} containerRef={contentRef} data={data} feed={feed} handlers={handlers} onActivate={setActiveItemId} onCaughtUp={markTopReached} onHoverChange={changeHover} tab={tab}/>}
     </section>

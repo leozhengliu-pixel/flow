@@ -505,7 +505,7 @@ it('checks the selection again after confirming deletion', async () => {
   await flush()
   expect(deletes).toEqual([])
   expect(screen.getByText('1 selected')).toBeVisible()
-  expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
+  expect(error).toHaveBeenCalledExactlyOnceWith('Selection changed. Nothing was deleted.')
 })
 
 function filterHighPriority() {

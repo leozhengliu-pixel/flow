@@ -70,7 +70,7 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
           description={
             <span className="oauth-app-webhook-status" data-enabled={!unconfirmed && app.webhookEnabled ? "true" : "false"}>
               <i aria-hidden="true" />
-              {unconfirmed ? t("Settings saved. Retry to confirm webhook status.") : t(app.webhookEnabled ? "Enabled" : "Disabled")}
+              {unconfirmed ? t("Settings saved. Select the same webhook option again to confirm.") : t(app.webhookEnabled ? "Enabled" : "Disabled")}
             </span>
           }
         >

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/i18n/i18n";
@@ -132,4 +132,40 @@ it("shares one five-second workspace refresh for other people's jobs after 404",
   await advance(10000);
   expect(reload).toHaveBeenCalledTimes(2);
   expect(screen.getByText("42 imported")).toBeVisible();
+});
+
+it.each([
+  ["en-US", "Importing 25%", "Waiting for mapping", "Failed · 0 imported · 1 warning", "Canceled · 0 imported"],
+  ["zh-CN", "正在导入 25%", "等待映射", "失败 · 已导入 0 条 · 1 条警告", "已取消 · 已导入 0 条"],
+])("labels import progress and results in %s", (locale, ...labels) => {
+  localStorage.setItem("flow:locale", locale);
+  try {
+    openImports([
+      { ...running, progress: 25 },
+      { ...running, id: "map", status: "mapping" },
+      { ...running, id: "fail", status: "failed", errors: ["one"] },
+      { ...running, id: "cancel", status: "cancelled" },
+    ]);
+    for (const label of labels) expect(screen.queryByText(label), label).toBeInTheDocument();
+    const actions = locale === "zh-CN" ? ["检查映射", "重新开始"] : ["Review mapping", "Start over"];
+    for (const action of actions) expect(screen.queryAllByRole("button", { name: action })).toHaveLength(2);
+  } finally {
+    localStorage.removeItem("flow:locale");
+  }
+});
+
+it.each([
+  ["en-US", "Source ID mapping", "1 row · CSV", "1 unmatched value", "Import 1 issue"],
+  ["zh-CN", "来源编号映射", "1 行 · CSV", "1 个未匹配值", "导入 1 个事项"],
+])("labels import fields and singular counts in %s", async (locale, label, rows, warning, action) => {
+  localStorage.setItem("flow:locale", locale);
+  try {
+    request.mockResolvedValueOnce(Response.json({ ...running, status: "mapping", headers: ["title", "priority"], rows: [{ title: "A", priority: "unknown" }] }));
+    const { container } = openImports([]);
+    await act(async () => { fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "issues.csv")] } }); });
+    expect(screen.queryByLabelText(label), label).toBeInTheDocument();
+    for (const text of [rows, warning, action]) expect(screen.queryByText(text), text).toBeInTheDocument();
+  } finally {
+    localStorage.removeItem("flow:locale");
+  }
 });

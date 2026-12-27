@@ -417,8 +417,8 @@ describe('LoopRunPage', () => {
   })
 
   it.each([
-    ['en-US', 'Bulk edit matched 26 issues; loops start for at most 25'],
-    ['zh-CN', '批量编辑匹配了 26 个事项，Loop 最多为 25 个事项启动'],
+    ['en-US', 'Run skipped. The bulk edit matched 26 issues, over the limit of 25.'],
+    ['zh-CN', '批量编辑匹配了 26 个事项，超过 25 个的上限，已跳过本次运行。'],
   ])('shows a bulk skip once in each of the list and detail in %s', async (locale, text) => {
     localStorage.setItem('flow:locale', locale)
     const skipped: LoopRun = { id: 'run-limit', loopId: loop.id, startedAt: now.toISOString(), status: 'completed', trigger: 'event', triggerReason: 'bulk_limit', triggerValue: '26', summary: { status: 'skipped', summary: '' } }

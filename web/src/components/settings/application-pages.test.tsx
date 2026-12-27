@@ -283,7 +283,7 @@ describe('ApplicationDetailsPage', () => {
       await waitFor(() => expect(reload).toHaveBeenCalledOnce())
       view.rerender(section(true))
       expect(screen.queryByText('Enabled')).toBeNull()
-      expect(screen.getByText('Settings saved. Retry to confirm webhook status.')).toBeVisible()
+      expect(screen.getByText('Settings saved. Select the same webhook option again to confirm.')).toBeVisible()
       await enable()
       expect(await screen.findByText('Enabled')).toBeVisible()
       expect(send).toHaveBeenCalledTimes(2)

@@ -5152,7 +5152,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!sameWorkspace(dataRef.current)) throw error;
       const conflict = error instanceof ApiError && error.status === 409 && error.code === "VERSION_CONFLICT";
       if (conflict && Array.isArray(error.current)) apply(error.current);
-      toast.error(conflict ? "Issue changed in another session" : message, { description: error instanceof Error ? error.message : undefined });
+      toast.error(translateTitle(conflict ? "Issue changed in another session" : message), {
+        description: conflict ? translateTitle("Review the selected issues and try again.") : error instanceof Error ? translateTitle(error.message) : undefined,
+      });
       throw error;
     });
     apply(issues);

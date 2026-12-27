@@ -406,7 +406,7 @@ it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { p
     }
     await change()
     expect(batches.map(body => body.expectedVersions)).toEqual([{ 'issue-1': 1, 'issue-2': 1 }])
-    expect(notice.mock.calls.map(([message]) => message)).toEqual(['Issue changed in another session'])
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Issue changed in another session', { description: 'Review the selected issues and try again.' })
     expect(row(1)).toHaveAttribute('aria-label', expect.stringContaining('Low Priority'))
     expect(row(2)).toHaveAttribute('aria-label', expect.stringContaining('Urgent Priority'))
     expect(screen.getByLabelText('2 selected issues')).toBeVisible()

@@ -6,6 +6,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Plus, Trash2, X } from "lucide-react";
 import { MilestoneProgressIcon } from "@/components/issue/milestone-progress-icon";
 import { isMilestoneDateOverdue, milestoneIssueProgress, milestoneTotalProgress } from "@/components/issue/milestone-progress";
+import { useOptionalTranslate } from "@/i18n/i18n";
 import { toast } from "@/lib/toast";
 import { DisplayMenuActionRow, MyIssuesDisplayMenu } from "@/components/my-issues/my-issues-display-menu";
 import { issueDisplayEqual } from "@/components/my-issues/my-issues-display-defaults";
@@ -374,6 +375,7 @@ export function ProjectIssues({
   onFiltersChange: (filters: ProjectIssueFilters) => void;
   onGroupSummariesChange?: (groups: IssueGroupSummary[]) => void;
 }) {
+  const t = useOptionalTranslate();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<Issue>();
@@ -699,10 +701,10 @@ export function ProjectIssues({
                   }
                   records.set(id, { ...row, labels, subscriberIds, version });
                 });
-              } catch { if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
+              } catch { if (!session.aborted) toast.error(t("Could not load issue")); setEditingLists(false); return; }
               if (session.aborted || latestSelection.current !== selected) { setEditingLists(false); return; }
               if (ids.some(id => !records.has(id))) {
-                toast.error("Issue changed in another session");
+                toast.error(t("Issue changed in another session"));
                 ids = ids.filter(id => records.has(id));
                 setSelected(new Set(ids));
               }
@@ -719,7 +721,7 @@ export function ProjectIssues({
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
               onDeleteIssues: async () => {
                 if (session.aborted) return;
-                if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
+                if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return; }
                 if (issueData.issueCollectionPaged && !await readSelection()) return;
                 if (ids.length) await onDeleteIssues(ids);
                 if (!session.aborted) clearActed();
