@@ -18,6 +18,7 @@ import (
 // Data preserves JSON, not native timestamp identity, and must not become a
 // mutation input or escape this lifetime, including while encoding a response.
 type ResourceRead struct {
+	deltaOnly   bool // Wait for installation instead of rebuilding projects for unread counts.
 	Data        domain.Bootstrap
 	Allowed     bool
 	mu          sync.Mutex

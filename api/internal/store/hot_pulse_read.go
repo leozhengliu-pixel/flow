@@ -76,13 +76,8 @@ func (r *PulseRead) value(ctx context.Context, node metadataLogicalNode) (reflec
 	if err != nil {
 		return reflect.Value{}, err
 	}
-	value, err := node.WireValue(ctx, int(node.cost))
-	if err != nil {
-		release()
-		return reflect.Value{}, err
-	}
 	r.releases = append(r.releases, release)
-	return value, nil
+	return node.WireValue(ctx, int(node.cost))
 }
 
 // BeginPulseRead preserves the exact installed PulseFeed/PulseSources source.
@@ -117,7 +112,7 @@ const (
 	pulseReadUnread
 )
 
-func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, indexed bool, selection pulseReadSelection) (_ *PulseRead, found bool, err error) {
+func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, indexed bool, selection pulseReadSelection) (result *PulseRead, found bool, err error) {
 	schedule := selection == pulseReadSchedule
 	if !s.BoundedMetadataEnabled() {
 		var snapshot *PulseFeedSnapshot
@@ -135,19 +130,17 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 	}
 	read := &PulseRead{Snapshot: &PulseFeedSnapshot{}, store: s, workspace: workspace}
 	defer func() {
-		if err != nil {
+		if result == nil {
 			read.Close()
 		}
 	}()
 	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && selection == pulseReadUnread {
-		stamp, _, ok := s.pinnedSnapshotStamp(ctx, binding.reader, workspace)
-		if !ok {
+		if _, _, ok := s.pinnedSnapshotStamp(ctx, binding.reader, workspace); !ok {
 			return nil, false, ErrPeerSnapshotRequired
 		}
-		owner := &ResourceRead{store: s}
+		owner := &ResourceRead{store: s, deltaOnly: true}
 		read.releases = append(read.releases, owner.Close)
-		fields := strings.Fields("workspace workspaceSettings userSettings teamSettings users teams projects initiatives initiativeRelations subscriptions projectUpdates initiativeUpdates")
-		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, stamp, fields)
+		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, nil)
 		read.source, owner.source = owner.source, nil
 	} else if read.owner, found, err = s.BeginInstalledMetadataRead(ctx, workspace); err != nil || !found {
 		return nil, found, err

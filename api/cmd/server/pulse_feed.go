@@ -525,6 +525,13 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	var err error
 	if unreadAt != nil {
 		read, found, err = s.store.BeginPulseUnreadRead(r.Context(), workspaceKey(r))
+		if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
+			attempt.Close()
+			if !s.requireCurrentWorkspace(w, &attempt.request, workspaceKey(r)) || s.retryIssueRead(w, attempt.request.Context(), attempt) {
+				return nil, nil, pulseViewer{}, false
+			}
+			err = store.ErrResourceAccessChanged
+		}
 	} else {
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
 	}
@@ -536,6 +543,7 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return nil, nil, pulseViewer{}, false
 	}
+	registerRequestReadClose(r.Context(), read.Close)
 	if !workspaceFeatureEnabled(read.Snapshot.WorkspaceSettings, "pulse") {
 		read.Close()
 		writeError(w, http.StatusForbidden, "This workspace feature is disabled")
@@ -663,9 +671,10 @@ func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	snapshot := read.Snapshot
-	count, latest := rules.pulseUnread(viewer, pulseLastSeen(snapshot, viewer.ID), now)
-	s.writeIssueRead(w, r, map[string]any{"count": count, "latestAt": latest})
+	count, latest := rules.pulseUnread(viewer, pulseLastSeen(read.Snapshot, viewer.ID), now)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, map[string]any{"count": count, "latestAt": latest})
+	}
 }
 
 // postPulseSeen moves the viewer's Pulse last-seen time forward. It writes

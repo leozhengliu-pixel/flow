@@ -469,6 +469,9 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 			return nil
 		}
 	}
+	if r.deltaOnly {
+		return ErrPeerSnapshotRequired
+	}
 	snapshotRecoveryFullReads.Add(1)
 	return r.readDirectorySource(parser, tx, key.workspace, fields, key.normalize, nil)
 }
