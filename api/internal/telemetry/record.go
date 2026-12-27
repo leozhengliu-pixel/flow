@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	randv2 "math/rand/v2"
@@ -142,6 +143,9 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 		return
 	}
 	stages := r.stages
+	if r.method == "POST" && (r.route == "/mcp" || r.route == "/mcp/readonly") {
+		stages[MCP].detail = MCPError(code, cmp.Or(stages[MCP].detail, stages[MCPProtocol].detail, "none"))
+	}
 	image := r.bootstrapImage
 	firstByteQueue := r.firstByteQueue
 	r.mu.Unlock()
@@ -572,9 +576,19 @@ func BeginExternal(ctx context.Context, kind, host string) Operation {
 	return op
 }
 
+func MCPError(code int, category string) string {
+	if category != "none" || code < 400 {
+		return category
+	}
+	if code >= 500 {
+		return cmp.Or(map[int]string{503: "busy", 504: "deadline"}[code], "internal")
+	}
+	return cmp.Or(map[int]string{401: "denied", 403: "denied", 429: "busy"}[code], "invalid")
+}
+
 // EndMCP keeps the error with the tool timing, off the metric labels.
 func (op Operation) EndMCP(category string) {
-	if op.stage == MCP {
+	if op.stage == MCP || op.stage == MCPProtocol {
 		op.detail = enum(category, mcpErrors)
 	}
 	op.End()

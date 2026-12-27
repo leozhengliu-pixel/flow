@@ -175,7 +175,7 @@ func (s *server) finishCreateReceipt(ctx context.Context, key string, claim int6
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := s.store.FinishCreateReceipt(ctx, key, claim, body); err != nil {
-		requestLoggerFrom(ctx).WarnContext(ctx, "could not finalize create receipt")
+		requestLoggerFrom(ctx).WarnContext(ctx, "could not finalize create receipt", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 }
 
