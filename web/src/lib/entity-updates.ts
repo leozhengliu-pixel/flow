@@ -101,6 +101,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     const controller = new AbortController()
     const loaded = new Set<string>()
     const inflight = new Set<string>()
+    const superseded = new Set<string>()
     const queue: { kind: EntityUpdatesKind; id: string }[] = []
     let active = 0
     const pump = () => {
@@ -113,7 +114,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
           ? listProjectUpdates(next.id, controller.signal, workspaceKey)
           : listInitiativeUpdates(next.id, controller.signal, workspaceKey)
         void load.then(updates => {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || superseded.has(key)) return
           loaded.add(key)
           setData(current => {
             if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== viewerId) return current
@@ -121,7 +122,8 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
             return mergeEntityUpdates(current, next.kind, next.id, rebased as ProjectUpdate[] | InitiativeUpdate[])
           })
         }).catch(() => undefined).finally(() => {
-          inflight.delete(key)
+          if (superseded.delete(key)) queue.push(next)
+          else inflight.delete(key)
           active -= 1
           pump()
         })
@@ -141,7 +143,10 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
-      if (!target || !loaded.has(`${target.kind}:${target.id}`)) return
+      if (!target) return
+      const key = `${target.kind}:${target.id}`
+      if (inflight.has(key)) superseded.add(key)
+      if (!loaded.has(key)) return
       enqueue(target.kind, target.id, true)
       pump()
     }

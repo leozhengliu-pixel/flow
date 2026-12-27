@@ -69,3 +69,19 @@ describe('paged project/initiative updates', () => {
     expect(projectHasUpdates({ id: 'p1', health: 'atRisk' }, { p1: [] })).toBe(false)
   })
 })
+
+it.each([false, true])('discards a first preview response superseded by deletion (older report remains: %s)', async older => {
+  const remaining = older ? [{ ...update, id: 'older' }] : []
+  let release!: (rows: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockReturnValueOnce(new Promise(resolve => { release = resolve })).mockResolvedValue(remaining)
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })}/>)
+  await act(async () => {
+    requestEntityUpdates('project', [project.id])
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: {
+      type: 'project.update_deleted', aggregateId: project.id, payload: { updates: remaining },
+    } }))
+    release([update, ...remaining])
+  })
+  expect(latest?.projectUpdates[project.id]).toEqual(remaining)
+  expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+})
