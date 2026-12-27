@@ -276,7 +276,7 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 	if task.CodingSessionID != "" && (terminal && task.Status != "canceled" && (activity.Type == "thought" || activity.Type == "action" || activity.Type == "elicitation") ||
 		task.Status == "awaitingInput" && activity.Type == "action" && task.PendingTool == nil) {
 		var err error
-		if phase, err = s.codingAnchorPhase(ctx, workspace, task); err != nil {
+		if phase, err = s.codingAnchorPhase(ctx, workspace, task); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return task, err
 		}
 	}
