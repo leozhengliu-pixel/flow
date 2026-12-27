@@ -235,6 +235,10 @@ dialect	./cmd/server	TestAttachmentVisibilityDifferential
 dialect	./cmd/server	TestAttachmentVisibilityRetriesPolicyChange
 dialect	./cmd/server	TestAttachmentWritesCheckTheStoredIssue
 dialect	./cmd/server	TestAuditStreamCollectionWrites
+dialect	./cmd/server	TestAuditStreamCurrentCursor
+dialect	./cmd/server	TestAuditStreamCurrentDuringBatch
+dialect	./cmd/server	TestAuditStreamCurrentPeerSettings
+dialect	./cmd/server	TestAuditStreamCurrentReadFailure
 dialect	./cmd/server	TestAuditStreamDeliveryDirectory
 dialect	./cmd/server	TestAuditStreamFailureDirectory
 dialect	./cmd/server	TestAuditStreamSettingsDirectory

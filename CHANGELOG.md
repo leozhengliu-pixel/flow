@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Audit log streams check for stops and address changes before sending each entry.
 - Chat saves your workspace choice before updating the card, skips linked integrations it can't read and acknowledges unusable card and reaction callbacks.
 - Application webhooks keep updating installed workspaces while the list of installations is incomplete. If notification details stay unavailable for five minutes, Flow sends the available fields.
 - Agent chats and loops report when they can’t read saved content.
