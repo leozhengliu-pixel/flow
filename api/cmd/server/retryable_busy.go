@@ -381,7 +381,7 @@ func requestErrorCode(err error) string {
 		return "event_source_budget"
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "unexpected_eof"
-	case errors.Is(err, store.ErrAccessChanged):
+	case errors.Is(err, store.ErrAccessChanged), errors.Is(err, store.ErrAccessPolicyMoved), errors.Is(err, store.ErrResourceAccessChanged):
 		return "access_changed"
 	case errors.Is(err, store.ErrWorkspaceReloadRace):
 		return "reload_race"

@@ -799,6 +799,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		s.recordAgentRunFlowWrite(r.Context(), grant.run, tool.Name, nil, nil, agentWriteNotRun, content)
 		err = errors.New(content)
 	} else {
+		started := time.Now()
 		result, changes, err = s.callAgentRunTool(r, grant, tool.Name, args)
 		if mcpProjectReadTool(tool.Name) && errors.Is(err, store.ErrResourceAccessChanged) || retryIssueProject(tool.Name, args, err) {
 			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
@@ -810,6 +811,9 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 			}
 		}
 		if err != nil {
+			if reported, ok := r.Context().Value(mcpReportedKey{}).(*atomic.Bool); ok && !reported.Load() && requestErrorCode(err) == "access_changed" {
+				logToolFailure(r.Context(), tool.Name, started, err)
+			}
 			s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, publicToolError(r.Context(), tool.Name, err).Error(), true)
 		} else {
 			s.workerChatToolAfter(r.Context(), grant.run, tool.Name, args, "", false)

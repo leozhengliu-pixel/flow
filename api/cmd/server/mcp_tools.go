@@ -55,7 +55,7 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	if context.Cause(ctx) == errPublicReadTimeout {
 		err = errPublicReadTimeout
 	}
-	if err != nil {
+	if err != nil && (ctx.Value(agentRunContextKey{}) == nil || ctx.Value(mcpReportedKey{}) == nil || requestErrorCode(err) != "access_changed") {
 		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
