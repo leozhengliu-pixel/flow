@@ -161,7 +161,8 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
  * main cost of every realtime event. Rows of untouched issues are reused as long as the metadata
  * they read is unchanged and no changed issue is hierarchy/milestone related to them.
  */
-export function createExplorerRowCache() {
+export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
+  (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
   type Entry = { source: Issue; row: MyIssuesRowData }
   let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
@@ -186,7 +187,7 @@ export function createExplorerRowCache() {
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const row = cached && cached.source === issue && currentStatusTime(cached.row) ? cached.row : issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)
+      const row = cached && cached.source === issue && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
       rows.set(issue.id, { source: issue, row })
       return row
     })

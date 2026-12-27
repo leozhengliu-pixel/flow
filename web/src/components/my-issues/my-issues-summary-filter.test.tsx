@@ -8,6 +8,7 @@ import * as panels from '@/components/issue-explorer/saved-view-panels'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
 import { MyIssuesRow } from './my-issues-list'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import * as model from '@/components/issue-explorer/issue-explorer-model'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import * as bulk from './my-issues-bulk-action-bar'
 import * as surface from './my-issues-surface'
@@ -130,4 +131,36 @@ it('persists a team filter from Teams summary and keeps the matching issue after
   unmount()
   render(page)
   expect(screen.getByRole('link', { name: /TST-1 Test issue/ })).toBeInTheDocument()
+})
+
+it('projects only the changed My issues page record and defers menu counts', () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, issueSlas: [], teamSettings: {} })
+  let reads = 0
+  const unchanged = { ...makeIssue(), get description() { reads++; return 'Unedited' } }
+  const other = makeIssue({ id: 'other' })
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+  const counts = vi.spyOn(model, 'explorerPropertyOptions')
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore() })
+  const view = (next: typeof data) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <MyIssuesPage data={next} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view(data))
+  const load = (item: typeof other) => act(() => { list.mock.calls.at(-1)![0].onLoadedIssuesChange!([unchanged, item]) })
+  load(other)
+  expect(reads).toBeGreaterThan(0)
+  counts.mockClear()
+  reads = 0
+  const updated = { ...other, title: 'Edited', state: data.states[0] }
+  rerender(view({ ...data, issues: [updated] }))
+  load(updated)
+  expect.soft(reads).toBe(0)
+  expect.soft(counts).not.toHaveBeenCalled()
+  const options = toolbar.mock.calls.at(-1)![0].filterOptions!
+  expect(options('status')?.find(option => option.id === updated.state.id)?.count).toBe(1)
+  expect(options('dates')?.length).toBeGreaterThan(0)
+  expect(counts).toHaveBeenCalledTimes(1)
+  rerender(view({ ...data, states: [...data.states] }))
+  expect(reads).toBeGreaterThan(0)
 })
