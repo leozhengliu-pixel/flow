@@ -1240,10 +1240,8 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 	if err != nil {
 		return nil, false, err
 	}
-	if owner != nil {
-		// The decoded rows live on in the source: keep them counted while it is read.
-		owner.release, rows.release = append(owner.release, rows.release...), nil
-	}
+	// A shared snapshot can outlive the reader that decoded its rows.
+	source.snapshotRowReleases, rows.release = rows.release, nil
 	source.snapshotDerived = true
 	snapshotRecoveryDerived.Add(1)
 	return source, true, nil
@@ -2354,7 +2352,7 @@ func coldCountedLabels(labels []string) []string {
 }
 
 // A label miss already decoded this patch row in the same read snapshot.
-// Bound the earlier lifetime to one optional page. A rejected or oversized
+// Writers keep at most one optional page. A rejected or oversized
 // value follows the ordinary patch read, without changing writer admission.
 type coldProjectPatch struct {
 	plan    *coldPublishPlan
@@ -2410,7 +2408,15 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	}
 	project := value.Interface().(domain.Project)
 	project = domain.Project{ID: project.ID, LabelIDs: project.LabelIDs, ArchivedAt: project.ArchivedAt}
-	if patch.keep(ctx, u.store, key, raw, value) {
+	// Snapshot rows already have a reservation through the end of the patch.
+	charged := patch != nil && u.owner != nil && u.owner.rowBudget != nil
+	if charged {
+		if patch.plan.rows["projects"] == nil {
+			patch.plan.rows["projects"] = make(map[string]reflect.Value)
+		}
+		patch.plan.rows["projects"][key] = value
+	}
+	if charged || patch.keep(ctx, u.store, key, raw, value) {
 		// Do not give the shared cache mutable aliases into patch input.
 		project.LabelIDs = slices.Clone(project.LabelIDs)
 		if project.ArchivedAt != nil {

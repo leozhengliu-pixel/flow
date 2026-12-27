@@ -2430,6 +2430,10 @@ dialect	./internal/store	TestColdIncrementalPublicationProjectRowRace
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowReuse
 dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
 dialect	./internal/store	TestColdIncrementalReloadDerivesFromKnown
+dialect	./internal/store	TestColdLabelMissBudgetAfterSuccessErrorCancel
+dialect	./internal/store	TestColdLabelMissChargeEqualsHitPlusOneDecode
+dialect	./internal/store	TestColdLabelMissFitsOneDecode
+dialect	./internal/store	TestColdLabelMissTwoReaders
 dialect	./internal/store	TestColdPreferenceImmediateRetry
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
 dialect	./internal/store	TestColdProjectLabelReuse
