@@ -318,7 +318,9 @@ dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkLoopsCommittedValues
+dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
+dialect	./cmd/server	TestBulkLoopsIssueReadRetry
 dialect	./cmd/server	TestBulkLoopsLimits
 dialect	./cmd/server	TestBulkLoopsNoReceivers
 dialect	./cmd/server	TestBulkLoopsRetryDecision
@@ -2005,6 +2007,7 @@ dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamAlertRetriesBeforePosting
+dialect	./cmd/server	TestTeamChannelAdmittedPatch
 dialect	./cmd/server	TestTeamChannelOnlyReceiver
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
@@ -2017,6 +2020,7 @@ dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMemberAuditCancellation
 dialect	./cmd/server	TestTeamMemberAuditLargeDirectory
+dialect	./cmd/server	TestTeamMemberAuditNameTimeout
 dialect	./cmd/server	TestTeamMemberAuditWithoutNames
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
 dialect	./cmd/server	TestTeamMembershipConcurrentAddAudit

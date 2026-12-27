@@ -45,7 +45,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Webhook settings flag saves that still need confirmation.
 - If loading more projects fails, Flow pauses before retrying. Scroll to retry immediately.
 - Queued coding messages reuse their request key on retry. Press Send to skip the delay after a temporary failure. After a permanent refusal, the message and files wait for you to press Send.
-- The coding queue keeps messages added in other tabs and retries saving when storage becomes available.
+- The coding queue keeps messages saved in other tabs. If browser storage is full, the next change to the queue tries to save waiting messages again.
 - Loop settings, audit streams, and release filters now work with more than 50 records.
 - The sidebar loads drafts in pages, including lists over 1,000 drafts or 4 MiB. It keeps earlier pages and retries temporary read failures.
 - When initiative summaries are too large to load together, Flow loads initiatives with the workspace.
@@ -78,7 +78,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue submenus keep focus on the control you choose while the menu opens.
 - Recent items keep the latest visit when you reopen an item while its previous visit is saving.
 - Finishing a bulk edit in an issue list keeps selections you made while the edit was saving.
-- Timeline charts refresh when cycle dates or team estimate settings change.
+- Graphs on cycle cards and the cycle detail page refresh when cycle dates or team estimate settings change.
 - Bulk estimates in Insights include issues beyond the current page. Flow counts failed updates and keeps those issues selected.
 - Issue drafts keep custom form answers when a template field changes type. New issues use only answers that fit the current form.
 - Starting another issue for the same team keeps earlier drafts separate. Discarding one keeps the others.
@@ -97,7 +97,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Refreshing an issue template preserves your edited description.
 - Rapid edits to one issue field stay in order when someone else changes another field.
 - Bulk edits in issue lists and the command menu check versions when all selected versions are known and no local edit is pending. Changes to different fields can merge.
-- A version conflict cancels the entire request. Flow refreshes the conflicting rows and keeps the selection for another try.
+- A version conflict cancels the entire request. Flow refreshes the conflicting issues so you can try again. Issues that no longer match the list leave the selection.
 - The workspace event history records that a draft changed, without its text or form answers.
 - Bulk status and estimate edits can span several requests. Other batches may save even if one conflicts.
 - Priority changes within a status group can reuse point totals. Flat issue lists skip group totals entirely.
@@ -123,7 +123,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Listing identity providers or checking workspace access during a refresh can return HTTP 503 during an outage.
 - In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
-- On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
+- The graph on the cycle detail page also refreshes when a status change is confirmed.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
 - Project lists keep selections across pages and check nested issues against their visible group. An incomplete update can clear a selection that is offscreen. After you confirm a bulk deletion in a paged project list, Flow rechecks the selected issues and skips those that no longer match.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.

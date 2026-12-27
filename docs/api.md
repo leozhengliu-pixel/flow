@@ -255,6 +255,11 @@ many seconds before retrying. HTTP 503 with `code: "write_unconfirmed"` and
 no `Retry-After` means the change may have committed. Read the resource before
 repeating the change.
 
+`POST /api/teams/{id}/states/reorder` returns `409 VERSION_CONFLICT` with the
+current ordered statuses in `current` when the submitted IDs are out of date.
+A status or team settings change that exceeds the transaction limit returns
+`413 INVALID_INPUT` and saves nothing.
+
 On create routes that accept `Idempotency-Key`, use a unique key of up to
 160 bytes for each submission. Reuse it for retries of that same request.
 A 503 with `Retry-After` can also mean the original create is still running
@@ -299,7 +304,8 @@ match. The collaborative description's `expectedDocumentVersion` remains strict.
 
 For [bulk issue edits](domain-model.md#6-implemented-issue-aggregate), send up
 to 1,000 IDs. To check versions, include one positive integer per distinct ID
-in `expectedVersions`. The same field history rules apply to each issue.
+in `expectedVersions`. Missing or extra IDs and versions below one return HTTP
+400. The same field history rules apply to each issue.
 
 On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
 only the conflicting IDs in request order. `current` is an array of the
@@ -409,6 +415,8 @@ from `metadata.templateId`'s form. Values are strings or, for checkboxes,
 arrays of selected strings. The existing 2 MiB request limit includes metadata.
 `GET /api/drafts` returns a page of the owner's drafts. Pass the
 `X-Next-Cursor` response header as `cursor` until the header is absent.
+A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
+stops the list with HTTP 400.
 Only the owner's personal export includes these drafts.
 Older servers preserve the metadata. Older web clients
 ignore the answers and can drop them when saving again.

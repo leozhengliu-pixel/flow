@@ -78,7 +78,7 @@ func issueBatchSnapshotFor(t *testing.T, f scaleFixture, data domain.Bootstrap, 
 		signals:  slices.Clone(tx.signals),
 	}
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT j.payload FROM record_journal j JOIN record_journal_events e ON e.journal_id=j.id AND e.workspace_id=j.workspace_id WHERE e.event_id=?`, event.ID).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT j.payload FROM domain_events d LEFT JOIN record_journal_events e ON e.event_id=d.id AND e.workspace_id=d.workspace_id JOIN record_journal j ON j.id=COALESCE(e.journal_id,`+singleJournalID(f.SQLiteStore, "d.id")+`) AND j.workspace_id=d.workspace_id WHERE d.id=?`, event.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(raw, &result.change); err != nil {

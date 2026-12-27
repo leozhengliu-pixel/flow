@@ -524,7 +524,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			}
 		}
 		var baseStamp copyStamp
-		listening, probeErr := logicalWebhookRecipients(ctx, stored, "loops")
+		listening, probeErr := logicalWebhookRecipients(ctx, stored, "issue")
 		channelRead, _, connectionErr := (&SlackNotificationRead{owner: attempt.owner}).loadConnection(ctx, stored)
 		var connected bool
 		err = tx.QueryRowContext(ctx, `SELECT workspace_id,rev,CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (

@@ -61,8 +61,13 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil && (trigger.bulkRunID == "" || issue.ID == trigger.EntityID) {
 			run.EntityIdentifier = issue.Identifier
 		} else if trigger.bulkRunID != "" {
+			if err != nil && (errors.Is(err, context.Canceled) || isRetryableBusy(err) || databaseUnavailable(err) || store.IsDatabaseLockConflict(err)) {
+				err = errors.Join(store.ErrEventReceiversUnavailable, err)
+			} else {
+				err = errors.Join(errConflict, err)
+			}
 			loopGuards.abandon(guardKey, err)
-			return domain.LoopRun{}, errors.Join(errConflict, err)
+			return domain.LoopRun{}, err
 		}
 	} else if trigger.EntityID != "" {
 		if err := read.LoadEntity(ctx, trigger.EntityType, trigger.EntityID); err != nil {

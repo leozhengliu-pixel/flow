@@ -281,15 +281,17 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		return
 	}
 	// The change is committed, so it is recorded even when the request has ended.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	names := s.teamMemberNames(ctx, workspace, changes...)
+	ctx = context.WithoutCancel(ctx)
+	namesCtx, cancelNames := context.WithTimeout(ctx, 5*time.Second)
+	names := s.teamMemberNames(namesCtx, workspace, changes...)
+	cancelNames()
 	defer names.closeUnscoped()
 	if names.err != nil {
 		s.memberWebhookAuditFailed(workspace, "team member audit names", names.err)
 	}
 	names.decorate(changes)
-	ctx = store.WithMetadataFields(ctx, "auditLog")
+	ctx, cancel := context.WithTimeout(store.WithMetadataFields(ctx, "auditLog"), 5*time.Second)
+	defer cancel()
 	if actor.committedWorkspaceID != "" && s.store.BoundedMetadataEnabled() {
 		var staged domain.Bootstrap
 		appendTeamMemberAudit(&staged, actor, names, reason, changes, extra)

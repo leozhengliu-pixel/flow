@@ -39,6 +39,15 @@ func sessionPointFixture(t *testing.T, count int, duplicate bool) scaleFixture {
 	return f
 }
 
+// singleJournalID is the journal identity of a transaction's only event.
+// SQLite derives it from the event instead of storing a mapping.
+func singleJournalID(s *SQLiteStore, event string) string {
+	if s.dialect == "sqlite" {
+		return "'rje:'||" + event
+	}
+	return "NULL"
+}
+
 func saveSessionPoint(ctx context.Context, f scaleFixture, view *SQLiteStore, ref, op string, edit func(*domain.Bootstrap) error) error {
 	output := &ResourceRead{store: view}
 	defer output.Close()
@@ -136,7 +145,7 @@ func TestAgentSessionPointDifferential(t *testing.T) {
 					}
 					got = append(got, string(inline["agentSessions"]))
 				}
-				events := noticeResultRows(t, tx, f.data.Workspace.ID, `SELECT d.event_type,d.aggregate_id,d.payload,COALESCE(d.previous_values,''),j.id,j.payload FROM domain_events d JOIN record_journal_events l ON l.event_id=d.id AND l.workspace_id=d.workspace_id JOIN record_journal j ON j.id=l.journal_id AND j.workspace_id=l.workspace_id WHERE d.workspace_id=? AND d.event_type LIKE 'agent.%' ORDER BY d.created_at,d.id`)
+				events := noticeResultRows(t, tx, f.data.Workspace.ID, `SELECT d.event_type,d.aggregate_id,d.payload,COALESCE(d.previous_values,''),j.id,j.payload FROM domain_events d LEFT JOIN record_journal_events l ON l.event_id=d.id AND l.workspace_id=d.workspace_id JOIN record_journal j ON j.id=COALESCE(l.journal_id,`+singleJournalID(view, "d.id")+`) AND j.workspace_id=d.workspace_id WHERE d.workspace_id=? AND d.event_type LIKE 'agent.%' ORDER BY d.created_at,d.id`)
 				tx.Rollback()
 				if len(events) != i+1 {
 					t.Fatalf("%v events=%d", step, len(events))
