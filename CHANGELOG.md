@@ -16,6 +16,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.
 - Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts, even in browsers that require copying to start during the click. A failed read leaves the clipboard unchanged.
+- Restoring a customer request after a merge now returns it to the surviving customer.
+- Customer merges keep both customers’ external IDs and domains. If either combined list exceeds 50 entries, the merge stops without changing either customer.
 - Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.

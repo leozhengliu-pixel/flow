@@ -1425,8 +1425,8 @@ func customerMergeRecords(ctx context.Context, owner *ResourceRead, scope Metada
 	source, target := scope.Write[0].ID, scope.Write[1].ID
 	projects := map[string]bool{}
 	fields := []string{"ID", "CustomerID", "ProjectID", "Customers", "ResourceType", "ResourceID"}
-	for _, kind := range []string{"customerRequests", "projects", "favorites", "subscriptions"} {
-		err := visitDirectoryHeaders(ctx, owner, kind, fields, func(_ metadataLogicalNode, value reflect.Value) error {
+	for _, kind := range []string{"customerRequests", "projects", "favorites", "subscriptions", "trash"} {
+		err := visitDirectoryHeaders(ctx, owner, kind, fields, func(node metadataLogicalNode, value reflect.Value) error {
 			id, match := value.FieldByName("ID").String(), false
 			switch item := value.Interface().(type) {
 			case domain.CustomerRequest:
@@ -1438,6 +1438,17 @@ func customerMergeRecords(ctx context.Context, owner *ResourceRead, scope Metada
 				match = slices.Contains(item.Customers, source)
 				if match && (!projects[id] || id == "") {
 					return ErrMetadataRecordQuery
+				}
+			case domain.TrashEntry:
+				if item.ResourceType != "customer_request" {
+					return nil
+				}
+				if err := owner.withHeader(ctx, node, []string{"Payload"}, func(v reflect.Value) error {
+					var request struct{ CustomerID string }
+					match = json.Unmarshal(v.Interface().(domain.TrashEntry).Payload, &request) == nil && request.CustomerID == source
+					return nil
+				}); err != nil {
+					return err
 				}
 			default:
 				match = value.FieldByName("ResourceType").String() == "customer" && value.FieldByName("ResourceID").String() == source

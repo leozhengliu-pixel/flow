@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ type customerMergeInput struct {
 // mergeCustomer merges the customer in the path into targetCustomerId, like
 // the reference app's "Merge with…": the target keeps its name, status, tier,
 // owner, revenue and size; the source's requests move to the target, project
-// links follow, domains are combined, and the source is deleted.
+// links follow, domains and external IDs are combined, and the source is deleted.
 func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 	// Merging deletes the source customer: a manual edit like any other.
 	if !s.allowManualCustomerEdit(w, r) {
@@ -50,8 +51,13 @@ func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 		target := &data.Customers[targetIndex]
 		now := time.Now().UTC()
 		domains := normalizedStrings(append(slices.Clone(target.Domains), source.Domains...))
+		externalIDs := normalizedStrings(append(slices.Clone(target.ExternalIDs), source.ExternalIDs...))
+		if err := checkCustomerIdentityLimits(domains, externalIDs); err != nil {
+			return err
+		}
 		slices.Sort(domains)
 		target.Domains = domains
+		target.ExternalIDs = externalIDs
 		if target.OwnerID == "" {
 			target.OwnerID = source.OwnerID
 		}
@@ -67,6 +73,18 @@ func (s *server) mergeCustomer(w http.ResponseWriter, r *http.Request) {
 				data.CustomerRequests[index].UpdatedAt = now
 				moved++
 			}
+		}
+		for index, entry := range data.Trash {
+			var request domain.CustomerRequest
+			if entry.ResourceType != "customer_request" || json.Unmarshal(entry.Payload, &request) != nil || request.CustomerID != sourceID {
+				continue
+			}
+			request.CustomerID = targetID
+			payload, err := json.Marshal(request)
+			if err != nil {
+				return err
+			}
+			data.Trash[index].Payload = payload
 		}
 		for index := range data.Projects {
 			customers := data.Projects[index].Customers

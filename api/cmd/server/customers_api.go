@@ -20,11 +20,18 @@ import (
 
 const maxCustomerExternalIDs = 50
 
+func checkCustomerIdentityLimits(domains, externalIDs []string) error {
+	if len(externalIDs) > maxCustomerExternalIDs || len(domains) > maxCustomerExternalIDs {
+		return fmt.Errorf("%w: a customer has at most %d domains and %d external ids", errInvalid, maxCustomerExternalIDs, maxCustomerExternalIDs)
+	}
+	return nil
+}
+
 // validateCustomerIdentity rejects external ids already used by another
 // customer and oversized identity lists.
 func validateCustomerIdentity(data *domain.Bootstrap, customer domain.Customer) error {
-	if len(customer.ExternalIDs) > maxCustomerExternalIDs || len(customer.Domains) > maxCustomerExternalIDs {
-		return fmt.Errorf("%w: a customer has at most %d domains and %d external ids", errInvalid, maxCustomerExternalIDs, maxCustomerExternalIDs)
+	if err := checkCustomerIdentityLimits(customer.Domains, customer.ExternalIDs); err != nil {
+		return err
 	}
 	for _, value := range customer.ExternalIDs {
 		if len(value) > 255 {
