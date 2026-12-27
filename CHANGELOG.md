@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Public issue links open the shared issue directly.
 - Shared view links open the saved view definition without a session.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.

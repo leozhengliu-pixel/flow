@@ -54,7 +54,7 @@ func (s *server) shareIssue(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"issue": items[0], "token": issue.ShareToken, "url": "/shared/issues/" + url.PathEscape(issue.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"issue": items[0], "token": issue.ShareToken, "url": "/api/shared/issues/" + url.PathEscape(issue.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
 }
 
 func (s *server) unshareIssue(w http.ResponseWriter, r *http.Request) {

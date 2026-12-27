@@ -1001,6 +1001,7 @@ dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
 dialect	./cmd/server	TestIssueReminderSetAgainAfterDismissal
+dialect	./cmd/server	TestIssueReturnedLink
 dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
