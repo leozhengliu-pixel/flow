@@ -639,8 +639,13 @@ func (s *metadataLogicalSource) prepareIssueRows(ctx context.Context, field stri
 		return
 	}
 	_, _ = directoryIndexForFrame(ctx, frame, "IssueID", func(charge func(int64) error) (*issueDirectory, error) {
+		entryBytes := int64(reflect.TypeFor[metadataLogicalIndexed]().Size())
+		count, _, err := metadataLogicalCollectionSize(ctx, frame)
+		if err != nil || int64(count) > (directoryIndexLimit-directoryIndexBytes.Load())/entryBytes {
+			return nil, errDirectoryIndexFull
+		}
 		dir := &issueDirectory{frame, make(map[string][]metadataLogicalIndexed)}
-		err := frame.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		err = frame.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 			part, err := legacyMetadataRecordField(ctx, node, "IssueID")
 			if err != nil || node.generic || node.unavailable || part.size > directoryIndexLimit {
 				return ErrBoundedMetadataCoverage
@@ -652,7 +657,7 @@ func (s *metadataLogicalSource) prepareIssueRows(ctx context.Context, field stri
 			node.window = nil
 			prior := dir.rows[id]
 			rows := append(prior, metadataLogicalIndexed{int(key.Int()), node})
-			bytes := int64(cap(rows)-cap(prior)) * int64(reflect.TypeFor[metadataLogicalIndexed]().Size())
+			bytes := int64(cap(rows)-cap(prior)) * entryBytes
 			if prior == nil {
 				bytes += 128 + int64(len(id))
 			}

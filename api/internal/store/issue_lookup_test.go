@@ -83,17 +83,26 @@ func TestIssueDeadlineSelection(t *testing.T) {
 	if _, ok := changed.fields[field].issueRows(nil); ok {
 		t.Fatal("used another frame")
 	}
-	fill := directoryIndexLimit - directoryIndexBytes.Load()
-	if !reserveMetadataLogicalBytes(&directoryIndexBytes, fill, directoryIndexLimit) {
-		t.Fatal("reserve directory")
-	}
-	defer directoryIndexBytes.Add(-fill)
-	changed.prepareIssueRows(t.Context(), "issueSlas")
-	if _, ok := changed.fields[field].issueRows(nil); ok {
-		t.Fatal("built without budget")
-	}
-	if got := selectRows(t.Context(), changed, "changed"); !reflect.DeepEqual(got, rows[1:2]) {
-		t.Fatalf("fallback %+v", got)
+	// Leave enough space to start reading rows but too little for the
+	// collection, then exercise the completely full directory as well.
+	for _, free := range []int64{64 << 10, 0} {
+		fill := directoryIndexLimit - directoryIndexBytes.Load() - free
+		if !reserveMetadataLogicalBytes(&directoryIndexBytes, fill, directoryIndexLimit) {
+			t.Fatal("reserve directory")
+		}
+		defer directoryIndexBytes.Add(-fill)
+		for attempt := range 2 {
+			build := &issueReadCounter{Context: t.Context()}
+			changed.prepareIssueRows(build, "issueSlas")
+			// One context check for the directory and two for the slice header.
+			if _, ok := changed.fields[field].issueRows(nil); ok || build.checks.Load() > 3 || directoryIndexBytes.Load() != directoryIndexLimit-free {
+				t.Fatalf("free %d, attempt %d: ready %v, checks %d", free, attempt, ok, build.checks.Load())
+			}
+		}
+		walk := &issueReadCounter{Context: t.Context()}
+		if got := selectRows(walk, changed, "changed"); !reflect.DeepEqual(got, rows[1:2]) || walk.checks.Load() < int64(len(rows)) {
+			t.Fatalf("fallback %+v, checks %d", got, walk.checks.Load())
+		}
 	}
 }
 
