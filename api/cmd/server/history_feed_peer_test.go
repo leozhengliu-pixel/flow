@@ -298,8 +298,9 @@ func TestHistoryAndPulseRestrictedKeyDuringPeerLag(t *testing.T) {
 
 func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 	f := newCheckpointHTTPFixture(t)
-	doc, _ := f.seed(t, "History checkpoint")
+	doc := f.create(t, "History checkpoint")
 	var fixture scalePlatformFixture
+	fixture.repository = f.db.repo
 	fixture.data.Workspace.ID, fixture.data.Workspace.URLKey = f.db.workspaceID, f.db.key
 	fixture.host = &httptest.Server{URL: f.address}
 	config := f.db.config
@@ -309,14 +310,37 @@ func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	release := holdRouteRefresh(t, p.peer, f.db.key)
-	defer release()
+	p.advanceMetadata(t)
+	receipt := f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
+	p.assertBehind(t)
+	head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+	if err != nil || head.Receipt != receipt.Receipt {
+		t.Fatalf("expected a pending checkpoint before history: %v", err)
+	}
+	resume := startBrowserInstall(t, p.peer, f.db.key)
+	checked, waited := false, false
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+			if strings.Contains(q, "FROM document_checkpoints WHERE workspace_key=? AND document_id=?") {
+				checked = true
+			}
+		})
+		ctx = context.WithValue(ctx, peerReadProbe{}, func() bool {
+			if !checked {
+				t.Fatal("joined installation before checking the document checkpoint")
+			}
+			waited = true
+			resume()
+			return false
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
 	// Folding the checkpoint releases the only connection, then reads the new version.
 	path := "/api/documents/" + doc.ID + "/history?projection=summary&limit=200"
-	got := browserPeerGET(t, p, handler, f.owner, path)
-	head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
-	if got.Code != 200 || err != nil || head.Receipt != "" {
-		t.Fatalf("history status=%d pending=%t err=%v", got.Code, head.Receipt != "", err)
+	got := browserPeerGET(t, p, observe, f.owner, path)
+	head, err = f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+	if !waited || got.Code != 200 || err != nil || head.Receipt != "" {
+		t.Fatalf("history waited=%t status=%d pending=%t err=%v", waited, got.Code, head.Receipt != "", err)
 	}
 	type page struct {
 		Nodes []domain.DocumentRevision
