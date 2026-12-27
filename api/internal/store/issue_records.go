@@ -652,13 +652,11 @@ func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues
 	if len(ids) != len(issues) {
 		return fmt.Errorf("duplicate IDs in issue import batch")
 	}
-	slices.Sort(ids)
-	table, order := issueLockOrder(s.dialect)
 	clause, args := bindList("id", ids)
 	var existing int
 	delta := map[issueStatsKey]int64{}
 	unchanged := map[string]bool{}
-	rows, err := tx.QueryContext(ctx, `SELECT id,data FROM `+table+` WHERE workspace_key=? AND `+clause+" ORDER BY "+order+s.lockClause(), append([]any{workspace}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT id,data FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -697,7 +695,10 @@ func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues
 	if len(changed) == 0 {
 		return nil
 	}
-	if err := lockIssuePermissions(ctx, tx, workspace, ids); err != nil {
+	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
+		return err
+	}
+	if err := writeIssueStats(ctx, tx, workspace, delta); err != nil {
 		return err
 	}
 	maxNumber := 0
@@ -705,12 +706,6 @@ func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues
 		maxNumber = max(maxNumber, issue.Number)
 	}
 	if err := writeIssueNumber(ctx, tx, workspace, maxNumber); err != nil {
-		return err
-	}
-	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
-		return err
-	}
-	if err := writeIssueStats(ctx, tx, workspace, delta); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, len(ids)-existing); err != nil {
