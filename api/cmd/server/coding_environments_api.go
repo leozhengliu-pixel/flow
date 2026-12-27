@@ -199,11 +199,7 @@ func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusForbidden, "Guests cannot use coding environments")
 		return codingEnvironmentRequest{}, false
 	}
-	if pinned {
-		request.admin = codingEnvironmentAdmin(data)
-	} else {
-		request.admin = workspaceAdminRole(role)
-	}
+	request.admin = workspaceAdminRole(role)
 	return request, true
 }
 

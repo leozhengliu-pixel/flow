@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,15 @@ func TestCodingSnapshotLogsDuringPeerLag(t *testing.T) {
 		})
 		return err
 	})
+	// The former owner is now a plain workspace member on both servers.
+	member := clients[0]
+	installed := browserPeerGET(t, p, p.host.Config.Handler, member, path)
+	pinned := browserPeerGET(t, p, handler, member, path)
+	if pinned.Code != http.StatusForbidden || installed.Code != pinned.Code || !bytes.Equal(installed.Body.Bytes(), pinned.Body.Bytes()) ||
+		!strings.Contains(pinned.Body.String(), codingSnapshotAccessDenied) || strings.Contains(pinned.Body.String(), line) {
+		t.Fatalf("non-owner log access differs from the expected denial: installed %d, snapshot %d", installed.Code, pinned.Code)
+	}
+	p.assertBehind(t)
 }
 
 func TestCodingEnvironmentDuringPeerLag(t *testing.T) {
