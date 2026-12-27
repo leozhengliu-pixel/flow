@@ -729,7 +729,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
-			streamedScoped = streamedScoped || len(inlineFields) != 0
+			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			if prepared != nil && (!exactSource || !prepared.matches(ctx, logicalSource, loadScope, role, teams, activeActor)) {
 				prepared.before, prepared.next, prepared.validationBefore = domain.Bootstrap{}, domain.Bootstrap{}, domain.Bootstrap{}
 				prepared = nil
