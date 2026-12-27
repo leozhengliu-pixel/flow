@@ -1896,9 +1896,9 @@ export function createDocument(
     >
   > & { templateId?: string },
   workspace?: string,
-  creationKey: string = crypto.randomUUID(),
+  creationKey?: string,
 ): Promise<FlowDocument> {
-  return workspaceRequest(workspace)("/api/documents", { ...jsonRequest("POST", input), headers: { "Content-Type": "application/json", "Idempotency-Key": creationKey } });
+  return workspaceRequest(workspace)("/api/documents", creationKey ? { ...jsonRequest("POST", input), headers: { "Content-Type": "application/json", "Idempotency-Key": creationKey } } : jsonRequest("POST", input));
 }
 export function listDocuments(
   filters: {
