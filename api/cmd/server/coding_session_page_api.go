@@ -13,6 +13,7 @@ import (
 	"flow/api/internal/codehost"
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // The coding session page (the reference app's /diff/<id> page): the full
@@ -74,13 +75,8 @@ func (s *server) getCodingSessionDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	// Release the connection before contacting the code host. Only cache a
 	// new comparison once the session and workspace policy are confirmed.
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !finishSessionBootstrapAuthorization(w, r, viewer.data, viewer.role) {
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !s.endRealtimeSessionRead(w, r, viewer.data, store.IssueRecordAccess{}) {
 		return
-	} else if pinned {
-		read.detached = read.request.Context()
-		viewer.data = domain.Bootstrap{ViewerRole: viewer.role, WorkspaceSettings: sessionBootstrapFor(r).settings}
-		ctx := context.WithValue(read.detached, issueRequestAccessKey{}, issueRequestAccess{workspace: viewer.workspace, userID: viewer.user.ID, metadata: viewer.data})
-		*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, read))
 	}
 	view, key := s.codingSessionDiff(r.Context(), viewer.workspace, session)
 	if !s.validateIssueRead(w, r, nil) {
