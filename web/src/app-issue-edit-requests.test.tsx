@@ -1,0 +1,330 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { Fragment, type ReactNode } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import App from './App'
+import { ActivityTimeline } from '@/components/activity/activity-timeline'
+import { I18nProvider } from '@/i18n/i18n'
+import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
+import { INBOX_STATE_CAPABILITY, inboxUnread } from '@/lib/inbox-unread'
+import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
+import * as store from '@/lib/local-store-db'
+import type { LocalStoreAuthority } from '@/lib/local-store-model'
+import type { LocalSlice } from '@/lib/local-store-slice-model'
+import * as resume from '@/lib/local-store-resume'
+import { clearNavigationCache } from '@/lib/navigation-cache'
+import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
+import * as realtime from '@/lib/shared-realtime'
+import { completed, makeBootstrap, makeIssue, started, teammate, viewer } from '@/test/fixtures'
+import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
+
+// Mount the first page in each populated group, including the board columns.
+vi.mock('react-virtuoso', async original => ({
+  ...await original<typeof import('react-virtuoso')>(),
+  GroupedVirtuoso: ({ groupCounts, groupContent, itemContent }: {
+    groupCounts: number[]; groupContent: (group: number) => ReactNode; itemContent: (index: number, group: number) => ReactNode
+  }) => groupCounts.map((count, group) => <Fragment key={group}>
+    {groupContent(group)}
+    {count > 0 && itemContent(groupCounts.slice(0, group).reduce((sum, n) => sum + n, 0), group)}
+  </Fragment>),
+  Virtuoso: ({ totalCount, data, itemContent }: {
+    totalCount?: number; data?: unknown[]; itemContent: (index: number, item?: unknown) => ReactNode
+  }) => data ? data.map((item, i) => <Fragment key={i}>{itemContent(i, item)}</Fragment>) : totalCount ? itemContent(0) : null,
+}))
+
+beforeAll(async () => {
+  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage].map(page => page.preload()))
+})
+
+afterEach(() => {
+  cleanup()
+  clearNavigationCache()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  localStorage.clear()
+  sessionStorage.clear()
+})
+
+async function advance(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+}
+
+function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, local: boolean) {
+  const workspaceKey = data.workspace.urlKey
+  let meta: store.LocalMeta | undefined = local ? {
+    ...authority, workspaceKey, schema: 2, build: 'fixture', baseline: 'saved',
+    bootstrapAt: 0, lastAccessAt: 0, fullCollections: ['issue'], bytes: 0,
+    resume: { schema: 2, revision: `4:${authority.head}`, eventCursor: authority.head, issueCount: 3, issueFingerprint: 0 },
+  } : undefined
+  // Stand in for disk only. Preserve the retained list when the cycle
+  // bootstrap tries to seed a shadow over it (LocalStoreDB.seed).
+  let slice: LocalSlice<unknown> | undefined
+  const shadowWrites: unknown[] = []
+  const db = {
+    readSlice: async () => ({ meta, slice }),
+    writeSlice: async (value: LocalSlice<unknown>) => { slice = value },
+    valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
+    readMeta: async () => meta, readRows: async () => undefined, readIssueChunk: async () => undefined,
+    writeWithinBudget: async (_growth: number, write: (budget: number) => Promise<store.LocalMeta>) => write(store.LOCAL_STORE_BUDGET),
+    seed: async (scope: LocalStoreAuthority, details: store.LocalMeta) => {
+      if (!meta?.resume) return meta = { ...details, ...scope, schema: 2 }
+    },
+    apply: async (old: store.LocalMeta, head: string, bytes: number, writes: unknown[]) => {
+      shadowWrites.push(...writes)
+      return meta = { ...old, head, bytes }
+    },
+    applyIssues: async (old: store.LocalMeta, head: string, next: Pick<store.LocalResume, 'revision' | 'eventCursor'>) =>
+      meta = { ...old, head, resume: { ...old.resume!, ...next } },
+  }
+  const disk = db as unknown as store.LocalStoreDB
+  vi.spyOn(store.LocalStoreDB, 'open').mockResolvedValue(disk)
+  if (local) {
+    vi.spyOn(store.LocalStoreDB, 'withRetained').mockImplementation((_scope, work) => work(disk))
+    vi.spyOn(store, 'hasLocalStore').mockReturnValue(true)
+    vi.spyOn(store, 'retainedLocalHead').mockReturnValue(authority)
+    vi.spyOn(store.LocalStoreDB, 'openRetained').mockResolvedValue(disk)
+    if (!data.issueCollectionPaged) {
+      vi.spyOn(resume, 'loadLocalWorkspace').mockResolvedValue(data)
+      vi.spyOn(resume, 'localStoreLoadedWorkspace').mockReturnValue({ checkpoint: meta!, seeded: false })
+    }
+  }
+  return { shadowWrites, head: () => meta?.head }
+}
+
+const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', 'cycle', 'closed'] as const
+const cases = pages.flatMap(page => [false, true].flatMap(local =>
+  (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
+
+it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
+  const overlay = inbox === 'state'
+  vi.useFakeTimers()
+  const media = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('navigator', { language: 'en', userAgent: navigator.userAgent, sendBeacon: vi.fn() })
+  const createdAt = '2026-08-03T18:00:00Z'
+  vi.setSystemTime(Date.parse(createdAt))
+  const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const,
+    description: '', startsAt: '2026-08-01T00:00:00Z', endsAt: '2026-08-14T00:00:00Z', capacity: 5,
+    resources: [], favorite: false, createdAt, updatedAt: createdAt }
+  const todo: WorkflowState = { ...started, id: 'todo', name: 'Todo', type: 'unstarted', position: 0 }
+  const mine = page === 'assigned' || page === 'unaffected'
+  const row = (number: number, fields: Partial<Issue> = {}) => makeIssue({
+    number, id: `issue-${number}`, identifier: `TST-${number}`, title: `Task ${number}`,
+    cycleId: mine ? undefined : cycle.id, version: 1, labels: [], ...fields,
+  })
+  let issue = row(1, { assignee: page === 'unaffected' ? teammate : viewer })
+  const rest = [row(2, { state: todo, priority: 1, priorityLabel: 'Urgent' }), row(3)]
+  const cycleBoard = page === 'cycle' || page === 'closed'
+  const v2 = page === 'issue-v2'
+  const detail = page === 'issue' || v2
+  const list = !cycleBoard && !detail
+  const retainedList = list && local
+  const data = makeBootstrap({
+    issueCollectionPaged: !retainedList, issues: retainedList ? [issue, ...rest] : [],
+    members: [], projectTemplates: [], projectRelations: [], agentSessions: [], agentSkills: [], customEmojis: [],
+    threadSubscriptions: [], issueSlas: [], slaRules: [], cycles: [cycle], states: [todo, started, completed], teamSettings: {}, cycleSettings: {},
+    teamMembers: [{ userId: viewer.id, teamId: cycle.teamId, role: 'member', joinedAt: createdAt }],
+    favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
+    integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
+  })
+  const workspaceKey = data.workspace.urlKey
+  const team = issue.team.key
+  const route = cycleBoard ? cyclePath(workspaceKey, team, cycle) : mine ? myIssuesPath(workspaceKey)
+    : list ? teamIssuesPath(workspaceKey, team, 'active') : issuePath(workspaceKey, issue)
+  localStorage.setItem(`${workspaceKey}:cycle-view:${cycle.teamId}:display`, '{"layout":"board"}')
+  if (page === 'board') localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:active:display`,
+    '{"layout":"board","ordering":"importance","nestedSubIssues":false}')
+
+  let seq = 40
+  const authority = { viewerId: viewer.id, workspaceId: data.workspace.id, authzEpoch: '2', head: String(seq) }
+  const stamp = () => ({ revision: `4:${seq}`, eventCursor: String(seq) })
+  const capabilities = overlay ? ['sync-v2', INBOX_STATE_CAPABILITY] : ['sync-v2']
+  const transaction = () => ({
+    seq: String(seq), txId: String(seq), invalidations: [], removals: [],
+    upserts: [{ key: { kind: 'issues', id: issue.id }, version: String(seq),
+      projection: 'summary', detailStale: true, data: { ...issue, description: undefined, isSummary: true } }],
+  })
+  const disk = stubLocalStore(data, authority, local)
+  let stream!: realtime.SharedRealtimeOptions
+  vi.spyOn(realtime, 'connectSharedRealtime').mockImplementation(options => {
+    stream = options
+    options.onRole?.('leader')
+    return () => {}
+  })
+  let unreadCount = 0
+  const comments: Comment[] = []
+  const activities: ActivityEvent[] = []
+  const records = '/api/issue-records'
+  const changes = '/api/sync/changes'
+  const journalKey = changes + (local ? '?mode=issues' : '?surface=local-store')
+  const manifest = '/api/sync/manifest'
+  const badge = '/api/notifications?limit=1'
+  const record = records + '/' + issue.id
+  const history = record + '/history'
+  const actions = record + '/comment-actions'
+  const graph = `/api/cycles/${cycle.id}/graph`
+  const groups = records + '/groups'
+  let counts: Record<string, number> = {}
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { pathname: path, searchParams: params } = new URL(url, location.origin)
+    let key = path === records || path === manifest ? path : url
+    if (path === groups) key = groups + '?groupBy=' + params.get('groupBy')
+    if (path === changes && params.get('surface') === 'local-store') {
+      key = changes + (params.get('mode') === 'issues' ? '?mode=issues' : '?surface=local-store')
+    }
+    if (!init?.method || init.method === 'GET') counts[key] = (counts[key] ?? 0) + 1
+    if (path === '/api/auth/session') return Response.json({ user: viewer })
+    if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (path === records + '/bootstrap') return Response.json(data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
+    if (path === manifest) return Response.json({ schema: 2, ...authority, ...stamp(), head: String(seq),
+      core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1'] : v2 ? capabilities : [] })
+    if (path === changes) {
+      const head = String(seq)
+      return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
+        transactions: params.get('after') === head ? [] : [transaction()] })
+    }
+    if (path === records + '/' + issue.identifier || path === record) return Response.json(issue)
+    if (path === history) return Response.json({ comments, activities })
+    if (path === actions) return Response.json([])
+    if (url === badge) return Response.json({ unreadCount })
+    if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
+    if (path === graph) return Response.json({ cycleId: cycle.id, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
+      days: [], breakdown: { assignees: [], labels: [], projects: [] } })
+    if (path === records || path === groups) {
+      // No sub-issues. A positive hierarchy probe switches My issues to a tree.
+      if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
+      const rows = [issue, ...rest].filter(item => !mine || item.assignee?.id === viewer.id)
+      const by = params.get('groupBy')
+      const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
+        : by === 'none' ? 'all' : item.state.id
+      const result = new Map<string, Issue[]>()
+      for (const item of rows) result.set(group(item), [...result.get(group(item)) ?? [], item])
+      if (path === groups) return Response.json({ groups: Array.from(result, ([value, items]) => ({ value, count: items.length })) })
+      return Response.json({ items: params.has('groupValue') ? result.get(params.get('groupValue')!) ?? [] : rows, hasMore: false })
+    }
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[route]}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  await advance(3000)
+  if (page === 'closed') fireEvent.click(screen.getByLabelText('Close cycle details'))
+  await advance(500)
+  expect(document.body.textContent).toContain(page === 'unaffected' ? 'Task 2' : issue.title)
+  if (page === 'unaffected') expect(document.body.textContent).not.toContain(issue.title)
+  expect(Boolean(document.querySelector('[aria-label="Issue board"]'))).toBe(cycleBoard || page === 'board')
+  if (cycleBoard) expect(Boolean(document.querySelector('[data-cycle-progress]'))).toBe(page === 'cycle')
+  if (detail) expect(counts[actions]).toBe(1)
+  expect(stream).toBeDefined()
+  expect(Boolean(stream.localStore?.issueView)).toBe(retainedList)
+  expect(stream.url().includes('sync=2')).toBe(v2)
+  // Hold the entity stream fixed when testing a recipient capability on a
+  // legacy route. Only the extra issue-v2 cases use a synthetic v2 manifest.
+  if (overlay && !v2) act(() => inboxUnread.configure({ workspaceKey, viewerId: viewer.id, capabilities }))
+  expect(inboxUnread.overlayEnabled(workspaceKey, viewer.id)).toBe(overlay)
+  const send = (type: string, payload: unknown, aggregateId = issue.id) => {
+    const id = type + seq
+    const actorId = type === 'sync.delta' || type.startsWith('notification.') ? undefined : teammate.id
+    const event = { id, type, payload, actorId, aggregateId, createdAt: new Date().toISOString() }
+    const ack: realtime.RealtimeAcknowledge = vi.fn()
+    if (!type.startsWith('notification.')) ack.cursor = String(seq)
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: id }, ack))
+    return ack
+  }
+  // Separate the five observations with quiet periods. Only the burst
+  // alternates priority every 200 ms, ten times on the same cached row.
+  const measure = async (kind: 'status' | 'priority' | 'order' | 'comment' | 'burst') => {
+    counts = {}
+    for (let i = 0; i < (kind === 'burst' ? 10 : 1); i++) {
+      seq++
+      const updatedAt = new Date().toISOString()
+      if (kind === 'comment') {
+        comments.push({ id: 'comment-1', version: 1, body: 'New reply', createdAt: updatedAt, reactions: {}, user: teammate })
+      } else {
+        const patch = kind === 'status' ? { state: todo } : kind === 'order' ? { sortOrder: 5 }
+          : issue.priority === 1 ? { priority: 2, priorityLabel: 'High' } : { priority: 1, priorityLabel: 'Urgent' }
+        issue = { ...issue, ...patch, updatedAt, version: issue.version + 1 }
+        if (kind !== 'order') activities[0] = {
+          type: 'issue.updated', id: 'activity', actor: teammate, createdAt: updatedAt,
+          metadata: kind === 'status' ? { state: todo.name, stateBefore: started.name } : { priority: issue.priorityLabel },
+        }
+      }
+      // In a live batch the separate notification can precede the edit.
+      // A cursor replay includes only the durable edit. Exercise both.
+      if (kind === 'comment' || inbox === 'created' && kind !== 'order') unreadCount++
+      const notice = { id: 'notice-' + seq, recipientId: viewer.id, issueId: issue.id, createdAt: updatedAt, actor: teammate }
+      const live = inbox === 'created' && kind !== 'order'
+        ? send('notification.created', { entity: notice }, notice.id) : undefined
+      const ack = v2 ? send('sync.delta', { schema: 2, authzEpoch: authority.authzEpoch, transaction: transaction() })
+        : kind === 'comment' ? send('comment.created', { entity: issue, commentId: comments[0].id })
+        : send('issue.updated', { entity: issue })
+      const recipient = overlay && kind === 'comment'
+        ? send('notification.state', { revision: '1', unreadCount: 1, invalidated: false }, viewer.id) : undefined
+      await advance(80)
+      await advance(120)
+      expect(ack).toHaveBeenCalledOnce()
+      if (live) expect(live).toHaveBeenCalledOnce()
+      if (recipient) expect(recipient).toHaveBeenCalledOnce()
+    }
+    // Include deferred refreshes, including the two-second Inbox timer.
+    await advance(3000)
+    await advance(500)
+    return counts
+  }
+  // Direct detail bypasses shadow seeding. A cycle cannot replace a
+  // retained issue list with a paged shadow.
+  const journal = list || (detail ? local : !local)
+  const shared = (n: number) => ({
+    ...(!overlay && { [badge]: inbox === 'created' && n === 10 ? 5 : 1 }),
+    ...(journal && { [journalKey]: n }),
+    ...(detail && { [history]: n }),
+    ...(detail && local && { [manifest]: n }),
+    ...(v2 && { [record]: n, [actions]: n }),
+  })
+  const refresh = (n: number) => ({
+    [groups + '?groupBy=' + (mine ? 'cases' : 'status')]: n,
+    ...(page !== 'board' && { [groups + '?groupBy=none']: n }),
+    [records]: 2 * n,
+  })
+  const assigned = !local && page === 'assigned'
+  const byPriority = !local && page === 'list'
+  const byOrder = !local && page === 'board'
+  const chart = cycleBoard ? { [graph]: 1 } : {}
+  const single = { ...shared(1), ...chart }
+  expect(await measure('status')).toEqual({ ...single, ...((assigned || byPriority || byOrder) && refresh(1)) })
+  if (page === 'cycle') expect(document.querySelector('[data-cycle-progress]')).toHaveTextContent('Started1')
+  expect(await measure('priority')).toEqual({ ...single, ...((assigned || byPriority) && refresh(1)) })
+  expect(await measure('order')).toEqual({ ...single, ...((assigned || byOrder) && refresh(1)) })
+  expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: v2 && !local ? 2 : 1 }) })
+  expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
+  expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unreadCount))
+  if (detail) expect(document.body.textContent).toContain('New reply')
+  expect(await measure('burst')).toEqual({ ...shared(10), ...chart, ...((assigned || byPriority) && refresh(10)) })
+  expect(inboxUnread.state.count).toBe(unreadCount)
+  expect(disk.shadowWrites).toEqual([])
+  if (journal) expect(disk.head()).toBe(String(seq))
+  if (retainedList) expect(stream.cursor()).toBe(String(seq))
+})
+
+it('counts issue action reads when the writer replaces an optimistic comment', async () => {
+  const reads: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    reads.push(url)
+    return Response.json([])
+  })
+  const issue = makeIssue()
+  const temporary = { id: 'optimistic-1', version: 0, user: viewer, body: 'New reply', reactions: {}, createdAt: issue.updatedAt }
+  const timeline = (comments: Comment[]) => <MemoryRouter><I18nProvider>
+    <ActivityTimeline events={[]} comments={comments} viewerId={viewer.id} parentId={issue.id}
+      onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()} />
+  </I18nProvider></MemoryRouter>
+  const view = render(timeline([]))
+  const endpoint = `/api/issue-records/${issue.id}/comment-actions`
+  expect(reads.splice(0)).toEqual([endpoint])
+  await act(async () => view.rerender(timeline([temporary])))
+  expect(reads.splice(0)).toEqual([endpoint])
+  await act(async () => view.rerender(timeline([{ ...temporary, id: 'comment-1', version: 1 }])))
+  expect(reads).toEqual([endpoint])
+})
