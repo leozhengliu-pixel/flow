@@ -1109,3 +1109,96 @@ func TestIssueReferenceMetadataPages(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueReferenceStatementCounts(t *testing.T) {
+	repo := openCachedStore(t)
+	ws := repo.Bootstrap().Workspace.URLKey
+	for _, tc := range []struct {
+		name                                   string
+		size, large, largeSize, reads, retries int
+	}{
+		{"ordinary", 2 << 10, 0, 0, 1, 0},
+		{"full page", 4 << 10, 1, 52 << 10, 1, 0},
+		{"large", 32 << 10, 0, 0, 8, 43},
+		{"mixed", 2 << 10, 3, 200 << 10, 4, 3},
+		{"over page", 2 << 10, 3, 300 << 10, 4, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := IssueRecordQuery{Workspace: ws, Limit: 50, Summary: true}
+			items := make([]domain.Issue, q.Limit)
+			for i := range items {
+				id := fmt.Sprintf("page-ref-%02d", i)
+				size := tc.size
+				if i%17 == 0 && i/17 < tc.large {
+					size = tc.largeSize
+				}
+				project := domain.Project{ID: id, Name: id}
+				raw, err := json.Marshal(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				project.Description = strings.Repeat("x", size-len(raw))
+				if got := len(catalogScalePut(t, repo, ws, "projects", id, i, project)); got != size {
+					t.Fatalf("project %s has %d bytes, want %d", id, got, size)
+				}
+				items[i] = domain.Issue{ID: id, Project: &domain.ProjectSummary{ID: id}}
+			}
+			_, key, _ := repo.cacheGetIssueQuery(t.Context(), q)
+			repo.cacheSetIssueQuery(t.Context(), key, IssueRecordPage{Items: items})
+			reads := 0
+			visits := map[string]int{}
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "workspace_metadata_records") {
+					reads++
+					for _, arg := range args {
+						switch value := arg.(type) {
+						case string:
+							visits[value]++
+						case []byte:
+							visits[string(value)]++
+						}
+					}
+				}
+			})
+			page, err := repo.QueryIssueRecords(ctx, q)
+			if err != nil || len(page.Items) != len(items) || reads != tc.reads {
+				t.Fatalf("items=%d err=%v, %d reference statements, want %d", len(page.Items), err, reads, tc.reads)
+			}
+			retried := 0
+			for i, issue := range page.Items {
+				id := items[i].ID
+				if issue.Project == nil || issue.Project.Name != id || visits[id] < 1 || visits[id] > 2 {
+					t.Fatalf("%s project=%+v visits=%d", id, issue.Project, visits[id])
+				}
+				if visits[id] == 2 {
+					retried++
+					if tc.large > 0 && i%17 != 0 {
+						t.Fatalf("read accepted project %s twice", id)
+					}
+				}
+			}
+			if retried != tc.retries {
+				t.Fatalf("retried %d keys, want %d", retried, tc.retries)
+			}
+		})
+	}
+	t.Run("shared key", func(t *testing.T) {
+		const id = "shared-reference"
+		catalogScalePut(t, repo, ws, "teams", id, 0, domain.Team{ID: id, Name: "Team"})
+		catalogScalePut(t, repo, ws, "projects", id, 0, domain.Project{ID: id, Name: "Project", Description: strings.Repeat("x", 180<<10)})
+		catalogScalePut(t, repo, ws, "projects", "other", 1, domain.Project{ID: "other", Name: "Other", Description: strings.Repeat("x", 100<<10)})
+		var reads [][]any
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if strings.Contains(q, "workspace_metadata_records") {
+				reads = append(reads, slices.Clone(args))
+			}
+		})
+		refs, err := repo.readIssueReferences(ctx, ws, []string{id, "other", id})
+		if err != nil || refs.teams[id].Name != "Team" || refs.projects[id].Name != "Project" || refs.projects["other"].Name != "Other" {
+			t.Fatalf("references missing for shared key, err=%v", err)
+		}
+		if len(reads) != 2 || !reflect.DeepEqual(reads[1], []any{ws, "projects", id}) {
+			t.Fatalf("expected one retry for just the larger project, got %v", reads)
+		}
+	})
+}
