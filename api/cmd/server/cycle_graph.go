@@ -420,11 +420,14 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.Archived = "all"
-	query.Limit = 500
 	issues := []domain.Issue{}
 	seen := map[string]bool{}
 	load := func(q store.IssueRecordQuery) error {
 		for {
+			q.Limit = min(500, cycleGraphMaxIssues-len(issues))
+			if q.Limit <= 0 {
+				return nil
+			}
 			page, err := s.store.QueryIssueRecords(r.Context(), q)
 			if err != nil {
 				return err
@@ -447,7 +450,7 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	historic, err := s.store.CycleHistoryIssueIDs(r.Context(), query.Workspace, cycle.ID)
+	historic, err := s.store.FormerCycleIssueIDs(r.Context(), query, cycle.ID, cycleGraphMaxIssues-len(issues))
 	if err != nil {
 		issueRecordsError(w, err)
 		return

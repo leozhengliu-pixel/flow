@@ -46,6 +46,14 @@ func TestCycleHistoryFreshWorkspace(t *testing.T) {
 			t.Fatalf("indexed=%t: refs=%t activity=%t err=%v", indexed, refs, activity, err)
 		}
 		slices.Sort(ids)
+		query := IssueRecordQuery{Workspace: key, Archived: "all", AllowedTeamIDs: []string{}}
+		if hidden, err := f.FormerCycleIssueIDs(ctx, query, "cycle_seed", 1); err != nil || len(hidden) != 0 {
+			t.Fatalf("hidden ids %v: %v", hidden, err)
+		}
+		query.AllowedTeamIDs = nil
+		if limited, err := f.FormerCycleIssueIDs(ctx, query, "cycle_seed", 1); err != nil || len(limited) != 1 || !slices.Contains(ids, limited[0]) {
+			t.Fatalf("limited ids %v: %v", limited, err)
+		}
 		return ids
 	}
 	ids := read(true)
