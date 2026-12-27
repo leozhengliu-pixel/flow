@@ -565,6 +565,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		query, args := `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, []any{workspace, id}
 		if editLabels && editor != nil {
 			// Check the directory after locking the issue, even for an empty inbox. A NULL row requests a fresh attempt.
+			if editor.source.behind.Load() {
+				return errMutationCopyStale
+			}
 			stamp := editor.source.committedStamp()
 			query = "SELECT data FROM (" + query + ") inbox UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM (SELECT " + metadataStampColumns + " AS rev FROM workspace_states WHERE workspace_key=" + recordJournalIdentity(tx, "?") + ") w WHERE workspace_id=? AND rev=?)"
 			args = append(args, workspace, cacheKindMetadata, workspace, stamp.workspaceID, stamp.revision)

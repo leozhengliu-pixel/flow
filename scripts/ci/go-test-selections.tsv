@@ -3269,6 +3269,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
+dialect	./internal/store	TestIssueLabelIntentBehindDirectory
 dialect	./internal/store	TestIssueLabelProjection
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
