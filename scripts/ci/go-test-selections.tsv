@@ -197,6 +197,8 @@ dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
 dialect	./cmd/server	TestApplicationDeliveryWithForeignResync
 dialect	./cmd/server	TestApplicationIdentityDifferential
+dialect	./cmd/server	TestApplicationListDeliveryDuringPeerLag
+dialect	./cmd/server	TestApplicationListExtraQueryWaitsForInstallation
 dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationNotificationsOfAnUnreadIssue
@@ -385,6 +387,7 @@ dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingPanelsDuringPeerLag
+dialect	./cmd/server	TestCodingSessionArtifactsDuringPeerLag
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingSnapshotLogsDuringPeerLag
 dialect	./cmd/server	TestCodingSnapshotsDuringPeerLag

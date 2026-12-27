@@ -57,7 +57,8 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	_, pattern := mux.Handler(r)
 	switch pattern {
-	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
+	case "GET /api/coding/sessions/{id}/artifacts",
+		"GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
 		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/initiatives/{id}/history",
 		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
 		"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}":
@@ -345,7 +346,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/agent/sessions/{id}":                                     browserPeerSnapshot(`^$`),
 	"GET /api/agent/status":                                            earlyDirectory,
 	"GET /api/api-keys":                                                earlyDirectory,
-	"GET /api/application-installations":                               waitSettings,
+	"GET /api/application-installations":                               browserPeerSnapshot(`^$`),
 	"GET /api/application-policies":                                    waitSettings,
 	"GET /api/application-policies/{id}/authorization":                 waitSettings,
 	"GET /api/coding/environments":                                     browserPeerSnapshot(`^(archived=true)?$`),
@@ -355,7 +356,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/repositories":                                     waitSettings,
 	"GET /api/coding/sessions":                                         earlyDirectory,
 	"GET /api/coding/sessions/{id}":                                    earlyDirectory,
-	"GET /api/coding/sessions/{id}/artifacts":                          waitSettings,
+	"GET /api/coding/sessions/{id}/artifacts":                          browserPeerSnapshot(`^$`),
 	"GET /api/coding/sessions/{id}/artifacts/{artifactId}/content":     waitSettings,
 	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
 	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,

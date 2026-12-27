@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 39,
+		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 37,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -84,6 +84,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"integrations",
 		"push-subscriptions",
 		"resource-windows/trash",
+		"application-installations",
+		"coding/sessions/{id}/artifacts",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -132,6 +134,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/push-subscriptions",
 		"GET /api/resource-windows/trash",
 		"GET /api/application-installations",
+		"GET /api/coding/sessions/{id}/artifacts",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -391,7 +394,9 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/trash?collection=trash&limit=50&cursor=abc", snapshotOnly},
 		{"/api/resource-windows/trash?resourceId=d", installedWait},
 		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
-		{"/api/application-installations", installedWait},
+		{"/api/application-installations", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts?extra=1", installedWait},
 		{"/api/application-installations?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
@@ -572,7 +577,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
-		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || req.URL.Path == "/api/initiatives/panel-initiative/history" {
+		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || req.URL.Path == "/api/initiatives/panel-initiative/history" || strings.HasPrefix(req.URL.Path, "/api/coding/sessions/") {
 			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
 		}
 		release = holdRouteRefresh(t, svc, "workspace")

@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -189,4 +191,50 @@ func TestCodingTaskDetailDuringPeerLag(t *testing.T) {
 	checkBrowserPeerPage(t, p, handler, clients[0], review, codingAnchorPullRequest)
 	comparePeerDetails(t, p, handler, clients, env, chat, review, external)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/agent-tasks/{id}", chat, p.peer.getApplicationAgentTask, codingAnchorAgentChat)
+}
+
+func TestCodingSessionArtifactsDuringPeerLag(t *testing.T) {
+	const pattern = "/api/coding/sessions/{id}/artifacts"
+	checkBrowserPanelDelivery(t, pattern, func(t *testing.T, p syncChangesPair) (string, http.HandlerFunc) {
+		p.peer.initCoding(appconfig.CodingConfig{})
+		p.peer.coding.config.Enabled = true
+		session := peerTaskSession(t, p.repository, peerCodingTask(p.data.Workspace.URLKey, codingAnchorAgentChat, p.data.Viewer.ID))
+		return "/api/coding/sessions/" + session.ID + "/artifacts", p.peer.listCodingSessionArtifacts
+	})
+	p := newBrowserPeer(t)
+	for _, s := range []*server{p.peer, p.service} {
+		s.initCoding(appconfig.CodingConfig{})
+		s.coding.config.Enabled = true
+	}
+	clients, user := peerReaders(t, p)
+	session := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.data.Teams[0].ID, user.ID))
+	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, user.ID))
+	path := "/api/coding/sessions/" + session.ID + "/artifacts"
+	handler := holdBrowserPeer(t, p)
+	comparePeerDetails(t, p, handler, clients, path, "/api/coding/sessions/"+private.ID+"/artifacts")
+	item := domain.CodingArtifact{ID: idgen.New("capture-"), SessionID: session.ID, Kind: "screenshot", Label: "Current capture"}
+	if err := p.repository.AddCodingArtifact(t.Context(), session.WorkspaceKey, item, item.ID+".png"); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeRecorder[[]domain.CodingArtifact](t, checkBrowserPeerPage(t, p, handler, clients[0], path, item.Label), http.StatusOK)
+	want := decodeRecorder[[]domain.CodingArtifact](t, browserPeerGET(t, p, p.host.Config.Handler, clients[0], path), http.StatusOK)
+	for _, items := range [][]domain.CodingArtifact{got, want} {
+		if len(items) != 1 || items[0].ID != item.ID || items[0].ContentURL != codingArtifactContentPath(session.ID, item.ID) || items[0].ExpiresAt == nil || !items[0].ExpiresAt.After(time.Now()) {
+			t.Fatal("expected one current capture with a stable content link and expiry")
+		}
+		// The two responses can be signed in different seconds.
+		link, err := url.Parse(items[0].URL)
+		if err != nil || link.Query().Get("signature") == "" || link.Query().Get("expires") != fmt.Sprint(items[0].ExpiresAt.Unix()) {
+			t.Fatal("missing signed capture link")
+		}
+		q := link.Query()
+		q.Del("signature")
+		q.Del("expires")
+		link.RawQuery = q.Encode()
+		items[0].URL, items[0].ExpiresAt = link.String(), nil
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("capture differs from installed response")
+	}
+	revokeBrowserPeerRead(t, p, clients[0], user, pattern, path, p.peer.listCodingSessionArtifacts, item.Label)
 }

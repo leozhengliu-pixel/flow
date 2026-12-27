@@ -157,6 +157,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	scaleOptions(t)
 	p := newBrowserPeer(t)
 	p.peer.initCoding(appconfig.CodingConfig{})
+	p.peer.coding.config.Enabled = true
 	key := p.data.Workspace.URLKey
 	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
 	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
@@ -167,6 +168,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
+	session := peerTaskSession(t, p.repository, peerCodingTask(key, codingAnchorAgentChat, p.data.Viewer.ID))
 	snapshot := panelSnapshot(t, p.scalePlatformFixture, p.data.Viewer.ID)
 	newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
@@ -197,6 +199,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/push-subscriptions", p.peer.listPushSubscriptions)
 	mux.HandleFunc("GET /api/resource-windows/trash", p.peer.scaleTrash)
 	mux.HandleFunc("GET /api/application-installations", p.peer.listApplicationInstallations)
+	mux.HandleFunc("GET /api/coding/sessions/{id}/artifacts", p.peer.listCodingSessionArtifacts)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -256,6 +259,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/push-subscriptions",
 		"/api/resource-windows/trash?collection=trash&limit=50",
 		"/api/application-installations",
+		"/api/coding/sessions/" + session.ID + "/artifacts",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
