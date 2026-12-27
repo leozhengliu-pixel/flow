@@ -343,7 +343,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
 	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,
 	"GET /api/coding/settings":                                         waitSettings,
-	"GET /api/coding/snapshots/{id}/logs":                              waitSettings,
+	"GET /api/coding/snapshots/{id}/logs":                              browserPeerSnapshot(`^$`),
 	"GET /api/coding/status":                                           browserPeerSnapshot(`^$`),
 	"GET /api/coding/usage":                                            waitSettings,
 	"GET /api/files/sign":                                              waitSettings,

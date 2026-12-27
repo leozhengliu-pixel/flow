@@ -48,3 +48,31 @@ func TestCodingSnapshotsDuringPeerLag(t *testing.T) {
 	comparePeerDetails(t, p, handler, clients, path)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/coding/environments/{id}/snapshots", path, p.peer.listCodingSnapshots, snapshot.ID)
 }
+
+func TestCodingSnapshotLogsDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, owner := peerReaders(t, p)
+	admin, operator := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", p.data.Teams[0].ID)
+	key := p.data.Workspace.URLKey
+	snapshot := panelSnapshot(t, p, owner.ID)
+	const line = "Preparing dependencies"
+	if err := p.repository.AppendCodingSnapshotLog(t.Context(), key, snapshot.ID, []byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	const pattern = "/api/coding/snapshots/{id}/logs"
+	path := "/api/coding/snapshots/" + snapshot.ID + "/logs"
+	handler := holdBrowserPeer(t, p)
+	checkBrowserPeerPage(t, p, handler, clients[0], path, line)
+	checkBrowserPeerPage(t, p, handler, admin, path, line)
+	comparePeerDetails(t, p, handler, clients, path)
+	changeBrowserPeerRead(t, p, admin, pattern, path, p.peer.getCodingSnapshotLogs, line, func() error {
+		return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, operator.ID, "member")
+	})
+	changeBrowserPeerRead(t, p, clients[0], pattern, path, p.peer.getCodingSnapshotLogs, line, func() error {
+		_, err := p.repository.UpdateCodingEnvironment(t.Context(), key, snapshot.EnvironmentID, 0, func(env *domain.CodingEnvironment) error {
+			env.OwnerIDs = nil
+			return nil
+		})
+		return err
+	})
+}
