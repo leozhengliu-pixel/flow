@@ -210,6 +210,13 @@ func (s *SQLiteStore) MutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	return s.mutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, mutate, nil)
 }
 
+type sharedWorkspaceSelectionKey struct{}
+
+// WithSharedWorkspaceSelection keeps the account selection used without sign-in.
+func WithSharedWorkspaceSelection(ctx context.Context, shared bool) context.Context {
+	return context.WithValue(ctx, sharedWorkspaceSelectionKey{}, shared)
+}
+
 func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error), profileFactory metadataOrdinalProfileFactory) (err error) {
 	// Traced as a workspace mutation (slow-mutation log, stage telemetry)
 	// unless a caller already traces it.
@@ -316,13 +323,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	ctx = WithMetadataRecords(ctx, scope)
 	ctx = context.WithValue(ctx, scopedMetadataWriteKey{}, true)
 	ctx, collector, callback := collectMutationAudit(ctx, workspace, mutate)
-	// Provider configuration is serialized by the caller. An account audit
-	// stages only its event and audit entry. Neither refreshes the directory.
+	// The caller serializes provider changes. Account audits stage only an event and audit entry.
 	chat := event == "integration.updated" && len(scope.Write) == 1 && scope.Write[0].Kind == "integrationConnections" &&
 		strings.HasPrefix(scope.Write[0].ID, "chat_") && slices.Equal(metadataAppendKinds(ctx), []string{"integrationConnections"})
 	audit := event == "audit.code_host_account" && len(scope.Write) == 0 && slices.Equal(fields, []string{"auditLog"})
-	if s.SmallRecordWritesEnabled() && legacyFieldScoped && !refreshActor && len(scope.Fields)+len(scope.Read) == 0 && (chat || audit) {
+	if (chat || audit) && s.SmallRecordWritesEnabled() && legacyFieldScoped && !refreshActor && len(scope.Fields)+len(scope.Read) == 0 && ctx.Value(sharedWorkspaceSelectionKey{}) != true {
 		err = s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
+			a.fenceRecipients = true
 			if err := lockDocumentJournalMode(ctx, a.tx); err != nil {
 				return err
 			}
@@ -331,13 +338,23 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
-			before, err := a.source.Select(ctx, scope, 2<<20)
-			if err != nil {
-				return err
-			}
 			if chat {
-				key := scope.Write[0]
-				if len(before.IntegrationConnections) == 0 {
+				key, seen := scope.Write[0], false
+				if inline, err := metadataFieldStoredInline(ctx, a.tx, s.dialect, workspace, key.Kind); err != nil {
+					return err
+				} else if inline {
+					return ErrMetadataFieldInline
+				}
+				if err := a.owner.visitNativeID(ctx, key.Kind, key.ID, func(_ int, node metadataLogicalNode) error {
+					if seen || node.cost > 2<<20 {
+						return ErrMetadataFieldInline
+					}
+					seen = true
+					return nil
+				}); err != nil {
+					return err
+				}
+				if !seen {
 					// Appending allocates a position in the collection.
 					if err := s.ensureScopedMetadataShape(ctx, a.tx, workspace, key.Kind, "array", a.lock, true); err != nil {
 						return err
@@ -348,6 +365,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				if err := a.current(ctx); err != nil {
 					return err
 				}
+			}
+			before, err := a.source.Select(ctx, scope, 2<<20)
+			if err != nil {
+				return err
 			}
 			next := cloneBootstrap(before)
 			if hasActor {
@@ -381,7 +402,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			return a.commitEvent(ctx, candidate, event, id, payload)
 		})
-		if !errors.Is(err, ErrMetadataFieldInline) {
+		if MayHaveCommitted(err) || !errors.Is(err, ErrMetadataFieldInline) && !errors.Is(err, errMutationCopyStale) {
 			return err
 		}
 	}

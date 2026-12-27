@@ -641,6 +641,7 @@ func (s *server) syncChatConnection(ctx context.Context, record domain.ChatInteg
 
 func (s *server) writeChatConnection(ctx context.Context, record domain.ChatIntegrationRecord, userID, status, testStatus, lastError string) (domain.IntegrationConnection, error) {
 	var saved domain.IntegrationConnection
+	ctx = store.WithSharedWorkspaceSelection(ctx, s.authDisabled)
 	err := s.store.MutateWorkspaceAppending(store.WithMetadataFields(ctx, "integrationConnections"), record.WorkspaceKey, "integration.updated", record.ConnectionID, nil, store.MetadataAppendScope{
 		MetadataRecordScope: store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "integrationConnections", ID: record.ConnectionID}}},
 		AppendKinds:         []string{"integrationConnections"},
