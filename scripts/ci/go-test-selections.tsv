@@ -1785,6 +1785,8 @@ dialect	./cmd/server	TestTeamMembershipKeyCoversParents
 dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
 dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
 dialect	./cmd/server	TestTeamParentNeedsOwnerOfParent
+dialect	./cmd/server	TestTeamPatchDifferential
+dialect	./cmd/server	TestTeamPatchSkipsUnrelatedRows
 dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
@@ -4366,6 +4368,8 @@ dialect	./internal/store	TestTeamMoveUnchangedParent
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
 dialect	./internal/store	TestTeamParentWorkspaceDroppedAfterPin
+dialect	./internal/store	TestTeamPatchPrivateCacheBatch
+dialect	./internal/store	TestTeamPatchPrivateIssueRace
 dialect	./internal/store	TestTeamPolicyNamespacePredicate
 dialect	./internal/store	TestTeamPolicyNativeOwnedEncoding
 dialect	./internal/store	TestTeamPolicyNativePreservesInstalledRecovery

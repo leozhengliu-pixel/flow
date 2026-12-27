@@ -3558,6 +3558,13 @@ type WorkflowStateReorderInput struct {
 	StateIDs []string `json:"stateIds"`
 }
 
+type TeamMutationInput struct {
+	Name, Key, Color, Icon *string
+	Private                *bool  `json:"private"`
+	Retired                *bool  `json:"retired"`
+	SubTeamAction          string `json:"subTeamAction,omitempty"`
+}
+
 type TeamSettingsMutationInput struct {
 	Description                         *string                    `json:"description,omitempty"`
 	Timezone                            *string                    `json:"timezone,omitempty"`

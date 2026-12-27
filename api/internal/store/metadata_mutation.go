@@ -25,8 +25,11 @@ func metadataOnlyMutation(event string, payload any) bool {
 	if event == "label.updated" || event == "issue_label.updated" || event == "label_group.updated" {
 		return true
 	}
-	if event == "team.updated" && metadataFieldsOnly(payload, "name", "color", "icon") {
-		return true
+	// The team PATCH callback edits metadata. Its private-team issue cleanup
+	// runs separately in the same transaction, after locking that metadata.
+	if event == "team.updated" {
+		_, patch := payload.(domain.TeamMutationInput)
+		return patch || metadataFieldsOnly(payload, "name", "color", "icon")
 	}
 	// Pinning a document, link, project or initiative to a team overview only
 	// validates the pinned record; issue pins load their issue through a

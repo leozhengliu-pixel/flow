@@ -1983,6 +1983,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	var realtimePayload json.RawMessage
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
 	var refreshBase bool
+	var privateIssueKeys []string
 	apply := func(ctx context.Context) error {
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
@@ -2159,6 +2160,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		if !metadataOnly {
 			refreshResourceCounts(&next)
+		} else if input, ok := payload.(domain.TeamMutationInput); ok && eventType == "team.updated" && input.Private != nil && *input.Private {
+			base = &recordBase{privateTeam: aggregateID}
 		}
 		payloadRaw, err := json.Marshal(payload)
 		if err != nil {
@@ -2193,6 +2196,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			s.dropMetadataCache(ctx, workspaceKey)
 		}
 		traceMark(ctx, "persist")
+		if base != nil {
+			privateIssueKeys = base.privateIssueKeys
+		}
 		if progressChecks != nil {
 			copyWrite.progressChecks = progressChecks.afterWrite(stored.Projects, next.Projects, progressProjects, copyWrite)
 		}
@@ -2219,6 +2225,13 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return nil
 		}
 		return err
+	}
+	// Team publication also advances the issue query generation.
+	if cache := s.hotCache(); cache != nil && len(privateIssueKeys) > 0 {
+		for i, id := range privateIssueKeys {
+			privateIssueKeys[i] = cache.CacheKey(workspaceKey, "issue", id)
+		}
+		_ = cache.CacheDel(ctx, privateIssueKeys...)
 	}
 	s.publishMutation(ctx, workspaceKey, event, realtimePayload)
 	traceMark(ctx, "publish")
@@ -2643,6 +2656,14 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if base != nil {
 		if before != nil && tx.dialect != "sqlite" {
 			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
+		if before != nil && base.privateTeam != "" {
+			// As in mutateFull, resolve issue users before overlaying the actor.
+			refs := data
+			refs.Users = before.Users
+			if err := s.cleanPrivateTeamIssues(ctx, tx, workspaceKey, &refs, base); err != nil {
 				return err
 			}
 		}

@@ -711,6 +711,10 @@ func (s *SQLiteStore) coldLegacyMutationFields(ctx context.Context, event string
 	case "team.updated", "team.resource_pinned":
 		if metadataOnlyMutation(event, payload) {
 			fields, _ = metadataFieldsFromContext(ctx)
+			if input, ok := payload.(domain.TeamMutationInput); ok && len(fields) > 0 && input.Private != nil && *input.Private {
+				// Resolve the team's issue references for the privacy cleanup.
+				fields = append(slices.Clone(fields), "states", "labels", "projects")
+			}
 		}
 	case "project.update_created", "project.update_updated":
 		// The project and its update history are metadata. Creation's
