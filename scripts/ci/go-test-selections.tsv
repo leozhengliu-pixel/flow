@@ -2591,6 +2591,7 @@ dialect	./internal/store	TestImportRecoveryCursor
 dialect	./internal/store	TestImportRecoveryIdleReads
 dialect	./internal/store	TestInboxPageCost
 dialect	./internal/store	TestInboxPageDifferential
+dialect	./internal/store	TestInboxPageStatements
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInitiativeLinkRepairConcurrentRemoval

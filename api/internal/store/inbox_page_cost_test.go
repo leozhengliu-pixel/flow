@@ -33,8 +33,8 @@ func TestInboxPageCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	issues = issues[:100]
-	seed := func(items []domain.Notification) NotificationQuery {
-		q := seedBadgeInbox(t, f, issues[0].Team.ID, items)
+	seed := func(items []domain.Notification, deliveries ...domain.NotificationDelivery) NotificationQuery {
+		q := seedBadgeInbox(t, f, issues[0].Team.ID, items, deliveries...)
 		q.Limit = 50
 		q.Judge = func(_ context.Context, sources []domain.Notification) (map[string]bool, error) {
 			if len(sources) > 0 {
@@ -45,7 +45,12 @@ func TestInboxPageCost(t *testing.T) {
 		return q
 	}
 	small := seed(badgeNotifications(f, issues, "small", 150, 50))
-	large := seed(badgeNotifications(f, issues, "large", 4950, 50))
+	largeItems := badgeNotifications(f, issues, "large", 4950, 50)
+	oldest := largeItems[0]
+	large := seed(largeItems, domain.NotificationDelivery{
+		ID: "pending-desktop", NotificationID: oldest.ID, RecipientID: oldest.RecipientID,
+		Channel: "desktop", Status: "pending", CreatedAt: oldest.CreatedAt,
+	})
 	later := time.Now().UTC().Add(24 * time.Hour)
 	mixed := func(entries int) NotificationQuery {
 		items := badgeNotifications(f, issues, fmt.Sprintf("mixed-%d", entries), entries-50, 50)
@@ -104,17 +109,21 @@ func TestInboxPageCost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Resume inside the closed run. The first window contributes some
-	// rows and the second completes the page without the original query.
+	// Resume inside the closed run. Of 61 requested rows, 15 fall short
+	// of a quarter and 16 warrant a second window.
 	partial := tied
 	partial.Cursor = NotificationCursor(items[333])
+	if got, windows, fallback := compareInboxPage(t, f, partial); windows != 1 || fallback != 1 || !got.HasMore {
+		t.Fatalf("sparse page: windows=%d fallback=%d more=%t", windows, fallback, got.HasMore)
+	}
+	partial.Cursor = NotificationCursor(items[332])
 	if got, windows, fallback := compareInboxPage(t, f, partial); windows != 2 || fallback != 0 || !got.HasMore {
 		t.Fatalf("partial page: windows=%d fallback=%d more=%t", windows, fallback, got.HasMore)
 	}
 
 	for remaining := 256; remaining > 0; remaining -= tied.Limit {
 		want, windows, fallback := compareInboxPage(t, f, tied)
-		if remaining == 256 && (windows != 2 || fallback != 1) || remaining != 256 && (windows != 1 || fallback != 0) {
+		if windows != 1 || (remaining == 256 && fallback != 1) || (remaining != 256 && fallback != 0) {
 			t.Fatalf("tied remaining=%d windows=%d fallback=%d", remaining, windows, fallback)
 		}
 		if len(want.Notifications) != min(remaining, tied.Limit) || want.HasMore != (remaining > tied.Limit) || want.UnreadCount != 50 {
@@ -132,6 +141,11 @@ func TestInboxPageCost(t *testing.T) {
 	measureInboxPage(t, f, large, "issues-only", 5000)
 	measureInboxPage(t, f, smallMixed, "mixed", 200)
 	measureInboxPage(t, f, largeMixed, "mixed", 5000)
+	desktop, single := large, large
+	desktop.PendingDesktop, desktop.IncludeArchived, desktop.IncludeSnoozed, desktop.SkipUnreadCount = true, true, true, true
+	single.ID, single.Limit, single.IncludeSnoozed, single.SkipUnreadCount = oldest.ID, 1, true, true
+	measureInboxPage(t, f, desktop, "desktop-poll", len(largeItems))
+	measureInboxPage(t, f, single, "single-entry", len(largeItems))
 	for _, archived := range []int{200, 5000} {
 		sparse := badgeNotifications(f, issues, fmt.Sprintf("sparse-%d", archived), 0, archived+1)
 		for i := 1; i < len(sparse); i++ {
@@ -164,16 +178,23 @@ func badgeNotifications(f scaleFixture, issues []domain.Issue, owner string, rea
 	return items
 }
 
-func seedBadgeInbox(t *testing.T, f scaleFixture, team string, items []domain.Notification) NotificationQuery {
+func seedBadgeInbox(t *testing.T, f scaleFixture, team string, items []domain.Notification, deliveries ...domain.NotificationDelivery) NotificationQuery {
 	t.Helper()
 	ctx, workspace, owner := t.Context(), f.data.Workspace.URLKey, items[0].RecipientID
-	records := make([]contentRecordRow, len(items))
+	records := make([]contentRecordRow, len(items), len(items)+len(deliveries))
 	for i, n := range items {
 		row, err := contentRecordRowFor(workspace, "notification", n.IssueID, n)
 		if err != nil {
 			t.Fatal(err)
 		}
 		records[i] = row
+	}
+	for _, delivery := range deliveries {
+		row, err := contentRecordRowFor(workspace, "delivery", "", delivery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, row)
 	}
 	tx, err := f.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -223,7 +244,7 @@ func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want Notific
 	// Verify the timed path on every request and count unread only once.
 	keys, original := 0, 0
 	for i, stmt := range v.statements {
-		if strings.Contains(stmt.query, inboxPageUnion) != (i == 0) {
+		if strings.Contains(stmt.query, inboxPageUnion) != (i == 0 && !q.SkipUnreadCount) {
 			t.Fatalf("%s: unexpected unread branch at %d", v.name, i)
 		}
 		if strings.Contains(stmt.query, "ORDER BY k.created_at") {
@@ -243,6 +264,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	t.Helper()
 	want, err := f.originalInboxPage(t.Context(), q)
 	sparse := kind == "archived-first"
+	direct := q.PendingDesktop || q.ID != ""
 	windows, fallback, unread := 1, 0, 50
 	if kind == "mixed" {
 		unread = 35
@@ -250,13 +272,13 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	if err != nil || want.HasMore != (want.NextCursor != "") {
 		t.Fatalf("reference page: %v", err)
 	}
-	if sparse {
-		windows = 2
-		if entries == 5000 {
-			fallback = 1
+	if direct || sparse {
+		fallback, unread = 1, 1
+		if direct {
+			windows, unread = 0, 0
 		}
-		if len(want.Notifications) != 1 || want.Notifications[0].ID != q.UserID+"-00000" || want.HasMore || want.UnreadCount != 1 {
-			t.Fatalf("sparse page: %+v", want)
+		if len(want.Notifications) != 1 || want.Notifications[0].ID != q.UserID+"-00000" || want.HasMore || want.UnreadCount != unread {
+			t.Fatalf("%s page: %+v", kind, want)
 		}
 	} else if len(want.Notifications) != q.Limit || !want.HasMore || want.UnreadCount != unread {
 		t.Fatalf("expected a full first page with a cursor and %d unread", unread)
@@ -264,6 +286,9 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	variants := []inboxPageVariant{{name: "A", read: f.originalInboxPage}, {name: "F", read: f.QueryNotifications}}
 	for i := range variants {
 		variants[i].check(t, q, want, windows, fallback)
+	}
+	if direct && variants[0].statements[0].query != variants[1].statements[0].query {
+		t.Fatalf("%s changed the original statement", kind)
 	}
 	for round := range variants[0].samples {
 		for j := range variants {
@@ -294,10 +319,10 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 				if !within {
 					t.Errorf("%d archived: product p50 %s, original %s", entries, p50, baseline)
 				}
-			case entries == 200:
+			case direct || entries == 200:
 				delta += fmt.Sprintf(" within_1ms=%t", saved >= -time.Millisecond)
 				if saved < -time.Millisecond {
-					t.Errorf("%s 200: product p50 %s, original %s", kind, p50, baseline)
+					t.Errorf("%s %d: product p50 %s, original %s", kind, entries, p50, baseline)
 				}
 			case f.dialect == "mysql" || f.dialect == "postgres":
 				delta += fmt.Sprintf(" meets_5000_target=%t", saved >= 25*time.Millisecond && 5*saved >= 2*baseline)
@@ -337,6 +362,9 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 		return "plan=" + plan
 	case "postgres":
 		scans := 1
+		if q.PendingDesktop {
+			scans++ // Delivery lookup in EXISTS.
+		}
 		if count {
 			scans++
 		}
@@ -399,7 +427,7 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 			if len(accepted) < q.Limit+1+notificationPageSpare || accepted[q.Limit-1].cursor.encode() != want.NextCursor {
 				t.Fatal("SQLite probe missing spare rows or cursor")
 			}
-		} else if keys && (count || q.UserID == "sparse-5000") {
+		} else if keys {
 			if len(accepted) != 0 {
 				t.Fatal("unexpected visible rows in archived window")
 			}

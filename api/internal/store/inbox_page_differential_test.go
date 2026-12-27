@@ -144,8 +144,8 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (Notifi
 	var reader *sqlTx
 	judge := q.Judge
 	q.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
-		if reader == nil && originals > 0 && keys != 2 {
-			t.Fatal("unexpected window count before source check")
+		if reader == nil && originals > 1 {
+			t.Fatal("repeated original statement before source check")
 		}
 		var ids []string
 		for _, row := range rows {
@@ -167,10 +167,55 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (Notifi
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s cursor=%q: got %+v err=%v want %+v", q.UserID, q.Cursor, got, err, want)
 	}
-	if reader == nil || len(budgets) != 0 || starts.Load() != 1 || keys < 1 || keys > 2 || counts > 1 || (counts == 0) != q.SkipUnreadCount {
-		t.Fatalf("transactions=%d key pages=%d counts=%d", starts.Load(), keys, counts)
+	validPath := keys >= 1 && keys <= 2
+	if q.ID != "" || q.PendingDesktop {
+		validPath = keys == 0 && originals == 1
+	}
+	if reader == nil || len(budgets) != 0 || starts.Load() != 1 || !validPath || counts > 1 || (counts == 0) != q.SkipUnreadCount {
+		t.Fatalf("transactions=%d key pages=%d original pages=%d counts=%d", starts.Load(), keys, originals, counts)
 	}
 	return got, keys, originals
+}
+
+func TestInboxPageStatements(t *testing.T) {
+	f := journalScaleDatabase(t)
+	issues := issueSearchProjectionIssues(f.data, 1)
+	if err := f.ImportIssues(t.Context(), f.data.Workspace.URLKey, issues); err != nil {
+		t.Fatal(err)
+	}
+	// The first 90 keys yield exactly 15 of the 60 requested rows. The
+	// second window reaches the older visible rows but cannot fill the page.
+	items := badgeNotifications(f, issues, "windows", 0, 300)
+	for i := 100; i < 285; i++ {
+		items[i].ArchivedAt = &items[i].CreatedAt
+	}
+	base := seedBadgeInbox(t, f, issues[0].Team.ID, items)
+	base.Limit = 49
+	base.Judge = func(context.Context, []domain.Notification) (map[string]bool, error) { return nil, nil }
+	for _, tc := range []struct {
+		name               string
+		cursor, id         string
+		desktop, skipCount bool
+		windows, originals int
+	}{
+		{"desktop-poll", "", "", true, true, 0, 1},
+		{"single-entry", "", items[0].ID, false, true, 0, 1},
+		{"visible", NotificationCursor(items[100]), "", false, true, 1, 0},
+		{"archived", NotificationCursor(items[285]), "", false, false, 1, 1},
+		{"below-quarter", NotificationCursor(items[299]), "", false, false, 1, 1},
+		{"quarter", "", "", false, false, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := base
+			q.Cursor, q.ID, q.PendingDesktop, q.SkipUnreadCount = tc.cursor, tc.id, tc.desktop, tc.skipCount
+			if q.ID != "" {
+				q.Limit = 1
+			}
+			if _, windows, originals := compareInboxPage(t, f, q); windows != tc.windows || originals != tc.originals {
+				t.Fatalf("windows=%d originals=%d, want %d and %d", windows, originals, tc.windows, tc.originals)
+			}
+		})
+	}
 }
 
 func TestInboxPageDifferential(t *testing.T) {
