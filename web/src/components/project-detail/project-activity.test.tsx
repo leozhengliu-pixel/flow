@@ -262,6 +262,105 @@ describe('ProjectActivity', () => {
     expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
   })
 
+  describe.each(['comment', 'project_update'])('%s draft during posting', type => {
+    beforeEach(() => sessionStorage.clear())
+    const [current, other] = type === 'comment' ? ['Comment', 'Update'] : ['Update', 'Comment']
+    const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
+    const field = (name = current) => screen.getByLabelText('Project ' + name.toLowerCase()) as HTMLElement & { editor: import('@tiptap/react').Editor }
+    const write = (text: string, name = current) => act(() => { field(name).editor.commands.setContent('<p>' + text + '</p>') })
+    const draft = { id: 'pending-post-' + type, userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Saved', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01' }
+    const open = (initial = [draft]) => {
+      const props = activityProps()
+      let finish!: (success: boolean) => void
+      const post = vi.fn(() => new Promise<Comment & ProjectUpdate>((resolve, reject) => {
+        finish = success => success ? resolve({ id: 'posted' } as Comment & ProjectUpdate) : reject(new Error('post failed'))
+      }))
+      const activity = (drafts: typeof initial) => <I18nProvider><ProjectActivity {...props} drafts={drafts} onCreateUpdate={post} onCommentProject={post}/></I18nProvider>
+      apiMocks.createDraft.mockClear()
+      apiMocks.updateDraft.mockClear()
+      const page = render(activity(initial))
+      tab(current)
+      return {
+        submit: () => {
+          write('Submitted')
+          fireEvent.click(screen.getByRole('button', { name: type === 'comment' ? 'Comment' : 'Post update' }))
+          expect(post).toHaveBeenCalledOnce()
+        },
+        finish: (success: boolean) => act(async () => { finish(success) }),
+        refresh: (item = draft) => page.rerender(activity([item])),
+        unmount: page.unmount,
+      }
+    }
+
+    it.each(['success', 'failure'])('keeps edits in both tabs through a switch and post %s', async outcome => {
+      const page = open()
+      page.submit()
+      write('Next draft')
+      tab(other)
+      write('Other text', other)
+      tab(current)
+      expect(field()).toHaveTextContent('Next draft')
+      tab(other)
+      expect(field(other)).toHaveTextContent('Other text')
+      page.refresh()
+      await page.finish(outcome === 'success')
+      tab(current)
+      expect(field()).toHaveTextContent('Next draft')
+      page.unmount()
+      const input = expect.objectContaining({ type, body: 'Next draft' })
+      if (outcome === 'success') expect(apiMocks.createDraft).toHaveBeenCalledWith(input, expect.any(String))
+      else expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, input, expect.any(String))
+    })
+
+    it.each([false, true])('restores a failed post made before autosave with draft refresh %s', async refresh => {
+      const page = open()
+      page.submit()
+      tab(other)
+      if (refresh) page.refresh()
+      await page.finish(false)
+      tab(current)
+      expect(field()).toHaveTextContent('Submitted')
+      expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'Submitted' }), expect.any(String))
+    })
+
+    it.each(['post', 'discard'])('stays empty after a %s and a stale refresh', async action => {
+      const page = open()
+      if (action === 'post') page.submit()
+      else fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      tab(other)
+      page.refresh()
+      if (action === 'post') await page.finish(true)
+      page.refresh()
+      tab(current)
+      expect(field()).toHaveTextContent(/^$/)
+      page.unmount()
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+    })
+
+    it('uses a refreshed draft on selection while preserving local edits', () => {
+      const page = open()
+      tab(other)
+      page.refresh({ ...draft, body: 'New revision', updatedAt: '2026-09-02' })
+      tab(current)
+      expect(field()).toHaveTextContent('New revision')
+      write('Local edit')
+      tab(other)
+      page.refresh({ ...draft, body: 'Later revision', updatedAt: '2026-09-03' })
+      tab(current)
+      expect(field()).toHaveTextContent('Local edit')
+    })
+
+    it('keeps typing in an empty editor separate from a draft that arrives later', () => {
+      const page = open([])
+      page.refresh()
+      write('New text')
+      page.unmount()
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+      expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: 'New text' }), expect.any(String))
+    })
+  })
+
   it.each(['posting', 'recovering'])('keeps the next update typed while %s the previous one', async phase => {
     const props = activityProps()
     let posted!: (update: ProjectUpdate) => void
