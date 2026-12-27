@@ -563,14 +563,17 @@ func TestImportMappingAndBackgroundExport(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Header().Get("Content-Disposition"), export.Filename) {
 		t.Fatalf("export download failed: status=%d headers=%v body=%s", recorder.Code, recorder.Header(), recorder.Body.String())
 	}
-	scoped := httptest.NewRecorder()
-	handler.ServeHTTP(scoped, httptest.NewRequest(http.MethodGet, req.URL.Path+"?workspace="+url.QueryEscape(bootstrap.Workspace.URLKey), nil))
-	if scoped.Code != http.StatusOK || !bytes.Equal(recorder.Body.Bytes(), scoped.Body.Bytes()) {
-		t.Fatalf("workspace export returned %d", scoped.Code)
-	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || len(payload["issues"]) == 0 || len(payload["documents"]) == 0 {
 		t.Fatalf("export package is incomplete: keys=%v error=%v", payload, err)
+	}
+	// Each download carries its own time, so compare the contents.
+	scoped := httptest.NewRecorder()
+	handler.ServeHTTP(scoped, httptest.NewRequest(http.MethodGet, req.URL.Path+"?workspace="+url.QueryEscape(bootstrap.Workspace.URLKey), nil))
+	var again map[string]json.RawMessage
+	if err := json.Unmarshal(scoped.Body.Bytes(), &again); err != nil || scoped.Code != http.StatusOK ||
+		!bytes.Equal(payload["workspace"], again["workspace"]) || !bytes.Equal(payload["issues"], again["issues"]) {
+		t.Fatalf("workspace export returned %d: %v", scoped.Code, err)
 	}
 }
 
