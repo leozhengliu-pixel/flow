@@ -19,7 +19,8 @@ func workflowOrderIDs(states []domain.WorkflowState) []string {
 	return ids
 }
 
-func TestWorkflowStateFirstReorder(t *testing.T) {
+func sharedWorkflowDatabase(t *testing.T) *scaleDatabase {
+	t.Helper()
 	db := newScaleDatabase(t)
 	// Add a second shared status in one group so the page can move it.
 	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.shared_status", "", nil, func(data *domain.Bootstrap) error {
@@ -28,6 +29,41 @@ func TestWorkflowStateFirstReorder(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func TestWorkflowStateTwoEditors(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
+	if err := db.repo.SetTeamMembership(t.Context(), db.workspaceID, "team_test", db.users[1].ID, "owner", true); err != nil {
+		t.Fatal(err)
+	}
+	editor := &scaleDatabase{repo: db.repo, key: db.key, users: db.users[1:]}
+	first, second := db.handler(t, true), editor.handler(t, true)
+	const path = "/api/teams/team_test/states"
+	order := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, first, "GET", path, nil, 200))
+	stale := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, second, "GET", path, nil, 200))
+	i, j := slices.Index(order, "state_progress"), slices.Index(order, "state_review")
+	if i < 0 || j != i+1 || !slices.Equal(stale, order) {
+		t.Fatalf("initial orders = %v and %v", order, stale)
+	}
+	order[i], order[j] = order[j], order[i]
+	body := map[string]any{"stateIds": order}
+	saved := requestJSON[[]domain.WorkflowState](t, first, "POST", path+"/reorder", body, 200)
+	waiting := requestJSON[[]domain.WorkflowState](t, second, "POST", path+"/reorder", body, 200)
+	if !slices.Equal(waiting, saved) {
+		t.Fatalf("waiting for IDs got %v, want %v", waiting, saved)
+	}
+	refusal := requestJSON[map[string]any](t, second, "POST", path+"/reorder", map[string]any{"stateIds": stale}, 409)
+	if refusal["code"] != "VERSION_CONFLICT" || refusal["error"] != "This item changed in another session" {
+		t.Fatalf("stale order refusal = %v", refusal)
+	}
+	if got := requestJSON[[]domain.WorkflowState](t, first, "GET", path, nil, 200); !slices.Equal(got, saved) {
+		t.Fatalf("order after refusal = %v, want %v", got, saved)
+	}
+}
+
+func TestWorkflowStateFirstReorder(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
 	h := db.handler(t, true)
 	const path = "/api/teams/team_test/states"
 	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD", "parentTeamId": "team_test"}, 201)

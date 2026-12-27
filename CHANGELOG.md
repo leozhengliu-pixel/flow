@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Teams can reorder shared issue statuses on the first edit and keep editing without reloading. Changes that exceed the transaction limit now explain how to retry and confirm that nothing changed.
+- Teams can reorder shared issue statuses on the first edit and keep editing without reloading. Large status changes now explain why they couldn't be saved and what to do next.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404.
 - A database outage can now produce HTTP 503 when listing identity providers or checking workspace access during a refresh. Clients previously saw an empty list or a missing workspace.

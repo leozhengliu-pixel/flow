@@ -785,6 +785,7 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		if teamSettings(data, teamID).InheritWorkflowStatuses {
 			return fmt.Errorf("%w: issue statuses are inherited from the parent team", errInvalid)
 		}
+		owner, _ := workflowStateTeam(data, teamID)
 		materializeTeamStates(data, teamID)
 		states := statesForTeam(data, teamID)
 		ids := slices.Clone(input.StateIDs)
@@ -792,6 +793,10 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 			if state := workflowStateForEdit(data, teamID, id); state != nil {
 				ids[i] = state.ID
 			}
+		}
+		if owner != "" && !slices.Equal(ids, input.StateIDs) && !slices.EqualFunc(ids, states, func(id string, state domain.WorkflowState) bool { return id == state.ID }) {
+			updated = states
+			return errConflict
 		}
 		if len(ids) != len(states) || !allUniqueStrings(ids) {
 			return errInvalid
@@ -821,6 +826,10 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return nil
 	})
+	if errors.Is(err, errConflict) {
+		writeVersionConflict(w, updated)
+		return
+	}
 	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
