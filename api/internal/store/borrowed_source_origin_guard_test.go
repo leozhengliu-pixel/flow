@@ -112,7 +112,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
 	// The issue snapshot owns the exact or advanced browser generation.
-	// Directory, team and initiative readers retain that generation only
+	// Directory, team, document panel and initiative readers retain that generation only
 	// after matching its open transaction, workspace and complete stamp.
 	// The integration list redacts owned connections from the bound snapshot.
 	// The trash window decodes only the selected generation's headers and
@@ -211,7 +211,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// selection finishes. Delivery keeps the response budget and stamps.
 		// A cached field must match the borrowed frame.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
+		"document_detail_read.go": "eaf8ed697426ccf72736eae984a33a0459ac2aec6d265e43c4770bfe3fc3a877",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "352c65a4c639c4ecf60db1e736bc6adb98ee6551c3de2162e4a22ab091f30cf1",

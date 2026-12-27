@@ -539,7 +539,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
-		if req.URL.Path == "/api/pulse/feed" {
+		if req.URL.Path == "/api/pulse/feed" || req.URL.Path == "/api/documents/d/comments" || req.URL.Path == "/api/documents/d/permissions" {
 			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
 		}
 		release = holdRouteRefresh(t, svc, "workspace")
