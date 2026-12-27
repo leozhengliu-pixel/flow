@@ -183,7 +183,8 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
-    const nextDraft = draftAutosaves[nextType].latest ?? parentDrafts[nextType]
+    const saved = parentDrafts[nextType]
+    const nextDraft = draftAutosaves[nextType].latest ?? (wasDiscardedDraft(serverDraftId(saved)) ? undefined : saved)
     setComposerMode(next)
     setEditorKey(key => key + 1)
     setBody(nextDraft?.body ?? '')

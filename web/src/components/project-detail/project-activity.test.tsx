@@ -303,6 +303,9 @@ describe('ProjectActivity', () => {
     expect(screen.getByLabelText('Project update')).toHaveTextContent('Chosen')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
+    await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
+    expect(screen.getByLabelText('Project update')).not.toHaveTextContent('Chosen')
   })
 
   it.each(['comment', 'project_update'] as const)('opens the server card after leaving a local %s mirror', async type => {
