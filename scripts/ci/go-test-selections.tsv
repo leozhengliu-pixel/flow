@@ -377,6 +377,7 @@ dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
+dialect	./cmd/server	TestCodingPanelsDuringPeerLag
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingSnapshotLogsDuringPeerLag
 dialect	./cmd/server	TestCodingSnapshotsDuringPeerLag

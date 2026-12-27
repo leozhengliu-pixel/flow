@@ -174,6 +174,9 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
 	mux.HandleFunc("GET /api/projects/{id}/history", p.peer.projectHistory)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
+	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
+	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
+	mux.HandleFunc("GET /api/coding/environments", p.peer.listCodingEnvironments)
 	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
 	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
 	mux.HandleFunc("GET /api/coding/snapshots/{id}/logs", p.peer.getCodingSnapshotLogs)
@@ -197,6 +200,10 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
 		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
+		"/api/coding/settings",
+		"/api/coding/models",
+		"/api/coding/environments",
+		"/api/coding/environments?archived=true",
 		"/api/account/data-exports",
 		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
 		"/api/coding/snapshots/" + snapshot.ID + "/logs",
