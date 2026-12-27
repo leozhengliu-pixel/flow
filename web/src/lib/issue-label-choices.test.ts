@@ -1,0 +1,69 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { createLabelChoices, sendLabelChoices } from './issue-label-choices'
+import { resetIssueMutationQueue } from './issue-mutation-queue'
+import { makeBootstrap, makeIssue, label } from '@/test/fixtures'
+import { labelChoice } from './labels'
+
+afterEach(() => {
+  resetIssueMutationQueue()
+  vi.unstubAllGlobals()
+})
+
+it('settles just the matching choice over live group membership without changing the row', () => {
+  const store = createLabelChoices()
+  const other = { ...label, id: 'other' }
+  const peer = { ...label, id: 'peer', groupId: undefined }
+  const data = makeBootstrap({ labels: [label, other, peer] })
+  const row = makeIssue({ labels: [label] })
+  const ids = [row.id]
+  const add = store.begin(ids, labelChoice('other', true))
+  expect(store.preview(row, data)).toEqual([other])
+  data.labelGroups[0].multiSelect = true
+  const live = { ...row, labels: [label, peer] }
+  expect(store.preview(live, data)).toEqual([label, peer, other])
+  const off = store.begin(ids, labelChoice('other', false))
+  const again = store.begin(ids, labelChoice('other', true))
+  add.settle(ids, true)
+  expect(store.preview(live, data)).toEqual([label, peer, other])
+  off.settle(ids)
+  again.settle(ids, true)
+  expect(store.preview(live, data)).toEqual([label, peer])
+  expect(again.finish()).toEqual(new Set(ids))
+  expect(row.labels).toEqual([label])
+})
+
+it('bounds separate edits, settles failures immediately and reserves overlapping queue slots', async () => {
+  const data = makeBootstrap()
+  const ids = Array.from({ length: 12 }, (_, n) => String(n))
+  const failed = vi.fn(), saved = vi.fn()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let active = 0, peak = 0
+  const batches: string[][] = []
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      const { issueIds } = JSON.parse(String(init.body))
+      batches.push(issueIds)
+      return batches.length === 1 ? Response.json({ code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 })
+        : Response.json(issueIds.map((id: string) => makeIssue({ id })))
+    }
+    const id = path.split('/').at(-1)
+    if (id === '0') return Response.json({}, { status: 400 })
+    peak = Math.max(peak, ++active)
+    await gate
+    active--
+    return Response.json(makeIssue({ id }))
+  })
+  const write = (targets: string[]) => sendLabelChoices(targets, labelChoice(label.id, true), 'workspace', undefined,
+    new AbortController().signal, () => data, saved, failed)
+  const first = write(ids), second = write(['1', '13'])
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
+  expect(batches).toEqual([ids])
+  expect(saved).not.toHaveBeenCalled()
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThanOrEqual(6)
+  release()
+  expect(await first).toHaveLength(11)
+  expect(await second).toHaveLength(2)
+  expect(batches).toEqual([ids, ['1', '13']])
+})

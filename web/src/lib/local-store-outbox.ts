@@ -1,6 +1,7 @@
 import { keepTitleRecovery, titleRecoveryKey } from './issue-title-recovery'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request, sessionWrite } from './api-client'
+import { isLabelChoice, unsupportedChoice } from './labels'
 import { issueQueueKey } from './issue-mutation-queue'
 import { readAuthSession, signedOut } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
@@ -18,11 +19,14 @@ const forbiddenFields = ['description', 'descriptionData', 'descriptionState', '
 export type LocalOutboxView = { scope: LocalStoreScope; token: string; edits: OutboxEdit[] }
 type EditConfirmation = { issue: Issue } | { rebaseVersion?: number }
 
+export const drainIssueEdits = (scope: LocalStoreScope, ids: Set<string>, signal: AbortSignal) =>
+  tabs.get(localStoreOwnerName(scope))?.drain(ids, signal)
+
 export const hasPendingIssueEdit = (scope: LocalStoreScope, ids: Set<string>) => tabs.get(localStoreOwnerName(scope))?.hasPending(ids)
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
   // A team move can retire the outbox's own grant. Its caller also needs the
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
-  if (input.teamId !== undefined || input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
+  if (input.teamId !== undefined || (input.expectedVersion === undefined && !isLabelChoice(input)) || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
   if (!tab) return undefined
   const staged = sessionWrite(() => tab.enqueue(issueId, input))()
@@ -221,6 +225,10 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         } catch (error) {
           if (sending.aborted || !valid()) return
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
+          if (isLabelChoice(edit.input) && unsupportedChoice(error, edit.input)) {
+            waitUntil = Date.now() + 60_000
+            return false
+          }
           saved = false
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
@@ -274,6 +282,18 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     valid,
     staging,
     hasPending: (ids: Set<string>) => [...staging.values()].some(id => ids.has(id)) || [...waits.values()].some(edit => ids.has(edit.issueId)),
+    async drain(ids: Set<string>, signal: AbortSignal) {
+      await Promise.allSettled([...staging].filter(([, id]) => ids.has(id)).map(([work]) => work))
+      const db = await open()
+      if (!db) return
+      const overlaps = async () => (await db.pendingEdits())?.some(edit => ids.has(edit.issueId))
+      try {
+        if (await overlaps()) {
+          await flush(signal)
+          if (!valid() || await overlaps()) throw new ApiError('Could not update issue', 503)
+        }
+      } finally { db.close() }
+    },
     async finish(signal: AbortSignal, checkViewer: () => Promise<boolean>, editorsDone?: Promise<unknown>) {
       // Replace any writer retry that could outlast sign-out. The stored
       // mutation ID stays the same even if the first PATCH reached the server.

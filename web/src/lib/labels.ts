@@ -1,4 +1,4 @@
-import type { IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
+import type { BootstrapData, IssueUpdateInput, IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
 import type { TeamHierarchySettings } from './team-hierarchy'
 
 export function labelTeamScopeIds(teamId: string, teams: Team[] = [], settings: TeamHierarchySettings = {}) {
@@ -20,6 +20,11 @@ export function labelResourceType(label: IssueLabel): LabelResourceType {
 export function labelsForResource(labels: IssueLabel[], resourceType: LabelResourceType, groups: LabelGroup[] = []) {
   const archivedGroups = new Set(groups.filter(group => group.archivedAt).map(group => group.id))
   return labels.filter(label => labelResourceType(label) === resourceType && !label.archivedAt && (!label.groupId || !archivedGroups.has(label.groupId)))
+}
+
+export function commonIssueLabels<T extends { scope?: string }>(labels: T[], teamIds: (string | undefined)[], data: Pick<BootstrapData, 'teams' | 'teamSettings'>) {
+  const scopes = [...new Set(teamIds)].map(id => id ? labelTeamScopeIds(id, data.teams, data.teamSettings) : [])
+  return labels.filter(label => !label.scope || label.scope.toLowerCase() === 'workspace' || scopes.length && scopes.every(scope => scope.includes(label.scope!)))
 }
 
 export function labelsForIssueTeam(labels: IssueLabel[], teamId?: string, groups: LabelGroup[] = [], ancestorTeamIds: string[] = []) {
@@ -105,3 +110,14 @@ export function groupsForResource(groups: LabelGroup[], resourceType: LabelResou
 
 /** A bulk "Remove all labels" choice, passed where a label id is expected. */
 export const REMOVE_ALL_LABELS = '__remove-all-labels__'
+
+export const isLabelChoice = (input: IssueUpdateInput) => Boolean(input.addedLabelIds || input.removedLabelIds || input.clearLabels)
+
+export function labelChoice(id: string, selected: boolean): IssueUpdateInput {
+  return id === REMOVE_ALL_LABELS ? { clearLabels: true } : selected ? { addedLabelIds: [id] } : { removedLabelIds: [id] }
+}
+
+export function unsupportedChoice(error: { status: number; message: string }, input: IssueUpdateInput) {
+  return error.status === 400 && ['addedLabelIds', 'removedLabelIds', 'clearLabels'].some(key =>
+    Object.hasOwn(input, key) && error.message === `Unsupported field "${key}"`)
+}

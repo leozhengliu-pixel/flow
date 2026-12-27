@@ -3162,6 +3162,9 @@ export interface FilterCondition {
 }
 
 export interface IssueUpdateInput {
+  addedLabelIds?: string[];
+  removedLabelIds?: string[];
+  clearLabels?: true;
   delegateId?: UUID;
   expectedVersion?: number;
   title?: string;
