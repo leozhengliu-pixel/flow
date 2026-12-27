@@ -34,7 +34,7 @@ export function DiaryView({
     data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
   )
   const [busy, setBusy] = useState(false)
-  type Draft = { base: DiaryEntry; content: string; replacing?: boolean; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
+  type Draft = { base: DiaryEntry; content: string; replacing?: { key: string; content: string }; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const latest = useRef<Record<string, Draft>>({})
   const setDraft = (id: string, draft?: Draft) => {
@@ -97,7 +97,7 @@ export function DiaryView({
     const draft = latest.current[id]
     if (!draft || draft.state === 'conflict') return
     if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
-    const { base: entry, content } = draft
+    const entry = draft.base, content = draft.replacing?.content ?? draft.content
     if (!draft.replacing && content === entry.content) return setDraft(id)
     setDraft(id, { ...draft, deleting: isEmptyDiaryContent(content), state: 'saving' })
     if (isEmptyDiaryContent(content)) {
@@ -105,7 +105,7 @@ export function DiaryView({
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
         if (!draft.replacing) await deleteDocument(entry.id, data.workspace.urlKey)
         if (!isEmptyDiaryContent(latest.current[id].content)) {
-          setDraft(id, { base: entry, content: latest.current[id].content, replacing: true })
+          setDraft(id, { base: entry, content: latest.current[id].content, replacing: { key: crypto.randomUUID(), content: latest.current[id].content } })
           return void persistEntry(entry)
         }
         setEntries(current => current.filter(item => item.id !== entry.id))
@@ -118,7 +118,7 @@ export function DiaryView({
       return
     }
     try {
-      const updated = draft.replacing ? await createDocument({ ...diaryCreatePayload(entry.date), content }, data.workspace.urlKey) : await updateDocument(entry.id, {
+      const updated = draft.replacing ? await createDocument({ ...diaryCreatePayload(entry.date), content }, data.workspace.urlKey, draft.replacing.key) : await updateDocument(entry.id, {
         expectedVersion: entry.document.version ?? 0,
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
