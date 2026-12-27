@@ -219,6 +219,7 @@ func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []strin
 		data.Issues[i].Relations = slices.DeleteFunc(data.Issues[i].Relations, func(rel domain.IssueRelation) bool { return rel.RelatedIssueID == id || rel.IssueID == id })
 		if data.Issues[i].ParentID != nil && *data.Issues[i].ParentID == id {
 			data.Issues[i].ParentID = nil
+			data.Issues[i].Version = max(1, data.Issues[i].Version) + 1
 		}
 	}
 	return documentID, nil
@@ -347,6 +348,7 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 			}
 			parent := id
 			data.Issues[child].ParentID = &parent
+			data.Issues[child].Version = max(1, data.Issues[child].Version) + 1
 		}
 		if *data.Issues[child].ParentID == id {
 			subIssues = append(subIssues, childID)

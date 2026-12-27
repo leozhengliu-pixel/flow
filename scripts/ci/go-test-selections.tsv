@@ -963,6 +963,7 @@ dialect	./cmd/server	TestIssueDeleteDescendantEndpointNotifications
 dialect	./cmd/server	TestIssueDeleteDescendantRelations
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
+dialect	./cmd/server	TestIssueDeleteKeptChildVersion
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
 dialect	./cmd/server	TestIssueDeleteSessionEpochRetry
