@@ -908,6 +908,59 @@ describe('ProjectActivity mentions in update edits and update comments', () => {
     expect(input.body).toContain(`[Project one](${mentionUrls.project})`)
   })
 
+  it('keeps the next update comment when the previous post finishes', async () => {
+    const user = userEvent.setup()
+    const props = activityProps()
+    const update = projectUpdate(props, 'Shipped')
+    let finish!: () => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { finish = () => resolve(update) }))
+    render(<MentionShell data={mentionFixture()}><ProjectActivity {...props} onCommentProjectUpdate={post} projectUpdates={[update]}/></MentionShell>)
+    await user.click(screen.getByRole('button', { name: '0 comments' }))
+    const box = screen.getByRole('textbox', { name: 'Add comment' })
+    const send = within(box.closest('.project-activity__comment-box') as HTMLElement).getByRole('button', { name: 'Comment' })
+    await user.type(box, 'First')
+    await user.click(send)
+    expect(post).toHaveBeenCalledOnce()
+    await user.click(box)
+    await user.keyboard('{Control>}a{/Control}Second')
+    expect(box).toHaveTextContent('Second')
+    await act(async () => { finish() })
+    expect(box).toHaveTextContent('Second')
+    await user.click(send)
+    expect(post).toHaveBeenLastCalledWith(props.project.id, update.id, 'Second', expect.objectContaining({ type: 'doc' }))
+    await act(async () => { finish() })
+    expect(box).toHaveTextContent(/^$/)
+  })
+
+  it.each(['typing', 'reopening'])('keeps the update editor open after %s during a save', async action => {
+    const user = userEvent.setup()
+    const props = activityProps()
+    const update = projectUpdate(props, 'Shipped')
+    let finish!: () => void
+    const save = vi.fn(() => new Promise<ProjectUpdate>(resolve => { finish = () => resolve(update) }))
+    render(<MentionShell data={mentionFixture()}><ProjectActivity {...props} onUpdateProjectUpdate={save} projectUpdates={[update]}/></MentionShell>)
+    const open = async () => {
+      await user.click(screen.getByRole('button', { name: 'Open update menu' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+      await waitFor(() => expect(screen.getByLabelText('Edit project update')).toHaveFocus())
+    }
+    await open()
+    await user.keyboard('!')
+    await user.click(screen.getByRole('button', { name: 'Save update' }))
+    expect(save).toHaveBeenCalledOnce()
+    if (action === 'reopening') {
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      await open()
+    }
+    await user.type(screen.getByLabelText('Edit project update'), 'More')
+    await act(async () => { finish() })
+    expect(screen.getByLabelText('Edit project update')).toHaveTextContent('More')
+    await user.click(screen.getByRole('button', { name: 'Save update' }))
+    expect(save).toHaveBeenLastCalledWith(props.project.id, update.id, expect.objectContaining({ body: expect.stringContaining('More') }))
+    await act(async () => { finish() })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('writes a comment on an update with a mention and posts the markdown', async () => {
     const user = userEvent.setup()
     const data = mentionFixture()
