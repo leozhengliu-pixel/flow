@@ -1,0 +1,769 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { Link, MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import * as dialogs from '@/components/ui/action-dialog-service'
+import App from './App'
+import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
+import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
+import type { MyIssuesBulkActionBarProps } from '@/components/my-issues/my-issues-bulk-action-bar'
+import { I18nProvider } from '@/i18n/i18n'
+import * as api from '@/lib/api'
+import { REMOVE_ALL_LABELS } from '@/lib/labels'
+import { cancelPendingReads } from '@/lib/api-client'
+import { cyclePath, projectPath, teamIssuesPath } from '@/lib/app-routes'
+import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
+import { clearNavigationCache } from '@/lib/navigation-cache'
+import { CycleDetailPage, IssueExplorerPage, ProjectDetailPage } from '@/lib/route-pages'
+import * as realtime from '@/lib/shared-realtime'
+import { toast } from '@/lib/toast'
+import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import type { IssueUpdateInput, TeamSettings } from '@/types/flow'
+
+// Each scroll moves the viewport to the next cursor page.
+vi.mock('react-virtuoso', async original => {
+  const { useState } = await import('react')
+  return {
+    ...await original<typeof import('react-virtuoso')>(),
+    GroupedVirtuoso: ({ groupCounts, itemContent, groupContent }: { groupContent: (group: number) => ReactNode; groupCounts: number[]; itemContent: (index: number, group: number) => ReactNode }) => {
+      const [index, setIndex] = useState(0)
+      const group = groupCounts.findIndex(count => count > 0)
+      return group < 0 ? null : <>{groupContent(group)}<button onClick={() => setIndex(index + 1)}>Scroll</button>{itemContent(index, group)}</>
+    },
+  }
+})
+
+vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
+  MyIssuesBulkActionBar: ({ selectedIssues, onAction, onClear }: MyIssuesBulkActionBarProps) => selectedIssues.length ? <>
+    <output>{selectedIssues.length} selected</output>
+    <button onClick={() => onAction('delete', selectedIssues)}>Delete selection</button>
+    <button onClick={() => onAction('copyDescriptionMarkdown', selectedIssues)}>Copy descriptions</button>
+    <button onClick={onClear}>Clear selection</button>
+    <button onClick={() => onAction('labels', selectedIssues, REMOVE_ALL_LABELS)}>Remove all labels</button>
+    <button onClick={() => onAction('subscribers', selectedIssues, 'third')}>Add third</button>
+    <button onClick={() => onAction('estimate', selectedIssues, '5')}>Estimate five</button>
+    <button onClick={() => onAction('priority', selectedIssues, '1')}>Prioritize</button>
+    <button onClick={() => onAction('subscribers', selectedIssues, teammate.id)}>Subscribe</button>
+    <button onClick={() => onAction('removeSubscribers', selectedIssues)}>Remove all subscribers</button>
+    <button onClick={() => onAction('labels', selectedIssues, 'extra')}>Label</button>
+  </> : null,
+}))
+
+beforeAll(async () => { await ProjectDetailPage.preload() })
+afterEach(() => {
+  cleanup()
+  clearNavigationCache()
+  resetIssueMutationQueue()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  localStorage.clear()
+  sessionStorage.clear()
+})
+
+async function flush() {
+  await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+}
+
+async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
+  const summary = mode === 'cycle-summary'
+  if (summary) mode = 'cycle'
+  vi.useFakeTimers()
+  vi.setSystemTime(Date.parse('2026-08-03T18:00:00Z'))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('navigator', { language: 'en', userAgent: navigator.userAgent, sendBeacon: vi.fn() })
+  let stream!: realtime.SharedRealtimeOptions
+  vi.spyOn(realtime, 'connectSharedRealtime').mockImplementation(options => {
+    stream = options
+    return () => {}
+  })
+  const cache = new PagedIssueCache(mode === 'offscreen' ? 3 : mode === 'loaded' || mode === 'filtered' ? 2 : 1)
+  vi.spyOn(lists, 'issueListState').mockReturnValue({ cache, groups: [] })
+  const createdAt = '2026-08-01T00:00:00Z'
+  const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
+    startsAt: '2026-08-01T00:00:00Z', endsAt: '2026-08-14T00:00:00Z', capacity: 5, resources: [], favorite: false, createdAt, updatedAt: createdAt }
+  const nested = mode === 'nested'
+  const filtered = mode === 'filtered'
+  const milestone = { id: 'm1', projectId: project.id, name: 'First', description: '', createdAt, updatedAt: createdAt }
+  if (mode === 'team') await IssueExplorerPage.preload()
+  const estimating = mode === 'cycle' || mode === 'points'
+  if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true }))
+  if (mode === 'cycle') await CycleDetailPage.preload()
+  const issues = Array.from({ length: mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
+    ...(mode === 'cycle' && { cycleId: cycle.id }),
+    ...(mode === 'offscreen' && { estimate: 3 }),
+    ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
+    ...(nested && (number === 1 ? { state: backlog, subIssueIds: ['row-2'] } : number === 2 ? { parentId: 'row-1' } : {})),
+    id: `row-${number}`, identifier: `TST-${number}`, number, version: number, title: `Task ${number}`, project,
+  }))
+  const data = makeBootstrap({
+    issues: [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
+    projects: [{ ...project, ...(filtered && { milestones: [milestone] }), issueCount: 3, createdAt, updatedAt: createdAt }],
+    teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
+    labels: [label, { ...label, id: 'extra', name: 'Extra', groupId: undefined }],
+    teamSettings: estimating ? { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings } : {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
+    notifications: [], integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
+  })
+  const reads: string[] = [], deletes: string[] = []
+  const signals: AbortSignal[] = []
+  const totals: number[] = []
+  const summaries = vi.fn(() => Response.json({ total: 3, started: 3, labels: {}, milestones: {}, assignees: {} }))
+  let points = 3
+  const pages = issues.map(issue => ({ ...issue, labels: filtered ? issue.labels : [] as typeof issue.labels }))
+  const patches: { id: string; change: IssueUpdateInput }[] = []
+  const records = '/api/issue-records'
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { pathname: path, searchParams } = new URL(url, location.origin)
+    if (init.method === 'DELETE') { deletes.push(path); return new Response(null, { status: 204 }) }
+    if (path === '/api/auth/session') return Response.json({ user: viewer })
+    if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (path === records + '/bootstrap') return Response.json(data)
+    if (path === records + '/visibility') return Response.json({ ids: data.issues.map(issue => issue.id) })
+    if (path === records + '/project-summary') return summaries()
+    if (path === '/api/cycles/cycle-1/graph') {
+      totals.push(points)
+      return Response.json({ cycleId: cycle.id, summary: { scope: points, started: 1, completed: 0 }, days: [], breakdown: { assignees: [], labels: [], projects: [] } })
+    }
+    if (path === records + '/groups') {
+      if (searchParams.has('aggregate')) totals.push(points)
+      return Response.json({ groups: [{ value: nested ? backlog.id : started.id, count: issues.length, ...(estimating && { estimatePoints: points }) }] })
+    }
+    if (path === records) {
+      const index = Number(searchParams.get('cursor'))
+      if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
+      return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
+        hasMore: index < issues.length - 1, nextCursor: index < issues.length - 1 ? String(index + 1) : undefined })
+    }
+    const issue = issues.find(row => path === records + '/' + row.id)
+    if (issue && init.method === 'PATCH') {
+      const change = JSON.parse(String(init.body))
+      patches.push({ id: issue.id, change })
+      await holdPatch
+      if (change.estimate) points = 7
+      if (change.expectedVersion !== issue.version) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current: issue }, { status: 409 })
+      return Response.json({ ...issue, ...change, version: issue.version + 1 })
+    }
+    if (issue) { reads.push(issue.id); signals.push(init.signal!) }
+    if (issue && failRead) return Response.json({ error: 'Unavailable' }, { status: 404 })
+    const response = Response.json(issue ?? [])
+    if (issue) await holdRead
+    return response
+  })
+  const route = mode === 'team' ? teamIssuesPath(data.workspace.urlKey, 'TST', 'active')
+    : mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues') + (filtered ? '?projectMilestoneId=m1' : '')
+  const originalURL = location.href
+  if (filtered) history.replaceState(null, '', route)
+  await act(async () => { render(<MemoryRouter initialEntries={[route]}><Link to={projectPath(data.workspace.urlKey, project, 'overview')}>Leave issues</Link><I18nProvider><App /></I18nProvider></MemoryRouter>) })
+  await flush()
+  if (filtered) history.replaceState(null, '', originalURL)
+  return { cache, patches, reads, deletes, signals, pages, issues, stream, totals, summaries }
+}
+
+async function selectRow(number: number) {
+  if (number > 1) {
+    fireEvent.click(screen.getByText('Scroll'))
+    await flush()
+  }
+  expect(screen.getByText(`Task ${number}`)).toBeVisible()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select issue' }))
+}
+
+it('patches three individual project selections across three pages after eviction', async () => {
+  const { cache, patches } = await openProject()
+  for (const number of [1, 2, 3]) await selectRow(number)
+  expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches).toHaveLength(3)
+  expect(patches).toEqual(expect.arrayContaining([1, 2, 3].map(number =>
+    ({ id: `row-${number}`, change: { priority: 1, expectedVersion: number } }))))
+})
+
+it('adds a subscriber without replacing the existing subscribers of a cached row', async () => {
+  const { patches } = await openProject()
+  await selectRow(1)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-1', change: { subscriberIds: [viewer.id, teammate.id], expectedVersion: 1 } }])
+})
+
+it.each([
+  ['Subscribe', { subscriberIds: [viewer.id, teammate.id] }],
+  ['Label', { labelIds: [label.id, 'extra'] }],
+] as const)('keeps existing values when applying %s from a project summary', async (action, change) => {
+  const { patches } = await openProject()
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(patches).toHaveLength(2)
+  expect(patches).toEqual(expect.arrayContaining([1, 2].map(number =>
+    ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))
+})
+
+it.each(['Subscribe', 'Label'])('reports a failed full record read for %s and keeps the selection', async action => {
+  const { patches } = await openProject(true)
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(error.mock.calls.map(([message]) => message)).toContain('Could not load issue')
+  expect(patches).toHaveLength(0)
+  expect(screen.getByText(action)).toBeVisible()
+})
+
+it('drops a hidden status group from the selection', async () => {
+  await openProject()
+  await selectRow(1)
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Hide group' }))
+  await flush()
+  expect(screen.queryByText('Task 1')).toBeNull()
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it('drops a refreshed row but keeps the selection from an evicted page', async () => {
+  const { pages, patches } = await openProject()
+  await selectRow(1)
+  await selectRow(2)
+  pages[1] = pages[2]
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace' } })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  await flush()
+  expect(screen.getByText('Task 3')).toBeVisible()
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-1'])
+})
+
+function deferred() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+
+it.each(['read', 'write'])('respects the new selection during a pending %s', async stage => {
+  const gate = deferred()
+  const { patches, reads } = await openProject(false, stage === 'read' ? gate.promise : undefined, stage === 'write' ? gate.promise : undefined)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  if (stage === 'write') expect(patches).toHaveLength(1)
+  fireEvent.click(screen.getByText('Clear selection'))
+  await selectRow(3)
+  gate.release()
+  await flush()
+  expect(patches).toHaveLength(stage === 'read' ? 0 : 1)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.at(-1)?.id).toBe('row-3')
+})
+
+it.each(['Label', 'Subscribe'])('checks the version that supplied the list for %s', async action => {
+  const gate = deferred()
+  const { issues, stream, patches, reads } = await openProject(false, gate.promise)
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  const entity = issues[1] = { ...issues[1], version: 3, labels: [], subscriberIds: [] }
+  const event = { id: '41', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  gate.release()
+  await flush()
+  expect(patches[0].change.expectedVersion).toBe(2)
+  expect(error.mock.calls.map(([message]) => message)).toContain('Issue changed in another session')
+  expect(screen.getByText('1 selected')).toBeVisible()
+})
+
+it.each([
+  ['Subscribe', 1, { subscriberIds: [viewer.id, teammate.id] }],
+  ['Label', 1, { labelIds: [label.id, 'extra'] }],
+  ['Remove all subscribers', 2, { subscriberIds: [] }],
+  ['Remove all labels', 2, { labelIds: [] }],
+] as const)('needs no detail read for %s on row %i', async (action, number, change) => {
+  const { patches, reads } = await openProject(true)
+  await selectRow(number)
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(reads).toEqual([])
+  expect(patches).toEqual([{ id: 'row-' + number, change: { ...change, expectedVersion: number } }])
+})
+
+it('uses the labels already present on a page without a detail read', async () => {
+  const { patches, pages, reads } = await openProject(true)
+  pages[1].labels = [label]
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Label'))
+  await flush()
+  expect(reads).toEqual([])
+  expect(patches).toEqual([{ id: 'row-2', change: { labelIds: [label.id, 'extra'], expectedVersion: 2 } }])
+})
+
+it('removes a moved issue even after its page was evicted', async () => {
+  const { issues, stream, patches } = await openProject()
+  await selectRow(1)
+  await selectRow(2)
+  const entity = { ...issues[0], version: 2, project: undefined }
+  const event = { id: '41', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-2'])
+})
+
+it('cancels pending subscriber reads on a session change', async () => {
+  const gate = deferred()
+  const { reads, patches } = await openProject(false, gate.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  cancelPendingReads()
+  gate.release()
+  await flush()
+  expect(patches).toEqual([])
+})
+
+it('keeps the displayed add-label intent when the same label arrives before the read', async () => {
+  const { issues, patches } = await openProject()
+  await selectRow(2)
+  issues[1] = { ...issues[1], version: 3, labels: [label, { ...label, id: 'extra', groupId: undefined }] }
+  fireEvent.click(screen.getByText('Label'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-2', change: { labelIds: [label.id, 'extra'], expectedVersion: 3 } }])
+})
+
+it('accepts just one subscriber edit until the first patch settles', async () => {
+  const read = deferred(), write = deferred()
+  const { reads, patches } = await openProject(false, read.promise, write.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  fireEvent.click(screen.getByText('Add third'))
+  read.release()
+  await flush()
+  fireEvent.click(screen.getByText('Add third'))
+  write.release()
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  expect(patches).toHaveLength(1)
+})
+
+it('drops the nested child when its displayed root group is hidden', async () => {
+  await openProject(false, undefined, undefined, 'nested')
+  await selectRow(2)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Hide group' }))
+  await flush()
+  expect(screen.queryByText('Task 2')).toBeNull()
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it('starts at most six detail reads for a large subscriber selection', async () => {
+  const gate = deferred()
+  const { reads, patches } = await openProject(false, gate.promise, undefined, 'many')
+  for (let n = 2; n <= 10; n++) await selectRow(n)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  const active = reads.length
+  gate.release()
+  await flush()
+  expect(active).toBeLessThanOrEqual(6)
+  expect(patches).toHaveLength(9)
+})
+
+it.each(['points', 'cycle'])('refreshes %s after a delayed estimate confirmation', async mode => {
+  const gate = deferred()
+  const { totals, patches } = await openProject(false, undefined, gate.promise, mode)
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(500) }) }
+  await settle()
+  expect(totals.at(-1)).toBe(3)
+  await selectRow(1)
+  fireEvent.click(screen.getByText('Estimate five'))
+  await flush()
+  await settle()
+  expect(patches[0].change.estimate).toBe(5)
+  gate.release()
+  await flush()
+  await settle()
+  expect(totals.at(-1)).toBe(7)
+})
+
+it('aborts a pending list edit on leaving the issues tab', async () => {
+  const gate = deferred()
+  const { signals, patches } = await openProject(false, gate.promise)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(signals[0].aborted).toBe(false)
+  fireEvent.click(screen.getByText('Leave issues'))
+  await flush()
+  expect(screen.queryByText('Subscribe')).toBeNull()
+  gate.release()
+  await flush()
+  expect(signals[0].aborted).toBe(true)
+  expect(patches).toEqual([])
+})
+
+it('drops an evicted child when a newer record changes its parent', async () => {
+  const { cache, issues, stream, patches } = await openProject(false, undefined, undefined, 'nested')
+  await selectRow(2)
+  await selectRow(3)
+  expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
+  expect(screen.getByText('2 selected')).toBeVisible()
+  const entity = { ...issues[1], parentId: 'new-parent', version: 4 }
+  const event = { id: '42', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-3'])
+})
+
+it('ends stalled detail reads after thirty seconds and allows another action', async () => {
+  const gate = deferred()
+  const { signals, patches } = await openProject(false, gate.promise)
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999) })
+  expect(signals[0].aborted).toBe(false)
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  expect(signals[0].aborted).toBe(true)
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  fireEvent.click(screen.getByText('Prioritize'))
+  gate.release()
+  await flush()
+  expect(patches.map(patch => patch.change)).toEqual([{ priority: 1, expectedVersion: 2 }])
+})
+
+it.each(['update', 'matching update', 'deletion', 'refresh', 'ID-only update', 'removal', 'batch'])('omits an evicted row after a remote %s in a filtered project', async kind => {
+  filterHighPriority()
+  const { issues, stream, patches, cache } = await openProject()
+  for (const number of [1, 2, 3]) await selectRow(number)
+  expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
+  expect(screen.getByText('3 selected')).toBeVisible()
+  if (kind === 'refresh') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace' } })) })
+  } else {
+    const entity = { ...issues[1], version: 4, ...(kind === 'matching update' ? { title: 'Revised' } : { priority: 4, priorityLabel: 'Low' }) }
+    const type = kind === 'deletion' ? 'issue.deleted' : kind === 'batch' ? 'issue.batch_updated' : 'issue.updated'
+    const payload = kind === 'batch' ? { issueIds: [entity.id] } : kind === 'removal' ? { removedIssueIds: [entity.id] }
+      : kind === 'ID-only update' ? {} : { entity }
+    const event = { id: '43', type, aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload }
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(kind === 'refresh' ? 500 : 100) })
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id).sort()).toEqual(['row-1', 'row-3'])
+})
+
+it('checks the selection again after confirming deletion', async () => {
+  const { deletes } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  const gate = deferred()
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  expect(confirm).toHaveBeenCalledOnce()
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueId: 'row-1' } })) })
+  gate.release()
+  await flush()
+  expect(deletes).toEqual([])
+  expect(screen.getByText('1 selected')).toBeVisible()
+  expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
+})
+
+function filterHighPriority() {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'high', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' },
+  ]))
+}
+
+it.each([
+  ['Subscribe', 'project'],
+  ['Label', 'team'],
+  ['Label', 'priority'],
+])('checks the selected %s row when its %s changes before the detail read', async (action, field) => {
+  filterHighPriority()
+  const { issues, patches, reads } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(1)
+  await selectRow(2)
+  const row = issues[1]
+  const change = field === 'project' ? { project: { ...project, id: 'other' } }
+    : field === 'team' ? { team: { ...row.team, id: 'other' } } : { priority: 4 as const }
+  issues[1] = { ...row, ...change, version: 3 }
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  expect(patches.map(patch => patch.id)).toEqual(['row-1'])
+  expect(error).toHaveBeenCalledWith('Issue changed in another session')
+})
+
+it.each([true, false])('keeps a failed copy selected until retry succeeds (clipboard item=%s)', async supported => {
+  const { issues } = await openProject()
+  class Item {
+    data: Record<string, Promise<Blob>>
+    constructor(data: Record<string, Promise<Blob>>) { this.data = data }
+  }
+  const copied: string[] = []
+  vi.stubGlobal('ClipboardItem', supported ? Item : undefined)
+  Object.assign(navigator, { clipboard: {
+    writeText: async (text: string) => { copied.push(text) },
+    write: async ([item]: Item[]) => { copied.push(await (await item.data['text/plain']).text()) },
+  } })
+  const error = vi.spyOn(toast, 'error')
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+  expect(copied).toEqual([])
+  expect(screen.queryByText('2 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(copied).toEqual([issues.slice(0, 2).map(issue => issue.description).join('\n\n')])
+  expect(screen.queryByText('2 selected')).toBeNull()
+})
+
+it.each(['visible', 'loaded', 'excluded'])('checks membership after a remote edit sorted by last update (%s)', async kind => {
+  filterHighPriority()
+  localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ ordering: 'updated' }))
+  const { issues, pages, stream, cache } = await openProject(false, undefined, undefined, kind)
+  await selectRow(2)
+  if (kind === 'loaded') {
+    fireEvent.click(screen.getByText('Scroll'))
+    await flush()
+    expect(screen.getByText('Task 3')).toBeVisible()
+  }
+  expect(cache.records().some(row => row.id === 'row-2')).toBe(true)
+  const entity = { ...issues[1], version: 4, updatedAt: new Date().toISOString(), priority: kind === 'excluded' ? 4 as const : 2 as const }
+  pages[1] = kind === 'excluded' ? pages[2] : entity
+  const event = { id: '44', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: entity.updatedAt, payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(kind !== 'excluded')
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  await flush()
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(kind !== 'excluded')
+})
+
+it.each(['ID', 'batch IDs', 'summary', 'summary with unchanged sort key', 'summary without project'])('waits for the cached page to answer after receiving only %s', async kind => {
+  filterHighPriority()
+  const { issues, pages, stream } = await openProject()
+  await selectRow(2)
+  const stays = kind === 'batch IDs' || kind === 'summary without project'
+  pages[1] = stays ? { ...pages[1], version: 4, title: 'Refreshed' } : pages[2]
+  const row = issues[1]
+  if (kind === 'ID') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueId: row.id } })) })
+  } else {
+    const entity = { ...row, version: 4, isSummary: true, priority: kind === 'summary' ? 4 : row.priority,
+      project: kind === 'summary without project' ? undefined : row.project }
+    const batch = kind === 'batch IDs'
+    const event = { id: '45', type: batch ? 'issue.batch_updated' : 'issue.updated', aggregateId: row.id,
+      actorId: teammate.id, createdAt: new Date().toISOString(), payload: batch ? { issueIds: [row.id] } : { entity } }
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  }
+  expect(screen.queryByText('1 selected')).toBeInTheDocument()
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  await flush()
+  expect(screen.getByText(stays ? 'Refreshed' : 'Task 3')).toBeVisible()
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(stays)
+})
+
+it.each([true, false])('keeps a selection after editing its priority only while it matches (filtered=%s)', async filtered => {
+  if (filtered) filterHighPriority()
+  const { patches } = await openProject()
+  await selectRow(1)
+  fireEvent.click(screen.getByRole('combobox', { name: 'High Priority' }))
+  fireEvent.click(screen.getByRole('option', { name: /Urgent/ }))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-1', change: { priority: 1, expectedVersion: 1 } }])
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(!filtered)
+})
+
+it.each([
+  ['milestone', { projectMilestoneId: 'm2' }],
+  ['status', { state: backlog }],
+  ['assignee', { assignee: teammate }],
+  ['label', { labels: [label] }],
+  ['cycle', { cycleId: undefined }],
+  ['project', { project: undefined }],
+  ['summary', { isSummary: true, projectMilestoneId: 'm2' }],
+  ['batch', {}],
+] as const)('excludes a cached row after its %s changes', async (field, change) => {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    ['status', started.id], ['assignee', teammate.id], ['labels', label.id, 'extra'], ['cycle', 'cycle-1'],
+  ].map(([field, value, ...rest]) => ({
+    id: field, field, fieldLabel: field, value, valueLabel: value,
+    operator: field === 'assignee' ? 'isNot' : field === 'labels' ? 'includesAll' : 'is',
+    values: [value, ...rest].map(value => ({ value, valueLabel: value })),
+  }))))
+  const { issues, cache, stream, patches } = await openProject(false, undefined, undefined, 'filtered')
+  expect(screen.getByLabelText('Clear milestone filter')).toBeVisible()
+  await selectRow(1)
+  await selectRow(2)
+  expect(cache.contains('row-1')).toBe(true)
+  expect(screen.getByText('2 selected')).toBeVisible()
+  const entity = { ...issues[0], version: 4, ...change }
+  const batch = field === 'batch'
+  const event = { id: '46', type: batch ? 'issue.batch_updated' : 'issue.updated', aggregateId: entity.id,
+    actorId: teammate.id, createdAt: new Date().toISOString(), payload: batch ? { issueIds: [entity.id] } : { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-2'])
+})
+
+it('reloads project totals for an unheld batch', async () => {
+  const { stream, summaries } = await openProject()
+  expect(summaries).toHaveBeenCalledOnce()
+  const issueIds = Array.from({ length: 51 }, (_, i) => 'other-' + i)
+  const event = { id: '47', type: 'issue.batch_updated', aggregateId: 'batch', actorId: teammate.id, createdAt: new Date().toISOString(), payload: { issueIds } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  expect(summaries).toHaveBeenCalledTimes(2)
+})
+
+it('keeps subscribers on a paged team issue', async () => {
+  const { patches, issues } = await openProject(false, undefined, undefined, 'team')
+  await selectRow(2)
+  issues[1] = { ...issues[1], version: 4 }
+  const read = vi.spyOn(api, 'fetchIssueRecord')
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-2', change: { subscriberIds: [viewer.id, teammate.id], expectedVersion: 4 } }])
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('keeps the team selection on a failed subscriber read', async () => {
+  const { patches } = await openProject(true, undefined, undefined, 'team')
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(patches).toEqual([])
+  expect(screen.getByText('1 selected')).toBeVisible()
+})
+
+it.each(['team', 'cycle'])('keeps the %s selection on a failed copy', async mode => {
+  const { issues } = await openProject(false, undefined, undefined, mode === 'cycle' ? 'cycle-summary' : mode)
+  const error = vi.spyOn(toast, 'error')
+  vi.stubGlobal('ClipboardItem', undefined)
+  const writeText = vi.fn()
+  Object.assign(navigator, { clipboard: { writeText } })
+  await selectRow(mode === 'cycle' ? 1 : 2)
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(writeText).not.toHaveBeenCalled()
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(writeText).toHaveBeenCalledWith(issues[mode === 'cycle' ? 0 : 1].description)
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it('drops a cached selection when its required label is deleted', async () => {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'label', field: 'labels', fieldLabel: 'Label', value: label.id, valueLabel: label.name, operator: 'is' },
+  ]))
+  const { cache } = await openProject(false, undefined, undefined, 'filtered')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  expect(cache.contains('row-2')).toBe(true)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', labelIds: [label.id] } })) })
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
+
+it.each(['offscreen', 'collapsed', 'moved', 'archived'])('rechecks the %s selection after delete confirmation', async mode => {
+  if (mode === 'collapsed') filterHighPriority()
+  else localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'points', field: 'estimate', fieldLabel: 'Estimate', value: '3', valueLabel: '3', operator: 'is' },
+  ]))
+  const { cache, issues, reads, deletes } = await openProject(false, undefined, undefined, mode === 'collapsed' ? 'loaded' : 'offscreen')
+  const error = vi.spyOn(toast, 'error')
+  const gate = deferred()
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
+  await selectRow(1)
+  await selectRow(2)
+  const index = mode === 'collapsed' ? 1 : 0
+  if (mode === 'collapsed') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueIds: ['row-2'] } })) })
+    fireEvent.click(screen.getByLabelText('Collapse group'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  }
+  expect(cache.contains(issues[index].id)).toBe(true)
+  expect(screen.queryByText(issues[index].title)).toBeNull()
+  expect(screen.getByText('2 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Delete selection'))
+  expect(confirm).toHaveBeenCalledWith('Delete 2 issues?', expect.anything())
+  expect(reads).toEqual([])
+  const change = mode === 'collapsed' ? { priority: 4 as const } : mode === 'moved' ? { project: undefined }
+    : mode === 'archived' ? { archivedAt: new Date().toISOString() } : { estimate: 5 }
+  issues[index] = { ...issues[index], version: 5, ...change }
+  gate.release()
+  await flush()
+  expect(deletes).toEqual(['/api/issue-records/' + issues[1 - index].id])
+  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(error).toHaveBeenCalledWith('Issue changed in another session')
+  expect(screen.queryByText('Delete selection')).toBeNull()
+})
+
+it('keeps the selection when a confirmed delete read fails', async () => {
+  const { deletes } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  await selectRow(1)
+  await selectRow(2)
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(deletes).toEqual([])
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it.each([1, 2])('clears just the successful priority edits with %i offscreen', async count => {
+  const gate = deferred()
+  const { patches, cache } = await openProject(false, undefined, gate.promise, 'offscreen')
+  const rows = count === 1 ? [2, 3] : [1, 2]
+  for (const number of rows) await selectRow(number)
+  if (count === 2) {
+    fireEvent.click(screen.getByText('Scroll'))
+    await flush()
+  }
+  for (const number of rows) expect(cache.contains('row-' + number)).toBe(true)
+  expect(screen.getByText('2 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id).sort()).toEqual(rows.map(number => 'row-' + number))
+  if (count === 1) await selectRow(4)
+  gate.release()
+  await flush()
+  if (count === 1) {
+    expect(screen.getByText('1 selected')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Select issue' })).toBeChecked()
+  } else expect(screen.queryByText('Prioritize')).toBeNull()
+})

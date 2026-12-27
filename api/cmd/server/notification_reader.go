@@ -286,6 +286,10 @@ type hiddenNotifications struct {
 
 // A key limited to teams has a rule of its own.
 func (s *server) hiddenNotifications(r *http.Request) (hiddenNotifications, error) {
+	return s.hiddenNotificationsWithHistory(r, nil)
+}
+
+func (s *server) hiddenNotificationsWithHistory(r *http.Request, history *[]domain.NotificationDelivery) (hiddenNotifications, error) {
 	key, credential := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	if s.authDisabled || credential && apiKeyTeamRestrictionSelected(key) {
 		return hiddenNotifications{}, nil
@@ -299,6 +303,9 @@ func (s *server) hiddenNotifications(r *http.Request) (hiddenNotifications, erro
 	hidden := hiddenNotifications{}
 	err := s.readNotifications(r.Context(), store.NotificationQuery{Workspace: workspace, UserID: authUser(r).ID, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true}, func(query store.NotificationQuery) error {
 		issues, others, err := s.store.HiddenNotifications(r.Context(), query)
+		if err == nil && history != nil {
+			*history, err = s.store.DeliveryHistory(r.Context(), query.Workspace, query.UserID)
+		}
 		hidden = hiddenNotifications{ids: map[string]bool{}, epoch: query.AccessEpoch}
 		for _, id := range slices.Concat(issues, others) {
 			hidden.ids[id] = true

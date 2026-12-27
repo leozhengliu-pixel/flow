@@ -2,6 +2,7 @@ import { supersedingEntityKey } from '@/lib/realtime-entity-sync'
 import type { RealtimeEvent } from '@/types/flow'
 import type { RealtimeAcknowledge } from '@/lib/shared-realtime'
 
+export const mixedIssueEdits = new WeakSet<RealtimeEvent>()
 const maxEvents = 256
 const maxBytes = 4 * 1024 * 1024
 
@@ -54,6 +55,7 @@ export class RealtimeEventQueue {
       const last = this.items.findLastIndex(item => item.event.aggregateId === event.aggregateId)
       const previous = this.items[last]
       if (previous && fullIssueReplacement(previous.event) && !olderReplacement(event, previous.event)) {
+        if (previous.event.actorId !== event.actorId || mixedIssueEdits.has(previous.event)) mixedIssueEdits.add(event)
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)
@@ -65,7 +67,8 @@ export class RealtimeEventQueue {
     if (entityKey) {
       const last = this.items.findLastIndex(item => supersedingEntityKey(item.event) === entityKey)
       const previous = this.items[last]
-      if (previous && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
+      // A worker announcement cannot replace a project edit that may notify the viewer.
+      if (previous && (!event.payload?.progressHistory || previous.event.payload?.progressHistory) && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)
@@ -98,7 +101,8 @@ export class RealtimeEventQueue {
   }
 
   recover(delivery: QueuedRealtimeDelivery) {
-    this.push({ id: delivery.event.id, type: 'resync', createdAt: delivery.event.createdAt }, 0, delivery.completions)
+    const { id, createdAt } = this.items.at(-1)?.event ?? delivery.event
+    this.push({ id, type: 'resync', createdAt }, 0, delivery.completions)
   }
 
   private summary(event: RealtimeEvent) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
 	"strings"
 
@@ -13,12 +14,7 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	switch r.URL.Path {
-	case "/api/identity-providers", "/api/integrations", "/api/issue-templates":
-		return true
-	}
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	return len(parts) == 4 && parts[0] == "api" && parts[1] == "teams" && parts[3] == "templates"
+	return r.URL.Path == "/api/identity-providers" || r.URL.Path == "/api/integrations"
 }
 
 // filterPagedMeetingsForAPIKey is filterBootstrapForAPIKey over the paged
@@ -27,7 +23,7 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 func (s *server) filterPagedMeetingsForAPIKey(data *domain.Bootstrap, r *http.Request) error {
 	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	var meetings store.LinkedMeetings
-	if ok && apiKeyTeamRestrictionSelected(key) && (r.URL.Path == "/api/meetings" || r.URL.Path == "/api/feed") {
+	if r.Method == http.MethodGet && ok && apiKeyTeamRestrictionSelected(key) && (r.URL.Path == "/api/meetings" || r.URL.Path == "/api/feed") {
 		meetings = store.SetAsideLinkedMeetings(data.Settings, key.TeamIDs...)
 	}
 	filterBootstrapForAPIKey(data, r)
@@ -49,6 +45,9 @@ func metadataReadRequest(r *http.Request) bool {
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(p) < 2 {
 		return false
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/api/issue-templates" || len(p) == 4 && (p[1] == "cycles" && p[3] == "capacity" || p[1] == "teams" && p[3] == "templates")) {
+		return true
 	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
@@ -82,14 +81,13 @@ func metadataReadRequest(r *http.Request) bool {
 			return true
 		}
 	}
-	// Dashboard and post writes validate against workspace metadata only;
-	// previews, results and exports still read issues, and meetings validate
-	// linked issue ids.
+	// Meeting writes check linked issues separately. Dashboard previews,
+	// results and exports still read issues.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		switch {
 		case p[1] == "dashboards" && (len(p) <= 3 || len(p) == 4 && (p[3] == "subscription" || p[3] == "share")):
 			return true
-		case p[1] == "posts" && len(p) <= 3:
+		case (p[1] == "posts" || p[1] == "meetings") && len(p) <= 3:
 			return true
 		}
 	}
@@ -105,4 +103,12 @@ func metadataReadRequest(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func workspaceProjectionFailed(w http.ResponseWriter, workspaceID string, err error) bool {
+	if err == nil && workspaceID != "" {
+		return false
+	}
+	issueRecordsError(w, cmp.Or(err, store.ErrBoundedMetadataCoverage))
+	return true
 }

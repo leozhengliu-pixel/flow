@@ -166,7 +166,7 @@ func (r *IssueWriteAuthorizationRead) loadIssueHeaders(ctx context.Context) erro
 		for parent != nil && *parent != "" && !seen[*parent] && len(seen) < 64 {
 			ancestor, err := r.parentHeader(ctx, tx, *parent)
 			if err != nil {
-				if errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
 				break

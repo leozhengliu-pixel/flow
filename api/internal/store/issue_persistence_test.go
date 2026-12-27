@@ -1005,7 +1005,7 @@ func TestDeleteRechecksListedRows(t *testing.T) {
 		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", issue.Project.ID}); err != nil {
 			t.Fatal(err)
 		}
-		if err := lockResidentRecordWrites(t.Context(), tx, workspace, []RecordKey{{"projects", issue.Project.ID}}); !errors.Is(err, sql.ErrNoRows) {
+		if err := lockResidentRecordWrites(t.Context(), tx, workspace, &MetadataRecordScope{Write: []RecordKey{{"projects", issue.Project.ID}}}); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("a deleted project should be reported missing, got %v", err)
 		}
 	})

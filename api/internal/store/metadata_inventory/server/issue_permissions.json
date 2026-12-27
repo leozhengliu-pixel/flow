@@ -12,22 +12,28 @@
       "temperature": "cold",
       "temperatureReason": "Explicit issue sharing/permission administration; not called by normal issue list/detail/create/update/comment/reaction handlers.",
       "callers": [
-        "DELETE /api/issues/{id}/permissions/{permissionId}"
+        "DELETE /api/issues/{id}/permissions/{permissionId}",
+        "DELETE /api/issue-records/{id}/permissions/{permissionId}"
       ]
     },
     "findIssueForPermissions": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Both HOT GET/HEAD permission paths consume the retained authorized issue headers with the flag on. The workspaceDataWithError fallback serves COLD permission writes and flag-off permission lists, preserving read errors before granting access (server compatibility wrapper relay walk).",
+      "reason": "Permission lists and writes use retained issue headers. PUT checks named user IDs against the workspace directory. Guest writes, missing headers, incomplete or cross-team ancestry and visibility outside the retained projection keep workspaceDataWithError. Grant dates and removal events use the locked issue.",
       "accessors": [
         "Bootstrap",
-        "workspaceDataWithError"
+        "workspaceDataWithError",
+        "CoversPermissionWrite",
+        "PermissionUsers"
       ],
       "temperature": "hot",
       "temperatureReason": "Used by the read-only permission endpoint in issue detail, independently of rare permission writes.",
       "callers": [
         "GET /api/issues/{id}/permissions -> listIssuePermissions",
-        "GET /api/issue-records/{id}/permissions -> issueRecordAlias -> listIssuePermissions"
+        "GET /api/issue-records/{id}/permissions -> issueRecordAlias -> listIssuePermissions",
+        "server/server.replaceIssuePermissions",
+        "server/server.updateIssuePermission",
+        "server/server.deleteIssuePermission"
       ]
     },
     "replaceIssuePermissions": {
@@ -40,7 +46,8 @@
       "temperature": "cold",
       "temperatureReason": "Explicit issue sharing/permission administration; not called by normal issue list/detail/create/update/comment/reaction handlers.",
       "callers": [
-        "PUT /api/issues/{id}/permissions"
+        "PUT /api/issues/{id}/permissions",
+        "PUT /api/issue-records/{id}/permissions"
       ]
     },
     "updateIssuePermission": {
@@ -53,7 +60,8 @@
       "temperature": "cold",
       "temperatureReason": "Explicit issue sharing/permission administration; not called by normal issue list/detail/create/update/comment/reaction handlers.",
       "callers": [
-        "PATCH /api/issues/{id}/permissions/{permissionId}"
+        "PATCH /api/issues/{id}/permissions/{permissionId}",
+        "PATCH /api/issue-records/{id}/permissions/{permissionId}"
       ]
     }
   }

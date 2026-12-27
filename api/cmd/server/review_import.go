@@ -882,7 +882,7 @@ func (run *reviewImportRun) apply(ctx context.Context, batches []reviewImportBat
 					created[repository.pullKey(pull.Number)] = review.ID
 					continue
 				}
-				index := reviewIndex(*data, existing.ID)
+				index := reviewIDIndex(*data, existing.ID)
 				review := data.Reviews[index]
 				before := review.Status
 				changed := applyImportedPull(&review, pull, now)

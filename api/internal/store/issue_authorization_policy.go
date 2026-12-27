@@ -237,6 +237,58 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	return ctx.Err()
 }
 
+// CoversPermissionWrite keeps the full projection for guest directories
+// and for incomplete or cross-team ancestry.
+func (r *IssueWriteAuthorizationRead) CoversPermissionWrite(id string, development bool) bool {
+	issues := r.Data.Issues
+	if r.Data.ViewerRole == "guest" || len(issues) == 0 || issues[0].ID != id {
+		return false
+	}
+	team := issues[0].Team.ID
+	for i, issue := range issues {
+		if issue.Team.ID != team || issue.ParentID != nil && *issue.ParentID != "" &&
+			(i+1 == len(issues) || issues[i+1].ID != *issue.ParentID) {
+			return false
+		}
+	}
+	return development || r.projectionScope.Content[team] ||
+		issuePermissionAllows(r.Data, issues[0], r.projectionScope.Content, map[string]bool{team: true})
+}
+
+// PermissionUsers selects the named members, including suspended members.
+func (r *IssueWriteAuthorizationRead) PermissionUsers(ctx context.Context, grants []domain.IssuePermission, development bool) ([]domain.User, error) {
+	var ids []string
+	for _, grant := range grants {
+		id := strings.TrimSpace(grant.SubjectID)
+		if strings.ToLower(strings.TrimSpace(grant.SubjectType)) == "user" && id != "" && !strings.ContainsRune(id, '\x00') {
+			ids = append(ids, id)
+		}
+	}
+	var users []domain.User
+	if development { // Development uses the installed directory.
+		for _, id := range ids {
+			if found, err := r.installed.RecordIDPresent(ctx, "users", id); err != nil {
+				return nil, err
+			} else if found {
+				users = append(users, domain.User{ID: id})
+			}
+		}
+		return users, nil
+	}
+	const members = "SELECT u.id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND "
+	for batch := range slices.Chunk(ids, 250) {
+		where, values := bindBootstrapRecordKeys("m.user_id", batch, r.owner.store.dialect == "sqlite")
+		found, err := r.owner.store.workspaceStrings(ctx, members+where, append([]any{r.Data.Workspace.ID}, values...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range found {
+			users = append(users, domain.User{ID: id})
+		}
+	}
+	return users, nil
+}
+
 // A request can cache its SQL visibility query before this snapshot.
 // Compare against the unfiltered team graph and never widen the query's
 // independent credential restriction, including a selected empty scope.

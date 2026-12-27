@@ -1,6 +1,6 @@
 {
   "source": "server/deploy_previews.go",
-  "unmigrated": 2,
+  "unmigrated": 3,
   "consumers": {
     "applyDeploymentWebhook": {
       "owner": "P21",
@@ -18,15 +18,18 @@
     "putReviewPreview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
+      "accessors": ["reviewActionData"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "PUT /api/reviews/{id}/previews (server/main.go:744)"
-      ]
+      "temperatureReason": "The selected review reader retains the field fallback for slugs and large reviews.",
+      "callers": ["PUT /api/reviews/{id}/previews (server/main.go:894)"]
+    },
+    "saveReviewPreview": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "The preview writer resolves activity threads from the stored review.",
+      "callers": ["server/server.putReviewPreview"]
     }
   }
 }

@@ -11,6 +11,7 @@ import (
 	"flow/api/internal/codehost"
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Session triggers from issues and pull/merge requests (docs/coding-sessions-design.md §15).
@@ -97,8 +98,19 @@ func writeCodingTriggerResult(w http.ResponseWriter, result coding.TriggerResult
 // trigger and returns the acting user and the workspace metadata.
 func (s *server) codingTriggerRequestContext(w http.ResponseWriter, r *http.Request) (domain.User, domain.Bootstrap, bool) {
 	workspace := workspaceKey(r)
-	data := s.workspaceData(r)
-	settings, ok := s.store.WorkspaceMetadataFields(workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews", "teams")
+	fields := []string{"workspaceSettings"}
+	if _, _, _, issue := issuePathReference(r.URL.Path); issue && s.codingEnabled() {
+		fields = append(fields, "asks", "emailIntakeMessages", "reviews")
+	}
+	settings, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, fields...)
+	data := domain.Bootstrap{ViewerRole: "admin"}
+	if err == nil && ok && !s.authDisabled {
+		data, _, err = s.store.IssueQueryAccess(r.Context(), workspace, authUser(r).ID)
+	}
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return domain.User{}, data, false
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "Workspace not found")
 		return domain.User{}, data, false
@@ -111,20 +123,7 @@ func (s *server) codingTriggerRequestContext(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "You cannot start coding sessions in this workspace.", "code": domain.CodingErrPermissionDenied})
 		return domain.User{}, data, false
 	}
-	if data.Workspace.URLKey == "" {
-		data.Workspace = settings.Workspace
-	}
-	data.WorkspaceSettings = settings.WorkspaceSettings
-	data.Asks, data.EmailIntakeMessages = settings.Asks, settings.EmailIntakeMessages
-	if len(data.Reviews) == 0 {
-		// Reviews only rank repositories here; the review route reads the
-		// viewer's own projection (startReviewCodingSession).
-		data.Reviews = settings.Reviews
-	}
-	if len(data.Teams) == 0 {
-		data.Teams = settings.Teams
-	}
-	return requestActor(s, r), data, true
+	return requestActor(s, r), settings, true
 }
 
 type issueCodingSessionInput struct {
@@ -151,12 +150,25 @@ func (s *server) startIssueCodingSession(w http.ResponseWriter, r *http.Request)
 	workspace := firstNonEmpty(workspaceKey(r), data.Workspace.URLKey)
 	// Read as the actor (the rule of GET /api/issues/{id}, API key scope
 	// included): an unreadable issue is not found.
-	issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, r.PathValue("id"))
+	issue, err := s.readCodingIssue(r.Context(), workspace, actor.ID, r.PathValue("id"), true)
+	if !errors.Is(err, coding.ErrNotFound) && writeAuthCheckFailure(w, err) {
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Issue not found")
 		return
 	}
-	if issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor") {
+	// Rebuild the alias policy with current membership and ancestor grants.
+	policy, err := s.buildIssueRecordAuthorizationData(r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, nil)))
+	if err == nil && len(policy.Issues) >= 64 && s.store.BoundedMetadataEnabled() {
+		policy, err = s.workspaceDataWithError(r)
+	}
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	current, err := issueByID(&policy, issue.ID)
+	if err != nil || policy.ViewerRole == "guest" || issuePermissionRank(issueRole(s, policy, *current)) < issuePermissionRank("editor") {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "You cannot change this issue.", "code": domain.CodingErrPermissionDenied})
 		return
 	}
@@ -289,12 +301,30 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	review, err := reviewByID(s.workspaceData(r), r.PathValue("id"))
+	workspace := firstNonEmpty(workspaceKey(r), data.Workspace.URLKey)
+	ref := r.PathValue("id")
+	scope := store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "reviews", ID: ref}}}
+	selected, _, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, scope, "reviews")
+	// Slugs and historical collections use the installed review field.
+	if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery) || err == nil && len(selected.Reviews) == 0 {
+		selected, _, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "reviews")
+	}
+	review, lookupErr := reviewByID(selected, ref)
+	if lookupErr == nil && review.ID != ref {
+		review = selected.Reviews[reviewIndex(selected, ref)]
+	}
+	linked := len(review.IssueIDs) != 0
+	if err == nil && linked && !s.authDisabled {
+		review.IssueIDs, err = s.store.VisibleReviewIssueIDs(r.Context(), workspace, actor.ID, documentRecordCredential(r), review.IssueIDs)
+	}
 	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
+	if lookupErr != nil || linked && len(review.IssueIDs) == 0 {
 		writeError(w, http.StatusNotFound, "Review not found")
 		return
 	}
-	workspace := firstNonEmpty(workspaceKey(r), data.Workspace.URLKey)
 	triggers, ok := s.codingTriggers(workspace)
 	stores, storesOK := s.codingTriggerStores()
 	if !ok || !storesOK || stores.webhooks == nil {
@@ -309,9 +339,11 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 	}
 	for _, issueID := range review.IssueIDs {
 		// Linked issues only join the session when the actor can read them.
-		if issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, issueID); err == nil {
+		if issue, err := s.readCodingIssue(r.Context(), workspace, actor.ID, issueID, true); err == nil {
 			trigger.IssueID, trigger.TeamID = issue.ID, issue.Team.ID
 			break
+		} else if !errors.Is(err, coding.ErrNotFound) && writeAuthCheckFailure(w, err) {
+			return
 		}
 	}
 	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {

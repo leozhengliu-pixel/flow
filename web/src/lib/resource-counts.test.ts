@@ -28,6 +28,14 @@ describe('resource counts', () => {
     expect(result.issues[0].labels[0].issueCount).toBe(1)
   })
 })
+it('keeps a paged issue array through the limit and trims only the overflow', () => {
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const issues = Array.from({ length: 2000 }, (_, i) => ({ ...data.issues[0], id: String(i) }))
+  expect(deriveResourceCounts({ ...data, issues }).issues).toBe(issues)
+  const overflow = deriveResourceCounts({ ...data, issues: [...issues, data.issues[0]] })
+  expect(overflow.issues).toEqual(issues)
+})
+
 it('retains unaffected issue references when counts do not change', () => {
   const initial = deriveResourceCounts(makeBootstrap())
   const next = deriveResourceCounts({ ...initial, issues: initial.issues.map((issue, index) => index === 0 ? { ...issue, title: 'Updated title' } : issue) })

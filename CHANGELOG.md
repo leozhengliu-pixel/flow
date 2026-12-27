@@ -7,22 +7,61 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
+- Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
+- If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
+- A database outage can now produce HTTP 503 when listing identity providers or checking workspace access during a refresh. Clients previously saw an empty list or a missing workspace.
+- Project progress charts refresh once when the same event is announced on arrival and again when applied.
+- Opening a project records one visit in Recents, including when returning from the project list.
+- On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
+- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard and selection unchanged.
+- Scrolling through a project keeps earlier selections for bulk edits. Moving between groups or a large change by someone else can clear part of the selection. After you confirm a bulk deletion, Flow rechecks each selected issue in the paged list and skips any that no longer match.
+- Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
+- Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
+- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
+- Paged issue lists combine repeated refreshes during bursts of edits by other people.
+- Closing the panel on the cycle detail page stops new graph requests. Changing priority or order alone leaves the graph in place.
+- Creating, editing or deleting a meeting usually avoids loading the full issue list and its discussions.
+- When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues. For updates, it may still load other visible comments.
+- When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
+- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Project totals refresh after bulk changes to issues outside the loaded pages. Changing an issue’s estimate updates its group’s point total.
+- Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
+- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, issues created by workflows follow the workspace numbering sequence after deletions.
+- Dashboards count each issue and its estimate once per label.
+- Dashboards with only issue counts can now calculate totals in the database without loading issue descriptions or discussions.
+- Joining a workspace through an invite link usually skips unrelated issues and comments.
+- Team edits skip unrelated issues and comments. Making a team private checks only that team’s issues for nonmember assignees and subscribers.
+- Customer merges within the record limits skip unrelated issues and comments when customer requests cover the project links.
+- Saving SLA rules can use the priority index for priority-only filters and matches current label names and statuses. An enabled rule without filters can require checking every issue.
+- Coding session starts and availability checks usually skip unrelated issue details. Before filtering by team, Flow can load issues for up to 30 recent sessions.
+- Starting a coding session from a review follows the review page’s lookup order, checking the exact ID before the slug.
+- Looking up an issue by a previous identifier now reads the current record from storage.
+- When you start a coding session with a team-limited API key, Flow can now recognize edit access inherited from a parent issue on another team.
+- Webhook tests and redeliveries report delivery lookup failures. Developer token requests stop on database read errors and can replace an unreadable saved token.
+- Several settings pages, including identity providers and OAuth applications, now load less issue and comment data.
+- When you reopen the same comment or update draft with no unsaved edits, you can see a newer version saved on another device.
+- During a workspace refresh, you can open an individual agent conversation, view activity on an issue task and see suggested actions for issue comments.
+- Workspace preferences and the unfiltered people picker can load during a refresh.
 - When project progress changes during issue creation, Flow can refresh the workspace again before checking access and saving the issue.
-- Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
-- Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP database reads and waits for a tool slot now report a retryable timeout after one minute.
-- MCP issue lists and issue details skip unrelated workspace catalogs.
+- Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
+- MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
-- Browsers can open paged realtime connections and resume them from a numeric workspace cursor while a server installs workspace changes. Replaying a workspace preferences update starts a refresh when the server is behind. Older event IDs still wait for installation. Project lists, issue details and sync manifests can also load during installation.
-- Inbox and its unread badge, Pulse unread counts and capabilities, draft lists, presence, recent items, issue visibility, project summaries, issue tasks and coding sessions, agent status, viewer details, API keys and workspace access can continue loading while another server’s changes are installed.
-- On coordinated servers, other edits can proceed while Flow prepares to delete an issue with links or sub-issues. Flow checks for cancellation before writing the deletion.
-- Other members can keep working on issues while chat connections are saved or linked account activity is recorded.
-- Opening a workspace with many reviews and releases now checks favorites and subscriptions without repeatedly searching the same lists.
+- During a refresh, browsers can open or resume some live connections for paged issue lists. They can also fetch sync manifests for the projects and initiatives pages.
+- Replaying a workspace preferences update starts a refresh when the server is behind.
+- During a refresh, signed-in browsers can load Inbox, drafts, project lists and issue details. They can also send presence updates and record visits in Recents.
+- On coordinated servers, edits in other workspaces can continue while Flow prepares to delete an issue with links or sub-issues.
+- Flow checks for cancellation before saving an issue deletion.
+- Some chat connection updates and audit entries for linked code hosting accounts are less likely to delay issue edits.
+- When you open a workspace with paged issues, Flow scans the review and release lists fewer times to check favorites and subscriptions.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
 - Agent tasks on projects, documents and coding environments skip unrelated issue details and report a busy server when read capacity runs out.
+- Syncing a review and reporting a deploy preview skip unrelated issues and comments.
+- Flow skips unrelated issues and comments when you open or submit a review, post a review comment or resolve a thread.
+- Capacity estimates for a visible cycle use its team’s history. Template lists and notification delivery history for signed-in browser users load fewer records.
+- Editing a review counts each linked issue once. Large sets of distinct links can still require a full workspace read.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
 - Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.
@@ -206,8 +245,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - If Flow cannot load your workspace memberships during sign-in, try again. For a new account, this lets Flow apply your identity provider’s role.
-- Slow MCP requests show the call count, the longest call’s tool and error category, and separate timings for admission, workspace waits and execution. Failure logs include the tool and error category even for early refusals.
-- Agent run logs now show the number of new connector notices, and the run shows their full text.
+- Slow MCP request logs and traces show the call count and the longest call’s tool and error category. Queue waits, workspace waits and execution have separate timings.
+- The new `mcp request failed` warning gives the tool and cause for some authenticated requests that fail before the tool runs.
+- Agent run logs now record a count of new connector notices. You can read the full text in the run.
 - Creating a coding environment saves all its secrets in the same transaction. If a lock timeout rolls it back, you can retry with the same repository and idempotency key.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.

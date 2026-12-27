@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -144,17 +146,6 @@ func (s *server) readWebhookSettingsPoint(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 	return read
-}
-
-func (s *server) manageableWebhook(r *http.Request) (domain.Webhook, bool) {
-	data := s.workspaceData(r)
-	actor := requestActor(s, r)
-	id := r.PathValue("id")
-	index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == id })
-	if index < 0 || !webhookActorCanManage(&data, actor, data.Webhooks[index]) {
-		return domain.Webhook{}, false
-	}
-	return data.Webhooks[index], true
 }
 
 func (s *server) getWebhook(w http.ResponseWriter, r *http.Request) {
@@ -648,12 +639,20 @@ func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 // delivery (with a new id, timestamp and signature) and waits for the first
 // attempt.
 func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
 		return
 	}
+	webhook := store.CloneHydratedReadSnapshot(r.Context(), read.Data).Webhooks[0]
+	read.Close()
 	original, err := s.store.WebhookDelivery(r.Context(), workspaceKey(r), r.PathValue("deliveryId"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		markCreateReceiptRefused(w)
+		if !writeRequestCanceled(w, err) && !writeStoreReadUnavailable(w, err) {
+			writeStoreFailure(w, err, internalErrorMessage)
+		}
+		return
+	}
 	if err != nil || original.WebhookID != webhook.ID {
 		writeError(w, http.StatusNotFound, "delivery not found")
 		return
@@ -700,12 +699,17 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 
 // testWebhook sends a test event and returns the result of the attempt.
 func (s *server) testWebhook(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
+		return
+	}
+	webhook := store.CloneHydratedReadSnapshot(r.Context(), read.Data).Webhooks[0]
+	read.Close()
+	data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "webhook not found")
 		return
 	}
-	data := s.workspaceData(r)
 	actor := requestActor(s, r)
 	now := time.Now().UTC()
 	eventID := idgen.New("evt_test_")
@@ -732,7 +736,12 @@ func (s *server) deliverNow(w http.ResponseWriter, r *http.Request, delivery dom
 	defer cancel()
 	completed, claimed := s.runWebhookDelivery(ctx, delivery.ID, now)
 	if !claimed {
-		completed, _ = s.store.WebhookDelivery(r.Context(), delivery.WorkspaceKey, delivery.ID)
+		var err error
+		completed, err = s.store.WebhookDelivery(r.Context(), delivery.WorkspaceKey, delivery.ID)
+		if err != nil {
+			writeUnconfirmed(w, err)
+			return
+		}
 	}
 	completed.Payload = nil
 	writeJSON(w, http.StatusOK, completed)

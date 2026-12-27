@@ -701,14 +701,14 @@ func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues
 	if err := writeIssueStats(ctx, tx, workspace, delta); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, len(ids)-existing); err != nil {
-		return err
-	}
 	maxNumber := 0
 	for _, issue := range issues {
 		maxNumber = max(maxNumber, issue.Number)
 	}
 	if err := writeIssueNumber(ctx, tx, workspace, maxNumber); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, len(ids)-existing); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -767,6 +767,10 @@ func (s *SQLiteStore) migrateIssueSequences(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, orders ...map[string]int) error {
+	return s.insertIssueRecordBatch(ctx, tx, workspace, issues, true, orders...)
+}
+
+func (s *SQLiteStore) insertIssueRecordBatch(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, upsert bool, orders ...map[string]int) error {
 	if prepared, _ := ctx.Value(legacyIssueHistoryPreparedKey{}).(bool); !prepared {
 		if err := s.recordIssueFieldHistory(ctx, tx, workspace, issues, nil); err != nil {
 			return err
@@ -780,6 +784,9 @@ func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 		insert = strings.TrimSuffix(insert, ") VALUES ") + ",collection_order) VALUES "
 		tuple = strings.TrimSuffix(tuple, ")") + ",?)"
 		update += ",collection_order=excluded.collection_order"
+	}
+	if !upsert {
+		update = ""
 	}
 	for start := 0; start < len(issues); {
 		end := start

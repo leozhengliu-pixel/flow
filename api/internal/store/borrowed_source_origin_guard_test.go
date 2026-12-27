@@ -18,6 +18,7 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// Empty content scopes inspect only the input lengths before returning.
 	// Paged projection keeps only IDs, slugs and membership flags in
 	// lookup tables local to the current viewer's request.
 	// A team defaults retry reads its rows in a new transaction. SQLite
@@ -176,6 +177,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// these values until it ends.
 	// Export recovery retains only the page position and the attempt timestamp.
 	// The scoped worker keeps its job inside the mutation callback.
+	// Update comment edits and deletions select metadata by event name only.
 	contracts := map[string]string{
 		// A pinned caller never joins another writer's live stamp query.
 		"writer_refresh.go": "5e7c2eed27b0fa84db007e43a8bb67a71cdd1723fd495a7b432cc8cff9eea10e",
@@ -184,9 +186,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"live_team_reuse.go": "c6ef6be493e5e437eb1e482e20452e1db65626a4bad1bdbbb3ffd4292196135e",
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
-		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
-		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
-		"issue_query.go":        "e85381a7911fd0050de7f40fcb5133a4d15432ff73a50e84131a674eba4510f6",
+		// Retry consults projected team IDs within the installed read.
+		// Workflow key checks retain only an occupied number across attempts.
+		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
+		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
+		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
+		"issue_query.go":        "608057284b7f727ed78b13438db89d959605b0ae266e88fabb772b20fee1ed99",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -226,9 +231,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go": "ddad1d40326ed43f98bcde58930611026b6e5b2e67830d33e657b3ff1fb41a3f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
+		// Dashboard counts keep the same metadata and SQL reader through the final widget.
+		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2404696e2c3fae5ed4ac4fd30a455556268b1d99b8b8377c83b780735a39deee",
+		"../../cmd/server/main.go":               "6a8d0e62190ab75891c931fa934c9b98bb3d8a07b9b0dac2541a8edb81a759e5",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -253,20 +260,21 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "64bcf58b44a19ba907d882ee908650e922ec40dd4598c4da5d47794e1d36c839",
+		// Coding starts keep output ownership while acquiring a fresh installed policy.
+		"../../cmd/server/issue_record_authorization_read.go": "6fbe87250fd3c7a394dcea5e1c546526de3cf4826b5029a001cd6dd87ece010c",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
-		"../../cmd/server/settings_features.go":               "c360bd6388e29c52ee80502ff78ce943ed8eac1f290f9e9ff27b1f94bdc4fe35",
+		"../../cmd/server/settings_features.go":               "ec7bbf443614e809ccdb1db7e59c0e8e0d88ef4e9a3a42e02cb79c5f4f9e4ef4",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
+		"content_records.go":                                  "45e67c80ed543f8519cd03c82f6cf5d748f5fd03d9382ff4fc6d27e4a72a5ff5",
 		"database.go":                                         "04cac519c641c044e12647761650fbe6687190dc4e090c861ce71ddd2827f322",
 		"issue_access_metadata.go":                            "719a52bbd06adb8e2f3c050c489162df0434afc678ee3d690bc5f07edb2f95f7",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
-		"metadata_mutation.go":                                "dda461ad57a96ed2b9a99bd7cc2d66f7d27cac5a0ea09ed208dcfee411d726d3",
-		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
+		"metadata_mutation.go":                                "a936b263c72f18a9faa24640ba9689c4b251358d02b464a539d304727ffe71e1",
+		"metadata_record_scope.go":                            "ae8e0e7a3a73d583bccf8cc054b865f74412e0fd606a9e951890899f4657fac1",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "63b7cb57b3f4914f4b7b9a75f2861d864df7b64ecacb7fc2f4556f37930b2e2d",
 		"record_peer_state.go":                                "d77ec04d796fe0d599e68e25fc20eb8ddb76a5b2670eb4a0e12147d8a1336dba",
@@ -321,8 +329,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
-		"issue_authorization_policy.go":    "d31525e689418ee8b0d9b2f17a640cd223fb5e522fd73ae5c752c6d749509d1e",
-		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
+		"issue_authorization_policy.go":    "201322403840dcb84c362a239679c3e74dd82370cc6c505f8c3334bcb39d5a85",
+		"issue_authorization_rows.go":      "96309b30adc431f15f16de596364bb637977ec8f45a594f88980c7b26439849c",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
 		// rows of the request's own snapshot and never the installed source.
@@ -441,7 +449,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// The shared query copies the team scope. Only decoded reviews outlive the request.
-		"review_list.go": "a1a0f5e0e52fa4be98537fcea4c0c436278dfe2f84e0e6fc5739a3bc0ddba6ec",
+		// Edit preflight filters owned fields and rechecks the live policy.
+		// Both favorite layouts return only matching resource IDs.
+		// Coding session starts return only the requested IDs after checking the live policy.
+		"review_list.go": "573006e9a8bbbf09c3d6a316ac5669da9bd290272998e8318527a73675eefbad",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",

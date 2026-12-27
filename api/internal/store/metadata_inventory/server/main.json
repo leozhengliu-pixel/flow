@@ -510,7 +510,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -894,7 +895,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -919,7 +921,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -941,15 +944,15 @@
       "callers": [
         "server/server.workspaceData",
         "server/server.workspaceDataScoped",
+        "server/server.startIssueCodingSession",
         "server/server.findIssueForPermissions",
-        "server/server.developerTokenApplication",
         "server/server.createExport",
-        "server/server.updateReview",
-        "server/server.submitReview",
-        "server/server.commentOnReview",
-        "server/server.resolveReviewThread",
         "server/server.listMeetings",
-        "server/server.listFeedItems"
+        "server/server.listFeedItems",
+        "server/server.getCycleCapacity",
+        "server/server.listWorkspaceIssueTemplates",
+        "server/server.listIssueTemplates",
+        "server/server.listNotificationDeliveries"
       ]
     },
     "workspaceData": {
@@ -962,8 +965,6 @@
       "temperature": "hot",
       "temperatureReason": "Reachable from GET /api/realtime/presence",
       "callers": [
-        "server/server.manageableWebhook",
-        "server/server.testWebhook",
         "server/server.listDocuments",
         "server/server.checkAgentMentions",
         "server/server.listAgentSessions",
@@ -986,18 +987,14 @@
         "server/server.listTriageResponsibilities",
         "server/server.listTriageRules",
         "server/server.listWorkflowDefinitions",
-        "server/server.retryWorkflowRun",
         "server/server.listPushSubscriptions",
         "server/server.createPushSubscription",
         "server/server.deletePushSubscription",
-        "server/server.codingTriggerRequestContext",
-        "server/server.startReviewCodingSession",
         "server/server.startCommentActions",
         "server/server.listCommentActions",
         "server/server.connectorForRequest",
         "server/server.listCustomerTaxonomy",
         "server/server.getCycleGraph",
-        "server/server.getCycleCapacity",
         "server/server.listDashboards",
         "server/server.createDashboard",
         "server/server.updateDashboard",
@@ -1018,14 +1015,8 @@
         "server/server.readDocumentWorkspaceData",
         "server/server.listEmailIntakeAddresses",
         "server/server.verifyEmailIntakeAddress",
-        "server/server.listIdentityProviders",
-        "server/server.createIdentityProvider",
         "server/server.findAttachmentsByURL",
         "server/server.filePreview",
-        "server/server.connectGitLabToken",
-        "server/server.gitlabConnectionSnapshot",
-        "server/server.listOAuthAppFailures",
-        "server/server.listOAuthSyncGroupRequests",
         "server/server.listJiraLinks",
         "server/server.listJiraRemoteProjects",
         "server/server.listJiraRemoteStatuses",
@@ -1041,16 +1032,12 @@
         "server/server.downloadMigrationBundle",
         "server/server.getNotificationPreferences",
         "server/server.updateNotificationPreferences",
-        "server/server.listNotificationDeliveries",
         "server/server.acknowledgeDesktopNotifications",
         "server/server.listWorkflowStates",
         "server/server.getTeamSettings",
-        "server/server.listIssueTemplates",
         "server/server.listTeamLabels",
         "server/server.exportOAuthApplicationManifest",
         "server/server.workspaceOAuthApplication",
-        "server/server.getApplicationWebhookSecret",
-        "server/server.listOAuthApplicationInstalls",
         "server/server.listProjectRelations",
         "server/server.listInitiativeRelations",
         "server/server.listDocumentDrafts",
@@ -1066,18 +1053,12 @@
         "server/server.getRelease",
         "server/server.listReleasePipelines",
         "server/server.getReleasePipeline",
-        "server/server.syncReviewFromCodeHost",
         "server/server.listReviews",
-        "server/server.getReview",
         "server/server.listWorkspaceLabels",
-        "server/server.listWorkspaceIssueTemplates",
         "server/server.listAPIKeys",
         "server/server.revokeAPIKey",
         "server/server.listOAuthApplications",
-        "server/server.getOAuthApplication",
-        "server/server.listIntegrations",
-        "server/server.disconnectIntegrationConnection",
-        "server/server.disconnectIntegration"
+        "server/server.getOAuthApplication"
       ]
     }
   }

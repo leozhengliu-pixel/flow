@@ -1,6 +1,6 @@
 {
   "source": "server/settings_features.go",
-  "unmigrated": 13,
+  "unmigrated": 12,
   "consumers": {
     "connectIntegration": {
       "owner": "P21",
@@ -181,8 +181,7 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspace",
-        "workspaceData"
+        "MutateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
@@ -195,8 +194,7 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspace",
-        "workspaceData"
+        "MutateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
@@ -254,18 +252,6 @@
       ],
       "reason": "Reuses the role checked by workspace authorization and reads only live keys visible to the actor. Both representations preserve installed order and redact credential hashes."
     },
-    "listIntegrations": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/integrations (api/cmd/server/main.go:664)"
-      ]
-    },
     "listOAuthApplications": {
       "owner": "P21",
       "status": "reviewed",
@@ -284,12 +270,12 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperatureReason": "The workspace membership check leaves the handler to project issue templates from the installed workspace.",
       "callers": [
-        "GET /api/issue-templates (api/cmd/server/main.go:608)"
+        "GET /api/issue-templates -> listWorkspaceIssueTemplates"
       ]
     },
     "listWorkspaceLabels": {

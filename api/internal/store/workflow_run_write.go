@@ -30,6 +30,7 @@ type workflowRunAttempt struct {
 	inputs  *workflowRunInputs
 	lookups *issueEditorLookups
 	once    sync.Once
+	taken   [issueRecordBatchSize]bool // Read each page on its first issue to preserve error order.
 }
 
 func (r *workflowRunAttempt) Close() {
@@ -60,6 +61,7 @@ type workflowRunWrite struct {
 	event                    domain.DomainEvent
 	realtime                 json.RawMessage
 	eventOwner               *ResourceRead
+	occupiedNumber           int
 	attempts                 int
 	written                  bool
 }
@@ -232,7 +234,7 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	if err := s.yieldToInteractiveWrites(ctx); err != nil {
 		return err
 	}
-	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, nil)
+	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, max(base.lastNumber, w.occupiedNumber), nil)
 	if err != nil {
 		return err
 	}
@@ -253,7 +255,7 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	if err := attempt.runCallback(ctx, w); err != nil {
 		return err
 	}
-	callbackImage, err := attempt.inputs.image(ctx, nil, nil)
+	callbackImage, err := attempt.inputs.image(ctx)
 	if err != nil {
 		return err
 	}
@@ -296,6 +298,34 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	}
 	if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 		return err
+	}
+	// Check each new issue under the replacement locks before persisting any records.
+	created := data.Issues[:len(data.Issues)-len(attempt.inputs.before.Issues)]
+	for i, issue := range created {
+		taken, err := attempt.issueKeyTaken(ctx, tx, workspace, created, i)
+		if err != nil {
+			return err
+		}
+		matches := func(other domain.Issue) bool { return other.ID == issue.ID || other.Identifier == issue.Identifier }
+		if !base.loaded["issue"] {
+			index, _, _ := metadataLogicalField("issues")
+			if err := before.fields[index].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+				work := &ResourceRead{store: s}
+				defer work.Close()
+				value, err := work.projectNode(ctx, node, "ID", "Identifier")
+				if err != nil {
+					return err
+				}
+				taken = taken || matches(value.Interface().(domain.Issue))
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if taken || slices.ContainsFunc(created[:i], matches) {
+			w.occupiedNumber = max(w.occupiedNumber, issue.Number)
+			return ErrConcurrentWrite
+		}
 	}
 	traceMark(ctx, "record-lock")
 	if err := s.persistLegacyImportInputs(ctx, tx, workspace, counted); err != nil {

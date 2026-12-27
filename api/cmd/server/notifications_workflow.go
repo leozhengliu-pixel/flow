@@ -240,12 +240,18 @@ func (s *server) batchNotifications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listNotificationDeliveries(w http.ResponseWriter, r *http.Request) {
-	hidden, err := s.hiddenNotifications(r)
+	data := domain.Bootstrap{Viewer: authUser(r)}
+	hidden, err := s.hiddenNotificationsWithHistory(r, &data.NotificationDeliveries)
 	if err != nil {
 		issueRecordsError(w, err)
 		return
 	}
-	data := s.workspaceData(r)
+	if hidden.ids == nil {
+		data, err = s.workspaceDataWithError(r)
+		if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+			return
+		}
+	}
 	result := []domain.NotificationDelivery{}
 	for _, delivery := range data.NotificationDeliveries {
 		if delivery.RecipientID == data.Viewer.ID && !hidden.ids[delivery.NotificationID] {
@@ -1307,7 +1313,10 @@ func teamSettingsIssueCascade(data *domain.Bootstrap, teamID string, input domai
 }
 
 func (s *server) listIssueTemplates(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+		return
+	}
 	teamID := r.PathValue("id")
 	result := []domain.IssueTemplate{}
 	for _, template := range data.IssueTemplates {

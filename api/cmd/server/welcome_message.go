@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // appendWelcomeNotification puts the workspace welcome message in a member's
@@ -43,7 +45,18 @@ func appendWelcomeNotification(data *domain.Bootstrap, recipientID string, now t
 // sendWelcomeMessage delivers the enabled welcome message to a member who just
 // joined. Failures are logged; joining never fails because of it.
 func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID string) {
-	data, ok := s.store.WorkspaceMetadata(workspaceKey)
+	data, ok, err := s.store.WorkspaceMetadataScoped(ctx, workspaceKey, store.MetadataRecordScope{Read: []store.RecordKey{
+		{Kind: "workspaceSettings", ID: "welcomeMessageEnabled"},
+		{Kind: "workspaceSettings", ID: "welcomeMessage"},
+		{Kind: "settings", ID: "onboardingAnnouncement"},
+	}})
+	if errors.Is(err, store.ErrMetadataPageBudget) {
+		data, ok, err = s.store.WorkspaceMetadataFieldsContext(ctx, workspaceKey, "workspaceSettings", "settings")
+	}
+	if err != nil {
+		log.Printf("Flow welcome message workspace=%s user=%s: %v", workspaceKey, userID, err)
+		return
+	}
 	if !ok {
 		return
 	}
@@ -52,7 +65,7 @@ func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID st
 	if !welcomeEnabled && !announcementEnabled {
 		return
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey, "notification.welcome_sent", userID, nil, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(store.WithMutationScope(ctx, store.MutationScope{}), workspaceKey, "notification.welcome_sent", userID, nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		if data.WorkspaceSettings.WelcomeMessageEnabled {
 			appendWelcomeNotification(data, userID, now)
@@ -92,7 +105,8 @@ func onboardingAnnouncementContent(data *domain.Bootstrap) (string, string, bool
 // testWelcomeMessage sends the current welcome message to the caller.
 func (s *server) testWelcomeMessage(w http.ResponseWriter, r *http.Request) {
 	sent := false
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "notification.welcome_test", "welcome", nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "notification.welcome_test", "welcome", nil, func(data *domain.Bootstrap) error {
 		sent = appendWelcomeNotification(data, data.Viewer.ID, time.Now().UTC())
 		if !sent {
 			return fmt.Errorf("%w: write a welcome message first", errInvalid)

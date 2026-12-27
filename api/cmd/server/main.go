@@ -2008,7 +2008,7 @@ func (s *server) createWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	data, ok := s.store.BootstrapFor(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -2073,11 +2073,7 @@ func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	read := s.store.WorkspaceSettingsMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.BootstrapFor
-	}
-	data, ok := read(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -2253,11 +2249,7 @@ func validateWorkspaceLogoSVG(payload []byte) error {
 
 func (s *server) deleteWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	read := s.store.WorkspaceSettingsMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.BootstrapFor
-	}
-	data, ok := read(key)
+	data, ok := s.store.WorkspaceMetadataFields(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -2475,12 +2467,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
 	workspaceKey, teamID := r.PathValue("workspaceKey"), r.PathValue("teamId")
-	var input struct {
-		Name, Key, Color, Icon *string
-		Private                *bool  `json:"private"`
-		Retired                *bool  `json:"retired"`
-		SubTeamAction          string `json:"subTeamAction,omitempty"`
-	}
+	var input domain.TeamMutationInput
 	if !decodeJSON(w, r, &input) {
 		return
 	}
@@ -2584,28 +2571,6 @@ func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
 			now := time.Now().UTC()
 			data.Teams[index].UpdatedAt = &now
 			updated = data.Teams[index]
-			if input.Private != nil && *input.Private {
-				memberIDs := map[string]bool{}
-				for _, member := range data.TeamMembers {
-					if member.TeamID == teamID {
-						memberIDs[member.UserID] = true
-					}
-				}
-				for issueIndex := range data.Issues {
-					if data.Issues[issueIndex].Team.ID != teamID {
-						continue
-					}
-					if data.Issues[issueIndex].Assignee != nil && !memberIDs[data.Issues[issueIndex].Assignee.ID] {
-						data.Issues[issueIndex].Assignee = nil
-					}
-					data.Issues[issueIndex].SubscriberIDs = slices.DeleteFunc(data.Issues[issueIndex].SubscriberIDs, func(id string) bool { return !memberIDs[id] })
-				}
-			}
-			for issueIndex := range data.Issues {
-				if data.Issues[issueIndex].Team.ID == teamID {
-					data.Issues[issueIndex].Team = updated
-				}
-			}
 			return nil
 		}
 		return errNotFound

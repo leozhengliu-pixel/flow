@@ -1220,6 +1220,11 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	}
 	if (operation == "create" || operation == "reply") && store.IsIssueDiscussionMutation(ctx) {
 		ctx = store.WithIssueAncestorInputs(ctx)
+	} else if strings.HasPrefix(eventType, "document.") {
+		ctx = documentContentScope(ctx, aggregateID)
+	} else if updateID != "" && (operation == "update" || operation == "delete") {
+		kind, _, _ := strings.Cut(eventType, ".")
+		ctx = projectRecordScope(ctx, kind, "update", aggregateID, payload)
 	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
 		if (operation == "create" || operation == "reply") && !toolAccess(ctx).comment(s, next, eventType, aggregateID) {

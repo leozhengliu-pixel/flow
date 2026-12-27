@@ -47,12 +47,12 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Capacity needs the installed cycle and member projection after the cycle access check.",
       "callers": [
-        "GET /api/cycles/{id}/capacity (server/main.go:996)"
+        "GET /api/cycles/{id}/capacity -> getCycleCapacity"
       ]
     },
     "updateCycleCapacity": {

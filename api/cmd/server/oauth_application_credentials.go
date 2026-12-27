@@ -176,11 +176,11 @@ func applicationTokenBody(secret string, key domain.APIKey, expiresIn int) publi
 // developerTokenApplication finds the application of a developer token
 // request; only workspace admins may create or copy developer tokens.
 func (s *server) developerTokenApplication(w http.ResponseWriter, r *http.Request) (*domain.Bootstrap, domain.OAuthApplication, bool) {
-	data, err := s.workspaceDataWithError(r)
-	if writeAuthCheckFailure(w, err) {
+	data, ok := s.settingsFields(w, r, "oauthApplications", "viewer")
+	if !ok {
 		return nil, domain.OAuthApplication{}, false
 	}
-	if err != nil || !workspaceAdminRole(data.ViewerRole) {
+	if !workspaceAdminRole(data.ViewerRole) {
 		writeError(w, 403, "Workspace admin access required")
 		return nil, domain.OAuthApplication{}, false
 	}
@@ -194,16 +194,16 @@ func (s *server) developerTokenApplication(w http.ResponseWriter, r *http.Reques
 
 // existingAppDeveloperToken returns the application's app developer token
 // while it is still active (not revoked, expired or replaced).
-func (s *server) existingAppDeveloperToken(r *http.Request, data *domain.Bootstrap, app domain.OAuthApplication) (string, domain.APIKey, bool) {
+func (s *server) existingAppDeveloperToken(r *http.Request, data *domain.Bootstrap, app domain.OAuthApplication) (string, domain.APIKey, bool, error) {
 	keyID, token, ok, err := s.store.ApplicationDeveloperToken(r.Context(), data.Workspace.URLKey, app.ClientID)
 	if err != nil || !ok {
-		return "", domain.APIKey{}, false
+		return "", domain.APIKey{}, false, err
 	}
-	workspace, key, found := s.store.FindAPIKey(secretHash(token))
-	if !found || workspace != data.Workspace.URLKey || key.ID != keyID || key.OAuthClientID != app.ClientID || key.Actor != "app" || key.RevokedAt != nil || key.ExpiresAt != nil && !key.ExpiresAt.After(time.Now()) {
-		return "", domain.APIKey{}, false
+	workspace, key, found, err := s.store.LookupAPIKey(r.Context(), secretHash(token))
+	if err != nil || !found || workspace != data.Workspace.URLKey || key.ID != keyID || key.OAuthClientID != app.ClientID || key.Actor != "app" || key.RevokedAt != nil || key.ExpiresAt != nil && !key.ExpiresAt.After(time.Now()) {
+		return "", domain.APIKey{}, false, err
 	}
-	return token, key, true
+	return token, key, true, nil
 }
 
 func existingDeveloperTokenResponse(token string, key domain.APIKey) publicapi.ApplicationToken {
@@ -224,7 +224,10 @@ func (s *server) getApplicationDeveloperToken(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	token, key, found := s.existingAppDeveloperToken(r, data, app)
+	token, key, found, err := s.existingAppDeveloperToken(r, data, app)
+	if writeAuthCheckFailure(w, err) {
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "No active app developer token")
 		return
@@ -252,7 +255,10 @@ func (s *server) createApplicationDeveloperToken(w http.ResponseWriter, r *http.
 		input.Actor = "app"
 	}
 	if input.Actor == "app" {
-		if token, key, found := s.existingAppDeveloperToken(r, data, app); found {
+		if token, key, found, err := s.existingAppDeveloperToken(r, data, app); writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
+			return
+		} else if found {
 			s.auditAPIKeyCredential(r, "developer_token_read", app)
 			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, http.StatusOK, existingDeveloperTokenResponse(token, key))

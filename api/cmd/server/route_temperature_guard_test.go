@@ -46,7 +46,12 @@ import (
 
 // hotDemotions names routes that leave the HOT set relative to
 // the table's previous version (empty while nothing was demoted).
-var hotDemotions = map[string]string{}
+var hotDemotions = map[string]string{
+	"GET /api/cycles/{id}/capacity":    "Capacity needs the installed cycle and member projection after the cycle access check.",
+	"GET /api/issue-templates":         "The workspace membership check leaves the handler to project issue templates from the installed workspace.",
+	"GET /api/teams/{id}/templates":    "The team access check leaves the handler to project issue templates from the installed workspace.",
+	"GET /api/notification-deliveries": "Team-restricted keys and development mode use the complete workspace projection for delivery history.",
+}
 
 type routeTemperatureGuardReview struct {
 	Status            string `json:"status"`

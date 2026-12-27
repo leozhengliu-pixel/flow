@@ -42,7 +42,7 @@ type MutationScope struct {
 	// ProjectIssues loads the issue records assigned to these projects.
 	ProjectIssues []string
 	// IssueColumns loads the issue records whose indexed column matches one of
-	// the values (team_id, state_id, cycle_id, parent_id, assignee_id, project_id).
+	// the values (team_id, state_id, cycle_id, parent_id, assignee_id, project_id, priority).
 	IssueColumns []IssueColumnScope
 	// IssueAttributes loads the issue records with one of the values for a
 	// sparse indexed attribute (for example projectMilestoneId).
@@ -481,6 +481,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		} else {
 			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		}
+		if eventType == "notification.welcome_sent" && tx.dialect != "sqlite" {
+			if err := lockReplacementMetadata(ctx, tx, workspaceKey, stored, collectionMetadata(next), tx.issueInbox); err != nil {
+				return err
+			}
+		}
 		// SQLite cannot commit a write across a change to its snapshot.
 		// For a document comment the directory check can therefore take
 		// the final epoch here, including initialization of a missing row.
@@ -659,12 +664,15 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	}
 	for _, column := range columns {
 		switch column.Column {
-		case "team_id", "state_id", "cycle_id", "parent_id", "assignee_id", "project_id":
+		case "team_id", "state_id", "cycle_id", "parent_id", "assignee_id", "project_id", "priority":
 		default:
 			return nil, nil, fmt.Errorf("unsupported scoped issue column %q", column.Column)
 		}
 		if err := chunks(column.Values, func(values []string) error {
 			clause, args := bindList(column.Column, values)
+			if column.Column == "priority" {
+				clause = "archived IN (0,1) AND " + clause
+			}
 			return collect(&filtered, `SELECT id FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
 		}); err != nil {
 			return nil, nil, err
@@ -724,6 +732,10 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	for _, id := range direct {
 		keep[id] = true
 	}
+	var refs issueReferences
+	if scope.IssueFilter != nil {
+		refs = newIssueReferences(metadata)
+	}
 	accept := func(id string, fragmentRequired bool) {
 		record, ok := records[id]
 		if !ok || keep[id] {
@@ -737,7 +749,7 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 		if scope.IssueContains != "" && !bytes.Contains(record.raw, []byte(scope.IssueContains)) {
 			return
 		}
-		if scope.IssueFilter != nil && !scope.IssueFilter(record.issue) {
+		if scope.IssueFilter != nil && !scope.IssueFilter(refs.resolve(record.issue)) {
 			return
 		}
 		keep[id] = true

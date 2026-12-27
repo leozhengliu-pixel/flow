@@ -76,6 +76,12 @@ describe('navigation cache', () => {
     expect(readNavigationCache(viewer.id, 'workspace')).toBeUndefined()
   })
 
+  it('keeps pending estimates out of navigation snapshots', () => {
+    const issue = makeIssue({ estimate: 5, pendingEstimate: true })
+    expect(toNavigationSnapshot(makeBootstrap({ issues: [issue] })).issues[0]).not.toHaveProperty('pendingEstimate')
+    expect(issue.pendingEstimate).toBe(true)
+  })
+
   it('strips bulky issue bodies from cached snapshots', () => {
     const snapshot = toNavigationSnapshot(makeBootstrap({
       issues: [makeIssue({ description: 'Keep out of cache', descriptionState: 'doc', isSummary: false })],

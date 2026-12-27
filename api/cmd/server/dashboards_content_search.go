@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -537,6 +539,7 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 		access, err = s.store.SharedDashboardAccess(r.Context(), workspace, dashboardsSettingsKey)
 	} else {
 		access, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "settings")
+		workspace = access.Workspace.URLKey
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		if !writeStoreReadUnavailable(w, err) {
@@ -551,6 +554,10 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 	index := slices.IndexFunc(items, matches)
 	if !ok || err != nil || index < 0 {
 		writeSharedResourceNotFound(w)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
+	if s.serveDashboardCounts(w, r, nil) {
 		return
 	}
 	data, ok := s.store.BootstrapFor(workspace)
@@ -569,6 +576,10 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	writeSharedDashboard(w, data, items[index], nil)
+}
+
+func publicDashboardTeams(data domain.Bootstrap) map[string]bool {
 	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	publicTeams := map[string]bool{}
 	for _, team := range data.Teams {
@@ -576,6 +587,11 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 			publicTeams[team.ID] = true
 		}
 	}
+	return publicTeams
+}
+
+func writeSharedDashboard(w http.ResponseWriter, data domain.Bootstrap, shared domain.Dashboard, results []domain.DashboardWidgetResult) {
+	publicTeams := publicDashboardTeams(data)
 	hidden := func(id string) bool { return !publicTeams[id] }
 	// Views inherit every team of the original project, including teams
 	// omitted from the public copy of a mixed-team project.
@@ -600,9 +616,10 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 	for index := range data.Projects {
 		data.Projects[index].TeamIDs = slices.DeleteFunc(data.Projects[index].TeamIDs, func(id string) bool { return !publicTeams[id] })
 	}
-	shared := items[index]
 	// Evaluate the original filters first. An empty team filter matches all issues.
-	results := calculateDashboard(data, shared)
+	if results == nil {
+		results = calculateDashboard(data, shared)
+	}
 	shared.TeamIDs = slices.DeleteFunc(shared.TeamIDs, hidden)
 	projects, cycles := map[string]bool{}, map[string]bool{}
 	for _, project := range data.Projects {
@@ -669,6 +686,9 @@ func filterSharedDashboardConfig(value any, visible map[string]map[string]bool) 
 }
 
 func (s *server) dashboardResults(w http.ResponseWriter, r *http.Request) {
+	if s.serveDashboardCounts(w, r, nil) {
+		return
+	}
 	data := s.workspaceData(r)
 	if !allowContentMutation(w, data) {
 		return
@@ -690,6 +710,9 @@ func (s *server) previewDashboardWidget(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &widget) {
 		return
 	}
+	if s.serveDashboardCounts(w, r, &widget) {
+		return
+	}
 	data := s.workspaceData(r)
 	viewer := viewerID(s, data, r)
 	items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
@@ -708,6 +731,156 @@ func (s *server) previewDashboardWidget(w http.ResponseWriter, r *http.Request) 
 	}
 	results := calculateDashboard(data, dashboard)
 	writeJSON(w, http.StatusOK, results[0])
+}
+
+// Discard all partial counts if any widget needs the full projection.
+func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, preview *domain.DashboardWidget) bool {
+	ws, token := workspaceKey(r), r.PathValue("token")
+	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), ws)
+	if err != nil {
+		return writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+	}
+	release = sync.OnceFunc(release)
+	defer release()
+	user := authUser(r).ID
+	if token != "" || s.authDisabled {
+		user = ""
+	} else if user == "" {
+		return false
+	}
+	data, q, err := s.store.DashboardQuery(ctx, ws, user)
+	if err != nil {
+		release()
+		return writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+	}
+	if token != "" {
+		public := publicDashboardTeams(data)
+		q.AllowedTeamIDs = slices.AppendSeq([]string{}, maps.Keys(public))
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool {
+			return len(p.TeamIDs) > 0 && !slices.ContainsFunc(p.TeamIDs, func(id string) bool { return public[id] })
+		})
+		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return !public[c.TeamID] })
+	} else if q.Access != nil {
+		_, q.AllowedTeamIDs = s.issueRecordAccess(r, data, *q.Access)
+		filterBootstrapForAPIKey(&data, r)
+		q.GroupLabelIDs = issueLabelIDs(data.Labels)
+	}
+	items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
+	i := slices.IndexFunc(items, func(d domain.Dashboard) bool {
+		return token != "" && d.ShareToken == token || token == "" && d.ID == r.PathValue("id") && dashboardVisible(data, viewerID(s, data, r), d)
+	})
+	if i < 0 {
+		if token != "" {
+			release()
+			writeSharedResourceNotFound(w)
+		}
+		return token != ""
+	}
+	d := items[i]
+	if preview != nil {
+		d.Widgets = []domain.DashboardWidget{*preview}
+		if validateDashboard(data, &d) != nil {
+			return false
+		}
+	}
+	for _, widget := range d.Widgets {
+		if s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget, nil) != true {
+			return false
+		}
+	}
+	results := make([]domain.DashboardWidgetResult, 0, len(d.Widgets))
+	for _, widget := range d.Widgets {
+		value := s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget, &err)
+		if value == nil {
+			release()
+			return err != nil && !errors.Is(err, store.ErrIssueQuery) && writeStoreReadUnavailable(w, err)
+		}
+		results = append(results, domain.DashboardWidgetResult{Widget: widget, Value: value})
+	}
+	release()
+	switch {
+	case token != "":
+		writeSharedDashboard(w, data, d, results)
+	case preview != nil:
+		writeJSON(w, http.StatusOK, results[0])
+	case strings.HasSuffix(r.URL.Path, "/export"):
+		writeDashboardCSV(w, d, results)
+	case allowContentMutation(w, data):
+		writeJSON(w, http.StatusOK, map[string]any{"dashboard": d, "results": results})
+	}
+	return true
+}
+
+func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q store.IssueRecordQuery, f map[string][]string, w domain.DashboardWidget, readErr *error) any {
+	var c dashboardInsightConfig
+	_ = json.Unmarshal(w.Config, &c)
+	c.defaults()
+	q.GroupBy = map[string]string{"issue_count": "none", "status_breakdown": "status", "assignee_workload": "assignee", "throughput": "completed_at"}[w.Type]
+	if w.Type == "insight" && c.Measure == "issue_count" && c.Segment == "none" && c.valid() && c.Slice != "priority" {
+		q.GroupBy = c.Slice
+	}
+	if q.GroupBy == "" || q.GroupBy == "label" && q.Access != nil && len(data.Labels) == 0 {
+		return nil
+	}
+	q.GroupBy = strings.Replace(q.GroupBy, "label", "labels", 1)
+	q.StateIDs = f["stateIds"]
+	if len(c.StateIDs) > 0 {
+		q.StateIDs = slices.DeleteFunc(c.StateIDs, func(id string) bool { return len(q.StateIDs) > 0 && !slices.Contains(q.StateIDs, id) })
+		q.RestrictToIssueIDs = len(q.StateIDs) == 0
+	}
+	for _, term := range []store.IssueFilter{
+		{Field: "team", Values: f["teamIds"]}, {Field: "team", Values: c.TeamIDs},
+		{Field: "assignee", Values: f["assigneeIds"]}, {Field: "assignee", Values: c.AssigneeIDs},
+		{Field: "labels", Values: f["labelIds"]}, {Field: "labels", Values: c.LabelIDs},
+	} {
+		for _, id := range term.Values {
+			if strings.TrimSpace(id) != id || term.Field == "labels" && (id == "" || q.Access != nil && labelByID(&data, id) == nil) {
+				return nil
+			}
+		}
+		if len(term.Values) > 0 {
+			q.Filter.And = append(q.Filter.And, term)
+		}
+	}
+	if c.SinceDays > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -c.SinceDays)
+		q.Filter.And = append(q.Filter.And, store.IssueFilter{Field: "createdAt", Operator: "gte", Values: []string{cutoff.Format(time.RFC3339Nano)}})
+	}
+	if readErr == nil {
+		return (q.GroupBy != "labels" || len(q.GroupLabelIDs) <= store.MaxIssueGroupLabels) && store.ValidateIssueFilter(q.Filter) == nil
+	}
+	groups, err := s.store.QueryIssueGroups(ctx, q)
+	if lookupReadFailed(readErr, err) {
+		return nil
+	}
+	out := map[string]int64{}
+	if q.GroupBy == "none" {
+		out["Total"] = 0
+	}
+	for _, g := range groups {
+		key := g.Value
+		switch {
+		case w.Type == "throughput" && key == "":
+			continue
+		case q.GroupBy == "project":
+			key = dashboardDimensionValues(data, &domain.Issue{Project: projectByID(&data, key)}, "project", "")[0]
+		case q.GroupBy == "cycle":
+			key = dashboardDimensionValues(data, &domain.Issue{CycleID: &key}, "cycle", "")[0]
+		case w.Type == "insight" && (q.GroupBy == "completed_at" || q.GroupBy == "created_at"):
+			if key == "" {
+				key = "Not completed"
+			} else if day, err := time.Parse(time.DateOnly, key); err == nil {
+				key = dashboardDateBucket(day, c.DateAggregation)
+			} else {
+				return nil
+			}
+		}
+		out[key] += g.Count
+	}
+	if w.Type == "issue_count" {
+		return map[string]int64{"count": out["Total"]}
+	}
+	return out
 }
 
 func widgetIssueFilter(data domain.Bootstrap, widget domain.DashboardWidget) []*domain.Issue {
@@ -946,7 +1119,12 @@ func dashboardDimensionValues(data domain.Bootstrap, issue *domain.Issue, dimens
 			return []string{"No label"}
 		}
 		labels := make([]string, 0, len(issue.Labels))
+		seen := make(map[string]bool, len(issue.Labels))
 		for _, label := range issue.Labels {
+			if seen[label.ID] {
+				continue
+			}
+			seen[label.ID] = true
 			labels = append(labels, label.Name)
 		}
 		return labels
@@ -1022,6 +1200,9 @@ func aggregateDashboardValues(values []float64, aggregation, measure string) flo
 }
 
 func (s *server) exportDashboard(w http.ResponseWriter, r *http.Request) {
+	if s.serveDashboardCounts(w, r, nil) {
+		return
+	}
 	data := s.workspaceData(r)
 	viewer := viewerID(s, data, r)
 	items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
@@ -1032,11 +1213,15 @@ func (s *server) exportDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "dashboard not found")
 		return
 	}
+	writeDashboardCSV(w, items[index], calculateDashboard(data, items[index]))
+}
+
+func writeDashboardCSV(w http.ResponseWriter, dashboard domain.Dashboard, results []domain.DashboardWidgetResult) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="dashboard-%s.csv"`, items[index].ID))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="dashboard-%s.csv"`, dashboard.ID))
 	writer := csv.NewWriter(w)
 	_ = writer.Write([]string{"widget_id", "widget_type", "widget_title", "value_json"})
-	for _, result := range calculateDashboard(data, items[index]) {
+	for _, result := range results {
 		raw, _ := json.Marshal(result.Value)
 		_ = writer.Write([]string{result.Widget.ID, result.Widget.Type, result.Widget.Title, string(raw)})
 	}
@@ -1308,6 +1493,25 @@ func (s *server) createMeeting(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	item := domain.Meeting{ID: opaqueID("meeting_"), OrganizerID: viewerID(s, data, r), AttendeeIDs: []string{}, TeamIDs: []string{}, ProjectIDs: []string{}, IssueIDs: []string{}, SubscriberIDs: []string{}, DurationMins: 30, CreatedAt: now, UpdatedAt: now}
 	applyMeetingInput(&item, input)
+	if len(item.IssueIDs) > 0 {
+		query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
+		if !s.authDisabled {
+			policy, access, err := s.requestIssueQueryAccess(r)
+			if err != nil {
+				respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+				return
+			}
+			query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, policy, access)
+		}
+		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, item.IssueIDs)
+		if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+			return
+		}
+		for id := range visible {
+			data.Issues = append(data.Issues, domain.Issue{ID: id})
+		}
+	}
 	if err := validateMeeting(data, &item); err != nil {
 		respondMutation(w, err, http.StatusCreated, nil)
 		return
@@ -1336,9 +1540,27 @@ func (s *server) updateMeeting(w http.ResponseWriter, r *http.Request) {
 	}
 	viewer := viewerID(s, data, r)
 	var updated domain.Meeting
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "meeting.updated", r.PathValue("id"), input, func(next *domain.Bootstrap) error {
+	id := r.PathValue("id")
+	// Even an attendee-only edit validates the meeting's current links.
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{
+		Retires: retiredRecords("settings", meetingsSettingsKey),
+		Resolve: func(data domain.Bootstrap) store.MutationScope {
+			var ids []string
+			for _, item := range store.DecodeSetting[domain.Meeting](data.Settings, meetingsSettingsKey) {
+				if item.ID == id {
+					ids = item.IssueIDs
+					break
+				}
+			}
+			if input.IssueIDs != nil {
+				ids = slices.Concat(ids, *input.IssueIDs)
+			}
+			return store.MutationScope{IssueIDs: normalizedStrings(ids)}
+		},
+	})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "meeting.updated", id, input, func(next *domain.Bootstrap) error {
 		items := settingCollection[domain.Meeting](*next, meetingsSettingsKey)
-		i := slices.IndexFunc(items, func(v domain.Meeting) bool { return v.ID == r.PathValue("id") })
+		i := slices.IndexFunc(items, func(v domain.Meeting) bool { return v.ID == id })
 		if i < 0 {
 			return errNotFound
 		}

@@ -5,7 +5,7 @@
     "ImportIssues": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The workspace existence check selects identity only with exact WorkspaceMetadata off dispatch; existing1000-record/16MiB transaction limits, native issue/history/index/count/sequence writes and no-publication behavior are unchanged. TestImportIssuesIdentityDifferential compares final SQL detail/list/version/order, labels/count/number sequence, idempotence, missing workspace, duplicate/empty IDs, oversized input and cancellation rollback with zero full metadata decodes.",
+      "reason": "The workspace existence check selects identity only with exact WorkspaceMetadata off dispatch. Import keeps the 1000-record/16 MiB transaction limits and writes the number sequence before the collection total, checked by TestImportIssuesSequenceBeforeTotal. TestImportIssuesIdentityDifferential compares final SQL detail/list/version/order, labels/count/number sequence, idempotence, missing workspace, duplicate/empty IDs, oversized input and cancellation rollback with zero full metadata decodes.",
       "accessors": [
         "WorkspaceMetadata"
       ]
@@ -69,10 +69,8 @@
         "server/server.releaseCIRecentReleases",
         "server/reviewImportRun.execute",
         "server/server.updateReviewImport",
-        "server/server.syncReview",
         "server/server.applyGitHubReviewActivity",
         "server/server.afterCodeReviewWebhook",
-        "server/server.writeBackReviewChange",
         "server/server.eraseMemberWorkspaceID",
         "server/server.unlinkedSCIMTeams",
         "server/server.scimWorkspaceSettings",
@@ -90,7 +88,6 @@
         "server/server.updateIssueSuggestionState",
         "server/server.runTriageIntelligence",
         "server/server.enqueueWebhookEvent",
-        "server/server.sendWelcomeMessage",
         "store/SQLiteStore.SetLastWorkspace",
         "store/SQLiteStore.IntegrationConnections",
         "store/SQLiteStore.createIssueRecords",

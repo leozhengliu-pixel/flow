@@ -100,7 +100,7 @@ export function composerDraft(type: ComposerDraftType, resourceId: string, userI
 export function readComposerDraft(type: ComposerDraftType, resourceId: string, workspaceId: string | undefined) {
   if (!localViewer || workspaceId === undefined) return
   const { value } = composerDraft(type, resourceId, localViewer, workspaceId)
-  if (value?.userId === localViewer && value.type === type && value.resourceId === resourceId && typeof value.body === 'string' && value.body.trim()) return value
+  if (value?.userId === localViewer && value.type === type && value.resourceId === resourceId && typeof value.body === 'string' && value.body.trim()) return { ...value, local: true }
 }
 
 export function writeComposerDraft(value: StoredComposerDraft, workspaceId: string) {

@@ -43,7 +43,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
-  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string) => void
+  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string, edit?: boolean) => void
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
@@ -139,12 +139,13 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             const force = forcedInvalidation.test(event.type)
             if (force || event.type === 'issue.deleted') {
               // A resync names the last event folded into it, so the event announced on arrival is named instead.
-              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id }
+              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id, appliedEventId: event.type === 'resync' ? event.id : undefined }
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
             if (scope && issueView && detailRef.current && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
-              window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+              // Task panels also listen here. The forced invalidation already requested history with a visibility check.
+              window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }), { historyInvalidated: true }))
             }
             // Both local and paged lists read the same badge independently of row recovery.
             if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
@@ -253,8 +254,14 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
       const verify = forcedInvalidation.test(event.type)
-      if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor)
-      else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
+      const notice = event.type === 'notification.created' ? event.payload?.entity as { issueId?: string; actor?: { id: string } } : undefined
+      const actor = event.type === 'issue.updated' ? event.actorId : notice?.issueId && notice.actor?.id
+      const worker = event.type === 'project.updated' && event.payload?.progressHistory === true && !event.actorId && !force && !event.payload.removedIssueIds?.length
+      if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) {
+        if (worker) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor, true)
+        else journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor)
+      } else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
+      else if (worker || actor && actor !== viewerId && !event.payload?.removedIssueIds?.length) journalRef.current?.(viewerId, workspaceKey, false, undefined, true)
       else journalRef.current?.(viewerId, workspaceKey)
       schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)
     }

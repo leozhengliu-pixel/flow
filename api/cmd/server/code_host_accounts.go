@@ -1009,9 +1009,8 @@ func (s *server) gitlabMemberOAuthView(connection *domain.IntegrationConnection)
 // getGitLabMemberOAuthApplication — GET /api/integrations/gitlab/{id}/oauth-application.
 // The secret is never returned.
 func (s *server) getGitLabMemberOAuthApplication(w http.ResponseWriter, r *http.Request) {
-	_, connection := s.gitlabConnectionSnapshot(r, strings.TrimSpace(r.PathValue("id")))
+	_, connection := s.gitlabConnectionSnapshot(w, r, strings.TrimSpace(r.PathValue("id")))
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.gitlabMemberOAuthView(connection))
@@ -1041,9 +1040,8 @@ func (s *server) putGitLabMemberOAuthApplication(w http.ResponseWriter, r *http.
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	data, connection := s.gitlabConnectionSnapshot(r, id)
+	data, connection := s.gitlabConnectionSnapshot(w, r, id)
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	raw, _ := json.Marshal(gitlabMemberOAuthApp(input))
@@ -1068,9 +1066,8 @@ func (s *server) deleteGitLabMemberOAuthApplication(w http.ResponseWriter, r *ht
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	data, connection := s.gitlabConnectionSnapshot(r, id)
+	data, connection := s.gitlabConnectionSnapshot(w, r, id)
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	_ = s.store.DeleteConnectorSecret(r.Context(), gitlabMemberOAuthSecretID(data.Workspace.URLKey, id))

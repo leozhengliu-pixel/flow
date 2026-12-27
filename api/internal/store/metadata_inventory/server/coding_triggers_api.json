@@ -7,26 +7,40 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "WorkspaceMetadataFields",
-        "workspaceData"
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Issue starts use the installed intake and review fields for approval and repository ranking.",
       "callers": [
         "server/server.startIssueCodingSession",
         "server/server.startReviewCodingSession"
+      ]
+    },
+    "startIssueCodingSession": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "The handler rebuilds the issue write authorization and uses the full viewer projection at the 64-header limit. TestCodingStartFreshAuthorization checks membership and grants during handoff. TestCodingStartVisibilityDifferential covers the long chain. TestCodingStartSkipsUnrelatedIssues counts unrelated reads and locks.",
+      "accessors": [
+        "workspaceDataWithError"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "The complete projection remains available for long parent chains on the coding start route.",
+      "callers": [
+        "POST /api/issues/{id}/coding-session (server/coding_triggers_api.go:22)",
+        "POST /api/issue-records/{id}/coding-session (server/coding_triggers_api.go:25)"
       ]
     },
     "startReviewCodingSession": {
       "owner": "P18",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "WorkspaceMetadataFieldsScoped",
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Review starts select the requested record and retain the review field fallback for slugs and large or historical collections.",
       "callers": [
-        "POST /api/reviews/{id}/coding-session (server/coding_triggers_api.go:25)"
+        "POST /api/reviews/{id}/coding-session (server/coding_triggers_api.go:26)"
       ]
     }
   }

@@ -1,6 +1,6 @@
 {
   "source": "server/automation_intake.go",
-  "unmigrated": 17,
+  "unmigrated": 16,
   "consumers": {
     "createPushSubscription": {
       "owner": "P21",
@@ -189,12 +189,11 @@
     },
     "retryWorkflowRun": {
       "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Admin/configuration, manual retry, or interactive integration/AI operation; not a normal active-user request or unconditional delivery/pulse/realtime tick probe.",
+      "status": "reviewed",
+      "reason": "One installed generation supplies the named run, definition and project. The request supplies viewer and credential access for issue visibility. TestWorkflowIssueKeyedReads covers the HTTP retry. TestWorkflowRetryReadFailures checks admission and authorization errors before the write.",
+      "accessors": ["BeginInstalledMetadataRead", "WorkflowRetry"],
+      "temperature": "hot",
+      "temperatureReason": "Manual retries use the workflow writer.",
       "callers": [
         "POST /api/workflow-runs/{runId}/retry -> retryWorkflowRun"
       ]
@@ -210,6 +209,7 @@
       "temperatureReason": "Manual runs and the 15-second workflow ticker use the workflow writers.",
       "callers": [
         "POST /api/workflows/{id}/run -> runWorkflowDefinition -> executeWorkflow -> runWorkflow",
+        "POST /api/workflow-runs/{runId}/retry -> retryWorkflowRun -> runWorkflow",
         "newHandler -> startWorkflowScheduler -> runWorkflow"
       ]
     },

@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -34,9 +36,7 @@ func (r *workflowRunInputs) close() {
 	r.issueHotInputs.close()
 }
 
-// workflowRunIssueNumbers folds the Number of every stored issue for the
-// point writer: the largest one and whether any issue exists. It runs only
-// when the definition creates an issue.
+// Only definitions with createIssue reserve the sequence.
 type workflowRunIssueNumbers func(context.Context) (largest int, found bool, err error)
 
 type workflowRetryOccurrenceKey struct{}
@@ -59,11 +59,9 @@ func workflowRunReceipt(ctx context.Context, node metadataLogicalNode) (metadata
 	return receipt, err
 }
 
-// loadWorkflowRunInputs selects the callback inputs from source. With numbers
-// nil, source carries every issue and its issues fold the next Number; the
-// point writer's source carries only the resource issue and numbers folds the
-// rest in SQL.
-func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadataLogicalSource, id, resourceType, resourceID string, numbers workflowRunIssueNumbers) (_ *workflowRunInputs, err error) {
+// Full images carry the sequence from their SQL snapshot. Point writes
+// reserve it after locking the resource issue.
+func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadataLogicalSource, id, resourceType, resourceID string, lastNumber int, numbers workflowRunIssueNumbers) (_ *workflowRunInputs, err error) {
 	if err := source.Retain(); err != nil {
 		return nil, err
 	}
@@ -246,14 +244,26 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 	}
 	issues, _, _ := metadataLogicalField("issues")
 	next, overflow := 1, false
+	headerFields := []string{"Number"}
+	if numbers == nil && len(createTeams) != 0 {
+		headerFields = append(headerFields, "ID", "Identifier")
+	}
 	if err := source.fields[issues].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		value, err := work.projectNode(ctx, node, "Number")
+		value, err := work.projectNode(ctx, node, headerFields...)
 		if err != nil {
 			return err
 		}
 		header := value.Interface().(domain.Issue)
+		remember := func(suffix string, valid bool) {
+			if n, err := strconv.Atoi(suffix); valid && err == nil && n != header.Number && n > lastNumber && n < math.MaxInt && strconv.Itoa(n) == suffix {
+				lastNumber = n
+			}
+		}
+		remember(strings.CutPrefix(header.ID, "issue_"))
+		dash := strings.LastIndexByte(header.Identifier, '-')
+		remember(header.Identifier[dash+1:], dash > 0)
 		if header.Number >= next {
 			next = header.Number + 1
 		}
@@ -306,10 +316,10 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			// order of the issues after it.
 			return nil, errWorkflowRunFullImage
 		}
-		next, overflow = 1, false
-		if found && largest >= 1 {
-			next = largest + 1
-		}
+		lastNumber = largest
+	}
+	if !overflow && lastNumber >= next {
+		next = lastNumber + 1
 	}
 	if overflow {
 		read.data.Issues = append(read.data.Issues, domain.Issue{Number: math.MaxInt})
@@ -323,10 +333,8 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 	return read, nil
 }
 
-// image patches the callback's results into r.source. labels, when not nil,
-// replaces the IssueCount of the labels at those ordinals (the point writer's
-// count delta; the full writer recounts the image afterwards).
-func (r *workflowRunInputs) image(ctx context.Context, labels, projects map[int]int) (*metadataLogicalSource, error) {
+// image patches the callback's results into r.source.
+func (r *workflowRunInputs) image(ctx context.Context) (*metadataLogicalSource, error) {
 	after := r.data
 	created := len(after.Issues) - len(r.before.Issues)
 	if created < 0 || len(after.WorkflowRuns) > 500 || len(after.WorkflowDefinitions) != len(r.before.WorkflowDefinitions) {
@@ -378,7 +386,7 @@ func (r *workflowRunInputs) image(ctx context.Context, labels, projects map[int]
 		return nil, err
 	}
 	shapes := map[string]metadataLogicalNode{}
-	for _, name := range []string{"issues", "workflowRuns", "notifications", "labels", "projects"} {
+	for _, name := range []string{"issues", "workflowRuns", "notifications"} {
 		index, _, _ := metadataLogicalField(name)
 		shape, err := legacyDiscussionShape(frames, r.source.fields[index].typ, false)
 		if err != nil {
@@ -430,14 +438,6 @@ func (r *workflowRunInputs) image(ctx context.Context, labels, projects map[int]
 		case "notifications":
 			if len(after.Notifications) > 0 {
 				return workflowRunAppendNotifications{base: node, shape: shapes[name], values: after.Notifications}, true, nil
-			}
-		case "labels":
-			if len(labels) > 0 {
-				return workflowRunLabelCounts{base: node, shape: shapes[name], counts: labels}, true, nil
-			}
-		case "projects":
-			if len(projects) > 0 {
-				return workflowRunLabelCounts{base: node, shape: shapes[name], counts: projects}, true, nil
 			}
 		}
 		return metadataAggregateStoredNode{node}, false, nil
@@ -528,26 +528,4 @@ func (n workflowRunAppendNotifications) nodeChildren(ctx context.Context, visit 
 		}
 	}
 	return ctx.Err()
-}
-
-// workflowRunLabelCounts keeps every label framed except the IssueCount of the
-// labels at the given ordinals.
-type workflowRunLabelCounts struct {
-	base, shape metadataLogicalNode
-	counts      map[int]int
-}
-
-func (n workflowRunLabelCounts) nodeType() reflect.Type           { return n.base.typ }
-func (n workflowRunLabelCounts) logicalBase() metadataLogicalNode { return n.shape }
-func (n workflowRunLabelCounts) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
-	return metadataAggregateMaterializeChildren(ctx, n, limit)
-}
-func (n workflowRunLabelCounts) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
-	return n.base.Children(ctx, func(index reflect.Value, node metadataLogicalNode) error {
-		var child metadataAggregateNode = metadataAggregateStoredNode{node}
-		if count, ok := n.counts[int(index.Int())]; ok {
-			child = legacyDiscussionNativeDelta{base: node, changed: map[string]reflect.Value{"IssueCount": reflect.ValueOf(count)}}
-		}
-		return visit(index, child)
-	})
 }

@@ -18,12 +18,12 @@ import (
 	"flow/api/internal/domain"
 )
 
-var scaleSnapshotMethods = strings.Fields(`WorkspaceMetadata WorkspaceMetadataForRead WorkspaceReadSnapshotReservation WorkspaceMetadataFields WorkspaceMetadataFieldsContext Bootstrap BootstrapFor BootstrapForContext BootstrapForUser PagedWorkspaceMetadata BeginWorkspaceRead MutateWorkspace MutateWorkspaceWithAggregate MutateWorkspaceAudited MutateWorkspaceMetadata workspaceData publicMetadata publicMetadataFrom legacyProjectConnectionMetadata mcpWorkspaceData mcpWorkspaceDataForTool chatAuthorizedMutation storedWorkspace loadWorkspaceState loadWorkspaceStamped decodeWorkspaceMetadata mutateFull mutateScoped mutateTeamMetadata WorkspaceMetadataScoped WorkspaceMetadataFieldsScoped MutateWorkspaceScoped MutateWorkspaceScopedWithAggregate MutateWorkspaceAppending MutateWorkspaceAppendingWithAggregate MutateWorkspaceResolved MutateWorkspaceResolvedWithAggregate ProjectScopedMetadata workspaceDataScoped ScanMetadataRecords StreamMetadataRecords BeginMetadataCollectionRead BeginMetadataArrayRead StreamMetadataArray MetadataCollectionsInSnapshot metadataCollectionsInSnapshot metadataRootCursorInSnapshot readRawMetadataLogicalSource readRawMetadataLogicalSourceValidated readRawMetadataLogicalSourceRoot readRawMetadataLogicalSourcePart workerLoopDefinition BeginFormerMembersRead ViewerVisibilityKeys BeginViewerVisibilityKeysRead BeginInstalledWorkspaceIdentityRead BeginInstalledTeamsWireRead BeginProjectTemplatesRead BeginGitLabConnectionConfigsRead BeginDueNotificationDeliveryRead BeginInstalledMetadataRead DefaultViewer BeginAccountRead BeginResourceWindowRead BeginAccountCollectionRead requestAccountSettings captureLogicalTestView
+var scaleSnapshotMethods = strings.Fields(`WorkspaceMetadata WorkspaceMetadataForRead WorkspaceReadSnapshotReservation WorkspaceMetadataFields WorkspaceMetadataFieldsContext Bootstrap BootstrapFor BootstrapForContext BootstrapForUser PagedWorkspaceMetadata BeginWorkspaceRead MutateWorkspace MutateWorkspaceWithAggregate MutateWorkspaceAudited MutateWorkspaceMetadata workspaceData publicMetadata publicMetadataFrom legacyProjectConnectionMetadata mcpWorkspaceData mcpWorkspaceDataForTool chatAuthorizedMutation storedWorkspace loadWorkspaceState loadWorkspaceStamped decodeWorkspaceMetadata mutateFull mutateScoped mutateTeamMetadata WorkspaceMetadataScoped WorkspaceMetadataFieldsScoped MutateWorkspaceScoped MutateWorkspaceScopedWithFallback MutateWorkspaceScopedWithAggregate MutateWorkspaceAppending MutateWorkspaceAppendingWithAggregate MutateWorkspaceResolved MutateWorkspaceResolvedWithAggregate ProjectScopedMetadata workspaceDataScoped ScanMetadataRecords StreamMetadataRecords BeginMetadataCollectionRead BeginMetadataArrayRead StreamMetadataArray MetadataCollectionsInSnapshot metadataCollectionsInSnapshot metadataRootCursorInSnapshot readRawMetadataLogicalSource readRawMetadataLogicalSourceValidated readRawMetadataLogicalSourceRoot readRawMetadataLogicalSourcePart workerLoopDefinition BeginFormerMembersRead ViewerVisibilityKeys BeginViewerVisibilityKeysRead BeginInstalledWorkspaceIdentityRead BeginInstalledTeamsWireRead BeginProjectTemplatesRead BeginGitLabConnectionConfigsRead BeginDueNotificationDeliveryRead BeginInstalledMetadataRead DefaultViewer BeginAccountRead BeginResourceWindowRead BeginAccountCollectionRead requestAccountSettings captureLogicalTestView
 BeginCycleScheduleRead MutateAgentSessionLifecycle CreateChatRequestAsk BeginLoopRunStartRead MutateLoopRunStart MutateLoopNextRun CreateTeamRecords BeginColdMetadataRead beginColdMetadataRead readMetadataLogicalWorkspaceAdmitted readLogicalWorkspaceWithFinish sweepAgentLiveWorkspace mutateBoundedScopedImage
 UpdatePortfolioProject CreatePortfolioDocument DeletePortfolioDocument
-BeginWorkflowRunPage BeginWorkflowScheduleRead MutateWorkflowRun BeginIntegrationDeliveryRead MutateIntegrationDelivery BeginAdvancedScheduleRead maintainAdvancedSchedulesAt MutateUserSettings
+BeginWorkflowRunPage WorkflowRetry BeginWorkflowScheduleRead MutateWorkflowRun BeginIntegrationDeliveryRead MutateIntegrationDelivery BeginAdvancedScheduleRead maintainAdvancedSchedulesAt MutateUserSettings
 BeginAPIKeySettingsRead BeginWebhookSettingsRead BeginApplicationWebhookSettingsRead ApplicationWebhookWorkspaceCount WebhookVisibleTeams beginSettingsReadSource AccountSettings BeginSavedSettingsRead
-BeginPulseUnreadRead`)
+BeginPulseUnreadRead ReviewEditMetadata reviewActionData`)
 
 func scaleRouteBinding(set *token.FileSet, call *ast.CallExpr) (string, error) {
 	var handler bytes.Buffer
@@ -335,6 +335,7 @@ func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 		`package probe; var callback = s.WithColdMetadataMutation`,
 		`package probe; var callback = s.withColdMetadataRequest`,
 		`package probe; func request() { _ = s.CycleVisibleInProjection(ctx, scope, id, credential) }`,
+		`package probe; var callback = s.WorkflowRetry`,
 		`package probe; func request() { _ = s.ProjectVisibleInProjection(ctx, scope, id, credential) }`,
 		`package probe; func request() { _ = s.ReadIssueSuggestion(ctx, id) }`,
 		`package probe; func request() { _ = s.VisitIssueSuggestions(ctx, visit) }`,
@@ -349,6 +350,8 @@ func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 		`package probe; func request() { _ = s.BeginTeamMaintenanceRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginPulseRead(ctx, key, true) }`,
 		`package probe; func request() { _ = s.BeginPulseUnreadRead(ctx, key) }`,
+		`package probe; func request() { _, _ = s.ReviewEditMetadata(ctx, key, ref, user, credential, false, false) }`,
+		`package probe; func request() { _, _ = s.reviewActionData(w, r, false) }`,
 		`package probe; func request() { _ = s.BeginPulseScheduleRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginNotificationVisibilityRead(ctx, access) }`,
 		`package probe; func request() { _ = s.BeginMemberDirectoryRead(ctx, key, true) }`,

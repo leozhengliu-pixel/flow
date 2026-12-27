@@ -1,21 +1,15 @@
 {
   "source": "server/review_writeback.go",
-  "unmigrated": 1,
+  "unmigrated": 0,
   "consumers": {
     "writeBackReviewChange": {
       "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "WorkspaceMetadata"
-      ],
+      "status": "reviewed",
+      "accessors": ["WorkspaceMetadataFieldsScoped", "WorkspaceMetadataFieldsContext", "MutateWorkspaceScopedWithFallback"],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "commentOnReview (api/cmd/server/reviews_api.go:280)",
-        "resolveReviewThread (api/cmd/server/reviews_api.go:375)"
-      ]
+      "temperatureReason": "Only comment and thread actions on connected reviews write back.",
+      "callers": ["server/server.commentOnReview", "server/server.resolveReviewThread"],
+      "reason": "TestReviewLargeSyncedDiscussion checks the review field fallback before pushing pending events and the local result write by exact ID. TestReviewWriteBackToGitHub checks comments and thread resolution."
     }
   }
 }

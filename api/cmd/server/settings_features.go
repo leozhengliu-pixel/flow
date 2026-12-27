@@ -1346,8 +1346,12 @@ func normalizeProjectStatusPositions(data *domain.Bootstrap) {
 }
 
 func (s *server) listWorkspaceIssueTemplates(w http.ResponseWriter, r *http.Request) {
+	data, err := s.workspaceDataWithError(r)
+	if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+		return
+	}
 	result := []domain.IssueTemplate{}
-	for _, template := range s.workspaceData(r).IssueTemplates {
+	for _, template := range data.IssueTemplates {
 		// Team templates (created through a team) and workspace templates narrowed to one team belong to that team's list.
 		if template.Scope == "workspace" && template.VisibilityTeamID == "" {
 			result = append(result, template)
@@ -1897,7 +1901,11 @@ func (s *server) exchangeOAuthToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listIntegrations(w http.ResponseWriter, r *http.Request) {
 	connections := []domain.IntegrationConnection{}
-	for _, connection := range s.workspaceData(r).IntegrationConnections {
+	data, ok := s.settingsFields(w, r, "integrationConnections")
+	if !ok {
+		return
+	}
+	for _, connection := range data.IntegrationConnections {
 		if supportedIntegration(connection.Provider) {
 			connections = append(connections, redactIntegrationConnection(connection))
 		}
@@ -2530,8 +2538,9 @@ func (s *server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) disconnectIntegrationConnection(w http.ResponseWriter, r *http.Request) {
 	provider, id := strings.ToLower(r.PathValue("provider")), r.PathValue("id")
-	metadata := s.workspaceData(r)
+	var metadata domain.Bootstrap
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "integration.disconnected", id, nil, func(data *domain.Bootstrap) error {
+		metadata.Workspace = data.Workspace
 		before := len(data.IntegrationConnections)
 		data.IntegrationConnections = slices.DeleteFunc(data.IntegrationConnections, func(item domain.IntegrationConnection) bool { return item.ID == id && item.Provider == provider })
 		if before == len(data.IntegrationConnections) {
@@ -2553,8 +2562,9 @@ func (s *server) disconnectIntegrationConnection(w http.ResponseWriter, r *http.
 
 func (s *server) disconnectIntegration(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(r.PathValue("provider"))
-	metadata := s.workspaceData(r)
+	var metadata domain.Bootstrap
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "integration.disconnected", provider, nil, func(data *domain.Bootstrap) error {
+		metadata = domain.Bootstrap{Workspace: data.Workspace, IntegrationConnections: slices.Clone(data.IntegrationConnections)}
 		before := len(data.IntegrationConnections)
 		data.IntegrationConnections = slices.DeleteFunc(data.IntegrationConnections, func(item domain.IntegrationConnection) bool { return item.Provider == provider })
 		if before == len(data.IntegrationConnections) {

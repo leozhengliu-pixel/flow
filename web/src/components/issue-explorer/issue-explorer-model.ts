@@ -1,3 +1,7 @@
+import { abortableDelay, currentReadSession } from '@/lib/api-client'
+import { issueCacheSummary } from '@/lib/issue-detail-cache'
+import { fetchIssueRecord } from '@/lib/api'
+import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesBulkAction, MyIssuesBulkActionOption } from '@/components/my-issues/my-issues-bulk-action-bar'
@@ -458,28 +462,56 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
   return [...changes].map(([estimate, ids]) => ({ ids, estimate }))
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+  const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal])
+  const deadline = abortableDelay(30_000, signal).then(() => { throw new Error('Issue read timed out') })
+  const load = async () => {
+    const results: T[] = []
+    for (let i = 0; i < ids.length; i += 6) {
+      signal.throwIfAborted()
+      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)))))
+    }
+    return results
+  }
+  return Promise.race([load(), deadline]).finally(() => timer.abort())
+}
+
+export async function executeExplorerBulkAction({ action, ids, value, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
+  selectLabel?: boolean
+  subscribersLoaded?: boolean
   ids: string[]
   value?: string
   data: BootstrapData
   issuesById: Map<string, Issue>
-  onUpdateIssue: (id: string, input: IssueUpdateInput) => Promise<Issue>
+  onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
   onDeleteIssues?: (ids: string[]) => Promise<void>
-}): Promise<Issue[] | void> {
+}): Promise<Issue[] | void | null> {
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') {
     if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
     return
   }
-  if (action.startsWith('copy')) { await copyIssues(action, ids, issuesById, data.workspace.urlKey); return }
+  if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data.workspace.urlKey)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
-    const selected = !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
+    const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
-  if (action === 'subscribers' && value != null) return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { subscriberIds: issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value] }) }))
+  if (action === 'subscribers' && value != null) {
+    const cached = (id: string) => { const row = issuesById.get(id); return subscribersLoaded || !row?.isSummary && !row?.needsDetailRefresh ? row : undefined }
+    const session = currentReadSession()
+    let rows: Issue[]
+    try {
+      rows = ids.every(cached) ? ids.map(id => issuesById.get(id)!) : await readBulkIssues(ids, data.workspace.urlKey, session, issueCacheSummary, cached)
+      session.throwIfAborted()
+    } catch { if (!session.aborted) toast.error('Could not load issue'); return null }
+    return Promise.all(rows.map(issue => {
+      const subscriberIds = issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value]
+      return data.issueCollectionPaged || issue.isSummary ? onUpdateIssue(issue.id, { subscriberIds, expectedVersion: issue.version }, issue) : onUpdateIssue(issue.id, { subscriberIds })
+    }))
+  }
   if (action === 'removeSubscribers') return Promise.all(ids.map(id => onUpdateIssue(id, { subscriberIds: [] })))
   if (action === 'unassignMe') return onUpdateIssues(ids, { assigneeId: '' })
   if (action === 'estimate' && value != null && value !== '') {
@@ -760,8 +792,9 @@ export function withoutMapKey(map: Map<string, string>, key: string) { const nex
 export function withMapKey(map: Map<string, string>, key: string, value: string) { const next = new Map(map); next.set(key, value); return next }
 
 async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById: Map<string, Issue>, workspaceSlug: string) {
-  const issues = ids.map(id => issuesById.get(id)).filter(Boolean) as Issue[]
-  const lines = issues.map(issue => {
+  const rows = ids.map(id => issuesById.get(id))
+  const complete = (issue?: Issue): issue is Issue => !!issue && !issue.isSummary && !issue.needsDetailRefresh
+  const text = (issues: Issue[]) => issues.map(issue => {
     const url = `${location.origin}/${workspaceSlug}/issue/${issue.identifier}`
     if (action === 'copyId') return issue.identifier
     if (action === 'copyUrl') return url
@@ -771,8 +804,30 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
     if (action === 'copyBranch') return `${issue.identifier.toLowerCase()}-${slug(issue.title)}`
     if (action === 'copyPrompt') return `${issue.identifier}: ${issue.title}\n\n${issue.description}`
     return `# ${issue.identifier}: ${issue.title}\n\n${issue.description}\n\n${url}`
-  })
-  await navigator.clipboard.writeText(lines.join('\n\n'))
+  }).join('\n\n')
+  const needsBody = action === 'copyDescriptionMarkdown' || action === 'copyContentMarkdown' || action === 'copyPrompt'
+  if (!needsBody || rows.every(complete)) return navigator.clipboard.writeText(text(rows.filter(issue => issue !== undefined)))
+
+  const session = currentReadSession()
+  let readFailed = false
+  const load = async () => {
+    try {
+      const parts = await readBulkIssues(ids, workspaceSlug, session, issue => text([issue]), id => complete(issuesById.get(id)) ? issuesById.get(id) : undefined)
+      session.throwIfAborted()
+      return parts.join('\n\n')
+    } catch (error) {
+      readFailed = true
+      if (!session.aborted) toast.error('Could not load issue')
+      throw error
+    }
+  }
+  try {
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write)
+      return await load().then(value => session.aborted ? undefined : navigator.clipboard.writeText(value))
+    const blob = load().then(value => { session.throwIfAborted(); return new Blob([value], { type: 'text/plain' }) })
+    void blob.catch(() => {}) // A refused write may never consume the item.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+  } catch (error) { if (!readFailed) throw error; return null }
 }
 
 function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }

@@ -80,6 +80,47 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it.each(['comment', 'initiative_update'] as const)('opens the server card after leaving a local %s mirror', type => {
+    const original = location.href
+    announceSessionChange(viewer.id)
+    try {
+      const draft = { ...first, type }
+      const field = () => screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update')
+      writeComposerDraft({ ...draft, userId: viewer.id, body: 'Mirror', updatedAt: '2026-08-01' }, data.workspace.id)
+      const page = render(activity([]))
+      expect(field()).toHaveTextContent('Mirror')
+      page.unmount()
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      render(activity([draft]))
+      expect(field()).toHaveTextContent(draft.body)
+      expect(api.updateDraft).not.toHaveBeenCalled()
+    } finally { history.replaceState(null, '', original); announceSessionChange() }
+  })
+
+  it('edits the newer card after typing and undoing in the local update', async ({ onTestFinished }) => {
+    const original = location.href
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { history.replaceState(null, '', original); announceSessionChange() })
+    const user = userEvent.setup()
+    writeComposerDraft({ ...first, type: 'initiative_update', userId: viewer.id, body: 'Mirror', updatedAt: '2026-08-01' }, data.workspace.id)
+    const field = () => screen.getByLabelText('Initiative update')
+    const page = render(activity([]))
+    await user.click(field())
+    await user.keyboard('!')
+    expect(field()).toHaveTextContent('!')
+    await user.keyboard('{Backspace}')
+    expect(field()).toHaveTextContent('Mirror')
+    page.unmount()
+    expect(api.updateDraft).not.toHaveBeenCalled()
+    history.replaceState(null, '', '?draftId=' + first.id)
+    const reopened = render(activity([first]))
+    expect(field()).toHaveTextContent(first.body)
+    await user.click(field())
+    await user.keyboard('!')
+    reopened.unmount()
+    expect(api.updateDraft).toHaveBeenCalledExactlyOnceWith(first.id, expect.objectContaining({ body: expect.stringMatching(/^(Shown!|!Shown)$/) }), expect.any(String))
+  })
+
   it.each(['saved', undefined])('opens the linked local comment alongside an update (server ID %s)', async (id) => {
     const original = location.href
     announceSessionChange(viewer.id)

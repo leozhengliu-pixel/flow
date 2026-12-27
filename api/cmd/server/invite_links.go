@@ -235,7 +235,9 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 		found := false
 		joined := false
 		joinedUserID := ""
+		var needDates bool
 		join := func(workspace *domain.Bootstrap) error {
+			found, joined, pendingID = false, false, ""
 			if workspace.WorkspaceInviteLink == nil || !workspace.WorkspaceInviteLink.Enabled || workspace.WorkspaceInviteLink.Token != input.Token {
 				return errNotFound
 			}
@@ -244,6 +246,11 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			}
 			if !s.authDisabled && (checkedID == "" || checkedID != workspace.Workspace.ID) {
 				pendingID = workspace.Workspace.ID
+				return store.ErrNoMutation
+			}
+			if !needDates && len(workspace.Members) == 0 && workspace.Workspace.CreatedAt.IsZero() {
+				// Undated development fixtures derive the join date from the earliest issue.
+				needDates = true
 				return store.ErrNoMutation
 			}
 			materializeDevelopmentMembers(workspace)
@@ -291,14 +298,34 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			found = true
 			return nil
 		}
-		err := s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
+		apply := func() error {
+			scope := store.MetadataRecordScope{
+				Fields: []string{"workspaceInviteLink"},
+				Read:   []store.RecordKey{{Kind: "workspaceSettings", ID: "inviteLinksEnabled"}},
+			}
+			if s.authDisabled || checkedID != "" {
+				// Members are inline. Email matching uses the current user directory.
+				scope.Fields = append(scope.Fields, "members", "users")
+			}
+			count, full := -1, false
+			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &count, &full)
+			err := s.store.MutateWorkspaceScoped(ctx, key, "workspace_invite_link.joined", "", nil, scope, join)
+			if err == nil && (needDates || full) {
+				return s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
+			}
+			if count >= 0 {
+				membership.IssueCount = count
+			}
+			return err
+		}
+		err := apply()
 		if err == nil && pendingID != "" {
 			// The writer found a newer link. Check outside the lock, then validate the link again.
 			if !checkMember(pendingID) {
 				return
 			}
 			checkedID = pendingID
-			err = s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
+			err = apply()
 		}
 		if err == nil && found {
 			if joined {
@@ -360,7 +387,10 @@ func (s *server) rotateSCIMToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listOAuthAppFailures(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, ok := s.settingsFields(w, r, "webhookFailureEvents", "webhooks")
+	if !ok {
+		return
+	}
 	appID := r.PathValue("id")
 	result := make([]domain.WebhookFailureEvent, 0)
 	for _, item := range data.WebhookFailureEvents {
@@ -379,7 +409,10 @@ func (s *server) listOAuthAppFailures(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listOAuthSyncGroupRequests(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, ok := s.settingsFields(w, r, "oauthSyncGroupRequests")
+	if !ok {
+		return
+	}
 	appID := r.PathValue("id")
 	result := make([]domain.OAuthSyncGroupRequest, 0)
 	for _, item := range data.OAuthSyncGroupRequests {

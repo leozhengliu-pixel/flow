@@ -168,6 +168,8 @@ func (s *SQLiteStore) ProjectScopedMetadata(ctx context.Context, workspace, prin
 	return data, nil
 }
 
+var reviewPageEvents = []string{"review.submitted", "review.commented", "review.thread_resolved", "review.written_back"}
+
 // MutateWorkspaceScoped and its aggregate variant declare metadata inputs.
 // Authorization remains in the existing middleware/callback. Off mode forwards
 // the original context unchanged; no scope, verification, or flag is injected.
@@ -201,6 +203,21 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 	return s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
+}
+
+// MutateWorkspaceScopedWithFallback keeps the full writer on cold customer
+// merge and review routes. The callback performs only the local change.
+func (s *SQLiteStore) MutateWorkspaceScopedWithFallback(ctx context.Context, workspace, event, aggregate string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) error) error {
+	if !s.BoundedMetadataEnabled() || event == "customer.merged" && (ctx.Value(expectedAuthzEpochKey{}) != nil || ctx.Value(issueFamilyAccessKey{}) != nil) {
+		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
+	}
+	err := s.MutateWorkspaceScoped(ctx, workspace, event, aggregate, payload, scope, mutate)
+	reviewPage := errors.Is(err, ErrMetadataPageBudget) && slices.Contains(reviewPageEvents, event)
+	merge := event == "customer.merged" && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery))
+	if (reviewPage || merge) && !MayHaveCommitted(err) {
+		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
+	}
+	return err
 }
 
 func (s *SQLiteStore) MutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -238,7 +255,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	if original, selected := metadataRecordScopeFromContext(ctx); selected && !projectRecordSelectionEnabled(ctx) {
 		fields, fieldScoped = metadataRecordFields(original), true
 	}
-	metadataOnly := metadataOnlyMutation(event, payload)
+	join, joining := ctx.Value(inviteLinkJoinKey{}).(inviteLinkJoin)
+	joining = joining && event == "workspace_invite_link.joined"
+	merge := event == "customer.merged" && len(scope.Write) == 2
+	metadataOnly := joining || merge || metadataOnlyMutation(event, payload)
 	legacyFieldScoped := !projectRecordSelectionEnabled(ctx) && !metadataTeamMutation(event, payload) && metadataOnly && fieldScoped
 	if legacyFieldScoped && !slices.Contains(fields, "users") {
 		refreshActor = false
@@ -271,7 +291,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	if metadataScopeResolver(ctx) != nil {
 		reservation += 8 << 20
 	}
-	if policyWrite && selection && !policyFields {
+	if policyWrite && selection && (!policyFields || joining) {
 		// Its policy changes only through the viewer: the policy image is
 		// read and derived once each at its installed size.
 		reservation += s.selectionPolicyWork(workspace)
@@ -487,6 +507,29 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
+		if joining && hasActor && join.checkedID == workspaceID {
+			if tx.dialect != "sqlite" {
+				if s.metadataResidency.requireCoverage {
+					if err := lockDocumentJournalMode(ctx, tx); err != nil {
+						return err
+					}
+				}
+				if err := lockMembershipRows(ctx, tx, workspaceID, false, actor.ID); err != nil {
+					return err
+				}
+			}
+			if err := s.refuseErasedMember(ctx, tx, workspaceID, actor.ID); err != nil {
+				return err
+			}
+			var status string
+			err := tx.QueryRowContext(ctx, "SELECT status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, actor.ID).Scan(&status)
+			if err == nil && status != "active" {
+				return ErrAuthForbidden
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		var sessionStart, sessionEnd string
 		if isSummary {
 			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
@@ -552,10 +595,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return errMutationCopyStale
 		}
 		if !exactSource {
-			if isSummary || s.coordinator != nil || rebuildStartDate && s.metadataResidency.requireCoverage {
+			if joining || isSummary || s.coordinator != nil || rebuildStartDate && s.metadataResidency.requireCoverage {
 				return errMutationCopyStale
 			}
-			if viewWrite != nil {
+			if viewWrite != nil || merge {
 				recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
 				return ErrConcurrentWrite
 			}
@@ -574,6 +617,18 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			tx.familyDeadline, err = sessionDeadline(sessionStart, sessionEnd, time.Duration(days)*24*time.Hour)
 			if err != nil || !time.Now().Before(tx.familyDeadline) {
 				return ErrAuthForbidden
+			}
+		}
+		if joining && slices.Contains(scope.Fields, "members") {
+			// Only an empty team directory needs development initialization.
+			index, _, _ := metadataLogicalField("teamMembers")
+			n, _, err := metadataLogicalCollectionSize(ctx, logicalSource.fields[index])
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				scope.Fields = append(slices.Clone(scope.Fields), "teams", "teamMembers")
+				ctx = WithMetadataRecords(ctx, scope)
 			}
 		}
 		var viewInputs *ResourceRead
@@ -599,6 +654,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err != nil {
 				return err
 			}
+		}
+		if viewWrite != nil || merge {
 			viewInputs = &ResourceRead{store: s}
 			defer viewInputs.Close()
 			// apply owns the generation throughout this attempt.
@@ -606,9 +663,20 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			viewInputs.source = logicalSource
-			scope, err = viewWrite.selectRecords(ctx, viewInputs, scope, actor.ID)
+			if merge {
+				scope, err = customerMergeRecords(ctx, viewInputs, scope)
+			} else {
+				scope, err = viewWrite.selectRecords(ctx, viewInputs, scope, actor.ID)
+			}
 			if err != nil {
 				return err
+			}
+			if merge && tx.dialect != "sqlite" {
+				// Match project edits by locking the selection before the account write.
+				keys := append(slices.Clone(scope.Read), scope.Write...)
+				if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+					return err
+				}
 			}
 			ctx = WithMetadataRecords(ctx, scope)
 			// This callback owns no issue/content inputs. Preserve the
@@ -647,17 +715,21 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			loadScope, inlineFields, inputLimit, releaseInline, err := s.prepareScopedInlineSelection(ctx, tx, workspace, logicalSource, scope)
+			if joining && err == ErrMetadataWorkBudget && slices.Contains(scope.Fields, "users") {
+				*join.full = true
+				return ErrNoMutation
+			}
 			if err != nil {
 				return err
 			}
 			defer releaseInline()
-			if viewInputs != nil {
+			if viewWrite != nil {
 				inputLimit, err = viewInputs.savedViewInputLimit(ctx, loadScope, inputLimit)
 				if err != nil {
 					return err
 				}
 			}
-			streamedScoped = streamedScoped || len(inlineFields) != 0
+			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			if prepared != nil && (!exactSource || !prepared.matches(ctx, logicalSource, loadScope, role, teams, activeActor)) {
 				prepared.before, prepared.next, prepared.validationBefore = domain.Bootstrap{}, domain.Bootstrap{}, domain.Bootstrap{}
 				prepared = nil
@@ -666,7 +738,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if prepared != nil {
 				before = prepared.before
 			} else {
-				before, err = logicalSource.Select(ctx, loadScope, inputLimit)
+				inputCtx := ctx
+				if slices.Contains(reviewPageEvents, event) {
+					inputCtx = context.WithValue(ctx, scopedReviewInputKey{}, true)
+				}
+				before, err = logicalSource.Select(inputCtx, loadScope, inputLimit)
 				if err != nil {
 					return err
 				}
@@ -675,6 +751,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if !streamedScoped {
 				storageBefore, err = s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
 				if err != nil {
+					return err
+				}
+			} else if tx.dialect != "sqlite" && len(scope.Write) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event) {
+				if _, err := lockRecordRows(ctx, tx, workspace, scope.Write[:1], true); err != nil {
 					return err
 				}
 			}
@@ -778,6 +858,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				revalidated := metadataScopeResolver(ctx) != nil || refreshComplete || selectionRefreshed
 				aggregate, err = s.runScopedMetadataCallback(ctx, tx, workspace, &next, &validationBefore, actorState, revalidated, callback, nil)
 				if err != nil {
+					return err
+				}
+			}
+			if joining {
+				const total = "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND scope_id=''"
+				if err := tx.QueryRowContext(ctx, total, workspace).Scan(join.count); err != nil {
 					return err
 				}
 			}
@@ -1157,7 +1243,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		ctx = s.withInstalledRecordOrdinals(ctx, workspace)
 	}
 	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
-	if viewWrite != nil && s.coordinator == nil {
+	if (viewWrite != nil || merge) && s.coordinator == nil {
 		refresh = func(error) error { return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace)) }
 	} else if profileFactory != nil && integrationDeliveryStreamEvent(ctx) != "" {
 		refresh = s.refreshIntegrationDeliveryConflict(ctx, workspace)
@@ -1424,6 +1510,56 @@ func scanMetadataHeaders(ctx context.Context, tx *sqlTx, workspace, kind string,
 		}
 		last, started, ordinal = page[len(page)-1].id, true, page[len(page)-1].order
 	}
+}
+
+type inviteLinkJoinKey struct{}
+type inviteLinkJoin struct {
+	checkedID string
+	count     *int
+	full      *bool
+}
+
+// WithInviteLinkJoin binds the member precheck and response count to the
+// scoped join only. Ordinary callbacks still receive the issues themselves.
+func WithInviteLinkJoin(ctx context.Context, checkedID string, count *int, full *bool) context.Context {
+	return context.WithValue(WithScopedSelectionWrite(ctx), inviteLinkJoinKey{}, inviteLinkJoin{checkedID, count, full})
+}
+
+// Use the locked generation because the filter index omits archived and unlinked requests.
+func customerMergeRecords(ctx context.Context, owner *ResourceRead, scope MetadataRecordScope) (MetadataRecordScope, error) {
+	source, target := scope.Write[0].ID, scope.Write[1].ID
+	projects := map[string]bool{}
+	fields := []string{"ID", "CustomerID", "ProjectID", "Customers", "ResourceType", "ResourceID"}
+	for _, kind := range []string{"customerRequests", "projects", "favorites", "subscriptions"} {
+		err := visitDirectoryHeaders(ctx, owner, kind, fields, func(_ metadataLogicalNode, value reflect.Value) error {
+			id, match := value.FieldByName("ID").String(), false
+			switch item := value.Interface().(type) {
+			case domain.CustomerRequest:
+				match = item.CustomerID == source || item.CustomerID == target
+				if match {
+					projects[item.ProjectID] = true
+				}
+			case domain.Project:
+				match = slices.Contains(item.Customers, source)
+				if match && (!projects[id] || id == "") {
+					return ErrMetadataRecordQuery
+				}
+			default:
+				match = value.FieldByName("ResourceType").String() == "customer" && value.FieldByName("ResourceID").String() == source
+			}
+			if match {
+				scope.Write = append(scope.Write, RecordKey{kind, id})
+			}
+			if len(scope.Read)+len(scope.Write) > MetadataRecordBatchMaxKeys {
+				return ErrMetadataPageBudget
+			}
+			return nil
+		})
+		if err != nil {
+			return scope, err
+		}
+	}
+	return scope, validateMetadataRecordScope(scope)
 }
 
 type scopedSelectionWriteKey struct{}

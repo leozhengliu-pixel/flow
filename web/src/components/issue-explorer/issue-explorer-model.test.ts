@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
+import * as api from '@/lib/api'
+import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-types'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
@@ -156,6 +159,163 @@ describe('issue explorer workflow model', () => {
     expect(explorerBoardGroupUpdate(row, 'project', 'project-none', data)).toEqual({ projectId: '' })
     expect(explorerBoardGroupUpdate(row, 'cycle', 'cycle-none', data)).toEqual({ cycleId: '' })
     expect(explorerBoardGroupUpdate(row, 'team', 'team-other', data)).toEqual({})
+  })
+
+  describe('bulk clipboard timing', () => {
+    class Item {
+      data: Record<string, Promise<Blob>>
+      constructor(data: Record<string, Promise<Blob>>) { this.data = data }
+    }
+
+    function setup() {
+      const data = makeBootstrap({ issueCollectionPaged: true })
+      const full = makeIssue()
+      const summary = makeIssue({ isSummary: true, description: '' })
+      const read = vi.spyOn(api, 'fetchIssueRecord').mockResolvedValue(full)
+      const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+      const copied: string[] = []
+      const writeText = vi.fn(async (text: string) => { copied.push(text) })
+      const write = vi.fn(async ([item]: Item[]) => {
+        const blob = await item.data['text/plain']
+        copied.push(await blob.text())
+      })
+      vi.stubGlobal('ClipboardItem', Item)
+      vi.stubGlobal('navigator', { clipboard: { write, writeText } })
+      const copy = (issue = summary) => executeExplorerBulkAction({
+        action: 'copyDescriptionMarkdown', ids: [issue.id], issuesById: new Map([[issue.id, issue]]),
+        data, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(),
+      })
+      return { full, read, error, copied, writeText, write, copy }
+    }
+
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+    it.each([true, false])('cancels pending copy on session change with item support %s', async supported => {
+      const { read, copied, copy, full } = setup()
+      if (!supported) vi.stubGlobal('ClipboardItem', undefined)
+      let respond!: (issue: Issue) => void
+      read.mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
+      const pending = copy()
+      const signal = read.mock.calls[0][1]!
+      expect(signal.aborted).toBe(false)
+      cancelPendingReads()
+      expect(signal.aborted).toBe(true)
+      respond(full)
+      await pending
+      expect(copied).toEqual([])
+    })
+
+    it('starts the write during the click before the first record arrives', async () => {
+      const { full, read, copied, write, writeText, copy } = setup()
+      let respond!: (issue: Issue) => void
+      read.mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
+      const pending = copy()
+      expect(write).toHaveBeenCalledOnce()
+      const plain = write.mock.calls[0][0][0].data['text/plain']
+      expect(plain).toBeInstanceOf(Promise)
+      expect(copied).toEqual([])
+      respond(full)
+      await pending
+      expect((await plain).type).toBe('text/plain')
+      expect(copied).toEqual([full.description])
+      expect(writeText).not.toHaveBeenCalled()
+    })
+
+    it('rejects the pending item on a failed read and reports it once', async () => {
+      const { read, error, copied, write, writeText, copy } = setup()
+      read.mockRejectedValueOnce(new Error('offline'))
+      await copy()
+      expect(write).toHaveBeenCalledOnce()
+      expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+      expect(copied).toEqual([])
+      expect(writeText).not.toHaveBeenCalled()
+    })
+
+    it('waits for the description before using writeText without ClipboardItem', async () => {
+      const { full, write, writeText, copy } = setup()
+      vi.stubGlobal('ClipboardItem', undefined)
+      const pending = copy()
+      expect(writeText).not.toHaveBeenCalled()
+      await pending
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(full.description)
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('writes complete records directly during the click', async () => {
+      const { full, read, write, writeText, copy } = setup()
+      const pending = copy(full)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(full.description)
+      await pending
+      expect(read).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('propagates a refused clipboard without retrying or reporting a read error', async () => {
+      const { write, writeText, error, copy } = setup()
+      const refusal = new Error('denied')
+      write.mockRejectedValueOnce(refusal)
+      await expect(copy()).rejects.toBe(refusal)
+      expect(writeText).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    })
+  })
+
+  it('formats a copy batch before fetching the next one', async () => {
+    const ids = Array.from({ length: 7 }, (_, i) => String(i))
+    const writeText = vi.fn()
+    let formatted = 0, atSeventh = 0
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => {
+      if (id === '6') atSeventh = formatted
+      return { ...makeIssue({ id }), get description() { formatted++; return id } }
+    })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action: 'copyPrompt', ids, data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(atSeventh).toBe(6)
+      expect(writeText).toHaveBeenCalledOnce()
+    } finally { read.mockRestore() }
+  })
+
+  it.each(['copyDescriptionMarkdown', 'copyContentMarkdown', 'copyPrompt'] as const)('loads summary bodies in order for %s with at most six reads at once', async action => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const ids = Array.from({ length: 8 }, (_, i) => String(i))
+    const issuesById = new Map(ids.map(id => [id, makeIssue({ id, description: '', isSummary: true })]))
+    issuesById.set('3', makeIssue({ id: '3', description: 'Body 3' }))
+    const combine = vi.spyOn(AbortSignal, 'any')
+    let active = 0, peak = 0
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      return makeIssue({ id, description: 'Body ' + id })
+    })
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action, ids, data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(writeText.mock.calls[0][0].match(/Body \d/g)).toEqual(ids.map(id => 'Body ' + id))
+      expect(read).toHaveBeenCalledTimes(7)
+      const index = combine.mock.calls.findIndex(([inputs]) => inputs.includes(currentReadSession()))
+      expect(index).toBeGreaterThanOrEqual(0)
+      const signal = combine.mock.results[index].value
+      expect(read).toHaveBeenCalledWith('0', signal, data.workspace.urlKey)
+      expect(read.mock.calls.every(([, input]) => input === signal)).toBe(true)
+      expect(peak).toBeLessThanOrEqual(6)
+    } finally { combine.mockRestore(); read.mockRestore() }
+  })
+
+  it('reports a failed summary read without copying a partial selection', async () => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const issuesById = new Map([['one', makeIssue()], ['two', makeIssue({ id: 'two', isSummary: true })]])
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockRejectedValue(new Error('offline'))
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action: 'copyPrompt', ids: ['one', 'two'], data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(writeText).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith('Could not load issue')
+    } finally { read.mockRestore(); error.mockRestore() }
   })
 
   it('executes bulk label, subscriber, batch, and clipboard actions', async () => {

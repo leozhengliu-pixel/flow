@@ -298,7 +298,7 @@ func routeTriageIssue(data *domain.Bootstrap, issue *domain.Issue, now time.Time
 		if rule.Priority != nil {
 			issue.Priority, issue.PriorityLabel = *rule.Priority, priorityLabel(*rule.Priority)
 		}
-		issue.Labels = append(issue.Labels, labelsByID(data, rule.LabelIDs)...)
+		issue.Labels = append(issue.Labels, labelsByID(data, keepStrings(rule.LabelIDs, func(id string) bool { return !slicesContainsIssueLabel(issue.Labels, id) }))...)
 		data.TriageAssignments = append(data.TriageAssignments, domain.TriageAssignment{ID: idgen.New("triage_assignment_"), IssueID: issue.ID, RuleID: rule.ID, ResponsibilityID: resp.ID, AssigneeID: userID, CreatedAt: now})
 		applyTriageResponsibility(data, settings, issue, now, initiator)
 		return
@@ -562,14 +562,27 @@ func (workflowAlreadySucceededError) Error() string { return "This workflow run 
 func (workflowAlreadySucceededError) Unwrap() error { return errConflict }
 
 func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	runID := r.PathValue("runId")
-	index := slices.IndexFunc(data.WorkflowRuns, func(item domain.WorkflowRun) bool { return item.ID == runID })
-	if index < 0 {
+	var prior domain.WorkflowRun
+	read, ok, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
+	if err == nil && ok {
+		data, access, accessErr := s.requestIssueQueryAccess(r)
+		if err = accessErr; err == nil {
+			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
+			if !s.authDisabled {
+				query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, data, access)
+			}
+			prior, err = read.WorkflowRetry(r.Context(), r.PathValue("runId"), data, query)
+		}
+		read.Close()
+	}
+	if writeAuthorizationReadFailure(w, r, err) {
+		setCreateReceiptRefused(w, !store.MayHaveCommitted(err))
+		return
+	}
+	if prior.ID == "" {
 		writeError(w, http.StatusNotFound, "workflow run not found")
 		return
 	}
-	prior := data.WorkflowRuns[index]
 	if prior.Status == "succeeded" {
 		writeError(w, http.StatusConflict, workflowAlreadySucceededError{}.Error())
 		return

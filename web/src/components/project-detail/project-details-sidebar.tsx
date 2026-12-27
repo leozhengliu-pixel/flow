@@ -1,3 +1,4 @@
+import { unestimatedPageIds } from '@/components/issue-explorer/paged-issue-list-cache'
 import { AppLink } from '@/components/ui/app-link'
 import { matchesSearch } from '@/lib/search-match'
 import { DisclosureTriangle } from '@/components/ui/disclosure-triangle'
@@ -119,8 +120,15 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   const showSummarySections = tab !== 'activity'
   const historyWorkspace = showSummarySections && progressOpen && scopeCount > 0 && canShowProgressGraph(project) ? data?.workspace.urlKey : undefined
   const lastIssueEdit = useMemo(() => projectIssues.reduce((latest, issue) => issue.updatedAt > latest ? issue.updatedAt : latest, ''), [projectIssues])
-  const historyRevision = JSON.stringify([project.updatedAt, project.teamIds, data?.viewerRole, scopeCount, started, completed, lastIssueEdit])
-  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision)
+  const paged = data?.issueCollectionPaged
+  const historyRevision = JSON.stringify([project.updatedAt, project.teamIds, data?.viewerRole, scopeCount,
+    paged ? data.sync?.authzEpoch : [started, completed, lastIssueEdit]])
+  // Status totals omit changes between unstarted and canceled and changes in point values.
+  const unestimated = useMemo(() => paged && projectIssues.length ? unestimatedPageIds(viewer.id, historyWorkspace) : undefined, [historyWorkspace, paged, projectIssues, viewer.id])
+  const scopeInputs = useMemo(() => paged ? projectIssues
+    .filter(issue => issue.estimate != null || !unestimated?.has(issue.id) || !['started', 'completed'].includes(issue.state.type))
+    .map(issue => JSON.stringify([issue.id, issue.state.type, issue.estimate, issue.pendingEstimate])).sort().join('|') : '', [paged, projectIssues, unestimated])
+  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged, `${started}:${completed}:${scopeInputs}`)
   const reorderMilestone = (sourceId: string, targetId: string, edge: 'before'|'after') => {
     const ids = (project.milestones ?? []).map(item => item.id)
     const withoutSource = ids.filter(id => id !== sourceId)

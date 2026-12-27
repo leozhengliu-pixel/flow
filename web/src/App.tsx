@@ -381,7 +381,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -410,6 +410,7 @@ import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
+import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
@@ -901,6 +902,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
+  useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);
@@ -1948,6 +1950,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
   const historyRefreshSequence = useRef(0);
+  const initialHistory = useRef<AbortController | undefined>(undefined);
   const issueVisit = useRef<IssueVisit | undefined>(undefined);
   useEffect(() => () => issueVisit.current?.abort(), [openLocalWorkspace, session?.user.id]);
   const recordIdentifier = route.kind === 'issue' ? route.identifier : '';
@@ -2021,6 +2024,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const scope = historyLocalWorkspaceId ? { workspaceId: historyLocalWorkspaceId, workspaceKey: workspace, viewerId } : undefined;
     const controller=new AbortController();
     const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
+    initialHistory.current = controller;
     const sequence=++historyRefreshSequence.current;
     const warmHistory = scope && issueVisit.current?.takeHistory(id, scope, syncClient);
     if (!warmHistory) setIssueHistoryState({key,loading:true,error:false});
@@ -2057,15 +2061,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectOverviewPending = route.kind === "project" && route.tab === "overview" && projectBodyPending;
   useEffect(() => {
     let active:AbortController|undefined;
-    const refresh = async (event: Event) => {
-      const issueId = (event as CustomEvent<string>).detail;
-      if (historyIssueId !== issueId) return;
+    let lastForce: string | undefined;
+    const refresh = async (issueId: string, verifyWorkspace?: string) => {
       active?.abort();
       const controller=new AbortController();active=controller;
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
       const sequence = ++historyRefreshSequence.current;
-      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true);
-      if (signal.aborted || sequence !== historyRefreshSequence.current) return;
+      const failed = () => {
+        if (!signal.aborted && sequence === historyRefreshSequence.current)
+          setIssueHistoryState({key:`${verifyWorkspace ?? data?.workspace.urlKey}:${issueId}`,loading:false,error:true});
+      };
+      if (verifyWorkspace) {
+        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal).catch(failed);
+        if (signal.aborted || !visible || !visible.ids.includes(issueId)) return;
+      }
+      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true).catch(failed);
+      if (!context || signal.aborted || sequence !== historyRefreshSequence.current) return;
+      active = undefined;
       dispatchData(current => current && current.workspace.urlKey === data?.workspace.urlKey && current.viewer.id===data?.viewer.id && syncScopeMatches(current,syncClient) ? { ...current,
         comments: { ...current.comments, [issueId]: context.comments }, activities: { ...current.activities, [issueId]: context.activities },
         issueHistoryCursors: { ...current.issueHistoryCursors, [issueId]: { commentsCursor: context.commentsCursor, activitiesCursor: context.activitiesCursor } },
@@ -2073,9 +2085,35 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
       setIssueHistoryState({key:`${data?.workspace.urlKey}:${issueId}`,loading:false,error:false});
     };
-    const listener = (event: Event) => { void refresh(event).catch(() => undefined) };
+    const edits = accessReadWindow(910);
+    const listener = (event: Event) => {
+      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId || 'historyInvalidated' in event) return;
+      const read = () => { void refresh(historyIssueId).catch(() => undefined) };
+      if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
+      else { edits.cancel(); read(); }
+    };
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
+      const eventId = detail.appliedEventId ?? detail.eventId;
+      if (eventId && eventId === lastForce) return;
+      lastForce = eventId;
+      edits.cancel(); active?.abort(); initialHistory.current?.abort();
+      if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
+    };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     window.addEventListener('flow-issue-history-changed', listener);
-    return () => { active?.abort(); window.removeEventListener('flow-issue-history-changed', listener) };
+    return () => {
+      if (historyIssueId && (active || edits.pending())) dispatchData(current => {
+        if (!current || current.workspace.urlKey !== data?.workspace.urlKey || current.viewer.id !== data?.viewer.id) return current;
+        const issueHistoryCursors = { ...current.issueHistoryCursors };
+        delete issueHistoryCursors[historyIssueId];
+        return { ...current, issueHistoryCursors };
+      });
+      edits.cancel(); active?.abort();
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
+      window.removeEventListener('flow-issue-history-changed', listener);
+    };
   }, [historyIssueId, historyNavigationKey, historyLocation, data?.workspace.urlKey, data?.viewer.id, syncClient]);
   useEffect(() => {
     const resolved = (event: Event) => {
@@ -2286,6 +2324,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     selectedSavedView?.id ??
     selectedProjectSavedView?.id;
   useEffect(() => {
+    if (data && !viewedResourceType && recordedResource.current.startsWith(`${data.workspace.id}:project:`)) {
+      recordedResource.current = "";
+    }
     if (!data || !viewedResourceType || !viewedResourceId || historyUnverified) return;
     const key = `${data.workspace.id}:${viewedResourceType}:${viewedResourceId}`;
     if (recordedResource.current === key) return;
@@ -2536,6 +2577,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // consumer, so a parallel SSE patch must not replace its version.
       if (localIssueRoute && localBaselineCursor !== undefined &&
           (action.kind === 'resync' || action.kind === 'refetch' || /^(issue|attachment|comment)\./.test(event.type))) return;
+      if (data.issueCollectionPaged) {
+        const changed = action.kind === 'refetch' ? action.issueIds : action.kind === 'resync' && event.type === 'issue.updated' && event.aggregateId ? [event.aggregateId] : [];
+        const issueIds = Array.isArray(event.payload?.removedIssueIds) ? changed.concat(event.payload.removedIssueIds) : changed;
+        if (issueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds } satisfies IssueQueryInvalidation }));
+      }
       if (action.kind === 'entity') {
         // Documents, projects, initiatives and team renames apply from the viewer's projected payload (realtime-entity-sync).
         await runEntityPlan(action.plan, event, {
@@ -2552,7 +2598,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
         if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
-          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+          const foreignEdit = !mixedIssueEdits.has(event) && event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
+          window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }), { foreignEdit }));
         }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
@@ -2580,6 +2627,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const held = new Set((dataRef.current?.issues ?? []).map(issue => issue.id));
         const wanted = action.issueIds.filter(id => !gone.has(id) && held.has(id));
         if (gone.size) setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !gone.has(issue.id)) }) : current);
+        if (data.issueCollectionPaged && !wanted.length && !gone.size)
+          setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? { ...current, issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1 } : current);
         if (wanted.length) {
           const returned = new Set<string>();
           for (let start = 0; start < wanted.length; start += 500) {
@@ -3220,7 +3269,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     const latestIssue = () => stillInWorkspace() ? dataRef.current?.issues.find(item => item.id === issue.id) : undefined;
     const stored = latestIssue() ?? data?.issues.find(item => item.id === issue.id) ?? issue;
-    const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: stored.version });
+    const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: input.expectedVersion ?? stored.version });
     if (queued) {
       const reportFailure = (error: unknown) => {
         if (!stillInWorkspace()) return;
@@ -3246,7 +3295,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const version = confirmation.rebaseVersion;
           // Only advance the local version if the receipt covers the very next revision.
           const updated = base.version >= (version ?? stored.version + 1) ? base : {
-            ...applyOptimisticIssue(base, input, data), version: version === base.version + 1 ? version : base.version,
+            ...applyOptimisticIssue(base, input, data), pendingEstimate: undefined, version: version === base.version + 1 ? version : base.version,
           };
           apply(updated);
           refreshAfterConfirmedWrite(async () => {
@@ -3287,7 +3336,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     if (optimistic !== current) replaceIssue(optimistic);
     try {
-      const updated = await updateIssue(issue.id, { ...input, expectedVersion: current.version }, data?.workspace.urlKey);
+      const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
@@ -4978,8 +5027,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     setSelected(new Set());
   };
-  const updateIssueFromPage = async (id: string, input: IssueUpdateInput) => {
-    const issue = data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
+  const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
+    const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
     if (!issue) throw new Error("Issue not found");
     return updateIssueById(issue, input);
   };
@@ -6561,12 +6610,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const openProject = (project: Project) => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    rememberResult("project", project.id);
     navigateTo(projectPath(data.workspace.urlKey, project));
   };
   const openProjectIssues = (project: Project) => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    rememberResult("project", project.id);
     navigateTo(projectPath(data.workspace.urlKey, project, "issues"));
   };
   const openInitiative = (
@@ -6577,7 +6624,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     navigateTo(initiativePath(data.workspace.urlKey, initiative, tab));
   };
   const openSearchResult = (result: SearchResult) => {
-    rememberResult(result.type, result.id);
+    if (result.type !== "project") rememberResult(result.type, result.id);
     const target = searchResultLink(data, result);
     const originPath = location.pathname + location.search;
     startTransition(() => {
@@ -8383,7 +8430,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 );
               }}
               onOpenIssue={openIssue}
-              onUpdateIssue={updateIssueFromPage}
+              onUpdateIssue={(id, input, record) => record ? updateIssueById(record, input) : updateIssueFromPage(id, input)}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
                 setCreateProjectId(projectId);
@@ -8958,6 +9005,7 @@ function applyOptimisticIssue(
     const settings = data
       ? resolvedTeamSettings(data.teamSettings, next.team.id)
       : undefined;
+    next.pendingEstimate = true;
     next.estimate =
       input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
         ? undefined

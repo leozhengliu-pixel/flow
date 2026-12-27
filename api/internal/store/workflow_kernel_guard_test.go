@@ -83,7 +83,7 @@ func TestWorkflowWriterKernelBoundary(t *testing.T) {
 	}
 	for _, forbidden := range []string{
 		"mutateMetadataOrdinalProfile", "mutateWorkspaceScopedWithAggregate", "MutateWorkspace", "MutateWorkspaceWithAggregate",
-		"MutateWorkspaceScoped", "MutateWorkspaceScopedWithAggregate", "Bootstrap", "BootstrapFor", "WorkspaceMetadata",
+		"MutateWorkspaceScoped", "MutateWorkspaceScopedWithFallback", "MutateWorkspaceScopedWithAggregate", "Bootstrap", "BootstrapFor", "WorkspaceMetadata",
 		"WorkspaceMetadataFields", "WorkspaceMetadataFieldsContext", "PagedWorkspaceMetadata", "decodeWorkspaceMetadata", "loadWorkspaceState", "mutateFull",
 	} {
 		if slices.Contains(workflowCalls, forbidden) {

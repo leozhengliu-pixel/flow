@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
 import { request } from '@/lib/api-client'
 import { cosmeticTeamChange } from '@/lib/realtime-dispatch'
+import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import type { RealtimeEvent } from '@/types/flow'
 
 /**
@@ -58,6 +59,7 @@ export function accessReadWindow(span = 5000) {
     read()
   }
   return {
+    pending() { return Boolean(waiting) },
     changed(read: () => void) { if (timer) waiting = read; else start(read) },
     cancel() { clearTimeout(timer); timer = waiting = undefined },
   }
@@ -115,13 +117,14 @@ export const INBOX_ACTIVITY_EVENT = 'flow:inbox-activity'
  * update, Pulse summary delivery …), so any event caused by someone else may
  * add one; the viewer's own read/archive/snooze arrive as notification events.
  */
-export function inboxRealtimeRelevant(event: { type: string; actorId?: string }, viewerId: string) {
+export function inboxRealtimeRelevant(event: Pick<RealtimeEvent, 'type' | 'actorId' | 'payload'>, viewerId: string) {
   if (overlay?.viewerId === viewerId) return false
   if (/^notifications?\./.test(event.type)) return true
   if (event.type === 'presence.updated' || event.type.startsWith('favorite') || event.type.startsWith('subscription.')) return false
+  if (event.type === 'project.updated' && event.payload?.progressHistory === true && !event.actorId) return false
   // Loop run progress signals never create notifications.
   if (event.type.startsWith('loop_run.')) return false
-  return event.actorId !== viewerId
+  return event.actorId !== viewerId || mixedIssueEdits.has(event as RealtimeEvent)
 }
 
 /**

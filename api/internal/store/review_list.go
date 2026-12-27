@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -165,6 +166,71 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 	return page, rows.Err()
 }
 
+// ReviewEditMetadata applies the list's visibility and favorite rules to
+// the installed review. Only reviewer requests need the member directory.
+func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, principal string, key *domain.APIKey, authDisabled, reviewers bool) (domain.Bootstrap, error) {
+	if authDisabled {
+		data, _, err := s.WorkspaceMetadataFieldsContext(ctx, workspace, "viewer", "users", "userSettings", "reviews")
+		data.ViewerRole = "admin"
+		exact := slices.ContainsFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == ref })
+		data.Reviews = slices.DeleteFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID != ref && (exact || r.SlugID != ref) })
+		return data, err
+	}
+	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	scope := MetadataRecordScope{Read: []RecordKey{{"reviews", ref}, {"userSettings", principal}}}
+	data, ok, err := s.WorkspaceMetadataFieldsScoped(ctx, workspace, scope, "reviews", "userSettings")
+	// Slugs and large or historical collections use the same installed
+	// fields, without hydrating the issue and discussion collections.
+	if errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataRecordQuery) || err == nil && ok && len(data.Reviews) == 0 {
+		data, ok, err = s.WorkspaceMetadataFieldsContext(ctx, workspace, "reviews", "userSettings")
+	}
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	if !ok || access.WorkspaceID != data.Workspace.ID {
+		return domain.Bootstrap{}, ErrAuthForbidden
+	}
+	data.Viewer, data.ViewerRole = access.policy.metadata.Viewer, access.ViewerRole()
+	maps.DeleteFunc(data.UserSettings, func(id string, _ domain.UserSettings) bool { return id != principal })
+	exact := slices.ContainsFunc(data.Reviews, func(review domain.CodeReview) bool { return review.ID == ref })
+	page := ReviewPage{Items: slices.DeleteFunc(data.Reviews, func(review domain.CodeReview) bool {
+		return review.ID != ref && (exact || review.SlugID != ref)
+	})}
+	if err := s.projectReviewListPage(ctx, access.policy, &page); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	data.Reviews = page.Items
+	if reviewers && len(page.Items) > 0 && data.ViewerRole != "guest" {
+		members, err := s.ListMembers(ctx, access.WorkspaceID)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		for _, member := range members {
+			data.Users = append(data.Users, member.User)
+		}
+	}
+	if err := s.ValidateAccess(ctx, access); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	return data, nil
+}
+
+// VisibleReviewIssueIDs filters owned review links in place using the review list policy.
+func (s *SQLiteStore) VisibleReviewIssueIDs(ctx context.Context, workspace, principal string, key *domain.APIKey, ids []string) ([]string, error) {
+	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleIssueRecordIDs(ctx, access.policy.bootstrapIssueQuery(), ids, true)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !visible[id] }), s.ValidateAccess(ctx, access)
+}
+
 // Match bootstrap visibility, including unknown teams for admins and the
 // distinction between an empty selection and an unrestricted credential.
 func (policy *resourceAccessPolicy) bootstrapIssueQuery() IssueRecordQuery {
@@ -233,8 +299,13 @@ func (s *SQLiteStore) decorateReviewListFavorites(ctx context.Context, policy *r
 	args := append([]any{policy.workspace, policy.principal}, personalArgs...)
 	args = append(args, policy.metadata.Workspace.ID, policy.principal, policy.workspace)
 	args = append(args, defaultArgs...)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+resourceID+` FROM workspace_metadata_records
-		WHERE workspace_key=? AND field='favorites' AND `+s.jsonText("data", "userId")+`=? AND `+s.jsonText("data", "resourceType")+`='review' AND `+personal+`
+	from := " FROM workspace_metadata_records WHERE workspace_key=? AND field='favorites' AND "
+	if inline, err := metadataFieldStoredInline(ctx, s.db, s.dialect, policy.workspace, "favorites"); err != nil {
+		return err
+	} else if inline {
+		from = s.inlineRecentParents("favorites") + " WHERE "
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+resourceID+from+s.jsonText("data", "userId")+`=? AND `+s.jsonText("data", "resourceType")+`='review' AND `+personal+`
 		UNION
 		SELECT d.resource_id FROM team_default_favorites d JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=?
 		WHERE d.workspace_key=? AND d.resource_type='review' AND `+defaults+` AND NOT EXISTS (

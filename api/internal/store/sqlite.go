@@ -1793,7 +1793,7 @@ func (s *SQLiteStore) MutateWithAggregate(ctx context.Context, eventType string,
 func (s *SQLiteStore) MutateWorkspaceWithAggregate(ctx context.Context, workspaceKey, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) (err error) {
 	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
 	defer telemetry.BeginMutation(ctx, eventType).End()
-	if scope, scoped := metadataRecordScopeFromContext(ctx); scoped && (s.metadataResidency != nil || !projectRecordSelectionEnabled(ctx)) {
+	if scope, scoped := metadataRecordScopeFromContext(ctx); scoped && (s.metadataResidency != nil && !residentRecordEvent(eventType) || !projectRecordSelectionEnabled(ctx)) {
 		if err := validateMetadataRecordScope(scope); err != nil {
 			return err
 		}
@@ -1908,7 +1908,12 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 		if !UsesIssueRecordMutations(ctx) && boundedLegacyIssueEvent(eventType) && mutationAggregateID(ctx) != "" {
 			return s.mutateBoundedLegacyDiscussion(ctx, workspaceKey, eventType, payload, mutate)
 		}
-		if coldCapable(ctx) && !residentRecordWriterReady(ctx, eventType) {
+		if coldCapable(ctx) {
+			if residentRecordWriterReady(ctx, eventType) {
+				if err := s.mutateResidentRecords(ctx, workspaceKey, eventType, payload, mutate); !projectRecordSelectionEnabled(ctx) || MayHaveCommitted(err) || !(errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataRecordQuery) || errors.Is(err, ErrBoundedMetadataCoverage)) {
+					return err
+				}
+			}
 			// No migrated writer serves this COLD write: run the literal
 			// legacy dispatch on the COLD facade (default_cold.go).
 			return s.coldLegacyMutation(ctx, workspaceKey, eventType, payload, mutate)
@@ -1983,6 +1988,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	var realtimePayload json.RawMessage
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
 	var refreshBase bool
+	var privateIssueKeys []string
 	apply := func(ctx context.Context) error {
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
@@ -2077,7 +2083,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			role, teams, err := s.viewerActorAccess(ctx, next.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			// Account-wide writes can visit workspaces the actor has left.
 			// Personal key creation requires an active workspace role.
-			if err != nil && (eventType == "api_key.created" || !errors.Is(err, ErrAuthForbidden)) {
+			if _, selected := metadataRecordScopeFromContext(ctx); err != nil && (eventType == "api_key.created" || selected && coldLegacyWrite(ctx) && residentRecordEvent(eventType) || !errors.Is(err, ErrAuthForbidden)) {
 				return err
 			}
 			if err == nil {
@@ -2159,6 +2165,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		if !metadataOnly {
 			refreshResourceCounts(&next)
+		} else if input, ok := payload.(domain.TeamMutationInput); ok && eventType == "team.updated" && input.Private != nil && *input.Private {
+			base = &recordBase{privateTeam: aggregateID}
 		}
 		payloadRaw, err := json.Marshal(payload)
 		if err != nil {
@@ -2193,6 +2201,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			s.dropMetadataCache(ctx, workspaceKey)
 		}
 		traceMark(ctx, "persist")
+		if base != nil {
+			privateIssueKeys = base.privateIssueKeys
+		}
 		if progressChecks != nil {
 			copyWrite.progressChecks = progressChecks.afterWrite(stored.Projects, next.Projects, progressProjects, copyWrite)
 		}
@@ -2219,6 +2230,13 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return nil
 		}
 		return err
+	}
+	// Team publication also advances the issue query generation.
+	if cache := s.hotCache(); cache != nil && len(privateIssueKeys) > 0 {
+		for i, id := range privateIssueKeys {
+			privateIssueKeys[i] = cache.CacheKey(workspaceKey, "issue", id)
+		}
+		_ = cache.CacheDel(ctx, privateIssueKeys...)
 	}
 	s.publishMutation(ctx, workspaceKey, event, realtimePayload)
 	traceMark(ctx, "publish")
@@ -2643,6 +2661,14 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if base != nil {
 		if before != nil && tx.dialect != "sqlite" {
 			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
+		if before != nil && base.privateTeam != "" {
+			// As in mutateFull, resolve issue users before overlaying the actor.
+			refs := data
+			refs.Users = before.Users
+			if err := s.cleanPrivateTeamIssues(ctx, tx, workspaceKey, &refs, base); err != nil {
 				return err
 			}
 		}

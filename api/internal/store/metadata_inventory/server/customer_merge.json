@@ -5,14 +5,15 @@
     "mergeCustomer": {
       "owner": "P21",
       "status": "unmigrated",
+      "reason": "TestCustomerMergeSkipsUnrelatedRows checks the SQL selection. TestCustomerMergeDifferential compares the original callback on the full writer and scoped writer, including preference cleanup, archived requests and publication.",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspace"
+        "MutateWorkspaceScopedWithFallback"
       ],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperatureReason": "Customer merges retain the cold writer for direct project links without requests, selections outside the record limits and contexts with explicit authorization fences.",
       "callers": [
-        "POST /api/customers/{id}/merge (api/cmd/server/main.go:527)"
+        "POST /api/customers/{id}/merge (api/cmd/server/main.go:672)"
       ]
     }
   }

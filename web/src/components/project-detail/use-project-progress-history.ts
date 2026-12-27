@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { fetchProjectProgressHistory } from '@/lib/api'
 import { ApiError, isConnectivityError } from '@/lib/api-client'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import type { ProjectProgressHistory } from '@/types/flow'
 
-/** The server updates progress histories after an issue edit commits, and announces each updated project. */
+/** The progress worker announces each updated project. */
 export const PROJECT_PROGRESS_CHANGED = 'flow-project-progress-changed'
 export type ProjectProgressChange = { workspaceKey: string; projectId: string }
 
@@ -45,15 +46,30 @@ async function loadHistory(workspace: string, project: string, from: string, sig
   }
 }
 
-export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string) {
+export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string, paged = false, statusTotals?: string) {
   const key = workspace && start ? JSON.stringify([workspace, viewer, project, start, revision]) : undefined
   const [result, setResult] = useState<HistoryResult>()
   const [refresh, setRefresh] = useState(0)
   const [update, setUpdate] = useState(0)
+  // Inline history has no announcement. Give the worker time to refresh the chart first.
+  const previous = useRef({ key, refresh, update, statusTotals })
+  const fallback = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    const last = previous.current
+    previous.current = { key, refresh, update, statusTotals }
+    if (paged && key && last.key === key && last.refresh === refresh && last.update === update && last.statusTotals !== statusTotals) {
+      fallback.current ??= window.setTimeout(() => setUpdate(value => value + 1), 3000)
+    }
+  }, [key, paged, refresh, update, statusTotals])
   useEffect(() => {
     if (!workspace || !key) return
+    let lastForce: string | undefined
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<{ workspaceKey?: string }>).detail?.workspaceKey !== workspace) return
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== workspace) return
+      const eventId = detail.appliedEventId ?? detail.eventId
+      if (detail.force && eventId && eventId === lastForce) return
+      if (detail.force) lastForce = eventId
       cache.expire(key)
       setRefresh(value => value + 1)
     }
@@ -64,21 +80,22 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       cache.expire(key)
       setUpdate(value => value + 1)
     }
-    window.addEventListener('flow-issue-query-invalidated', invalidate)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     window.addEventListener(PROJECT_PROGRESS_CHANGED, updated)
     return () => {
-      window.removeEventListener('flow-issue-query-invalidated', invalidate)
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       window.removeEventListener(PROJECT_PROGRESS_CHANGED, updated)
     }
   }, [key, project, workspace])
   useEffect(() => {
     if (!workspace || !key || !start) return
-    const cached = cache.get(key)
+    // Paged revisions omit individual edits. Reopening must recover a missed worker event.
+    const cached = paged ? undefined : cache.get(key)
     const controller = new AbortController()
     const request = cached ? Promise.resolve(cached) : loadHistory(workspace, project, start, controller.signal)
     void request.then(history => {
       if (controller.signal.aborted) return
-      if (!cached) cache.set(key, history)
+      if (!paged && !cached) cache.set(key, history)
       setResult({ key, refresh, history })
     }).catch(error => {
       if (controller.signal.aborted) return
@@ -88,8 +105,12 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       if (!outage) cache.expire(key)
       setResult(shown => outage && shown?.key === key && shown.refresh === refresh && 'history' in shown ? shown : { key, refresh, error: true })
     })
-    return () => controller.abort()
-  }, [key, project, refresh, start, update, workspace])
+    return () => {
+      controller.abort()
+      window.clearTimeout(fallback.current)
+      fallback.current = undefined
+    }
+  }, [key, paged, project, refresh, start, update, workspace])
   if (!key) return { loading: false }
   if (result?.key !== key || result.refresh !== refresh) return { loading: true }
   return 'history' in result ? { loading: false, history: result.history } : { loading: false, error: true }

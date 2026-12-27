@@ -199,7 +199,10 @@ func (s *server) oauthConsentInstallation(w http.ResponseWriter, r *http.Request
 // form and copies it from the application page). Workspace admins: signed
 // in, or with an admin API key (audited).
 func (s *server) getApplicationWebhookSecret(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, found := s.settingsFields(w, r, "oauthApplications")
+	if !found {
+		return
+	}
 	index := slices.IndexFunc(data.OAuthApplications, func(app domain.OAuthApplication) bool { return app.ID == r.PathValue("id") })
 	if index < 0 {
 		writeError(w, http.StatusNotFound, "Application not found")
@@ -222,7 +225,10 @@ func (s *server) getApplicationWebhookSecret(w http.ResponseWriter, r *http.Requ
 // GET /api/oauth-applications/{id}/installs lists this workspace's grants of
 // an application: user authorizations and the actor=app installation.
 func (s *server) listOAuthApplicationInstalls(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, found := s.settingsFields(w, r, "oauthApplications", "oauthAuthorizations")
+	if !found {
+		return
+	}
 	index := slices.IndexFunc(data.OAuthApplications, func(app domain.OAuthApplication) bool { return app.ID == r.PathValue("id") })
 	if index < 0 {
 		writeError(w, http.StatusNotFound, "Application not found")

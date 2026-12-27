@@ -381,7 +381,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     const draft = linked ?? (requested !== 'comment' ? draftFor('initiative_update') : undefined) ?? (requested !== 'update' ? draftFor('comment') : undefined)
     const mode: Mode = requested ?? (draft?.type === 'comment' ? 'comment' : 'update')
     const type = mode === 'comment' ? 'comment' : 'initiative_update'
-    const autosave = composerDraftAutosave(type, 'initiative', initiative.id, workspaceId, draft, true)
+    const autosave = composerDraftAutosave(type, 'initiative', initiative.id, workspaceId, draft, 'select')
     const source = autosave.latest ?? draft
     const health = typeof source?.metadata?.health === 'string' ? source.metadata.health as Project['health'] : initiative.health === 'noUpdate' ? 'onTrack' : initiative.health
     return { mode, body: source?.body ?? '', health, autosave }

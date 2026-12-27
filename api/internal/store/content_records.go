@@ -644,6 +644,11 @@ func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, no
 }
 
 func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind string, items map[string][]T, metadata domain.Bootstrap, scopes ...[]string) error {
+	// An explicit empty scope selects no stored rows. There may still be
+	// new records to append, even with no selected resources.
+	if len(scopes) > 0 && len(scopes[0]) == 0 && len(items) == 0 {
+		return nil
+	}
 	return syncContentRecordsFrom(ctx, tx, workspace, kind, items, metadata, nil, scopes...)
 }
 
@@ -743,6 +748,22 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	return nil
 }
 
+func (s *SQLiteStore) DeliveryHistory(ctx context.Context, workspace, recipient string) ([]domain.NotificationDelivery, error) {
+	rows, err := queryContentRecords[domain.NotificationDelivery](ctx, s, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND owner_id=? ORDER BY created_at,id", workspace, recipient)
+	return orderedDeliveries(rows), err
+}
+
+func orderedDeliveries(rows map[string][]domain.NotificationDelivery) []domain.NotificationDelivery {
+	if len(rows) == 1 && rows[""] != nil {
+		return rows[""]
+	}
+	deliveries := []domain.NotificationDelivery{}
+	for _, key := range sortedKeys(rows) {
+		deliveries = append(deliveries, rows[key]...)
+	}
+	return deliveries
+}
+
 func readContentRecords[T any](ctx context.Context, s *SQLiteStore, workspace, kind string, resource *string) (map[string][]T, error) {
 	query := `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind=?`
 	args := []any{workspace, kind}
@@ -757,6 +778,10 @@ func readContentRecords[T any](ctx context.Context, s *SQLiteStore, workspace, k
 	} else {
 		query += ` ORDER BY created_at,id`
 	}
+	return queryContentRecords[T](ctx, s, query, args...)
+}
+
+func queryContentRecords[T any](ctx context.Context, s *SQLiteStore, query string, args ...any) (map[string][]T, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -817,10 +842,7 @@ func (s *SQLiteStore) hydrateContentRecordsWithBase(ctx context.Context, workspa
 		if err != nil {
 			return err
 		}
-		data.NotificationDeliveries = []domain.NotificationDelivery{}
-		for _, key := range sortedKeys(values) {
-			data.NotificationDeliveries = append(data.NotificationDeliveries, values[key]...)
-		}
+		data.NotificationDeliveries = orderedDeliveries(values)
 	}
 	return nil
 }

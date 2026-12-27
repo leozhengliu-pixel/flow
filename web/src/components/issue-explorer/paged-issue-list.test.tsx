@@ -59,6 +59,21 @@ describe('server-backed issue groups', () => {
     expect(show).toHaveBeenCalledWith(started.id)
     expect(screen.queryByRole('region', { name: 'Hidden columns' })).not.toBeInTheDocument()
   })
+  it('refreshes confirmed points when only the page retains the pending estimate', async () => {
+    const issue = makeIssue({ estimate: 5, state: backlog })
+    let points = 3
+    vi.mocked(listIssueRecordGroups).mockImplementation(async query => ({ groups: [{ value: backlog.id, count: 1, ...('aggregate' in query ? { estimatePoints: points } : {}) }] }))
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [{ ...issue, pendingEstimate: true }], hasMore: false, total: 1 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } } } as never)
+    const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status', teamId: 'team-1' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view([]))
+    expect(await screen.findByText(issue.title)).toBeVisible()
+    expect(await screen.findByLabelText('3 estimate points')).toBeVisible()
+    points = 5
+    rerender(view([{ ...issue, version: issue.version + 1 }]))
+    expect(await screen.findByLabelText('5 estimate points')).toBeVisible()
+  })
+
   it('uses the server estimate totals for board columns rather than issue counts or the loaded cards', async () => {
     vi.mocked(listIssueRecordGroups).mockImplementation(async query => ({ groups: [{ value: 'state-backlog', count: 101, ...('aggregate' in query ? { estimatePoints: 501 } : {}) }] }))
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [makeIssue({ estimate: 5 })], hasMore: true, nextCursor: 'next', total: -1 })

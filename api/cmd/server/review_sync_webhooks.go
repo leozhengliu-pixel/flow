@@ -155,7 +155,7 @@ func (s *server) applyGitHubReviewActivity(ctx context.Context, workspace, name 
 	var updated domain.CodeReview
 	scope := store.WithMutationScope(ctx, store.MutationScope{Resources: []string{review.ID}})
 	err = s.store.MutateWorkspace(scope, workspace, "review.code_host_activity", review.ID, map[string]string{"event": name, "action": payload.Action}, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, review.ID)
+		index := reviewIDIndex(*data, review.ID)
 		if index < 0 {
 			return errNotFound
 		}
