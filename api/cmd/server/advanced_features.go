@@ -2592,24 +2592,35 @@ func (s *server) reorderSLARules(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		if !slaEnabled(&data) {
-			return store.MutationScope{}
-		}
-		return slaIssueScope(data, data.SLARules)
-	}})
-	var ordered []domain.SLARule
-	err := s.store.MutateWorkspace(scope, workspaceKey(r), "sla_rule.reordered", "workspace", input, func(data *domain.Bootstrap) error {
+	reorder := func(data domain.Bootstrap) ([]domain.SLARule, error) {
 		if len(input.IDs) != len(data.SLARules) || !allUniqueStrings(input.IDs) {
-			return errInvalid
+			return nil, errInvalid
 		}
 		next := make([]domain.SLARule, 0, len(input.IDs))
 		for _, id := range input.IDs {
 			index := slices.IndexFunc(data.SLARules, func(rule domain.SLARule) bool { return rule.ID == id })
 			if index < 0 {
-				return errInvalid
+				return nil, errInvalid
 			}
 			next = append(next, data.SLARules[index])
+		}
+		return next, nil
+	}
+	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+		if !slaEnabled(&data) {
+			return store.MutationScope{}
+		}
+		next, err := reorder(data)
+		if err != nil {
+			return store.MutationScope{}
+		}
+		return slaIssueScope(data, next)
+	}})
+	var ordered []domain.SLARule
+	err := s.store.MutateWorkspace(scope, workspaceKey(r), "sla_rule.reordered", "workspace", input, func(data *domain.Bootstrap) error {
+		next, err := reorder(*data)
+		if err != nil {
+			return err
 		}
 		if slices.EqualFunc(next, data.SLARules, func(a, b domain.SLARule) bool { return a.ID == b.ID }) {
 			ordered = data.SLARules

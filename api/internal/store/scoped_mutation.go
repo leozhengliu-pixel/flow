@@ -42,7 +42,7 @@ type MutationScope struct {
 	// ProjectIssues loads the issue records assigned to these projects.
 	ProjectIssues []string
 	// IssueColumns loads the issue records whose indexed column matches one of
-	// the values (team_id, state_id, cycle_id, parent_id, assignee_id, project_id).
+	// the values (team_id, state_id, cycle_id, parent_id, assignee_id, project_id, priority, archived).
 	IssueColumns []IssueColumnScope
 	// IssueAttributes loads the issue records with one of the values for a
 	// sparse indexed attribute (for example projectMilestoneId).
@@ -208,6 +208,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			portfolioRecords, narrowPortfolio = legacyPortfolioRecords(ctx, stored, eventType)
 		}
 		discussionOnly := IsIssueDiscussionMutation(ctx)
+		slaWrite := eventType == "sla_rule.created" || eventType == "sla_rule.updated" || eventType == "sla_rule.reordered"
 		var fields []string
 		var current domain.Bootstrap
 		if narrowPortfolio {
@@ -276,7 +277,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
-		discover := scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
+		discover := slaWrite || scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
 		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
@@ -310,12 +311,44 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			loaded[id], payloads[id] = records[id].issue, records[id].raw
 			current.Issues = append(current.Issues, records[id].issue)
 		}
-		if discover {
-			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
+		var keys []string
+		if slaWrite {
+			// Rule saves change clocks, not issue fields. Only an existing
+			// clock can breach and need the issue's activity and inbox.
+			var targets []RecordKey
+			var content []string
+			for _, sla := range current.IssueSLAs {
+				if _, ok := loaded[sla.IssueID]; ok {
+					targets = append(targets, RecordKey{"issueSlas", sla.ID})
+					if sla.Status != "removed" && sla.BreachedAt == nil {
+						content = append(content, sla.IssueID)
+					}
+				}
+			}
+			for _, rule := range current.SLARules {
+				targets = append(targets, RecordKey{"slaRules", rule.ID})
+			}
+			for _, project := range issueProgressProjects(current, current.Issues, current.Issues) {
+				targets = append(targets, RecordKey{"projects", project})
+			}
+			keys = scopedResourceKeys(content, nil)
+			if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+fenceLock(tx, true), workspaceKey); err != nil {
 				return err
 			}
+			if _, err := lockRecordRows(ctx, tx, workspaceKey, targets, true); err != nil {
+				return err
+			}
+			if err := lockIssuePreimages(ctx, tx, workspaceKey, payloads, nil); err != nil {
+				return err
+			}
+		} else {
+			keys = scopedResourceKeys(scope.Resources, loaded)
+			if discover {
+				if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
+					return err
+				}
+			}
 		}
-		keys := scopedResourceKeys(scope.Resources, loaded)
 		nextIssueNumber := current.NextIssueNumber
 		if scope.CreateIssues || issueRenumbering(ctx) {
 			// Number new (or renumbered) issues from the durable sequence, as issue creation does.
@@ -357,6 +390,15 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		if err != nil {
 			return err
+		}
+		if slaWrite && len(keys) > 0 {
+			deliveries := map[string]bool{}
+			for _, delivery := range current.NotificationDeliveries {
+				deliveries[delivery.ID] = true
+			}
+			if err := lockIssueDeleteContent(ctx, tx, workspaceKey, keys, deliveries); err != nil {
+				return err
+			}
 		}
 		// Migrated deliveries can have a different row ID. Resolve missing IDs in the full writer.
 		for _, id := range scope.DeliveryIDs {
@@ -659,12 +701,15 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	}
 	for _, column := range columns {
 		switch column.Column {
-		case "team_id", "state_id", "cycle_id", "parent_id", "assignee_id", "project_id":
+		case "team_id", "state_id", "cycle_id", "parent_id", "assignee_id", "project_id", "priority", "archived":
 		default:
 			return nil, nil, fmt.Errorf("unsupported scoped issue column %q", column.Column)
 		}
 		if err := chunks(column.Values, func(values []string) error {
 			clause, args := bindList(column.Column, values)
+			if column.Column == "priority" {
+				clause = "archived IN (0,1) AND " + clause
+			}
 			return collect(&filtered, `SELECT id FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
 		}); err != nil {
 			return nil, nil, err

@@ -708,6 +708,11 @@ func (s *SQLiteStore) coldLegacyMutationFields(ctx context.Context, event string
 	}
 	var fields []string
 	switch event {
+	case "sla_rule.created", "sla_rule.updated", "sla_rule.reordered":
+		if scope, ok := mutationScopeFromContext(ctx); ok && scope.Resolve != nil {
+			// The shared persistence step also reconciles pending import inputs.
+			fields = append(slices.Clone(issueCallbackFields), "projects", "importJobs", "migrationJobs")
+		}
 	case "team.updated", "team.resource_pinned":
 		if metadataOnlyMutation(event, payload) {
 			fields, _ = metadataFieldsFromContext(ctx)
