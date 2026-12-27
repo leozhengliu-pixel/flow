@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,31 @@ func priorityRuleSet() []domain.SLARule {
 		{ID: "high", Enabled: true, Action: domain.SLAActionAdd, Filters: map[string]any{"priority": 2}, TargetMinutes: 10080},
 		{ID: "medium", Enabled: true, Action: domain.SLAActionRemove, Filters: map[string]any{"priority": 3}},
 		{ID: "none", Enabled: true, Action: domain.SLAActionRemove, Filters: map[string]any{"priority": 0}},
+	}
+}
+
+func TestSLADuplicateClocksReleaseScheduleBatch(t *testing.T) {
+	now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	data := domain.Bootstrap{SLARules: priorityRuleSet()}
+	for i := 0; i <= advancedScheduleSLAIssueBatch; i++ {
+		id := fmt.Sprintf("issue-%d", i)
+		sla := domain.IssueSLA{ID: id + "-clock", IssueID: id, RuleID: "urgent", DueAt: now.Add(-time.Hour), Status: "active"}
+		if i < advancedScheduleSLAIssueBatch {
+			first := sla
+			first.ID, first.Status, first.BreachedAt = id+"-first", "breached", &now
+			data.IssueSLAs = append(data.IssueSLAs, first)
+		}
+		data.IssueSLAs = append(data.IssueSLAs, sla)
+	}
+	for _, id := range advancedScheduleSLAIssueIDs(data, now) {
+		applySLARules(&data, &domain.Issue{ID: id, Priority: 1}, now)
+	}
+	last := data.IssueSLAs[len(data.IssueSLAs)-1].IssueID
+	if got := advancedScheduleSLAIssueIDs(data, now); !slices.Equal(got, []string{last}) {
+		t.Fatalf("next batch = %v, want only %s", got, last)
+	}
+	if len(data.SLAEvents) != 0 || len(data.Activities) != 0 {
+		t.Fatal("repeated breach for an already breached rule")
 	}
 }
 
