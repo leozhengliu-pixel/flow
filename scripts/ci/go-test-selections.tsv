@@ -450,6 +450,7 @@ dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCredentialTelemetryIsFilteredBeforeProjectionAndOldReplay
 dialect	./cmd/server	TestCredentialUseIsRecordedAfterADisconnect
 dialect	./cmd/server	TestCustomerMergeDifferential
+dialect	./cmd/server	TestCustomerMergeIdentityLimits
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold

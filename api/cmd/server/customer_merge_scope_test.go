@@ -251,3 +251,53 @@ func TestCustomerMergeDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomerMergeIdentityLimits(t *testing.T) {
+	for _, field := range []string{"domains", "externalIds", "at limit"} {
+		t.Run(field, func(t *testing.T) {
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			f := resourceAccessScaleFixture(t, repo)
+			ws, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+			values := make([]string, maxCustomerExternalIDs)
+			for i := range values {
+				values[i] = fmt.Sprintf("id-%d.test", i)
+			}
+			sourceInput := map[string]any{"name": "Source", "domains": []string{values[0]}, "externalIds": []string{"CRM"}}
+			targetInput := map[string]any{"name": "Target", "domains": values, "externalIds": []string{"crm"}}
+			switch field {
+			case "domains":
+				sourceInput["domains"] = []string{"new.test"}
+			case "externalIds":
+				targetInput["externalIds"] = values
+			}
+			source := authRequest[domain.Customer](t, f.admin, http.MethodPost, api+"customers", sourceInput, ws, http.StatusCreated)
+			target := authRequest[domain.Customer](t, f.admin, http.MethodPost, api+"customers", targetInput, ws, http.StatusCreated)
+			authRequest[domain.CustomerRequest](t, f.admin, http.MethodPost, api+"customer-requests", map[string]string{"customerId": source.ID}, ws, http.StatusCreated)
+			path, input := api+"customers/"+source.ID+"/merge", customerMergeInput{TargetCustomerID: target.ID}
+			if field == "at limit" {
+				merged := authRequest[domain.Customer](t, f.admin, http.MethodPost, path, input, ws, http.StatusOK)
+				if len(merged.Domains) != maxCustomerExternalIDs || !slices.Equal(merged.ExternalIDs, []string{"crm", "CRM"}) {
+					t.Fatalf("merged identity = %v, %v", merged.Domains, merged.ExternalIDs)
+				}
+				req := authRequest[domain.CustomerRequest](t, f.admin, http.MethodPost, api+"customer-requests", map[string]string{"customerExternalId": "CRM"}, ws, http.StatusCreated)
+				if req.CustomerID != target.ID {
+					t.Fatal("external ID did not resolve to target")
+				}
+				return
+			}
+			state := func() string {
+				data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+				raw, err := json.Marshal([]any{data.Customers, data.CustomerRequests, data.Projects, data.AuditLog})
+				if !ok || err != nil {
+					t.Fatal("cannot read merge state")
+				}
+				return string(raw)
+			}
+			before := state()
+			reply := authRequest[map[string]any](t, f.admin, http.MethodPost, path, input, ws, http.StatusBadRequest)
+			if !strings.Contains(fmt.Sprint(reply["error"]), "at most 50") || state() != before {
+				t.Fatalf("expected a clear limit error and unchanged workspace, got %v", reply)
+			}
+		})
+	}
+}
