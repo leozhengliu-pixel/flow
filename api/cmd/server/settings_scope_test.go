@@ -222,4 +222,12 @@ func TestSettingsScopeUnavailable(t *testing.T) {
 		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, func() { <-ctx.Done() })
 		assertDatabaseOutage(t, w)
 	})
+	t.Run("membership canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, cancel)
+		if w.Code != http.StatusRequestTimeout || w.Header().Get("Retry-After") != "" {
+			t.Fatalf("canceled membership read returned HTTP %d, want 408 without retry", w.Code)
+		}
+	})
 }

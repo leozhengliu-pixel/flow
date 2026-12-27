@@ -65,7 +65,7 @@ func (s *server) settingsFields(w http.ResponseWriter, r *http.Request, fields .
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if err != nil && !writeStoreReadUnavailable(w, err) {
-		issueRecordsError(w, err)
+		issueRequestAccessError(w, r, err)
 	}
 	return data, err == nil
 }
