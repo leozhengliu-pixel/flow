@@ -15,9 +15,10 @@ import (
 
 // slowRequestLog counts the slow requests that a collector receives.
 type slowRequestLog struct {
-	rec  *telemetry.Recorder
-	mu   sync.Mutex
-	body bytes.Buffer
+	rec   *telemetry.Recorder
+	mu    sync.Mutex
+	body  bytes.Buffer
+	flush sync.Once
 }
 
 func newSlowRequestLog(t *testing.T, slow time.Duration, routes ...string) *slowRequestLog {
@@ -38,8 +39,7 @@ func newSlowRequestLog(t *testing.T, slow time.Duration, routes ...string) *slow
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.rec.Start()
-	t.Cleanup(func() { l.rec.Close(context.Background()) })
+
 	return l
 }
 
@@ -49,10 +49,18 @@ func (l *slowRequestLog) request(ctx context.Context, route, method string, run 
 	run(ctx)
 }
 
-// has closes the recorder, which sends what is left.
+// Start the exporter after the requests finish so Close cannot cancel
+// a periodic send that has already drained the queue.
+func (l *slowRequestLog) export(t *testing.T) {
+	l.flush.Do(func() {
+		l.rec.Start()
+		l.rec.Close(t.Context())
+	})
+}
+
 func (l *slowRequestLog) has(t *testing.T, route string) bool {
 	t.Helper()
-	l.rec.Close(t.Context())
+	l.export(t)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return bytes.Contains(l.body.Bytes(), []byte(route))

@@ -730,6 +730,18 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
+			usernameWrite := event == "user_settings.updated" || event == "workspace_member.username_updated"
+			if !streamedScoped && usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0 {
+				// Username checks use the complete directory, including derived
+				// settings. Keep the ordered locks without fitting the whole
+				// directory into one record page on input or output.
+				if tx.dialect != "sqlite" {
+					if err := lockMetadataFields(ctx, tx, workspace, slices.Clone(scope.Fields)); err != nil {
+						return err
+					}
+				}
+				streamedScoped = true
+			}
 			if prepared != nil && (!exactSource || !prepared.matches(ctx, logicalSource, loadScope, role, teams, activeActor)) {
 				prepared.before, prepared.next, prepared.validationBefore = domain.Bootstrap{}, domain.Bootstrap{}, domain.Bootstrap{}
 				prepared = nil
@@ -838,7 +850,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			// Both username writers select the whole directory. Check it
 			// before runScopedMetadataCallback refreshes the request actor.
 			// Settings edits without a username use a separate point writer.
-			if hasActor && (event == "user_settings.updated" || event == "workspace_member.username_updated") && erasedProfileActor(event, &before, actor.ID) {
+			if hasActor && usernameWrite && erasedProfileActor(event, &before, actor.ID) {
 				return ErrAuthForbidden
 			}
 			var next, validationBefore domain.Bootstrap
