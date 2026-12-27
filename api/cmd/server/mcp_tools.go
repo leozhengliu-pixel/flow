@@ -772,6 +772,9 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return !visible[r.PipelineID] })
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
+	if name == "list_cycles" {
+		data.ProjectEstimates()
+	}
 	filterBootstrapForAPIKey(&data, request)
 	if err := s.filterPreferenceIssueTeams(request, &data); err != nil {
 		return domain.Bootstrap{}, err

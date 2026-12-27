@@ -222,7 +222,9 @@ func (t cycleGraphTracker) weightAt(at time.Time) float64 {
 		if !event.CreatedAt.After(at) {
 			break
 		}
-		if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
+		if event.Metadata["estimateBefore"] == "" {
+			value = t.unestimated
+		} else if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
 			value = weight(&before)
 		}
 	}

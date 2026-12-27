@@ -171,3 +171,21 @@ func TestIssueAccessMetadataKeepsTeamAgentContext(t *testing.T) {
 		t.Fatal("metadata shares the skills slice with the workspace state")
 	}
 }
+
+func TestIssueAccessMetadataKeepsCycleEstimates(t *testing.T) {
+	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{
+		"parent": {EstimateType: "fibonacci", EstimateAllowZero: true, EstimateCountUnestimated: new(false)},
+		"child":  {ParentTeamID: "parent", InheritIssueEstimation: true, EstimateType: "notUsed"},
+	}}
+	short := issueAccessMetadata(data)
+	short.ProjectEstimates()
+	delete(short.TeamSettings, "parent")
+	got := short.TeamSettings["child"]
+	if got.EstimateType != "fibonacci" || !got.EstimateAllowZero || got.EstimateCountUnestimated == nil || *got.EstimateCountUnestimated {
+		t.Fatal("missing estimate options for cycle capacity")
+	}
+	*got.EstimateCountUnestimated = true
+	if *data.TeamSettings["parent"].EstimateCountUnestimated {
+		t.Fatal("shared estimate option with source")
+	}
+}
