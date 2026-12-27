@@ -833,7 +833,7 @@ func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting 
 				log.Printf("worker chat run %s: activity %d unreadable: %v", run, row.Seq, err)
 			}
 			if cursor := d.message.WorkerCursor; cursor != nil && cursor.Run == run && cursor.Attempt < attempt && cursor.Seq != math.MaxInt64 {
-				d.c.resetDraft(d)
+				d.c.reset(d)
 			}
 			// An activity that shows nothing (a thought) moves the cursor with the next change saved; applying it
 			// again changes nothing.
@@ -1095,8 +1095,8 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 	}
 }
 
-// resetDraft discards the lost attempt's work. A resume shares its reply with earlier runs.
-func (c *workerChatReply) resetDraft(d *workerChatDraft) {
+// reset discards the lost attempt's work. A resume shares its reply with earlier runs.
+func (c *workerChatReply) reset(d *workerChatDraft) {
 	if _, current := c.cursorStart(d.message.WorkerCursor); current {
 		keep := 0
 		if c.info.Resume != nil {
@@ -2125,7 +2125,7 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	if requeued {
-		if _, err := reply.update(ctx, false, reply.resetDraft); err != nil && !errors.Is(err, errAgentLiveSkip) {
+		if _, err := reply.update(ctx, false, reply.reset); err != nil && !errors.Is(err, errAgentLiveSkip) {
 			log.Printf("reset worker chat reply %s: %v", info.MessageID, err)
 		}
 		return true

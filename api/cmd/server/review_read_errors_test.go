@@ -72,10 +72,15 @@ func TestReviewImportRetriesMemberRead(t *testing.T) {
 	if !fault.fired.Load() || err != nil || len(result.Errors) == 0 || len(importedReviews(repo, "github")[21]) != 0 {
 		t.Fatal("import should wait for member lookup", err)
 	}
-	for _, want := range []int{1, 0} {
+	source := reviewImportRepository{Provider: domain.CodeHostGitHub, FullName: "acme/store"}
+	items, err := repo.ReviewImportItems(t.Context(), key, source.key())
+	if err != nil || items[source.pullKey(21)].Fingerprint != "" {
+		t.Fatal("unexpected fingerprint before retry", err)
+	}
+	for attempt, want := range []int{1, 0} {
 		result, err = s.runReviewImport(t.Context(), key, "manual")
 		reviews := importedReviews(repo, "github")[21]
-		if err != nil || result.Imported != want || len(reviews) != 1 || reviews[0].Author.ID != user.ID {
+		if err != nil || result.Imported != want || result.SkippedUnchanged != attempt || len(reviews) != 1 || reviews[0].Author.ID != user.ID {
 			t.Fatal("expected one attributed import", err)
 		}
 	}

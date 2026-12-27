@@ -46,6 +46,16 @@ func TestWorkerChatRetryAfterResetReadFailure(t *testing.T) {
 			}
 		}
 		save(first, " partial")
+		partial, err := repo.ReadAgentConversation(ctx, first.WorkspaceKey, owner, first.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := lastAgentMessage(partial.Session)
+		hasPartial := len(saved.Parts) == 1 && strings.HasSuffix(saved.Parts[0].Text, "partial") && saved.WorkerCursor != nil && saved.WorkerCursor.Attempt == 1 && saved.WorkerCursor.Seq == 1
+		partial.Close()
+		if !hasPartial {
+			t.Fatal("expected the first attempt's saved text")
+		}
 		expiry := time.UnixMilli(first.LeaseUntil + 1)
 		requeued, _, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
 		if err != nil || len(requeued) != 1 || requeued[0].ID != first.ID {
