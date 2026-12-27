@@ -771,6 +771,7 @@ dialect	./cmd/server	TestIssueDeleteCoordinatedFamily
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
+dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
 dialect	./cmd/server	TestIssueDeleteSessionEpochRetry
 dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild

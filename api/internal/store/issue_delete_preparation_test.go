@@ -51,7 +51,7 @@ func runPreparedDelete(t *testing.T, f *issueDeleteFixture, peer func(context.Co
 		if strings.HasPrefix(q, "DELETE FROM issue_") && !locked {
 			t.Fatal("deletion before policy check")
 		}
-		if prepared || strings.Contains(q, "THEN data") || !strings.Contains(q, ",collection_order FROM workspace_metadata_records WHERE") {
+		if prepared || !strings.Contains(q, "THEN record_key ELSE NULL END,collection_order FROM workspace_metadata_records WHERE") {
 			return
 		}
 		prepared = true
