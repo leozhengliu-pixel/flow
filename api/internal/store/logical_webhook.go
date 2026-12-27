@@ -19,10 +19,10 @@ func (s *SQLiteStore) logicalWebhookNeeded(ctx context.Context, source *metadata
 
 // Keep the metadata predicates independent of chat's separate authority.
 // Writers with a SQL snapshot must read chat through that same transaction.
-func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource, only ...string) (bool, error) {
+func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource, loopTrigger ...string) (bool, error) {
 	needed := false
 	err := source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
-		if len(only) > 0 && name != only[0] || name != "webhooks" && name != "loops" && name != "integrationConnections" {
+		if len(loopTrigger) > 0 && name != "loops" || name != "webhooks" && name != "loops" && name != "integrationConnections" {
 			return nil
 		}
 		return collection.Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
@@ -71,6 +71,12 @@ func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource
 				draft, err := equal("Status", "draft")
 				if err != nil || draft {
 					return err
+				}
+				if len(loopTrigger) > 0 {
+					matches, err := equal("TriggerType", loopTrigger[0])
+					if err != nil || !matches {
+						return err
+					}
 				}
 				empty, err := equal("TriggerType", "")
 				if err != nil || empty {

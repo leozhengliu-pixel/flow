@@ -1427,6 +1427,34 @@ func TestTeamMemberAuditLargeDirectory(t *testing.T) {
 	})
 }
 
+func TestTeamMemberAuditNameTimeout(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	view, err := f.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: view}
+	f.host = httptest.NewServer(newTestHandler(t, service))
+	t.Cleanup(f.host.Close)
+	id := idgen.New("usr_")
+	changes := []domain.TeamMemberChange{{TeamID: f.public, UserID: id, Action: "removed"}}
+	ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+	var delayed atomic.Bool
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "FROM workspace_memberships") && calledFrom(".memberDirectoryOverlay") && !delayed.Swap(true) {
+			// Let the five-second directory deadline expire inside the lookup.
+			time.Sleep(5100 * time.Millisecond)
+		}
+	})
+	actor := teamMemberAuditActor{actor: f.data.Viewer, committedWorkspaceID: f.data.Workspace.ID}
+	service.recordTeamMemberAudit(ctx, f.key, actor, "", changes, nil)
+	entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.host.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+id, nil, f.key, http.StatusOK)
+	if !delayed.Load() || len(entries) != 1 || entries[0].Metadata["teamName"] != nil {
+		t.Fatalf("delayed=%v, expected one ID-only audit, got %d entries", delayed.Load(), len(entries))
+	}
+	requireAudit(t, entries[0], "removed", map[string]any{"teamId": f.public, "userId": id})
+}
+
 func TestTeamMemberAuditWithoutNames(t *testing.T) {
 	f := newTeamRulesFixture(t)
 	view, err := f.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.key)

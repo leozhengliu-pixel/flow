@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,5 +62,37 @@ func TestTeamChannelOnlyReceiver(t *testing.T) {
 				t.Fatal("the team channel got no status notification")
 			}
 		})
+	}
+}
+
+func TestTeamChannelAdmittedPatch(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	const team, id = "edit-team", "channel-issue"
+	p.seed(t, team, [2]string{id})
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer))
+	if err := p.writer.MutateWorkspace(ctx, p.workspace, "test.channel", "", nil, func(data *domain.Bootstrap) error {
+		data.Loops, data.Webhooks = nil, nil
+		data.IntegrationConnections = []domain.IntegrationConnection{{ID: idgen.New("connection-"), Provider: "slack", Status: "connected", OAuthAuthorized: true}}
+		settings := data.TeamSettings[team]
+		settings.SlackChannelID, settings.SlackNotifications = "open", map[string]bool{slackTeamIssueStatus: true}
+		data.TeamSettings[team] = settings
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var queried, eligible atomic.Bool
+	p.installed.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "issue.updated" && event.AggregateID == id {
+			eligible.Store(teamSlackEvent(event))
+		}
+	})
+	defer p.installed.SetWebhookSink(nil)
+	w := p.patch(t, p.peer, p.admin, id, `{"stateId":"edit-team-done"}`, func(query string) {
+		if strings.Contains(query, "FROM workspace_metadata_records") && calledFrom(".recipientsConfigured") {
+			queried.Store(true)
+		}
+	})
+	if w.Code != http.StatusOK || p.refreshes.Load() != 0 || !queried.Load() || !eligible.Load() {
+		t.Fatalf("patch %d, refreshes=%d, SQL receivers=%t, channel event=%t", w.Code, p.refreshes.Load(), queried.Load(), eligible.Load())
 	}
 }

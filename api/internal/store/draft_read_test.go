@@ -40,7 +40,7 @@ func TestUserDraftsSingleConnection(t *testing.T) {
 	defer f.db.SetMaxOpenConns(limit)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	drafts, err := f.UserDrafts(ctx, access)
+	drafts, _, err := f.UserDraftPage(ctx, access, "")
 	if err != nil {
 		t.Fatal("draft read waited for its own connection", err)
 	}
@@ -62,7 +62,7 @@ func TestUserDraftsPolicyMovedDuringRead(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	drafts, err := f.UserDrafts(ctx, access)
+	drafts, _, err := f.UserDraftPage(ctx, access, "")
 	if !moved || !errors.Is(err, ErrAccessPolicyMoved) || drafts != nil {
 		t.Fatalf("moved=%v drafts=%d err=%v", moved, len(drafts), err)
 	}

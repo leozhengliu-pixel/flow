@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -68,6 +70,31 @@ func waitBulkDispatch(t *testing.T, s *server) {
 			t.Fatal("bulk dispatch did not finish")
 		}
 	}
+}
+
+func TestBulkLoopsIssueReadRetry(t *testing.T) {
+	f, s, ids, loop, _ := bulkLoopFixture(t, 1, nil)
+	ws := f.data.Workspace.URLKey
+	trigger := loopTrigger{bulkRunID: idgen.New("loop_run_"), Kind: "event", EventType: "issue.updated", EntityType: "issue", EntityID: ids[0]}
+	ctx := store.WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	attempt = store.WithSQLStatementObserver(attempt, func(query string) {
+		if strings.Contains(query, " FROM issue_records ") && calledFrom(".IssueRecord") {
+			cancel()
+		}
+	})
+	if _, err := s.startLoopRun(attempt, ws, loop, trigger, ""); !errors.Is(err, context.Canceled) || !errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, errConflict) {
+		t.Fatalf("interrupted read: %v", err)
+	}
+	if run, err := s.startLoopRun(ctx, ws, loop, trigger, ""); err != nil || run.ID != trigger.bulkRunID {
+		t.Fatalf("immediate retry: run %s, err %v", run.ID, err)
+	}
+	trigger.EntityID, trigger.bulkRunID = "missing", idgen.New("loop_run_")
+	if _, err := s.startLoopRun(ctx, ws, loop, trigger, ""); !isNoRows(err) || !errors.Is(err, errConflict) || errors.Is(err, store.ErrEventReceiversUnavailable) {
+		t.Fatalf("missing issue: %v", err)
+	}
+	bulkLoopRuns(t, s, ws, loop, 1)
 }
 
 func TestBulkLoopsLimits(t *testing.T) {
@@ -154,6 +181,30 @@ func TestBulkLoopsCommittedValues(t *testing.T) {
 	}
 }
 
+func TestBulkLoopsEmptyEstimateToZero(t *testing.T) {
+	f, s, ids, all, _ := bulkLoopFixture(t, 1, func(data *domain.Bootstrap, ids []string) {
+		issue, err := issueByID(data, ids[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := data.TeamSettings[issue.Team.ID]
+		settings.EstimateAllowZero = true
+		data.TeamSettings[issue.Team.ID] = settings
+		issue.Estimate = nil
+	})
+	if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"estimate": 0}, false); w.Code != 200 {
+		t.Fatalf("batch %d: %.250s", w.Code, w.Body.String())
+	}
+	ws := f.data.Workspace.URLKey
+	issue, err := s.store.IssueRecord(t.Context(), ws, ids[0])
+	if err != nil || issue.Estimate == nil || *issue.Estimate != 0 || issue.Version <= 1 {
+		t.Fatalf("expected a saved zero estimate, version %d: %v", issue.Version, err)
+	}
+	if run := bulkLoopRuns(t, s, ws, all, 1)[0]; run.EntityID != ids[0] {
+		t.Fatalf("unexpected issue %s", run.EntityID)
+	}
+}
+
 func TestBulkLoopsFailedCommit(t *testing.T) {
 	f, s, ids, all, priority := bulkLoopFixture(t, 1, nil)
 	var failed atomic.Bool
@@ -221,6 +272,7 @@ func TestBulkLoopsRetryDecision(t *testing.T) {
 			}
 		}
 	})
+	before := e.size()
 	ctx, _ := s.store.WithMetadataReadDemand(t.Context())
 	err := s.routeEvent(ctx, e, false)
 	if release == nil {
@@ -230,6 +282,17 @@ func TestBulkLoopsRetryDecision(t *testing.T) {
 	s.store.SetWebhookSink(nil)
 	if !store.MetadataWorkContended(err) {
 		t.Fatalf("expected a pending match: %v", err)
+	}
+	if len(e.bulkRetry) != 1 {
+		t.Fatalf("pending starts: %d", len(e.bulkRetry))
+	}
+	pending := e.bulkRetry[0]
+	trigger := pending.trigger
+	minimum := int(reflect.TypeFor[waitingLoopStart]().Size()) + len(pending.loopID) + len(trigger.bulkRunID) +
+		len(trigger.Kind) + len(trigger.EventType) + len(trigger.EntityType) + len(trigger.EntityID) +
+		len(trigger.Label) + len(trigger.Reason.Code) + len(trigger.Reason.Value)
+	if charged := e.size() - before; charged < minimum {
+		t.Fatalf("charged %d bytes for pending start, want at least %d", charged, minimum)
 	}
 	bulkLoopRuns(t, s, ws, priority, 1)
 	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.loop_filters", all, nil, func(data *domain.Bootstrap) error {
