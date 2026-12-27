@@ -143,9 +143,10 @@ export function contextChip(context: CommandContext | undefined, t: (value: stri
 function useContextIssues(context: CommandContext | undefined, data: BootstrapData | undefined) {
   const refs: CommandIssueRef[] = context?.kind === 'issues' ? context.issues : []
   const [overlay, setOverlay] = useState<Map<string, Issue>>(() => new Map())
-  const loaded = new Map((data?.issues ?? []).map(issue => [issue.id, issue]))
+  const loaded = new Map((data?.issues ?? []).filter(isFullIssue).map(issue => [issue.id, issue]))
   const missing = refs.filter(ref => !loaded.has(ref.id) && !isFullIssue(ref)).map(ref => ref.id)
-  const fetched = useIssuesById(data ? missing : [], data ?? EMPTY_DATA)
+  const [attempt, setAttempt] = useState(0), [failed, setFailed] = useState(false)
+  const fetched = useIssuesById(data ? missing : [], data ?? EMPTY_DATA, true, attempt, setFailed)
   const issues = refs.flatMap(ref => {
     const issue = loaded.get(ref.id) ?? (isFullIssue(ref) ? ref : undefined) ?? overlay.get(ref.id) ?? fetched.get(ref.id)
     return issue ? [issue] : []
@@ -154,11 +155,11 @@ function useContextIssues(context: CommandContext | undefined, data: BootstrapDa
     const list = (Array.isArray(updated) ? updated : [updated]).filter((item): item is Issue => Boolean(item && typeof item === 'object' && 'id' in item))
     if (list.length) setOverlay(current => { const next = new Map(current); for (const issue of list) next.set(issue.id, issue); return next })
   }
-  return { refs, issues, remember }
+  return { refs, issues, remember, retry: failed ? () => setAttempt(n => n + 1) : undefined }
 }
 
 function isFullIssue(ref: CommandIssueRef): ref is Issue {
-  return Boolean(ref.team && ref.state && Array.isArray(ref.labels) && Array.isArray(ref.subscriberIds))
+  return Boolean(!ref.isSummary && ref.team && ref.state && Array.isArray(ref.labels) && Array.isArray(ref.subscriberIds))
 }
 
 export function useContextCommands({ context, data, page, query, handlers, close, t }: {
@@ -170,7 +171,7 @@ export function useContextCommands({ context, data, page, query, handlers, close
   close: () => void
   t: (value: string) => string
 }): { heading: string; actions: ContextAction[]; options: PageOption[]; labels?: LabelCommands } {
-  const { refs, issues, remember } = useContextIssues(context, data)
+  const { refs, issues, remember, retry } = useContextIssues(context, data)
   const { formatDate } = useI18n()
   const pickerOpen = Boolean(data && page && ['relatedIssue', 'parent', 'subIssue'].includes(page.id))
   const candidates = useIssueSearch(pickerOpen ? query : '', data?.issues ?? [], pickerOpen)
@@ -181,7 +182,11 @@ export function useContextCommands({ context, data, page, query, handlers, close
   if (context.kind === 'release') return { heading: '', actions: [], options: [] }
   const batch = handlers.onUpdateIssues
   if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
-  return issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate })
+  const commands = issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate })
+  if (issues.length === refs.length) return commands
+  const status = retry ? 'Retry' : 'Loading…'
+  const actions = commands.actions.map(action => action.id === 'ctx-subscribe' ? { ...action, label: 'Subscribe', detail: t(status), run: retry } : action)
+  return { ...commands, actions, labels: undefined, options: commands.labels ? [{ id: 'selection', label: status, select: retry, forceMount: true }] : commands.options }
 }
 
 function issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate }: {

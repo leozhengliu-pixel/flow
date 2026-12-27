@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -15,6 +15,7 @@ import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-act
 import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
+  fetchIssueRecord: vi.fn(),
   searchWorkspace: vi.fn(),
   listIssueRecords: vi.fn(),
 }))
@@ -246,6 +247,43 @@ describe('context-aware command menu', () => {
       expect(onUpdateIssues).toHaveBeenCalledWith([first.id], { stateId: 'state-started' })
       expect(onUpdateIssues).toHaveBeenCalledWith(['issue-c'], { stateId: 'custom-doing' })
     })
+  })
+
+  it.each(['labels', 'subscribers'])('waits for the whole paged selection and retries missing issues for %s', async action => {
+    const a = { ...first, subscriberIds: [] }
+    const b = { ...second, labels: [{ ...first.labels[0], groupId: undefined, id: 'other' }], subscriberIds: [teammate.id] }
+    const refs = [a, b].map(({ id, identifier, title }) => ({ id, identifier, title }))
+    let fail!: (error: Error) => void
+    const pending = new Promise<Issue>((_, reject) => { fail = reject })
+    api.fetchIssueRecord.mockImplementation((id: string) => id === a.id ? Promise.resolve(a) : pending)
+    const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: refs }, {}, { ...data, issueCollectionPaged: true, issues: [] })
+    await waitFor(() => expect(api.fetchIssueRecord).toHaveBeenCalledTimes(2))
+    if (action === 'labels') {
+      await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+      const group = screen.queryByRole('option', { name: /Type/ })
+      if (group) {
+        await user.click(group)
+        await user.click(screen.getByRole('option', { name: /Feature/ }))
+      }
+    } else await user.click(screen.getByRole('option', { name: /Subscribe/ }))
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('Loading…')).toBeVisible()
+    await act(async () => fail(new Error('Unavailable')))
+    api.fetchIssueRecord.mockImplementation(async (id: string) => id === a.id ? a : b)
+    await user.click(await screen.findByText('Retry'))
+    if (action === 'labels') {
+      await user.click(await screen.findByRole('option', { name: /Type/ }))
+      await user.click(screen.getByRole('option', { name: /Feature/ }))
+      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { labelIds: ['label-1'] })
+      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { labelIds: ['other', 'label-1'] })
+    } else {
+      await user.click(await screen.findByRole('option', { name: /Subscribe/ }))
+      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { subscriberIds: [viewer.id] })
+      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { subscriberIds: [teammate.id, viewer.id] })
+    }
+    expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {
