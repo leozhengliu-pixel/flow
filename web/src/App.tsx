@@ -405,7 +405,7 @@ import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
+import { request, cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { isDraftOlder } from '@/lib/draft-autosave'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
@@ -1412,6 +1412,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       navigateTo(destination === current ? "/" : destination, { replace: true });
     }
   }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, location.search, location.hash, navigateTo, session]);
+  useEffect(() => {
+    if (authPath || oauthPath || connectPath || !requestedWorkspaceKey || !account?.workspaces.length ||
+        account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey)) return;
+    const controller = new AbortController();
+    void request<AccountBootstrap & { renamedWorkspaceId?: string }>(
+      `/api/account/bootstrap?previousKey=${encodeURIComponent(requestedWorkspaceKey)}`, { signal: controller.signal },
+    ).then(result => {
+      if (controller.signal.aborted || result.viewer.id !== account.viewer.id || !result.renamedWorkspaceId) return;
+      const target = account.workspaces.find(item => item.workspace.id === result.renamedWorkspaceId);
+      if (target) navigateTo(location.pathname.replace(/^\/[^/]+/, workspaceRootPath(target.workspace.urlKey)) + location.search + location.hash, { replace: true });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [account, authPath, connectPath, location, navigateTo, oauthPath, requestedWorkspaceKey]);
   useEffect(() => {
     // Route bootstrap can replace the workspace and viewer together.
     const setData = dispatchData;

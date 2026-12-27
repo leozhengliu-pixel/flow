@@ -2,7 +2,7 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
-import { cyclePath } from '@/lib/app-routes'
+import { cyclePath, myIssuesPath } from '@/lib/app-routes'
 import { issueBreadcrumbs } from '@/lib/issue-navigation-context'
 import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
@@ -866,4 +866,27 @@ it('opens a numbered cycle link in its team and keeps the cycle in the issue tra
   await openPage(path, async () => Response.json(data))
   expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
   expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
+})
+
+it('reopens a former workspace address with its original query and fragment', async () => {
+  const data = makeBootstrap({ userSettings: {} })
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const suffix = '?filter=one%26two#section'
+  const path = myIssuesPath('before', 'created') + suffix
+  function Address() {
+    const { pathname, search, hash } = useLocation()
+    return <output>{pathname + search + hash}</output>
+  }
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json(account)
+    if (url === '/api/account/bootstrap?previousKey=before') return Response.json({ ...account, renamedWorkspaceId: data.workspace.id })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Address/><App/></I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
+  expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
 })
