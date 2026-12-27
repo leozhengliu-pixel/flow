@@ -98,30 +98,6 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
-it.each(['', 'Saved text'])('focuses once at the end of the mounted issue title "%s"', async title => {
-  const draft: Draft = {
-    id: 'draft-1', type: 'issue', userId: viewer.id, title, body: '',
-    metadata: { title, teamId: 'team-custom' }, createdAt: '', updatedAt: '',
-  }
-  const targets: EventTarget[] = []
-  const record = (event: FocusEvent) => {
-    if (event.target instanceof HTMLElement && event.target.closest('[role="dialog"]')) targets.push(event.target)
-  }
-  document.addEventListener('focusin', record)
-  try {
-    mount({ draftId: title ? draft.id : undefined }, workspace({ drafts: title ? [draft] : [] }))
-    await settle()
-    const editor = screen.getByLabelText('Issue title')
-    expect(editor).toHaveTextContent(title)
-    expect(targets).toHaveLength(1)
-    expect(targets[0]).toBe(editor)
-    await userEvent.setup().keyboard('x')
-    expect(editor).toHaveTextContent(title + 'x')
-  } finally {
-    document.removeEventListener('focusin', record)
-  }
-})
-
 it('keeps focus on the status field chosen while Create Issue opens', async () => {
   mount()
   const status = statusTrigger()

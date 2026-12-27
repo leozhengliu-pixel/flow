@@ -8,7 +8,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - While the filter menu is open, list updates reuse choices for inactive fields.
-- Create issue focuses the title once, with the caret after any restored draft text.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Moving quickly through Inbox issues with the arrow keys keeps the current detail visible until the next issue opens.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
