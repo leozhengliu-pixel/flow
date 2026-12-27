@@ -76,7 +76,7 @@ export function ReviewsPage({
   view: "for-you" | "created";
   review?: CodeReview;
   tab?: ReviewRouteTab;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace: boolean }) => void;
   onReload: () => Promise<void>;
   onOpenSidebar?: () => void;
   returnPath?: string;
@@ -473,7 +473,7 @@ function ReviewDetail({
   setBusy: (busy: boolean) => void;
   fullWindow: boolean;
   onToggleFull: (value: boolean) => void;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace: boolean }) => void;
   onMutate: (input: Parameters<typeof updateReview>[1]) => Promise<void>;
   onReload: () => Promise<void>;
   onOpenPicker: (value: "reviewers" | "issues") => void;
@@ -602,7 +602,7 @@ function ReviewDetail({
         events: review.events,
         targetCommentHash: hash,
         search: window.location.search,
-      }));
+      }), { replace: true });
       return;
     }
     const timer = window.setTimeout(() => scrollToAnchoredComment(hash), 50);
