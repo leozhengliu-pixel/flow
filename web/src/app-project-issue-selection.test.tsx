@@ -11,10 +11,10 @@ import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { REMOVE_ALL_LABELS } from '@/lib/labels'
 import { cancelPendingReads } from '@/lib/api-client'
-import { cyclePath, projectPath } from '@/lib/app-routes'
+import { cyclePath, projectPath, teamIssuesPath } from '@/lib/app-routes'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { CycleDetailPage, ProjectDetailPage } from '@/lib/route-pages'
+import { CycleDetailPage, IssueExplorerPage, ProjectDetailPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
 import { toast } from '@/lib/toast'
 import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
@@ -66,6 +66,8 @@ async function flush() {
 }
 
 async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
+  const summary = mode === 'cycle-summary'
+  if (summary) mode = 'cycle'
   vi.useFakeTimers()
   vi.setSystemTime(Date.parse('2026-08-03T18:00:00Z'))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -75,24 +77,28 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     stream = options
     return () => {}
   })
-  const cache = new PagedIssueCache(mode === 'loaded' ? 2 : 1)
+  const cache = new PagedIssueCache(mode === 'loaded' || mode === 'filtered' ? 2 : 1)
   vi.spyOn(lists, 'issueListState').mockReturnValue({ cache, groups: [] })
   const createdAt = '2026-08-01T00:00:00Z'
   const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
     startsAt: '2026-08-01T00:00:00Z', endsAt: '2026-08-14T00:00:00Z', capacity: 5, resources: [], favorite: false, createdAt, updatedAt: createdAt }
   const nested = mode === 'nested'
+  const filtered = mode === 'filtered'
+  const milestone = { id: 'm1', projectId: project.id, name: 'First', description: '', createdAt, updatedAt: createdAt }
+  if (mode === 'team') await IssueExplorerPage.preload()
   const estimating = mode === 'cycle' || mode === 'points'
   if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true }))
   if (mode === 'cycle') await CycleDetailPage.preload()
   const issues = Array.from({ length: mode === 'many' ? 10 : 3 }, (_, i) => i + 1).map(number => makeIssue({
     ...(mode === 'cycle' && { cycleId: cycle.id }),
+    ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
     ...(nested && (number === 1 ? { state: backlog, subIssueIds: ['row-2'] } : number === 2 ? { parentId: 'row-1' } : {})),
     id: `row-${number}`, identifier: `TST-${number}`, number, version: number, title: `Task ${number}`, project,
   }))
   const data = makeBootstrap({
-    issues: [issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    issues: [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
     cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
-    projects: [{ ...project, issueCount: 3, createdAt, updatedAt: createdAt }],
+    projects: [{ ...project, ...(filtered && { milestones: [milestone] }), issueCount: 3, createdAt, updatedAt: createdAt }],
     teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
     labels: [label, { ...label, id: 'extra', name: 'Extra', groupId: undefined }],
     teamSettings: estimating ? { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings } : {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
@@ -101,8 +107,9 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const reads: string[] = [], deletes: string[] = []
   const signals: AbortSignal[] = []
   const totals: number[] = []
+  const summaries = vi.fn(() => Response.json({ total: 3, started: 3, labels: {}, milestones: {}, assignees: {} }))
   let points = 3
-  const pages = issues.map(issue => ({ ...issue, labels: [] as typeof issue.labels }))
+  const pages = issues.map(issue => ({ ...issue, labels: filtered ? issue.labels : [] as typeof issue.labels }))
   const patches: { id: string; change: IssueUpdateInput }[] = []
   const records = '/api/issue-records'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -112,7 +119,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (path === records + '/bootstrap') return Response.json(data)
     if (path === records + '/visibility') return Response.json({ ids: data.issues.map(issue => issue.id) })
-    if (path === records + '/project-summary') return Response.json({ total: 3, started: 3, labels: {}, milestones: {}, assignees: {} })
+    if (path === records + '/project-summary') return summaries()
     if (path === '/api/cycles/cycle-1/graph') {
       totals.push(points)
       return Response.json({ cycleId: cycle.id, summary: { scope: points, started: 1, completed: 0 }, days: [], breakdown: { assignees: [], labels: [], projects: [] } })
@@ -142,10 +149,14 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (issue) await holdRead
     return response
   })
-  const route = mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues')
+  const route = mode === 'team' ? teamIssuesPath(data.workspace.urlKey, 'TST', 'active')
+    : mode === 'cycle' ? cyclePath(data.workspace.urlKey, 'TST', cycle) : projectPath(data.workspace.urlKey, project, 'issues') + (filtered ? '?projectMilestoneId=m1' : '')
+  const originalURL = location.href
+  if (filtered) history.replaceState(null, '', route)
   await act(async () => { render(<MemoryRouter initialEntries={[route]}><Link to={projectPath(data.workspace.urlKey, project, 'overview')}>Leave issues</Link><I18nProvider><App /></I18nProvider></MemoryRouter>) })
   await flush()
-  return { cache, patches, reads, deletes, signals, pages, issues, stream, totals }
+  if (filtered) history.replaceState(null, '', originalURL)
+  return { cache, patches, reads, deletes, signals, pages, issues, stream, totals, summaries }
 }
 
 async function selectRow(number: number) {
@@ -584,4 +595,89 @@ it.each([true, false])('keeps a selection after editing its priority only while 
   await flush()
   expect(patches).toEqual([{ id: 'row-1', change: { priority: 1, expectedVersion: 1 } }])
   expect(Boolean(screen.queryByText('1 selected'))).toBe(!filtered)
+})
+
+it.each([
+  ['milestone', { projectMilestoneId: 'm2' }],
+  ['status', { state: backlog }],
+  ['assignee', { assignee: teammate }],
+  ['label', { labels: [label] }],
+  ['cycle', { cycleId: undefined }],
+  ['project', { project: undefined }],
+  ['summary', { isSummary: true, projectMilestoneId: 'm2' }],
+  ['batch', {}],
+] as const)('excludes a cached row after its %s changes', async (field, change) => {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    ['status', started.id], ['assignee', teammate.id], ['labels', label.id, 'extra'], ['cycle', 'cycle-1'],
+  ].map(([field, value, ...rest]) => ({
+    id: field, field, fieldLabel: field, value, valueLabel: value,
+    operator: field === 'assignee' ? 'isNot' : field === 'labels' ? 'includesAll' : 'is',
+    values: [value, ...rest].map(value => ({ value, valueLabel: value })),
+  }))))
+  const { issues, cache, stream, patches } = await openProject(false, undefined, undefined, 'filtered')
+  expect(screen.getByLabelText('Clear milestone filter')).toBeVisible()
+  await selectRow(1)
+  await selectRow(2)
+  expect(cache.contains('row-1')).toBe(true)
+  expect(screen.getByText('2 selected')).toBeVisible()
+  const entity = { ...issues[0], version: 4, ...change }
+  const batch = field === 'batch'
+  const event = { id: '46', type: batch ? 'issue.batch_updated' : 'issue.updated', aggregateId: entity.id,
+    actorId: teammate.id, createdAt: new Date().toISOString(), payload: batch ? { issueIds: [entity.id] } : { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-2'])
+})
+
+it('reloads project totals for an unheld batch', async () => {
+  const { stream, summaries } = await openProject()
+  expect(summaries).toHaveBeenCalledOnce()
+  const issueIds = Array.from({ length: 51 }, (_, i) => 'other-' + i)
+  const event = { id: '47', type: 'issue.batch_updated', aggregateId: 'batch', actorId: teammate.id, createdAt: new Date().toISOString(), payload: { issueIds } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  expect(summaries).toHaveBeenCalledTimes(2)
+})
+
+it('keeps subscribers on a paged team issue', async () => {
+  const { patches, issues } = await openProject(false, undefined, undefined, 'team')
+  await selectRow(2)
+  issues[1] = { ...issues[1], version: 4 }
+  const read = vi.spyOn(api, 'fetchIssueRecord')
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-2', change: { subscriberIds: [viewer.id, teammate.id], expectedVersion: 4 } }])
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('keeps the team selection on a failed subscriber read', async () => {
+  const { patches } = await openProject(true, undefined, undefined, 'team')
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(patches).toEqual([])
+  expect(screen.getByText('1 selected')).toBeVisible()
+})
+
+it.each(['team', 'cycle'])('keeps the %s selection on a failed copy', async mode => {
+  const { issues } = await openProject(false, undefined, undefined, mode === 'cycle' ? 'cycle-summary' : mode)
+  const error = vi.spyOn(toast, 'error')
+  vi.stubGlobal('ClipboardItem', undefined)
+  const writeText = vi.fn()
+  Object.assign(navigator, { clipboard: { writeText } })
+  await selectRow(mode === 'cycle' ? 1 : 2)
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(error).toHaveBeenCalledWith('Could not load issue')
+  expect(writeText).not.toHaveBeenCalled()
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(writeText).toHaveBeenCalledWith(issues[mode === 'cycle' ? 0 : 1].description)
+  expect(screen.queryByText('1 selected')).toBeNull()
 })

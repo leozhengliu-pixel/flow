@@ -98,7 +98,7 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-type Probe = { deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
+type Probe = { deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -205,6 +205,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
     if (path === history) {
+      if (probe.failHistory) return Response.json({}, { status: 404 })
       probe.historySignal = init.signal
       if (probe.holdHistory) await probe.holdHistory
       return Response.json({ comments, activities })
@@ -343,7 +344,12 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     data.teamSettings[cycle.teamId] = settings
     send('team.settings_updated', { timezone: settings.timezone }, cycle.teamId)
   }
-  return { comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  const confirmStatus = () => {
+    seq++
+    issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
+    send('issue.updated', { entity: issue })
+  }
+  return { confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -776,4 +782,36 @@ it('checks visibility again for a comment folded into a pending resync', async (
   } finally {
     window.removeEventListener(ISSUE_QUERY_INVALIDATED, capture)
   }
+})
+
+
+it('refreshes the cycle graph on status confirmation', async () => {
+  const { changeStatus, confirmStatus, reads, graph } = await openPage({ page: 'cycle', local: false, inbox: 'none' })
+  changeStatus()
+  await advance(500)
+  await advance(250)
+  expect(reads(graph)).toBe(1)
+  confirmStatus()
+  await advance(500)
+  await advance(250)
+  expect(reads(graph)).toBe(2)
+})
+
+it('offers retry after a failed comment refresh', async () => {
+  let release!: () => void
+  const { probe, send, history, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' },
+    { holdHistory: new Promise<void>(resolve => { release = resolve }) })
+  expect(probe.historySignal?.aborted).toBe(false)
+  probe.failHistory = true
+  send('comment.created', { entity: makeIssue(), commentId: 'reply' })
+  await advance(100)
+  expect(reads(history)).toBe(1)
+  release()
+  await advance(100)
+  expect(document.body.textContent).toContain('Could not load issue history')
+  probe.failHistory = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(100)
+  expect(reads(history)).toBe(2)
+  expect(document.body.textContent).not.toContain('Could not load issue history')
 })
