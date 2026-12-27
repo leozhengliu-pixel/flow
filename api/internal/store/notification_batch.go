@@ -231,12 +231,14 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	}
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		updated = 0
-		tx, err := s.lockWorkspaceWritesTx(ctx)
+		// The ordered page locks protect the SQL rows. SQLite reserves its
+		// writer through the transaction, and neither path edits the image.
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}
-		defer s.unlockWorkspaceWrites()
 		defer tx.Rollback()
+		tx.batchIssueJournal = true
 		if err := tx.reserveInboxRetry(ctx); err != nil {
 			return err
 		}
