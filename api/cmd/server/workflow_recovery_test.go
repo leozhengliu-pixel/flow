@@ -224,13 +224,22 @@ func TestWorkflowRetryReadFailures(t *testing.T) {
 			case "absent":
 				id = env.prefix + "missing"
 			}
-			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/workflow-runs/"+id+"/retry", nil)
-			r.Header.Set("X-Workspace-Key", env.workspace)
-			r.SetPathValue("runId", id)
-			w := httptest.NewRecorder()
-			s.retryWorkflowRun(w, r)
-			if w.Code != tc.want || (w.Header().Get("Retry-After") != "") != (tc.want == 503) {
-				t.Fatalf("HTTP %d Retry-After %q, want HTTP %d", w.Code, w.Header().Get("Retry-After"), tc.want)
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				s.retryWorkflowRun(w, r)
+			})
+			handler := s.withHTTPCreateReceipts(mux, mux)
+			for attempt := 1; attempt <= 2; attempt++ {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/workflow-runs/"+id+"/retry", nil)
+				r.Header.Set("X-Workspace-Key", env.workspace)
+				r.Header.Set("Idempotency-Key", env.prefix+tc.name)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if calls != attempt || w.Code != tc.want || (w.Header().Get("Retry-After") != "") != (tc.want == 503) {
+					t.Fatalf("attempt %d reached handler %d times, HTTP %d Retry-After %q, want HTTP %d", attempt, calls, w.Code, w.Header().Get("Retry-After"), tc.want)
+				}
 			}
 		})
 	}
