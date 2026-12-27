@@ -75,6 +75,7 @@ type compressedResponse struct {
 	status int
 	// static selects text assets by content type instead of API JSON.
 	static bool
+	head   bool
 }
 
 // Text formats worth compressing; images, fonts, video and wasm are already dense or rarely help.
@@ -93,11 +94,11 @@ func compressStaticResponse(w http.ResponseWriter, r *http.Request) (http.Respon
 	if r.Header.Get("Range") != "" || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		return w, func() {}
 	}
-	return gzipStaticResponse(w)
+	return gzipStaticResponse(w, r)
 }
 
-func gzipStaticResponse(w http.ResponseWriter) (http.ResponseWriter, func()) {
-	writer := &compressedResponse{ResponseWriter: w, static: true}
+func gzipStaticResponse(w http.ResponseWriter, r *http.Request) (http.ResponseWriter, func()) {
+	writer := &compressedResponse{ResponseWriter: w, static: true, head: r.Method == http.MethodHead}
 	return writer, func() {
 		if writer.gzip != nil {
 			_ = writer.gzip.Close()
@@ -123,8 +124,10 @@ func (w *compressedResponse) WriteHeader(status int) {
 	if status != 204 && status != 304 && compressible && w.Header().Get("Content-Encoding") == "" && !strings.Contains(w.Header().Get("Cache-Control"), "no-transform") {
 		w.Header().Del("Content-Length")
 		w.Header().Set("Content-Encoding", "gzip")
-		w.gzip = responseGzipPool.Get().(*gzip.Writer)
-		w.gzip.Reset(w.ResponseWriter)
+		if !w.head {
+			w.gzip = responseGzipPool.Get().(*gzip.Writer)
+			w.gzip.Reset(w.ResponseWriter)
+		}
 	}
 	w.ResponseWriter.WriteHeader(status)
 }

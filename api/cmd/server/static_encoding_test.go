@@ -202,3 +202,39 @@ func TestStaticAssetPreconditions(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticAssetHeadRepresentations(t *testing.T) {
+	dir := webBuild(t, "app.js", "app.js", "app.js.br", "app.js.gz", "legacy.js")
+	for _, name := range []string{"app.js", "legacy.js"} {
+		if err := os.WriteFile(filepath.Join(dir, "assets", name), []byte(strings.Repeat("abcd", 512)), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := (&server{staticPath: dir}).withStaticFiles(http.NotFoundHandler())
+	for _, name := range []string{"app.js", "legacy.js"} {
+		for _, coding := range []string{"br", "gzip", "identity"} {
+			request := func(method, span string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, "/assets/"+name, nil)
+				r.Header.Set("Accept-Encoding", coding)
+				if span != "" {
+					r.Header.Set("Range", span)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w
+			}
+			get := request("GET", "")
+			for _, span := range []string{"", "bytes=1-2"} {
+				w := request("HEAD", span)
+				if w.Code != 200 || w.Body.Len() != 0 || get.Body.Len() == 0 {
+					t.Errorf("%s %s range=%q: %d body=%d", name, coding, span, w.Code, w.Body.Len())
+				}
+				for _, key := range []string{"Content-Length", "Content-Encoding", "ETag", "Vary", "Content-Range"} {
+					if w.Header().Get(key) != get.Header().Get(key) {
+						t.Errorf("%s %s %s: HEAD %q GET %q", name, coding, key, w.Header().Get(key), get.Header().Get(key))
+					}
+				}
+			}
+		}
+	}
+}

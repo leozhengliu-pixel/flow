@@ -166,6 +166,10 @@ func (w storedAssetResponse) WriteHeader(status int) {
 
 func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, content io.ReadSeeker, modified time.Time, size int64, root *os.Root) {
 	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Method == http.MethodHead && r.Header.Get("Range") != "" {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+	}
 	accept := strings.Join(r.Header.Values("Accept-Encoding"), ",")
 	identity := encodingQuality(accept, "identity")
 	br, gz := encodingQuality(accept, "br"), encodingQuality(accept, "gzip")
@@ -202,7 +206,7 @@ func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, cont
 	if encoding == "identity" && gz > 0 && gz >= identity {
 		encoding = "dynamic-gzip"
 		var finish func()
-		w, finish = gzipStaticResponse(w)
+		w, finish = gzipStaticResponse(w, r)
 		defer finish()
 	}
 	if encoding == "identity" && identity == 0 {
