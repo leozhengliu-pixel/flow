@@ -416,16 +416,24 @@ func TestApplicationWebhookMissingHome(t *testing.T) {
 			writes++
 		}
 	})
-	for i, index := range []*store.SQLiteStore{view, repo, repo} {
+	for i, index := range []*store.SQLiteStore{view, view, repo, repo} {
 		registry, err := (&server{store: index}).applicationWebhookClients(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = s.reconcileApplicationWebhooksWith(t.Context(), ws, registry)
+		ctx := t.Context()
+		if i == 0 {
+			ctx = refusedHookRead(t, "ConfirmWebhookClientRemoval")
+		}
+		err = s.reconcileApplicationWebhooksWith(ctx, ws, registry)
 		registry.close()
 		got, readErr := repo.WebhookForDelivery(t.Context(), ws, hook.ID)
-		if i == 0 {
-			if err == nil || readErr != nil || got.URL != hook.URL || writes != 0 {
+		if i < 2 {
+			want := store.ErrResourceAccessChanged
+			if i == 0 {
+				want = context.DeadlineExceeded
+			}
+			if !errors.Is(err, want) || readErr != nil || got.URL != hook.URL || writes != 0 {
 				t.Fatalf("incomplete index: reconcile=%v read=%v writes=%d", err, readErr, writes)
 			}
 		} else if err != nil || readErr != nil || got.URL != app.WebhookURL || writes != 1 {

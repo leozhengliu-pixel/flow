@@ -50,6 +50,11 @@ func newChatWorkflowFixture(t *testing.T) *chatWorkflowFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	return chatWorkflowFixtureWithStore(t, repo)
+}
+
+func chatWorkflowFixtureWithStore(t *testing.T, repo *store.SQLiteStore) *chatWorkflowFixture {
+	t.Helper()
 	if err := repo.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +770,8 @@ func TestChatOperationFeedbackAvoidsDuplicateGroupCardsWithoutLosingOtherGroups(
 }
 
 func TestChatWebhookReadRetry(t *testing.T) {
-	f := newChatWorkflowFixture(t)
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
 	_, message, actions := f.groupIssueCard(t)
 	f.enableRequests(t, &domain.ChatBindingRequests{Enabled: true, Emoji: "DONE"}, nil)
 	if _, err := f.s.store.PutChatThread(t.Context(), f.record.WorkspaceKey, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: f.s.store.Bootstrap().Issues[0].ID, RootMessageID: "om_read_root", BindingID: f.binding.ID, SyncFrom: time.Now()}); err != nil {
