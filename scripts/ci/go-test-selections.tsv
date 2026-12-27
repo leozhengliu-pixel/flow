@@ -2054,6 +2054,7 @@ dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels
 dialect	./cmd/server	TestTrashRestoreCustomerRequestTargets
 dialect	./cmd/server	TestTrashRestoreFamilyLinks
+dialect	./cmd/server	TestTrashRestoreKeepsCurrentProject
 dialect	./cmd/server	TestTrashRestoreParentRelations
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan

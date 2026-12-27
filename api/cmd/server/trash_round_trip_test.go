@@ -425,3 +425,27 @@ func TestTrashRestoreCurrentLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestTrashRestoreKeepsCurrentProject(t *testing.T) {
+	db := newScaleDatabase(t)
+	h := db.handler(t, true)
+	project := requestJSON[domain.Project](t, h, "POST", "/api/projects", map[string]any{"name": "Current", "teamIds": []string{"team_test"}}, 201)
+	var entryID string
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.project_trash", "", nil, func(data *domain.Bootstrap) error {
+		older := project
+		older.Name = "Earlier"
+		if err := appendTrash(data, "project", older.ID, older.Name, deletedProjectPayload{Project: older}); err != nil {
+			return err
+		}
+		entryID = data.Trash[0].ID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requestJSON[any](t, h, "POST", "/api/trash/"+entryID+"/restore", nil, http.StatusConflict)
+	data := db.bootstrap(t)
+	current, err := fullProjectByID(&data, project.ID)
+	if err != nil || current.Name != project.Name || !slices.ContainsFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == entryID }) {
+		t.Fatal("restore must keep the live project and the earlier trash entry")
+	}
+}
