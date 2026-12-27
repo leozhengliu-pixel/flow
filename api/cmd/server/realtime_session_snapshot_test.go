@@ -90,6 +90,56 @@ func TestRealtimePersonalStreamReconnect(t *testing.T) {
 	}
 }
 
+func TestRealtimeSessionPreferenceReplay(t *testing.T) {
+	p := newSyncChangesPair(t)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ws := p.data.Workspace
+	since, err := p.repository.RealtimeSubscriptionHead(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kind = "workspace_preferences.updated"
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, kind, "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.DisableAdminBypass = !data.WorkspaceSettings.DisableAdminBypass
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.assertBehind(t)
+	target := p.host.URL + "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&workspaceId=" + ws.ID + "&since=" + strconv.FormatInt(since, 10)
+	connect := func() string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if strings.Contains(rec.Body.String(), kind) {
+				cancel()
+			}
+		}}, req)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, "workspace.resync_required") {
+			t.Fatalf("preference replay status=%d err=%v", rec.Code, ctx.Err())
+		}
+		return body
+	}
+	if body := connect(); strings.Count(body, "retry:") != 1 || strings.Contains(body, kind) {
+		t.Fatal("expected one retry while the peer refreshes")
+	}
+	awaitPersonalStreamRefresh(t, p.peer, ws.URLKey)
+	if body := connect(); strings.Contains(body, "retry:") || strings.Count(body, kind) != 1 || !strings.Contains(body, `"settingsChanged":true`) {
+		t.Fatal("expected one preference update from the same cursor after refresh")
+	}
+}
+
 func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	writer := openScaleServerTestStore(t, config)

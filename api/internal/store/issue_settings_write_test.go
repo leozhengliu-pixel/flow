@@ -133,7 +133,7 @@ func TestIssueSettingsPeerChange(t *testing.T) {
 }
 
 func TestIssueSettingsPublication(t *testing.T) {
-	for _, mode := range []string{"audit", "current", "reloaded", "replaced", "behind"} {
+	for _, mode := range []string{"audit", "current", "reloaded", "following", "replaced", "behind"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			ctx := ContextWithActor(t.Context(), f.data.Viewer)
@@ -142,6 +142,9 @@ func TestIssueSettingsPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer before.Release()
+			if mode == "following" {
+				view.SetSaveCatchUpSink(func(string) {}, func() bool { return true })
+			}
 			installed := before
 			if mode == "audit" {
 				if err := writeAccountAudit343(ctx, view, ws, "cha_only"); err != nil {
@@ -161,7 +164,7 @@ func TestIssueSettingsPublication(t *testing.T) {
 					switch mode {
 					case "behind":
 						before.behind.Store(true)
-					case "reloaded", "replaced":
+					case "reloaded", "following", "replaced":
 						data, stamp := f.data, before.Stamp()
 						if mode == "replaced" {
 							data.Workspace.ID, stamp.workspaceID = "replacement", "replacement"
@@ -193,6 +196,10 @@ func TestIssueSettingsPublication(t *testing.T) {
 			} else if mode == "audit" {
 				if got.behind.Load() {
 					t.Error("audit changed the metadata generation")
+				}
+			} else if mode == "replaced" {
+				if got.behind.Load() || view.WorkspaceUnpublished(ws) {
+					t.Error("a different workspace was marked for catch-up")
 				}
 			} else if !got.behind.Load() || !view.WorkspaceUnpublished(ws) {
 				t.Error("missing catch-up after the install was declined")

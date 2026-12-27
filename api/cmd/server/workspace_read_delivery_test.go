@@ -298,7 +298,8 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	limits.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 1}
 	buckets := &workspaceReadBuckets{}
 	s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
-	passes := 0
+	passes, persistent := 0, false
+	var resetAt string
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
 		passes++
@@ -312,7 +313,10 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 		if r.Context().Value(issueReadSnapshotKey{}) == nil {
 			t.Error("expected a pinned detail")
 		}
-		if passes == 1 {
+		if persistent && passes == 1 {
+			resetAt = w.Header().Get("X-RateLimit-Requests-Reset")
+		}
+		if persistent || passes == 1 {
 			writeAuthorizationReadFailure(w, r, store.ErrResourceAccessChanged)
 			return
 		}
@@ -332,6 +336,15 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	handler.ServeHTTP(w, req.WithContext(withAgentRun(t.Context(), store.AgentRun{WorkspaceKey: f.key})))
 	if passes != 1 || w.Code != http.StatusNoContent || len(buckets.keys) != 2 {
 		t.Fatalf("installed passes=%d status=%d total charges=%d", passes, w.Code, len(buckets.keys))
+	}
+	passes, persistent = 0, true
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if passes != 2 || w.Code != http.StatusServiceUnavailable || len(buckets.keys) != 3 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy passes=%d status=%d total charges=%d", passes, w.Code, len(buckets.keys))
+	}
+	if w.Header().Get("X-RateLimit-Requests-Limit") != "1" || w.Header().Get("X-RateLimit-Requests-Remaining") != "0" || resetAt == "" || w.Header().Get("X-RateLimit-Requests-Reset") != resetAt {
+		t.Error("expected the original admission headers on the final busy response")
 	}
 }
 

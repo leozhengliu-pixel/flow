@@ -1157,6 +1157,7 @@ dialect	./cmd/server	TestRealtimeRulesRetirement
 dialect	./cmd/server	TestRealtimeSessionMembershipResponse
 dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
+dialect	./cmd/server	TestRealtimeSessionPreferenceReplay
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
 dialect	./cmd/server	TestRealtimeSessionSignInResponse
 dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
