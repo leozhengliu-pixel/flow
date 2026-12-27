@@ -954,8 +954,11 @@ it.each([['list', false], ['assigned', false], ['list', true]] as const)('select
 it.each([200, 404, 405, 413, 429, 'missing'] as const)('selection deletion handles %s as one failure', async kind => {
   const post = vi.fn(async () => {
     if (kind === 200) return Response.json({})
-    if (kind === 'missing') probe.deletedId = 'issue-1'
-    return new Response(null, { status: kind === 'missing' ? 404 : kind })
+    if (kind === 'missing') {
+      probe.deletedId = 'issue-1'
+      return Response.json({ error: 'Issue not found' }, { status: 404 })
+    }
+    return new Response(null, { status: kind })
   })
   const probe: Probe = { remove: post }
   const { remove, error } = await startSelectionDelete(probe)
