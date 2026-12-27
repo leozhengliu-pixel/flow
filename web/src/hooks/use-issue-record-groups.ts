@@ -1,7 +1,7 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure, type ReadPart } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInput } from '@/lib/api'
@@ -35,18 +35,21 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>
 
-export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput) {
-  return useIssueRecordGroupBatch(data, query && [query])?.[0]
+export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput, retryKey?: string) {
+  return useIssueRecordGroupBatch(data, query && [query], undefined, retryKey)?.[0]
 }
 
-export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }) {
+export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }, retryKey?: string) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
+  const failed = useRef(false)
+  const [retry, setRetry] = useState(0)
   const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   useEffect(() => {
+    failed.current = false
     if (!queryKey) return
     const abort = readController()
     const lifetime = AbortSignal.any([abort.signal, currentReadSession()])
@@ -77,8 +80,15 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
     const attempt = (part?: ReadPart) => singleReadAttempt(lifetime, () => batch(part))
     void (windowRefresh ? attempt() : retryRead(abort.signal, attempt)).then(groups => {
       if (!lifetime.aborted) setResult({ scope, groups })
-    }, error => { if (!lifetime.aborted && (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status))) setResult(undefined) })
+    }, error => {
+      if (lifetime.aborted) return
+      failed.current = true
+      if (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status)) setResult(undefined)
+    })
     return () => abort.abort()
-  }, [readController, scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
+  }, [readController, scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh, retry])
+  useEffect(() => {
+    if (failed.current && retryKey) setRetry(count => count + 1)
+  }, [retryKey])
   return queryKey && result?.scope === scope ? result.groups : undefined
 }

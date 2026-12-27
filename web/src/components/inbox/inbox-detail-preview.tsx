@@ -68,7 +68,7 @@ export function InboxDetailPreview(props: InboxDetailPreviewProps) {
   const teamId = issue?.team.id
   const showCycles = Boolean(props.fullBleed && data?.issueCollectionPaged && teamId && data.cycleSettings?.[teamId]?.enabled &&
     data.cycles.some(cycle => cycle.id === issue?.cycleId || cycle.teamId === teamId && cycle.status !== 'completed'))
-  const progress = useCycleIssueProgress(data, teamId ?? '', data?.issues ?? [], showCycles)
+  const progress = useCycleIssueProgress(data, teamId ?? '', data?.issues ?? [], showCycles, notification.id)
 
   // Selecting another notification closes whatever was open for the previous one (adjusted while rendering).
   const [shownId, setShownId] = useState(notification.id)

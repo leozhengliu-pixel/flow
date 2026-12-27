@@ -8,12 +8,12 @@ export const CycleProgressContext = createContext<{
   progress: (cycleId: string) => number | undefined
 } | undefined>(undefined)
 
-export function useCycleIssueProgress(data: BootstrapData | undefined, teamId: string, issues: Issue[], enabled = true) {
+export function useCycleIssueProgress(data: BootstrapData | undefined, teamId: string, issues: Issue[], enabled = true, selection?: string) {
   const shared = useContext(CycleProgressContext)
   const progress = shared && shared.data === data && shared.teamId === teamId ? shared.progress : undefined
   const scope = { teamId, groupBy: 'cycle', archived: 'false' as const }
-  const totals = useIssueRecordGroups(data, enabled && !progress ? scope : undefined)
-  const closed = useIssueRecordGroups(data, enabled && !progress ? { ...scope, filter: { field: 'statusType', values: ['completed', 'canceled'] } } : undefined)
+  const totals = useIssueRecordGroups(data, enabled && !progress ? scope : undefined, selection)
+  const closed = useIssueRecordGroups(data, enabled && !progress ? { ...scope, filter: { field: 'statusType', values: ['completed', 'canceled'] } } : undefined, selection)
   if (progress) return progress
   const percent = (complete: number, total: number) => total ? Math.round(complete / total * 100) : 0
   return (cycleId: string) => {
