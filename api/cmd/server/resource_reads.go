@@ -354,8 +354,9 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	closeRead := func() {}
 	var data domain.Bootstrap
 	var err error
+	var read *store.DocumentRead
+	defer func() { read.Close() }()
 	if s.store.BoundedMetadataEnabled() {
-		var read *store.DocumentRead
 		request := store.DocumentReadRequest{Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true}
 		if r.Context().Value(issueReadSnapshotKey{}) != nil && r.Pattern == "GET /api/documents/{id}/history/{revisionId}" {
 			request.AuthorizationOnly = true
@@ -373,7 +374,7 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 			read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), request)
 		}
 		if err == nil {
-			data, closeRead = read.Data, read.Close
+			data = read.Data
 		}
 	} else {
 		collections := []string{"trash"}
@@ -422,6 +423,9 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	}
 	filterBootstrapForAPIKey(&data, r)
 	doc, entry, ok := s.selectScaleDocument(w, r, data, ref, trashOnly)
+	if ok && read != nil {
+		closeRead, read = read.Close, nil
+	}
 	return data, doc, entry, closeRead, ok
 }
 
