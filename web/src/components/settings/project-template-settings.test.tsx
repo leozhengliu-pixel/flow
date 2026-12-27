@@ -133,6 +133,31 @@ describe('project template editor', () => {
     expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Sized issue', estimate: 5 })
   })
 
+  it('saves an inherited zero separately from no estimate', async () => {
+    const user = userEvent.setup()
+    const base = fixture()
+    const data = { ...base, teamSettings: {
+      [base.teams[0].id]: { estimateType: 'notUsed', parentTeamId: 'parent', inheritIssueEstimation: true },
+      parent: { estimateType: 'fibonacci', estimateAllowZero: true, estimateExtended: true },
+    } } as BootstrapData
+    render(settings(data, 'new'))
+    await user.type(screen.getByPlaceholderText('Add a descriptive name…'), 'Estimated')
+    await user.type(screen.getByPlaceholderText('Project name'), 'Estimated project')
+    await user.click(within(document.querySelector('.pt-pills') as HTMLElement).getByRole('button', { name: 'Add issue' }))
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Issue title' }), 'Sized issue')
+    await user.click(screen.getByRole('combobox', { name: 'Set estimate' }))
+    expect(await screen.findByRole('option', { name: /21 Points/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'No estimate' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: /0 Points/ }))
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toHaveTextContent('0 Points')
+    await user.click(within(document.querySelector('.pt-issue-composer') as HTMLElement).getByRole('button', { name: 'Add issue' }))
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(api.createProjectTemplate).toHaveBeenCalled())
+    expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Sized issue', estimate: 0 })
+  })
+
   it('saves every preset, milestones, issues, dependencies and the team visibility', async () => {
     const user = userEvent.setup()
     const onReload = vi.fn(async () => {})

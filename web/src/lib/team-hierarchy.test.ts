@@ -6,6 +6,16 @@ const teams: Team[] = Array.from({length:6},(_,i)=>({id:`t${i}`,name:`Level ${i+
 const settings = Object.fromEntries(teams.slice(1,5).map((team,i)=>[team.id,{parentTeamId:`t${i}`}]))
 
 describe('team hierarchy',()=>{
+  it('keeps the original scale through a missing or cyclic grandparent', () => {
+    for (const parentTeamId of ['missing','mid']) {
+      const chain = {
+        child: { inheritIssueEstimation:true, parentTeamId:'mid', estimateType:'flow' },
+        mid: { inheritIssueEstimation:true, parentTeamId, estimateType:'notUsed' },
+      } as Record<string, import('@/types/flow').TeamSettings>
+      expect(resolvedTeamSettings(chain,'child')?.estimateType).toBe('flow')
+    }
+  })
+
   it('counts the root as level one and validates a moved subtree',()=>{
     const h=teamHierarchy(teams,settings)
     expect(h.parentError('', 't3')).toBeUndefined()

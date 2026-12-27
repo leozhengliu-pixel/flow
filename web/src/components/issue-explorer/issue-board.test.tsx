@@ -47,6 +47,11 @@ describe('issue board cards', () => {
     expect(container.querySelector('[stroke="#bec2c8"]')).toBeNull()
   })
 
+  it('displays a stored zero on a standalone card', () => {
+    render(<I18nProvider><IssueBoard groups={[{ id: 'started', label: 'In progress', issues: [{ ...row, estimate: 0 }] }]} properties={new Set(['estimate'])} selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
+  })
+
   it.each([true, false])('summarizes real estimate points only for teams using estimates (%s)', enabled => {
     const data = makeBootstrap({ teamSettings: { 'team-1': { teamId: 'team-1', estimateType: enabled ? 'fibonacci' : 'notUsed' } as TeamSettings } })
     const issues = [{ ...row, estimate: 5 }, { ...row, id: 'two', estimate: 3 }, { ...row, id: 'three' }]

@@ -12,7 +12,8 @@ import {
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from "@/lib/labels";
 import { useI18n } from "@/i18n/i18n";
 import { teamDefaultState, teamWorkflowStates } from "@/lib/team-workflow";
-import { estimateLabel, estimatePickerOptions, teamUsesEstimates } from "@/lib/estimates";
+import { resolvedTeamSettings } from "@/lib/team-hierarchy";
+import { estimateLabel, estimatePickerOptions, NO_ESTIMATE, sumEstimatePoints, teamUsesEstimates } from "@/lib/estimates";
 import { EstimateIcon, EstimateValueIcon } from "@/components/issue/estimate-icon";
 import { MentionTextField } from "@/components/editor/mention-text-field";
 import {
@@ -1214,11 +1215,9 @@ function IssuesSection({
   const [open, setOpen] = useState(true);
   const update = (id: string, patch: Partial<ProjectTemplateIssue>) =>
     onChange(issues.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-  // Total points across issues whose team uses estimates; unestimated issues count as 1 (as the reference shows).
-  const estimateTotal = issues.reduce((sum, item) => {
-    const settings = data.teamSettings?.[item.teamId || data.teams[0]?.id || ""];
-    return teamUsesEstimates(settings) ? sum + (item.estimate ?? 1) : sum;
-  }, 0);
+  const estimateTotal = sumEstimatePoints(issues, (id) =>
+    resolvedTeamSettings(data.teamSettings ?? {}, id || defaultTeamId || data.teams[0]?.id || ""),
+  );
   if (composer) {
     const editing = composer.id ? issues.find((item) => item.id === composer.id) : undefined;
     return (
@@ -1245,7 +1244,7 @@ function IssuesSection({
     );
   return (
     <div className="pt-section pt-issues">
-      <SectionHeader label={t("Issues")} count={issues.length} open={open} onToggle={() => setOpen((value) => !value)} onAdd={() => onComposer({})} addLabel="Add issue" trailing={estimateTotal > 0 ? <span className="pt-section-total" aria-label={`Estimate ${estimateTotal}`}><EstimateIcon size={14} />{estimateTotal}</span> : undefined} />
+      <SectionHeader label={t("Issues")} count={issues.length} open={open} onToggle={() => setOpen((value) => !value)} onAdd={() => onComposer({})} addLabel="Add issue" trailing={estimateTotal !== undefined ? <span className="pt-section-total" aria-label={`Estimate ${estimateTotal}`}><EstimateIcon size={14} />{estimateTotal}</span> : undefined} />
       {open &&
         issueOrder(issues).map(({ issue, depth }) => (
           <IssueRow
@@ -1455,7 +1454,7 @@ function IssueComposer({
     titleRef.current?.focus({ preventScroll: true });
   }, []);
   const team = data.teams.find((item) => item.id === value.teamId);
-  const estimateSettings = data.teamSettings?.[value.teamId || data.teams[0]?.id || ""];
+  const estimateSettings = resolvedTeamSettings(data.teamSettings ?? {}, value.teamId || defaultTeamId || data.teams[0]?.id || "");
   const estimateType = estimateSettings?.estimateType ?? "notUsed";
   const assignee = data.users.find((item) => item.id === value.assigneeId);
   const milestone = milestones.find((item) => item.id === value.milestoneId);
@@ -1477,7 +1476,7 @@ function IssueComposer({
         assigneeId: value.assigneeId || undefined,
         labelIds: value.labelIds,
         milestoneId: value.milestoneId || undefined,
-        estimate: value.estimate || undefined,
+        estimate: value.estimate,
       },
       createMore,
     );
@@ -1620,16 +1619,16 @@ function IssueComposer({
               label={t("Estimate")}
               ariaLabel={t("Set estimate")}
               searchPlaceholder={t("Set estimate…")}
-              value={value.estimate ? estimateLabel(value.estimate, estimateType) : t("Estimate")}
-              selectedId={value.estimate ? String(value.estimate) : "0"}
-              triggerClassName={pill(Boolean(value.estimate))}
+              value={value.estimate != null ? estimateLabel(value.estimate, estimateType) : t("Estimate")}
+              selectedId={String(value.estimate ?? NO_ESTIMATE)}
+              triggerClassName={pill(value.estimate != null)}
               icon={<EstimateIcon size={14} />}
               options={
                 teamUsesEstimates(estimateSettings)
-                  ? estimatePickerOptions(estimateSettings).map((option) => ({ id: option.value < 0 ? "0" : option.id, label: t(option.label), icon: <EstimateValueIcon value={option.value} />, i18nIgnore: option.value >= 0 }))
-                  : [{ id: "0", label: t("Estimates are not enabled for this team"), icon: <EstimateIcon none /> }]
+                  ? estimatePickerOptions(estimateSettings).map((option) => ({ id: option.id, label: t(option.label), icon: <EstimateValueIcon value={option.value} />, i18nIgnore: option.value >= 0 }))
+                  : [{ id: String(NO_ESTIMATE), label: t("Estimates are not enabled for this team"), icon: <EstimateIcon none /> }]
               }
-              onChange={(id) => patch({ estimate: Number(id) || undefined })}
+              onChange={(id) => patch({ estimate: Number(id) === NO_ESTIMATE ? undefined : Number(id) })}
             />
             <PropertyMenu
               phonePopover

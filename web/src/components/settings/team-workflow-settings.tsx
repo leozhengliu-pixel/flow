@@ -40,7 +40,7 @@ import { RecurringIssuesSettingsPage } from "./recurring-issues-settings";
 import { ParentTeamPicker } from '@/components/property/parent-team-picker';
 import { RetireTeamForm } from '@/components/team/retire-team-form';
 import { DELETE_TEAM_DESCRIPTION } from '@/lib/team-deletion';
-import { teamHierarchy } from '@/lib/team-hierarchy';
+import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy';
 import { teamWorkflowStates } from '@/lib/team-workflow';
 
 import {
@@ -646,7 +646,7 @@ function TeamOverview({
         const every = cycles.durationWeeks === 1 ? t('Every week') : t('Every {count} weeks').replace('{count}', () => String(cycles.durationWeeks));
         return cycles.cooldownWeeks ? `${every}, ${t('{count} week cooldown').replace('{count}', () => String(cycles.cooldownWeeks))}` : every;
       }
-      case 'estimates': return t(ESTIMATE_TYPE_NAMES[settings.estimateType] ?? 'Not in use');
+      case 'estimates': return t(ESTIMATE_TYPE_NAMES[resolvedTeamSettings(data.teamSettings ?? {}, team.id)?.estimateType ?? settings.estimateType] ?? 'Not in use');
       case 'agent-skills': return count((settings.agentSkills ?? []).length, '{count} skill', '{count} skills');
       case 'agent-connectors': return count((settings.agentConnectors ?? []).length, '{count} connector', '{count} connectors');
       default: return undefined;

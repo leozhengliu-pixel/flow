@@ -12,6 +12,20 @@ const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
 
 describe('row context menu', () => {
+  it('offers estimates when the row inherits its scale', async () => {
+    const issue = makeIssue()
+    const data = makeBootstrap({ issues: [issue], teamSettings: {
+      [issue.team.id]: { estimateType: 'notUsed', inheritIssueEstimation: true, parentTeamId: 'parent' },
+      parent: { estimateType: 'fibonacci', estimateAllowZero: true },
+    } as import('@/types/flow').BootstrapData['teamSettings'] })
+    const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
+    render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()} onContextAction={vi.fn()}/>
+    </IssueRowActionsProvider></I18nProvider>)
+    fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
+    expect(await screen.findByRole('menuitem', { name: /^Estimate/ })).toBeInTheDocument()
+  })
+
   it('opens searchable Team choices from a focused row shortcut and filters forbidden teams', async () => {
     layout.desktop = true
     const issue = makeIssue()

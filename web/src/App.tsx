@@ -9045,15 +9045,18 @@ function applyOptimisticIssue(
       ["No priority", "Urgent", "High", "Medium", "Low"][input.priority] ??
       "No priority";
   }
-  if (input.estimate !== undefined) {
+  const moved = next.team.id !== issue.team.id;
+  if (input.estimate !== undefined || moved) {
     const settings = data
       ? resolvedTeamSettings(data.teamSettings, next.team.id)
       : undefined;
-    next.pendingEstimate = true;
-    next.estimate =
-      input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
-        ? undefined
-        : input.estimate;
+    if (moved && settings?.estimateType === "notUsed") {
+      next.pendingEstimate = true;
+      next.estimate = undefined;
+    } else if (input.estimate !== undefined) {
+      next.pendingEstimate = true;
+      next.estimate = input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero) ? undefined : input.estimate;
+    }
   }
   if (input.stateId !== undefined)
     next.state =
