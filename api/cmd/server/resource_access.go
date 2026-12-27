@@ -70,7 +70,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 		}
 		if pinned && kind == "projects" && result.err == nil && !result.owner.Allowed {
 			live, err := read.End()
-			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(live), result.access))
+			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(context.WithValue(live, credentialInPolicyKey{}, true)), result.access))
 		}
 		if result.err == nil {
 			result.released = false
@@ -195,7 +195,9 @@ func (s *server) validateResourceReadCredential(r *http.Request) error {
 	if credential.apiKey != nil {
 		kind = "bearer"
 	}
-	defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
+	if r.Context().Value(credentialInPolicyKey{}) == nil {
+		defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
+	}
 	if credential.apiKey != nil && s.store.BoundedMetadataEnabled() {
 		ctx, release := beginIndependentMetadataOutputReads(r.Context())
 		defer release()

@@ -86,6 +86,7 @@ type apiKeyContextKey struct{}
 type workspaceKeyContextKey struct{}
 type inferredAccountWorkspaceKey struct{}
 type authenticatedCredentialKey struct{}
+type credentialInPolicyKey struct{}
 
 // An internal tool request can have a different actor and headers. Keep the
 // credential that admitted the HTTP request for later revocation checks.
