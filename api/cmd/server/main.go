@@ -5610,7 +5610,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, "Cannot read the selected issues")
 				return
 			}
-			readErr = s.store.HideDeletedIssueLabels(ctx, query.Workspace, conflict.Current)
+			readErr = conflict.ResolveReferences(ctx, s.store, query.Workspace)
 		}
 		if readErr == nil {
 			conflict.Current, readErr = s.projectIssueRecordReferences(r, metadata, query, conflict.Current)

@@ -154,6 +154,11 @@ type IssueBatchConflict struct {
 
 func (*IssueBatchConflict) Error() string { return ErrIssueVersion.Error() }
 
+// ResolveReferences refreshes display names after the batch transaction ends.
+func (c *IssueBatchConflict) ResolveReferences(ctx context.Context, s *SQLiteStore, workspace string) error {
+	return s.resolveIssueReferences(ctx, workspace, c.Current)
+}
+
 // Both writers hold the selected row locks until this attempt ends.
 func (s *SQLiteStore) checkIssueBatchVersions(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue) error {
 	input, _ := ctx.Value(issueBatchVersionsKey{}).(domain.BatchIssueUpdateInput)

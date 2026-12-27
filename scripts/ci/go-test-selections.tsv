@@ -255,6 +255,7 @@ dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
+dialect	./cmd/server	TestBatchVersionsRenamedLabel
 dialect	./cmd/server	TestBatchVersionsRetryPatch
 dialect	./cmd/server	TestBatchVersionsRevoked
 dialect	./cmd/server	TestBatchVersionsRouter
