@@ -743,6 +743,8 @@ export function AgentMentionInput({
       aria-multiline="true"
       className={className ? `${styles.editor} ${className}` : styles.editor}
       contentEditable={!disabled}
+      aria-disabled={disabled || undefined}
+      tabIndex={disabled ? -1 : undefined}
       data-empty={empty || undefined}
       data-placeholder={placeholder}
       role="textbox"
@@ -751,9 +753,10 @@ export function AgentMentionInput({
       onKeyUp={event => { if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) detectQuery() }}
       onClick={() => { setHint(null); detectQuery() }}
       onBlur={() => { setQuery(null); setSlash(null); setHint(null) }}
-      onKeyDown={onKeyDown}
+      onKeyDown={disabled ? undefined : onKeyDown}
       onPaste={event => {
         event.preventDefault()
+        if (disabled) return
         const files = onPasteFiles || onUploadFile ? pastedAgentFiles(event.clipboardData) : []
         if (onUploadFile) insertFiles(files)
         else if (files.length) onPasteFiles?.(files)
