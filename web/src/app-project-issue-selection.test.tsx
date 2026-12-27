@@ -89,7 +89,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const estimating = mode === 'cycle' || mode === 'points'
   if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true, hiddenGroupIds: mode === 'nested-hidden' ? [started.id] : [] }))
   if (mode === 'cycle') await CycleDetailPage.preload()
-  const issues = Array.from({ length: mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
+  const issues = Array.from({ length: mode === 'hundred' ? 100 : mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
     ...(mode === 'cycle' && { cycleId: cycle.id }),
     ...(mode === 'offscreen' && { estimate: 3 }),
     ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
@@ -142,6 +142,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (path === records) {
       const filter = JSON.parse(searchParams.get('filter') ?? 'null')
       if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
+      if (mode === 'hundred') return Response.json({ items: pages, hasMore: false })
       const index = Number(searchParams.get('cursor'))
       if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
       return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
@@ -426,18 +427,17 @@ it('aborts a pending list edit on leaving the issues tab', async () => {
   expect(patches).toEqual([])
 })
 
-it.each([false, true])('checks a nested selection under its visible parent at delete confirmation (archived=%s)', async archived => {
-  const { issues, reads, deletes } = await openProject(false, undefined, undefined, 'nested-hidden')
+it('deletes a single selected nested row without a preliminary read', async () => {
+  const { reads, deletes } = await openProject(false, undefined, undefined, 'nested-hidden')
   const gate = deferred()
   vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
   await selectRow(2)
   expect(screen.getByText('1 selected')).toBeVisible()
   fireEvent.click(screen.getByText('Delete selection'))
-  if (archived) issues[1] = { ...issues[1], version: 4, archivedAt: new Date().toISOString() }
   gate.release()
   await flush()
-  expect(reads).toEqual(['row-2'])
-  expect(deletes).toEqual(archived ? [] : ['/api/issue-records/row-2'])
+  expect(reads).toEqual([])
+  expect(deletes).toEqual(['/api/issue-records/row-2'])
 })
 
 it('drops an evicted child when a newer record changes its parent', async () => {
@@ -733,7 +733,7 @@ it('drops a cached selection when its required label is deleted', async () => {
   expect(screen.queryByText('1 selected')).toBeNull()
 })
 
-it.each(['offscreen', 'collapsed', 'moved', 'archived'])('rechecks the %s selection after delete confirmation', async mode => {
+it.each(['offscreen', 'collapsed', 'moved', 'archived'])('refreshes the %s selection after a delete conflict', async mode => {
   if (mode === 'collapsed') filterHighPriority()
   else localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
     { id: 'points', field: 'estimate', fieldLabel: 'Estimate', value: '3', valueLabel: '3', operator: 'is' },
@@ -761,8 +761,8 @@ it.each(['offscreen', 'collapsed', 'moved', 'archived'])('rechecks the %s select
   issues[index] = { ...issues[index], version: 5, ...change }
   gate.release()
   await flush()
-  expect(deletes).toEqual([])
-  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(deletes).toEqual(['/api/issue-records/batch/delete'])
+  expect(reads).toEqual([])
   expect(error).toHaveBeenCalledWith('Issue changed in another session')
   expect(screen.getByText('1 selected')).toBeVisible()
   fireEvent.click(screen.getByText('Prioritize'))
@@ -771,7 +771,7 @@ it.each(['offscreen', 'collapsed', 'moved', 'archived'])('rechecks the %s select
 })
 
 it('keeps the selection when a confirmed delete read fails', async () => {
-  const { deletes } = await openProject()
+  const { deletes } = await openProject(false, undefined, undefined, 'versionless')
   const error = vi.spyOn(toast, 'error')
   vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   await selectRow(1)
@@ -807,19 +807,15 @@ it.each([1, 2])('clears just the successful priority edits with %i offscreen', a
   } else expect(screen.queryByText('Prioritize')).toBeNull()
 })
 
-it.each([0, 1])('checks both displayed versions after delayed project reads without an invalidation (edited index %i)', async index => {
-  const gate = deferred()
-  const { issues, reads, deletes, batches } = await openProject(false, gate.promise)
+it.each([0, 1])('checks both displayed versions without an invalidation (edited index %i)', async index => {
+  const { issues, reads, deletes, batches } = await openProject()
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   await selectRow(1)
   await selectRow(2)
   issues[index] = { ...issues[index], title: 'Edited elsewhere', version: 9 }
   fireEvent.click(screen.getByText('Delete selection'))
   await flush()
-  expect(reads.sort()).toEqual(['row-1', 'row-2'])
-  expect(deletes).toEqual([])
-  gate.release()
-  await flush()
+  expect(reads).toEqual([])
   expect(confirm).toHaveBeenCalledOnce()
   expect(deletes).toEqual(['/api/issue-records/batch/delete'])
   expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2 } }])
@@ -830,10 +826,10 @@ it.each([0, 1])('checks both displayed versions after delayed project reads with
   expect(screen.queryByText('Delete selection')).toBeNull()
 })
 
-it('sends a parent and selected child together once while deletion is in progress', async () => {
+it('sends a parent and selected child together once for an open confirmation', async () => {
   const gate = deferred()
-  const { batches, deletes } = await openProject(false, undefined, gate.promise, 'nested')
-  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const { batches, deletes } = await openProject(false, undefined, undefined, 'nested')
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
   await selectRow(1)
   await selectRow(2)
   fireEvent.click(screen.getByText('Delete selection'))
@@ -856,7 +852,7 @@ it('stops when a project reread still has no version', async () => {
   await selectRow(2)
   fireEvent.click(screen.getByText('Delete selection'))
   await flush()
-  expect(confirm).not.toHaveBeenCalled()
+  expect(confirm).toHaveBeenCalledOnce()
   expect(reads).toEqual(['row-2'])
   expect(deletes).toEqual([])
   expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
@@ -882,7 +878,7 @@ it.each(['priority conflict', 'estimate conflict', 'missing'])('prunes only the 
     })
   } else {
     issues.shift()
-    vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new api.ApiError('Missing', 404))
+    vi.spyOn(api, 'batchDeleteIssues').mockRejectedValueOnce(new api.ApiError('Missing', 404))
   }
   fireEvent.click(screen.getByText('Delete selection'))
   await flush()
@@ -894,7 +890,7 @@ it.each(['priority conflict', 'estimate conflict', 'missing'])('prunes only the 
   expect(patches.map(patch => patch.id)).toEqual(['row-2'])
 })
 
-it('retains the version read before a held project confirmation', async () => {
+it('opens project confirmation immediately and reads only the unknown version on acceptance', async () => {
   const gate = deferred()
   const { issues, reads, batches } = await openProject(false, undefined, undefined, 'versionless')
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
@@ -903,15 +899,53 @@ it('retains the version read before a held project confirmation', async () => {
   await selectRow(2)
   issues[1] = { ...issues[1], version: 4 }
   fireEvent.click(screen.getByText('Delete selection'))
-  await flush()
-  expect(confirm).toHaveBeenCalledOnce()
-  expect.soft(reads).toEqual(['row-2'])
+  expect.soft(confirm).toHaveBeenCalledOnce()
+  expect.soft(reads).toEqual([])
   expect(batches).toEqual([])
+  issues[0] = { ...issues[0], version: 8 }
   issues[1] = { ...issues[1], version: 5 }
   gate.release()
   await flush()
-  expect(reads.sort()).toEqual(['row-1', 'row-2'])
-  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 4 } }])
+  expect(reads).toEqual(['row-2'])
+  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 5 } }])
   expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
   expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it('allows another confirmation while the first single deletion is pending', async () => {
+  const gate = deferred()
+  const { deletes } = await openProject(false, undefined, gate.promise)
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValueOnce(true).mockResolvedValue(false)
+  await selectRow(1)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(deletes).toEqual(['/api/issue-records/row-1'])
+  fireEvent.click(screen.getByText('Clear selection'))
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  gate.release()
+  await flush()
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(deletes).toEqual(['/api/issue-records/row-1'])
+  expect(screen.getByText('1 selected')).toBeVisible()
+})
+
+it('sends exactly one request for 100 versioned project issues', async () => {
+  const gate = deferred()
+  const { batches, issues } = await openProject(false, undefined, gate.promise, 'hundred')
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  expect(screen.getByText('100 selected')).toBeVisible()
+  const requests = vi.spyOn(globalThis, 'fetch')
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  const sent = requests.mock.calls.map(([url, init]) => [url, init?.method])
+  gate.release()
+  await flush()
+  expect(sent).toEqual([['/api/issue-records/batch/delete', 'POST']])
+  expect(batches).toEqual([{ issueIds: issues.map(issue => issue.id), expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])) }])
+  expect(screen.queryByText('Delete selection')).toBeNull()
 })

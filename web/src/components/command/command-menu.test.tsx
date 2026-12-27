@@ -10,8 +10,8 @@ import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixt
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
 import { setViewerCanInvite } from '@/lib/invite-navigation'
 import { CommandMenu } from './command-menu'
-import { executeExplorerBulkAction, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
-import { MyIssuesBulkActionBar, type MyIssuesBulkAction } from '@/components/my-issues/my-issues-bulk-action-bar'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-action-bar'
 import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
@@ -30,6 +30,7 @@ function Register({ context }: { context?: CommandContext }) {
 }
 
 function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = {}, bootstrap = data, navigate?: (path: string) => void) {
+  const onDeleteIssues = vi.fn().mockResolvedValue(undefined)
   const onAskAgent = vi.fn()
   const onAskAgentQuery = vi.fn()
   const onOpenAgentSession = vi.fn()
@@ -42,7 +43,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     const [open, setOpen] = useState(true)
     return <>
       <Register context={context}/>
-      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues}
+      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues} onDeleteIssues={onDeleteIssues}
         documentHost={navigate ? { reload: async () => undefined, navigate } : undefined}
         onCreateIssue={noop} onCreateIssueTemplate={noop} onCreateProject={noop} onCreateView={noop} onCreateInitiative={noop} onSearchWorkspace={noop}
         onNavigateInbox={noop} onNavigateMyIssues={noop} onNavigateProjects={noop} onNavigateInitiatives={noop} onNavigateViews={noop} onNavigateMembers={noop}
@@ -51,7 +52,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     </>
   }
   render(<MemoryRouter><I18nProvider><Harness/></I18nProvider></MemoryRouter>)
-  return { onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
+  return { onDeleteIssues, onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
 }
 
 const input = () => document.querySelector<HTMLInputElement>('[cmdk-input]')!
@@ -144,29 +145,20 @@ describe('context-aware command menu', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
   })
 
-  it.each([false, true])('deletes through the registered selection with one command confirmation (repeated row %s)', async repeated => {
+  it.each(['cycle', 'list', 'repeated'])('deletes through the global command with one selection confirmation (%s)', async page => {
     const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
     onTestFinished(() => { confirm.mockRestore() })
     const rows = [first, second].map((issue, index) => issueToExplorerRow({ ...issue, version: index + 3 }, 'workspace'))
-    const onDeleteIssues = vi.fn()
-    const onAction = vi.fn((action: MyIssuesBulkAction, selected: typeof rows, value?: string, confirmDelete?: () => Promise<boolean>) =>
-      executeExplorerBulkAction({ action, ids: selected.map(row => row.id), value, confirmDelete, deleteRows: selected, data,
-        issuesById: new Map(data.issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues }))
-    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={repeated ? [...rows, rows[0]] : rows} destructiveActions={['delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
+    const onAction = vi.fn()
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={page === 'repeated' ? [...rows, rows[0]] : rows}
+      destructiveActions={page === 'cycle' ? ['archive'] : ['archive', 'delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
     expect(screen.getByLabelText('2 selected issues')).toBeVisible()
-    const { user } = setup(getCommandContext())
+    const { user, onDeleteIssues } = setup(getCommandContext())
+    expect(screen.getByRole('option', { name: /^Archive/ })).toBeVisible()
     await user.click(screen.getByRole('option', { name: /^Delete/ }))
     expect(onDeleteIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], { 'issue-1': 3, 'issue-2': 4 })
-    expect(onAction).toHaveBeenCalledOnce()
-    expect(onAction.mock.calls[0].slice(0, 2)).toEqual(['delete', rows])
+    expect(onAction).not.toHaveBeenCalled()
     expect(confirm).toHaveBeenCalledExactlyOnceWith('Delete 2 issues?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))
-  })
-
-  it('offers only Archive for an archive-only selection', () => {
-    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={[first, second].map(issue => issueToExplorerRow(issue, 'workspace'))} destructiveActions={['archive']} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
-    setup(getCommandContext())
-    expect(screen.getByRole('option', { name: /^Archive/ })).toBeVisible()
-    expect(screen.queryByRole('option', { name: /^Delete/ })).toBeNull()
   })
 
   it('keeps the displayed selection versions when the command menu has newer details', async () => {
