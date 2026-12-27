@@ -377,21 +377,7 @@ func TestPeerSnapshotInstalledRetry(t *testing.T) {
 					return
 				}
 				if replace {
-					moved := normalizeWorkspaceKey(idgen.New("moved-"))
-					workspace := f.data.Workspace
-					workspace.URLKey = moved
-					if _, err := s.store.UpdateWorkspace(workspaceFixtureContext(t.Context()), f.key, workspace); err != nil {
-						t.Fatal(err)
-					}
-					f.resources.workspaces[0] = moved
-					other, err := s.store.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", f.key, "us")
-					if err != nil {
-						t.Fatal(err)
-					}
-					f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
-					if other.Workspace.URLKey != f.key || other.Workspace.ID == f.data.Workspace.ID {
-						t.Fatal("expected a replacement workspace")
-					}
+					replacePeerWorkspace(t, f)
 				}
 				if scenario != "installed replacement" {
 					holdRouteRefresh(t, s, f.key)
@@ -416,6 +402,147 @@ func TestPeerSnapshotInstalledRetry(t *testing.T) {
 				status = http.StatusForbidden
 			} else if move == nil {
 				want = 2
+			}
+			if calls != want || w.Code != status || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
+				t.Errorf("calls=%d status=%d charges=%d", calls, w.Code, len(buckets.keys))
+			}
+		})
+	}
+}
+
+func replacePeerWorkspace(t *testing.T, f initiativeLinkFixture) string {
+	t.Helper()
+	moved := normalizeWorkspaceKey(idgen.New("moved-"))
+	workspace := f.data.Workspace
+	workspace.URLKey = moved
+	if _, err := f.repository.UpdateWorkspace(workspaceFixtureContext(t.Context()), f.key, workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces[0] = moved
+	other, err := f.repository.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", f.key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+	if other.Workspace.URLKey != f.key || other.Workspace.ID == f.data.Workspace.ID {
+		t.Fatal("expected a replacement workspace")
+	}
+	return other.Workspace.ID
+}
+
+func TestInstalledBootstrapDeliveryIdentity(t *testing.T) {
+	for _, delivery := range []string{"projection", "batch"} {
+		t.Run(delivery, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			const path = "/api/issue-records/bootstrap"
+			request := func(ctx context.Context) *http.Request {
+				r := scaleSmallReadRequest(f.scalePlatformFixture, path).WithContext(ctx)
+				r.Header.Set("X-Flow-Projection", "issue-detail")
+				r.Header.Set("X-Client-ID", "browser")
+				return r
+			}
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if sessionBootstrapFor(r) != nil {
+					t.Fatal("expected installed bootstrap")
+				}
+				if calls == 1 {
+					if !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+						t.Fatal("missing authorization retry")
+					}
+					return
+				}
+				// Both admissions have finished. The viewer belongs to both workspaces.
+				other := replacePeerWorkspace(t, f)
+				if delivery == "projection" {
+					s.issueRecordsBootstrap(w, r)
+					return
+				}
+				// Prepare the shared response under a fresh admission at the same key.
+				batch := &issueBootstrapBatch{share: true}
+				producer := s.withColdMetadataRouteMux(mux, s.authenticate(http.HandlerFunc(s.issueRecordsBootstrap)))
+				out := httptest.NewRecorder()
+				producer.ServeHTTP(out, request(context.WithValue(t.Context(), issueBootstrapBatchKey{}, batch)))
+				if batch.file == nil {
+					t.Fatalf("missing shared bootstrap, status=%d", out.Code)
+				}
+				defer removeLegacySpool(batch.file)
+				if batch.workspace != other || !s.deliverIssueBootstrapBatch(w, r, batch, false) {
+					t.Fatal("expected delivery decision for the new workspace")
+				}
+			})
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(mux)).ServeHTTP(w, request(t.Context()))
+			if calls != 2 || w.Code != http.StatusForbidden || w.Header().Get(changeCursorHeader) != "" || strings.Contains(w.Body.String(), "Replacement") {
+				t.Errorf("calls=%d status=%d cursor=%t", calls, w.Code, w.Header().Get(changeCursorHeader) != "")
+			}
+		})
+	}
+}
+
+func TestResourceWindowManifestInstalledRetry(t *testing.T) {
+	scaleOptions(t)
+	for _, scenario := range []string{"installed", "snapshot", "key", "application", "replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			s := f.peers.servers[0]
+			move := f.policyMoves(t)
+			const path = "/api/sync/manifest?surface=resource-window"
+			req := scaleSmallReadRequest(f.scalePlatformFixture, path).WithContext(t.Context())
+			category := apiRateSession
+			if scenario == "key" || scenario == "application" {
+				var token string
+				if scenario == "key" {
+					token = scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil)
+					category = apiRateAPIKey
+				} else {
+					token, _ = f.application(t, "read")
+					category = apiRateOAuth
+				}
+				scaleWarmCredential(t, f.repository, f.key, token)
+				req.Header.Del("Cookie")
+				signedByKey(token)(req)
+			}
+			previous := s.apiRateLimits()
+			defer func() { s.apiRateLimiter = previous }()
+			limits := defaultAPIRateLimitConfig()
+			limits.Budgets[category] = apiRateBudget{Requests: 1}
+			buckets := &workspaceReadBuckets{}
+			s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if pinned := r.Context().Value(issueReadSnapshotKey{}) != nil; pinned != (calls == 2 && scenario == "snapshot") {
+					t.Fatalf("pass %d snapshot=%t", calls, pinned)
+				}
+				if calls > 1 {
+					s.syncManifest(w, r)
+					return
+				}
+				access, ok := s.syncAccess(w, r)
+				if !ok {
+					t.Fatal("missing initial access")
+				}
+				move()
+				if s.validateResourceWindowAccess(w, r, access) {
+					t.Fatal("expected a new authorization attempt")
+				}
+				switch scenario {
+				case "replacement":
+					replacePeerWorkspace(t, f)
+				case "snapshot":
+					holdRouteRefresh(t, s, f.key)
+				}
+			})
+			w := httptest.NewRecorder()
+			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+			want, status := 2, http.StatusOK
+			if scenario == "replacement" {
+				want, status = 1, http.StatusForbidden
 			}
 			if calls != want || w.Code != status || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
 				t.Errorf("calls=%d status=%d charges=%d", calls, w.Code, len(buckets.keys))
