@@ -1296,6 +1296,7 @@ dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseReorderVisibilityQueries
 dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
 dialect	./cmd/server	TestReleaseSlugNormalization
+dialect	./cmd/server	TestReleaseWebhookPipelineReadRetry
 dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
