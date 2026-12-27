@@ -9,6 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Agent chats and loops report unreadable saved content. Scheduled loops recheck the schedule before retrying a delayed start.
 - When loading more projects or sending a queued coding message fails, Flow waits a few seconds before it tries again. Scrolling or pressing Send tries at once.
+- Application webhooks issue the first signing key even when the installation count is unavailable. The settings page flags saves that need confirmation.
+- When loading more projects fails, Flow waits a few seconds before trying again. Scrolling retries at once.
+- Queued coding messages keep the same request key on retry. After a permanent refusal, the message and files wait for you to press Send.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.
@@ -18,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent chats keep earlier text and tool results when a storage read fails during a reply.
 - Loops and delegated tasks wait for saved run details before deciding whether work has stopped.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
-- Retrying the same agent tool call in a later turn reuses its original result.
+- Agent chats distinguish repeated tool calls across turns and reuse the original result when replaying the same turn.
 - Chat workers keep sending queued answers to older servers during upgrades.
 - When a worker disconnects after saving a chat answer, the server completes the recovered run.
 - Project pages keep tied rows in order and use current statuses during recovery. Retried reads count once toward the same caller’s rate limit.

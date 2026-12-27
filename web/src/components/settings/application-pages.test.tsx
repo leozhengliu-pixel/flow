@@ -9,6 +9,7 @@ import type { OAuthApplication } from '@/types/flow'
 import { OAuthManifestError } from '@/lib/api'
 import * as api from '@/lib/api'
 import { ApplicationCreatePage, ApplicationDetailsPage, ApplicationEditPage } from './application-pages'
+import { ApplicationWebhookSection } from './application-webhook-section'
 import { OAuthApplicationsSection } from './oauth-applications-section'
 
 const layout = vi.hoisted(() => ({ phone: false }))
@@ -258,6 +259,35 @@ describe('ApplicationDetailsPage', () => {
     expect(screen.getByText('Private to this workspace')).toBeVisible()
     expect(screen.getByRole('heading', { name: 'OAuth credentials' })).toBeVisible()
     expect(screen.queryByText('Installs')).toBeNull()
+  })
+
+  it('keeps webhook delivery unconfirmed through reload until a clean save', async () => {
+    const actual = await vi.importActual<typeof api>('@/lib/api')
+    vi.mocked(api.updateApplicationWebhook).mockImplementation(actual.updateApplicationWebhook)
+    const user = userEvent.setup()
+    const reload = vi.fn().mockResolvedValue(undefined)
+    const section = (enabled: boolean) => <I18nProvider><TooltipProvider>
+      <ApplicationWebhookSection app={{ ...app, webhookEnabled: enabled }} failures={[]} onReload={reload} />
+    </TooltipProvider></I18nProvider>
+    const settings = { enabled: true, signingEnabled: true, installations: 1 }
+    const send = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(settings, { headers: { Warning: '199 Flow "Settings saved. Retry to confirm webhook signing."' } }))
+      .mockResolvedValueOnce(Response.json(settings))
+    const enable = async () => {
+      await user.click(screen.getByRole('button', { name: 'Webhook options' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Enable webhooks' }))
+    }
+    try {
+      const view = render(section(false))
+      await enable()
+      await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+      view.rerender(section(true))
+      expect(screen.queryByText('Enabled')).toBeNull()
+      expect(screen.getByText('Settings saved. Retry to confirm webhook status.')).toBeVisible()
+      await enable()
+      expect(await screen.findByText('Enabled')).toBeVisible()
+      expect(send).toHaveBeenCalledTimes(2)
+    } finally { send.mockRestore() }
   })
 
   it('shows the reference app\'s Webhooks section: status, URL, masked secret, events and delivery failures', async () => {

@@ -357,7 +357,7 @@ describe('composer', () => {
     announceSessionChange(viewer.id)
     clearSessionCaches(teammate.id)
     const back = renderConversation(idle)
-    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Next', undefined, []))
+    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Next', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) }))
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull())
     back.unmount()
     renderConversation(idle)
@@ -432,6 +432,60 @@ describe('composer', () => {
     }
   })
 
+  it('uses the queued id for every prompt attempt', async () => {
+    const actual = await vi.importActual<typeof api>('@/lib/coding-sessions-api')
+    vi.mocked(api.promptCodingSession).mockImplementation(actual.promptCodingSession)
+    vi.useFakeTimers()
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); announceSessionChange() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    writeQueuedMessages(key, 'cs-1', [{ id: 'q-stable', text: 'Earlier', createdAt: '' }])
+    const keys: (string | null)[] = []
+    const replies = [408, 409, 425, 429, 503, 200]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      keys.push(new Headers(init.headers).get('Idempotency-Key'))
+      const status = replies.shift()
+      return Response.json(status === 200 ? makeSession() : {}, { status, headers: { 'Retry-After': '31' } })
+    }))
+    renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    for (let i = 1; i <= 5; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(keys).toHaveLength(i)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    }
+    expect(keys).toEqual(Array(6).fill('q-stable'))
+    expect(readQueuedMessages(key, 'cs-1')).toEqual([])
+  })
+
+  it.each([403, 409])('keeps a refused prompt and files for Send after %i', async status => {
+    vi.useFakeTimers()
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    const files = [{ name: 'notes.md', contentType: 'text/markdown', size: 5, url: '/uploads/notes.md' }]
+    const message = { id: 'q-retry', text: 'Use these notes', files, createdAt: '' }
+    writeQueuedMessages(key, 'cs-1', [message])
+    vi.mocked(api.promptCodingSession).mockRejectedValueOnce(new ApiError('Refused', status)).mockResolvedValue(makeSession())
+    const idle = makeSession({ state: 'complete', phase: 'idle' })
+    const view = renderConversation(idle, data)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(api.promptCodingSession).toHaveBeenCalledOnce()
+    view.unmount()
+    renderConversation(idle, data)
+    expect(api.promptCodingSession).toHaveBeenCalledOnce()
+    expect(readQueuedMessages(key, 'cs-1')).toMatchObject([message])
+    const queue = screen.getByRole('list', { name: 'Queued messages' })
+    expect(queue).toHaveTextContent(message.text)
+    await act(async () => within(queue).getByRole('button', { name: 'Send' }).click())
+    expect(api.promptCodingSession).toHaveBeenCalledTimes(2)
+    expect(api.promptCodingSession).toHaveBeenLastCalledWith('cs-1', message.text, undefined, files, { idempotencyKey: message.id })
+    expect(readQueuedMessages(key, 'cs-1')).toEqual([])
+  })
+
   it('paces retries of a refused queued prompt and allows Send', async () => {
     vi.useFakeTimers()
     announceSessionChange(viewer.id)
@@ -466,7 +520,7 @@ describe('composer', () => {
     expect(within(screen.getByRole('list', { name: 'Queued messages' })).getByText('Also update the docs')).toBeVisible()
     expect(api.promptCodingSession).not.toHaveBeenCalled()
     view.rerender(<I18nProvider><CodingSessionConversation session={makeSession({ state: 'complete', phase: 'idle', version: 2 })} data={data} onChange={vi.fn()}/></I18nProvider>)
-    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Also update the docs', undefined, []))
+    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Also update the docs', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) }))
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull())
   })
 
@@ -493,7 +547,7 @@ describe('composer', () => {
     await user.click(within(list).getAllByRole('button', { name: 'Remove from queue' })[0])
     expect(within(list).queryByText('one')).toBeNull()
     await user.click(within(list).getByRole('button', { name: 'Send' }))
-    expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'two', undefined, [])
+    expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'two', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) })
   })
 
   it('sends immediately with ⌘⇧Enter while the agent works', async () => {

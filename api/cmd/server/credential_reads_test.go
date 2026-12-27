@@ -273,6 +273,49 @@ func TestConsentClientReadRecovery(t *testing.T) {
 	}
 }
 
+func TestApplicationSigningWithUnavailableInstallationCount(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := selectedFixtureStore(t)
+	const ws = "test-workspace"
+	owner := repo.DefaultViewer()
+	app := domain.OAuthApplication{ID: "app-count", ClientID: "client-count", Name: "Fixture", CreatorID: owner.ID, WebhookURL: "https://hooks.example.test/event", CreatedAt: time.Now().UTC()}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.application", "", nil, func(b *domain.Bootstrap) error {
+		b.OAuthApplications = append(b.OAuthApplications, app)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view, authDisabled: true}
+	<-s.backgroundWork().stop()
+	for attempt := range 3 {
+		r := oauthClientLookupRequest(s, http.MethodPut, "/", strings.NewReader(`{"enabled":true}`), ws, owner)
+		r.SetPathValue("id", app.ID)
+		r = r.WithContext(workspaceFixtureContext(r.Context()))
+		fault := failSettingsRead(r.Context(), ".ApplicationWebhookWorkspaceCount", context.DeadlineExceeded)
+		if attempt < 2 {
+			r = r.WithContext(fault)
+		}
+		w := oauthClientLookupServe(r, s.updateApplicationWebhook)
+		var settings applicationWebhookSettings
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &settings) != nil || fault.fired.Load() != (attempt < 2) {
+			t.Fatalf("attempt %d returned %d, count failure %t", attempt, w.Code, fault.fired.Load())
+		}
+		if !settings.Enabled || !settings.SigningEnabled || settings.SecretPrefix == "" || (settings.Secret != "") != (attempt == 0) {
+			t.Fatalf("attempt %d expected signing enabled and a key only on the first save", attempt)
+		}
+		if attempt == 0 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Error("first save must prevent caching")
+		}
+		if warning := w.Header().Get("Warning"); (warning != "") != (attempt < 2) || strings.Contains(warning, "signing") {
+			t.Fatalf("attempt %d expected a warning only for an unavailable count", attempt)
+		}
+	}
+}
+
 func TestApplicationSigningReadRecovery(t *testing.T) {
 	enableConnectorSecrets(t)
 	repo := selectedFixtureStore(t)

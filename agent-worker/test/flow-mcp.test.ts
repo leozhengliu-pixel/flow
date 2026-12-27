@@ -136,7 +136,7 @@ test('an Idempotency-Key stays within the 160 characters Flow accepts', () => {
   assert.notEqual(idempotencyKey('r', 'c', 'save_issue', { title: 'A' }), idempotencyKey('r', 'c', 'save_issue', { title: 'B' }))
 })
 
-test('later turns reuse a comment key only for the same call and arguments', async () => {
+test('replaying a turn reuses a comment key only for the same call and arguments', async () => {
   const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
   const context = newRunContext('s', 'comment on the document', [])
   const args = { documentId: 'doc', body: 'Ready' }
@@ -148,13 +148,44 @@ test('later turns reuse a comment key only for the same call and arguments', asy
   context.turns.push([call('a')])
   const first = await key()
   assert.equal(first, idempotencyKey('run', 'a', 'save_comment', args))
-  context.turns.push([call('a')])
+  context.turns = structuredClone(context.turns)
   assert.equal(await key(), first)
-  context.turns.push([call('a'), call('b')])
+  context.turns = [[call('a'), call('b')]]
   assert.equal(await key(), first)
   assert.equal(await key(), idempotencyKey('run', 'b', 'save_comment', args))
   assert.equal(await key(), undefined)
   const changed = { ...args, body: 'Updated' }
   context.turns.push([call('a', changed)])
   assert.equal(await key(changed), idempotencyKey('run', 'a', 'save_comment', changed))
+})
+
+test('numbered calls keep their occurrence across approvals and retries', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const args = { documentId: 'doc', body: 'Ready' }
+  const call = { name: 'save_comment', callId: 'call_0', arguments: JSON.stringify(args) }
+  const key = async (context: ReturnType<typeof newRunContext>) => (await server.toolMetaResolver({
+    runContext: { context }, toolName: call.name, arguments: args,
+  }))['flow/idempotency-key']
+  for (const id of ['call_0', 'x'.repeat(160)]) {
+    call.callId = id
+    const context = newRunContext('s', 'comment', [])
+    context.turns.push([{ ...call }])
+    const first = await key(context)
+    assert.equal(first, idempotencyKey('run', id, call.name, args))
+    context.turns.push([{ ...call, name: 'get_issue' }, { ...call, callId: 'other' }, { ...call, arguments: '{}' }])
+    context.turns.push([{ ...call, arguments: '{"body":"Ready","documentId":"doc"}' }])
+    const held = await key(structuredClone(context))
+    assert.notEqual(held, first)
+    assert.ok(held.length <= 160)
+    if (id === 'call_0') assert.equal(held, first + ':1')
+    const resumed = structuredClone(context)
+    assert.equal(await key(resumed), held)
+    resumed.turns.push([{ ...call }, { ...call }])
+    const third = await key(resumed)
+    const fourth = await key(resumed)
+    assert.equal(new Set([first, held, third, fourth]).size, 4)
+    const retry = structuredClone(resumed)
+    assert.equal(await key(retry), third)
+    assert.equal(await key(retry), fourth)
+  }
 })

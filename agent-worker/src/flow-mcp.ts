@@ -65,18 +65,32 @@ function parsedArguments(raw: string) {
   }
 }
 
-/**
- * A call's Idempotency-Key: "<runId>:<callId>:<digest of tool and arguments>". Like the in-process reply
- * (agent_tool_once.go), only the same call (id, tool and arguments) is answered with an earlier run's result: some
- * providers number call ids per response, so an id alone may name a new call. Flow keeps the result per run, so a
- * retried or resumed attempt of the run that sends the same call again gets the first result instead of a second
- * write.
- */
-export function idempotencyKey(runId: string, callId: string, tool: string, args: unknown) {
+/** Keep the first occurrence byte-compatible with previously saved results. */
+export function idempotencyKey(runId: string, callId: string, tool: string, args: unknown, occurrence = 0) {
+  const suffix = occurrence ? `:${occurrence}` : ''
   const digest = createHash('sha256').update(`${tool}\u0000${canonicalJson(args ?? {})}`).digest('hex')
-  const key = `${runId}:${callId}:${digest.slice(0, 16)}`
+  const key = `${runId}:${callId}:${digest.slice(0, 16)}${suffix}`
   if (key.length <= maxIdempotencyKey) return key
-  return `${runId.slice(0, 80)}:${createHash('sha256').update(`${runId}\u0000${callId}\u0000${digest}`).digest('hex')}`
+  return `${runId.slice(0, 80)}:${createHash('sha256').update(`${runId}\u0000${callId}\u0000${digest}${suffix}`).digest('hex')}`
+}
+
+// RunState saves turns through the held call. Only calls before it count on replay.
+function callOccurrence(context: FlowRunContext, call: TurnCall) {
+  const wanted = canonicalJson(parsedArguments(call.arguments))
+  let occurrence = 0
+  for (const earlier of context.turns.flat()) {
+    if (earlier === call) break
+    if (earlier.callId === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
+  }
+  return occurrence
+}
+
+/** The SDK tracks completed call IDs across turns. Give a later occurrence its own ID there. */
+export function chatCallId(context: FlowRunContext, call: TurnCall) {
+  const occurrence = callOccurrence(context, call)
+  if (!occurrence) return call.callId
+  const key = idempotencyKey('', call.callId, call.name, parsedArguments(call.arguments), occurrence)
+  return 'call_' + createHash('sha256').update(key).digest('hex').slice(0, 32)
 }
 
 /**
@@ -85,15 +99,16 @@ export function idempotencyKey(runId: string, callId: string, tool: string, args
  * records every turn's calls (context.turns) before the runner runs them.
  */
 const claimedCalls = new WeakMap<FlowRunContext, Set<TurnCall>>()
-function turnCall(context: FlowRunContext, tool: string, args: unknown): TurnCall | undefined {
+function turnCall(context: FlowRunContext, tool: string, args: unknown) {
   const wanted = canonicalJson(args ?? {})
+  const matches = (call: TurnCall) => call.name === tool && canonicalJson(parsedArguments(call.arguments)) === wanted
   let claimed = claimedCalls.get(context)
   if (!claimed) claimedCalls.set(context, (claimed = new Set()))
   for (const turn of [...(context.turns ?? [])].reverse()) {
-    const call = turn.find(call => call.name === tool && !claimed.has(call) && canonicalJson(parsedArguments(call.arguments)) === wanted)
+    const call = turn.find(call => !claimed.has(call) && matches(call))
     if (call) {
       claimed.add(call)
-      return call
+      return { callId: call.callId, occurrence: callOccurrence(context, call) }
     }
   }
   return undefined
@@ -234,7 +249,7 @@ export function flowMcpServer(flowUrl: string, token: string, options: FlowMcpOp
       const meta: Record<string, unknown> = {}
       if (context.alwaysAskTools?.includes(toolName)) meta[approvedMeta] = true
       const call = options.runId ? turnCall(context, toolName, args) : undefined
-      if (options.runId && call) meta[callKeyMeta] = idempotencyKey(options.runId, call.callId, toolName, args)
+      if (options.runId && call) meta[callKeyMeta] = idempotencyKey(options.runId, call.callId, toolName, args, call.occurrence)
       return Object.keys(meta).length ? meta : undefined
     },
     errorFunction: ({ error }) => mcpErrorText(error),

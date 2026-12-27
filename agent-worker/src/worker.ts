@@ -17,7 +17,7 @@ import { formatActivity, summarizeUsage, type Elicitation, type FlowActivity, ty
 import type { WorkerConfig } from './config.js'
 import { newRunContext, type FlowRunContext } from './context.js'
 import { ConnectorElicitationWatcher, type ElicitationApi } from './connector-elicitation.js'
-import { changeRefs, flowMcpServer } from './flow-mcp.js'
+import { changeRefs, chatCallId, flowMcpServer } from './flow-mcp.js'
 import { askUserTool, loadToolsTool, parseAskUser } from './host-tools.js'
 import { compactHistory, defaultCompaction } from './history.js'
 import { createModel, inspectModelImage, modelSettings, ObservedModel, type ModelCallRecord, type ModelFactoryOptions } from './models.js'
@@ -74,6 +74,7 @@ export type TurnOutcome = {
 }
 
 export type SessionOptions = {
+  chat?: boolean
   heldCalls?: HeldCall[]
   sessionId: string
   systemPrompt: string
@@ -315,7 +316,13 @@ export class FlowAgentSession {
       guard.repeatNudges = Boolean(this.options.allTools)
       await guard.start(context)
     }
-    this.model.observer = record => {
+    this.model.observer = (record, output) => {
+      // Keep provider IDs in the saved turns and use the occurrence IDs for SDK execution.
+      if (this.options.chat) {
+        for (const item of output ?? []) {
+          if (item.type === 'function_call') item.callId = chatCallId(context, item)
+        }
+      }
       outcome.modelCalls.push(record)
       if (record.functionCalls.length) context.turns.push(record.functionCalls)
       if (guard) guard.round++
