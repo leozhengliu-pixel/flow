@@ -78,10 +78,19 @@ export function documentMatchesFilters(document: FlowDocument, filters: MyIssues
   return filters.every(filter => matchesDocumentFilter(document, filter, data, now))
 }
 
+type ProjectEntry = { id: string; project: Project; position: number }
+const projectIndexes = new WeakMap<Project[], Map<string, ProjectEntry>>()
+function documentProjectEntry(projects: Project[], document: FlowDocument) {
+  if (document.issueId || !document.projectIds.length) return undefined
+  const index = projectIndexes.get(projects) ?? new Map(projects.map((project, position) => [project.id, { id: project.id, project, position }]))
+  if (!projectIndexes.has(projects)) projectIndexes.set(projects, index)
+  if (document.projectIds.length === 1) return index.get(document.projectIds[0])
+  return document.projectIds.map(id => index.get(id)).filter(entry => entry !== undefined).sort((a, b) => a.position - b.position)[0]
+}
+
 /** The project a document is listed under (a document has a single parent). */
 export function documentProject(data: Pick<BootstrapData, 'projects' | 'initiatives' | 'teams'>, document: FlowDocument): Project | undefined {
-  if (document.issueId) return undefined
-  return data.projects.find(project => document.projectIds.includes(project.id))
+  return documentProjectEntry(data.projects, document)?.project
 }
 
 /** Whether the project is hidden by "Show inactive projects" / "Show only my projects". */
@@ -165,16 +174,16 @@ export function groupDocuments(documents: FlowDocument[], grouping: DocumentGrou
     return buckets.filter(bucket => bucket.items.length)
   }
   const teamItems: FlowDocument[] = []
-  const byProject = new Map<string, FlowDocument[]>()
+  const byProject = new Map<ProjectEntry, FlowDocument[]>()
   for (const document of documents) {
-    const project = documentProject(data, document)
+    const project = documentProjectEntry(data.projects, document)
     if (!project) teamItems.push(document)
-    else byProject.set(project.id, [...(byProject.get(project.id) ?? []), document])
+    else if (byProject.has(project)) byProject.get(project)!.push(document)
+    else byProject.set(project, [document])
   }
-  const projectGroups = data.projects
-    .filter(project => byProject.has(project.id))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(project => ({ id: project.id, name: project.name, entity: true, icon: { kind: 'project' as const, project }, color: project.color, items: byProject.get(project.id)! }))
+  const projectGroups = [...byProject]
+    .sort(([a], [b]) => a.project.name.localeCompare(b.project.name) || a.position - b.position)
+    .map(([{ id, project }, items]) => ({ id, name: project.name, entity: true, icon: { kind: 'project' as const, project }, color: project.color, items }))
   return [{ id: 'team', name: 'Team documents', entity: false, icon: { kind: 'team' as const, team }, color: team.color, items: teamItems }, ...projectGroups].filter(group => group.items.length)
 }
 
