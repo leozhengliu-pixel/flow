@@ -369,8 +369,10 @@ func TestWorkerChatResumeReplaysToolResult(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		h, data := workerRunFixture(t, repo)
 		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
-		key := "mcp:" + run.ID + ":comment:1234567890abcdef"
-		if err := repo.SaveAgentRunKey(ctx, run, key, []byte("saved")); err != nil {
+		const suffix = ":comment:1234567890abcdef"
+		const saved = `{"content":[{"type":"text","text":"saved"}]}`
+		key := "mcp:" + run.ID + suffix
+		if err := repo.SaveAgentRunKey(ctx, run, key, []byte(saved)); err != nil {
 			t.Fatal(err)
 		}
 		waiting, info := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
@@ -388,8 +390,15 @@ func TestWorkerChatResumeReplaysToolResult(t *testing.T) {
 		if fresh, err := repo.ClaimAgentRunKey(ctx, child, key); err != nil || fresh {
 			t.Fatal("already saved call claimed again", err)
 		}
-		if raw, found, err := repo.AgentRunKey(ctx, child.ID, key); err != nil || !found || string(raw) != "saved" {
+		if raw, found, err := repo.AgentRunKey(ctx, child.ID, key); err != nil || !found || string(raw) != saved {
 			t.Fatalf("replay %q, %v", raw, err)
+		}
+		token := h.call(t, child, "/token", map[string]any{}, 201)["token"].(string)
+		for _, id := range []string{child.ID, run.ID} {
+			got, err := peerTool(h.handler, token, "save_comment", map[string]any{"documentId": "doc", "body": "Comment"}, id+suffix)
+			if err != nil || runToolText(got) != "saved" {
+				t.Fatalf("replay on resume: %v %v", got, err)
+			}
 		}
 		if fresh, err := repo.ClaimAgentRunKey(ctx, child, key+"2"); err != nil || !fresh {
 			t.Fatal("different call unavailable", err)
