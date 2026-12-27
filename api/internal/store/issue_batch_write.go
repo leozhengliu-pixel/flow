@@ -23,6 +23,8 @@ import (
 // closure. It wraps ErrBoundedMetadataCoverage.
 var ErrIssueBatchWriteRefused = fmt.Errorf("%w: issue batch writer refused the input", ErrBoundedMetadataCoverage)
 
+var ErrSeparateIssueEdits = errors.New("separate issue edits required")
+
 type issueBatchUpdateKey struct{}
 
 // ContextWithIssueBatchUpdate routes a bounded issue.batch_updated mutation
@@ -574,10 +576,12 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
 		}
+		var chat bool
 		if editLabels {
-			stamp, err := readMetadataStamp(ctx, tx, workspace)
+			var stamp copyStamp
+			err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,EXISTS (SELECT 1 FROM chat_integrations c WHERE c.workspace_key=w.workspace_key AND LOWER(`+s.jsonText("c.payload", "connected")+`) IN ('true','1')) FROM workspace_states w WHERE workspace_key=`+recordJournalIdentity(tx, "?"), workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &chat)
 			if err != nil {
-				return err
+				return errors.Join(ErrDatabaseUnavailable, err)
 			}
 			if stored.lacksCommit(stamp) || stamp != baseStamp {
 				return errMutationCopyStale
@@ -748,9 +752,21 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
-		if editLabels && errors.Is(callbackErr, ErrNoMutation) {
-			if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
-				return err
+		if editLabels && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
+			read := &WebhookDeliveryRead{store: s}
+			defer read.Close()
+			if err := read.loadRoutingHooks(ctx, stored); err != nil {
+				return errors.Join(ErrDatabaseUnavailable, err)
+			}
+			if chat || slices.ContainsFunc(read.Data.Webhooks, func(h domain.Webhook) bool {
+				return len(h.ResourceTypes) == 0 || slices.Contains(h.ResourceTypes, "issues")
+			}) {
+				return ErrSeparateIssueEdits
+			}
+			if callbackErr != nil {
+				if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
+					return err
+				}
 			}
 		}
 		if callbackErr != nil {

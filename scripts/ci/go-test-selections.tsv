@@ -290,6 +290,8 @@ dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchLabelIntentAtomic
 dialect	./cmd/server	TestBatchLabelIntentEffects
 dialect	./cmd/server	TestBatchLabelIntentPeerSLA
+dialect	./cmd/server	TestBatchLabelIntentReceivers
+dialect	./cmd/server	TestBatchLabelIntentReceiversOnPeer
 dialect	./cmd/server	TestBatchLabelIntentRevoked
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
@@ -1000,6 +1002,7 @@ dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
+dialect	./cmd/server	TestIssueLabelIntentDeliveries
 dialect	./cmd/server	TestIssueLabelIntentHistory
 dialect	./cmd/server	TestIssueLabelIntentOldPeer
 dialect	./cmd/server	TestIssueLabelIntentReplay

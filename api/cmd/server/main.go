@@ -5636,6 +5636,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			activity := appendIssueUpdateActivity(data, id, changes)
 			appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		}
+		if editLabels && (!bounded || !store.UsesIssueRecordMutations(ctx)) {
+			return store.ErrSeparateIssueEdits
+		}
 		if !changed {
 			if bounded {
 				if err := keepResults(); err != nil {
@@ -5667,6 +5670,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrSeparateIssueEdits) {
+		writeAPIError(w, http.StatusConflict, "SEPARATE_EDITS_REQUIRED", "Edit these issues separately")
+		return
+	}
 	var conflict *store.IssueBatchConflict
 	if errors.As(err, &conflict) {
 		metadata := conflict.Access.IssueRolePolicy()
