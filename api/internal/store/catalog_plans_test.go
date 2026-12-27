@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -256,7 +255,7 @@ func visitPlanNodes(plan any, visit func(map[string]any)) {
 
 // Require both equality keys on the same index access. A candidate index
 // or a filter above the scan does not establish a two-key lookup.
-func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []any, table, index, second string, from ...string) {
+func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []any, table, index, second, from string) {
 	t.Helper()
 	explain := "EXPLAIN FORMAT=JSON "
 	if s.dialect == "postgres" {
@@ -276,10 +275,21 @@ func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []a
 			parts, _ := node["used_key_parts"].([]any)
 			found = node["key"] == index && (node["access_type"] == "ref" || node["access_type"] == "range") &&
 				len(parts) >= 2 && parts[0] == "workspace_key" && parts[1] == second
-			// A joined key names the column that supplies its value.
-			refs, _ := node["ref"].([]any)
-			for _, column := range from {
-				found = found && slices.ContainsFunc(refs, func(ref any) bool { return ref == column })
+			// MySQL lists refs in key order and may qualify the alias with
+			// the database. Check the source of the second key specifically.
+			if from != "" {
+				refs, _ := node["ref"].([]any)
+				if len(refs) < 2 {
+					found = false
+					return
+				}
+				ref, _ := refs[1].(string)
+				source := strings.Split(ref, ".")
+				if len(source) == 3 {
+					source = source[1:]
+				}
+				found = found && len(source) == 2 &&
+					strings.Trim(source[0], "`")+"."+strings.Trim(source[1], "`") == from
 			}
 		}
 		if node["Relation Name"] == table && node["Index Name"] == index {
@@ -307,7 +317,7 @@ func requireProjectDirectoryOrderPlan(t *testing.T, s *SQLiteStore, statement st
 	// Check the original and recovery orders against the same statistics.
 	for _, q := range []string{strings.Replace(statement, order, " ORDER BY collection_order,record_key", 1), statement} {
 		if s.dialect != "sqlite" {
-			requireIndexLookup(t, s, q, args, "workspace_metadata_records", index, "field")
+			requireIndexLookup(t, s, q, args, "workspace_metadata_records", index, "field", "")
 			continue
 		}
 		lines, err := sharedLookupRows(t.Context(), s, "EXPLAIN QUERY PLAN "+q, args)
