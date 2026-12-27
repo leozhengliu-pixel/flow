@@ -21,6 +21,22 @@ const data = {
 } as unknown as BootstrapData
 
 describe('AgentMentionInput', () => {
+  it('keeps a disabled message field focusable without submitting or pasting', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    const onPasteFiles = vi.fn()
+    render(<I18nProvider><AgentMentionInput ariaLabel="Ask" disabled data={data} onChange={vi.fn()} onPasteFiles={onPasteFiles} onSubmit={onSubmit} placeholder="Ask" value=""/></I18nProvider>)
+    const box = screen.getByRole('textbox', { name: 'Ask' })
+    await user.click(box)
+    expect(box).toHaveFocus()
+    expect(box).toHaveAttribute('aria-disabled', 'true')
+    await user.keyboard('Next question{Enter}')
+    fireEvent.paste(box, { clipboardData: { files: [new File(['png'], 'image.png', { type: 'image/png' })] } })
+    expect(box).toBeEmptyDOMElement()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onPasteFiles).not.toHaveBeenCalled()
+  })
+
   it('offers initiatives under @ and reports a chosen one as an initiative mention', async () => {
     const onChange = vi.fn<(value: string, mentions: AgentMention[], skills: unknown[]) => void>()
     const user = userEvent.setup()

@@ -743,10 +743,10 @@ export function AgentPage({
           onMouseDown={(event) => {
             const editor = editorRef.current;
             const target = event.target as HTMLElement;
-            if (event.button !== 0 || !editor || editor.getAttribute("contenteditable") !== "true" || editor.contains(target) || target.closest(composerControlSelector)) return;
+            if (event.button !== 0 || !editor || editor.contains(target) || target.closest(composerControlSelector)) return;
             event.preventDefault();
             editor.focus({ preventScroll: true });
-            placeCaretAtEnd(editor);
+            if (!replyRunning) placeCaretAtEnd(editor);
           }}
         >
           {editingId && (

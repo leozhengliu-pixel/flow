@@ -1730,6 +1730,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       const targetEditable = isEditableTarget(e.target);
+      if (route.kind === "agent" && e.key.length === 1 && document.querySelector("[data-agent-composer]:is(:hover, :focus-within)")) return;
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandOpen((open) => !open);
