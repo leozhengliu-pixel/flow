@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Diary saves text typed while an empty entry is being deleted as a new entry for the same day.
 - Shift-selecting a range of issues skips hidden groups.
 - Issues shown in more than one group use the newest loaded version in every group.
 - Select all in a group skips issues that leave the filter while pages load.
