@@ -1,3 +1,7 @@
+import { MemoryRouter } from 'react-router-dom'
+import { backlog, started } from '@/test/fixtures'
+import type { UserSettings } from '@/types/flow'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -94,4 +98,34 @@ describe('row context menu', () => {
       await waitFor(() => expect(refused).toHaveBeenCalledWith('Could not remove relation', { description: 'Refused by the server' }))
     } finally { remove.mockRestore(); refused.mockRestore() }
   })
+})
+
+it.each([
+  ['Copy', 'Copy git branch name'],
+  ['Copy', 'Copy as prompt'],
+  ['Open in', 'Custom link'],
+])('honors the start preference from the row menu for %s / %s', async (menu, action) => {
+  layout.desktop = true
+  userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+  try {
+    const issue = makeIssue({ state: backlog })
+    const data = makeBootstrap({ issues: [issue] })
+    const branch = action === 'Copy git branch name'
+    data.userSettings = { [data.viewer.id]: {
+      gitBranchMoveStarted: branch, codingToolMoveStarted: !branch,
+      enabledCodingTools: ['customUrl'], customDeepLinkUrlTemplate: 'https://example.test/?q={{prompt}}',
+    } as UserSettings }
+    const onUpdateIssue = vi.fn().mockResolvedValue(issue)
+    const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
+    render(<MemoryRouter><I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/>
+    </IssueRowActionsProvider></I18nProvider></MemoryRouter>)
+    fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
+    fireEvent.keyDown((await screen.findByText(menu)).closest('[role=menuitem]')!, { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByText(action))
+    expect(menu === 'Copy' ? copy : launch).toHaveBeenCalledOnce()
+    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { stateId: started.id }))
+  } finally { copy.mockRestore(); launch.mockRestore() }
 })

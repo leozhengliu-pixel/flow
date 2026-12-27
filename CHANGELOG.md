@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The issue row menu follows the start preference when copying a branch or prompt and when opening a coding tool.
 - Copying a branch from Inbox uses the selected format and the preference to start work.
 - Copying branches and prompts for selected issues uses the configured formats.
 - Copy as prompt in issue options uses the member’s coding prompt template and the workspace branch suggestion setting.

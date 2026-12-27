@@ -31,8 +31,12 @@ export function issueWorkPrompt(issue:Issue,data:BootstrapData|undefined,url:str
  */
 export async function copyIssueForWork(text:string,kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:(input:IssueUpdateInput)=>Promise<unknown>,options:{skipMove?:boolean}={}):Promise<WorkflowState|undefined> {
   await navigator.clipboard.writeText(text)
+  if (!options.skipMove) return startIssueForWork(kind,issue,data,onUpdate)
+}
+
+export async function startIssueForWork(kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:(input:IssueUpdateInput)=>Promise<unknown>):Promise<WorkflowState|undefined> {
   const preferences=data?.userSettings?.[data.viewer.id]
-  if (options.skipMove||!(kind==='branch'?preferences?.gitBranchMoveStarted:preferences?.codingToolMoveStarted)||!data||['started','completed','canceled'].includes(issue.state.type))return undefined
+  if (!(kind==='branch'?preferences?.gitBranchMoveStarted:preferences?.codingToolMoveStarted)||!data||['started','completed','canceled'].includes(issue.state.type))return undefined
   const started=teamWorkflowStates(data,issue.team.id).find(state=>state.type==='started')
   if(!started)return undefined
   try{await onUpdate({stateId:started.id})}catch{throw new Error('Copied, but the issue status could not be updated')}
