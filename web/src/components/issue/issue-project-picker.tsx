@@ -18,7 +18,6 @@ import { useI18n } from '@/i18n/i18n'
 import type { BootstrapData, Issue, IssueUpdateInput, Presence, Project, ProjectMilestone } from '@/types/flow'
 import type { ProjectCreateInput } from '@/components/projects-page/projects-page'
 import {
-  RECENT_PROJECT_MS,
   relevanceInputFromProject,
   sortProjectsByRelevance,
 } from '@/components/projects-page/projects-relevance'
@@ -56,17 +55,11 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   }, [createdProjects, data.projects])
   const project = issue.project ? byId.get(issue.project.id) : undefined
   const [rankedAt, setRankedAt] = useState(Date.now)
-  const { projects, expires } = useMemo(() => {
+  const projects = useMemo(() => {
     const eligible = [...byId.values()].filter(item => !item.archivedAt && (!item.teamIds.length || item.teamIds.includes(issue.team.id))).map(relevanceInputFromProject)
     const ranked = sortProjectsByRelevance(eligible, { id: data.viewer.id, activeTeamIds: [issue.team.id] }, { now: rankedAt })
-    const deadlines = eligible.map(item => Date.parse(item.createdAt ?? '') + RECENT_PROJECT_MS)
-    return { projects: ranked.map(item => byId.get(item.id)!), expires: deadlines.reduce((next, time) => time >= rankedAt ? Math.min(next, time) : next, Infinity) }
+    return ranked.map(item => byId.get(item.id)!)
   }, [byId, data.viewer.id, issue.team.id, rankedAt])
-  useEffect(() => {
-    if (!Number.isFinite(expires)) return
-    const timer = setTimeout(() => setRankedAt(Date.now()), Math.min(2 ** 31 - 1, expires + 1 - Date.now()))
-    return () => clearTimeout(timer)
-  }, [expires, rankedAt])
   const createPresent = useExitPresence(createOpen)
   const dependencies = useMemo<NewProjectChoice[]>(() => createPresent ? data.projects.filter(item => !item.archivedAt && item.id !== issue.project?.id).map(item => ({ id: item.id, label: item.name, icon: normalizeProjectIcon(item.icon), color: item.color, group: data.viewer?.id && (item.lead?.id === data.viewer.id || (item.memberIds ?? []).includes(data.viewer.id)) ? 'your' : 'other', previewData: { summary: projectSummaryText(item), status: item.status.name, milestone: (item.milestones ?? [])[0]?.name, team: (item.teamIds ?? []).map(id => data.teams.find(team => team.id === id)?.name).filter(Boolean).join(', '), lead: item.lead?.displayName, member: (item.memberIds ?? []).map(id => data.users.find(user => user.id === id)?.displayName).find(Boolean), memberId: (item.memberIds ?? []).find(id => data.users.some(user => user.id === id)), memberAvatarUrl: (item.memberIds ?? []).map(id => data.users.find(user => user.id === id)?.avatarUrl).find(Boolean), priority: item.priorityLabel, targetDate: item.targetDate, progress: Math.round(item.progress * 100), issueCount: item.issueCount } })) : [], [createPresent, data.projects, data.teams, data.users, data.viewer.id, issue.project?.id])
   const milestones = [...(project?.milestones ?? []), ...(project ? createdMilestones[project.id] ?? [] : [])].filter((item, index, values) => values.findIndex(value => value.id === item.id) === index)
@@ -103,6 +96,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
     selectedId={project?.id ?? ''}
     options={projectOptions}
     kind="project"
+    onOpenChange={open => { if (open) setRankedAt(Date.now()) }}
     teamName={issue.team.name}
     searchPlaceholder={project ? t('Move to project…') : t('Add to project…')}
     searchShortcut="Shift P"
