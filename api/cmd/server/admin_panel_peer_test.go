@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,22 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 					t.Fatal(err)
 				}
 				p.resources.appUsers = append(p.resources.appUsers, struct{ workspace, id string }{key, app.UserID})
+				handler := newHandler(p.peer)
+				if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				w := browserInstallGET(t, p, handler, admin, tc.path)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.want) {
+					t.Fatalf("installation list status=%d", w.Code)
+				}
+				comparePeerDetails(t, p, handler, append(clients, admin), tc.path)
+				if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, user.ID, "member"); err != nil {
+					t.Fatal(err)
+				}
+				if w := browserPeerGET(t, p, handler, admin, tc.path); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), tc.want) {
+					t.Fatalf("installation list after role change: %d", w.Code)
+				}
+				return
 			}
 			handler := holdBrowserPeer(t, p)
 			checkBrowserPeerPage(t, p, handler, admin, tc.path, tc.want)

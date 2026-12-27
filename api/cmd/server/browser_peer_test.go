@@ -79,6 +79,26 @@ func startBrowserInstall(t *testing.T, peer *server, key string) func() {
 	})
 }
 
+// Release the installer only when the request joins its wait.
+func browserInstallGET(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	resume := startBrowserInstall(t, p.peer, p.data.Workspace.URLKey)
+	waited := false
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, func() bool {
+			waited = true
+			resume()
+			return false
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	w := browserPeerGET(t, p, observe, client, path)
+	if !waited {
+		t.Fatalf("%s returned %d before joining the installation", path, w.Code)
+	}
+	return w
+}
+
 func browserPeerGET(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

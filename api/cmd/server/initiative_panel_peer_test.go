@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -113,17 +112,10 @@ func TestPulseFeedWaitsForInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.assertBehind(t)
-	resume := startBrowserInstall(t, p.peer, key)
-	waited, policies, bodies := false, 0, 0
+	policies, bodies := 0, 0
 	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
 	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Release the real installer only when this request joins its wait.
-		ctx := context.WithValue(r.Context(), peerReadProbe{}, func() bool {
-			waited = true
-			resume()
-			return false
-		})
-		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
 			if strings.Contains(q, "workspace_authz_epochs") {
 				policies++
 			}
@@ -138,9 +130,9 @@ func TestPulseFeedWaitsForInstallation(t *testing.T) {
 		})
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
-	w := browserPeerGET(t, p, observe, p.admin, "/api/pulse/feed?view=all&limit=30")
+	w := browserInstallGET(t, p, observe, p.admin, "/api/pulse/feed?view=all&limit=30")
 	full := store.SnapshotRecoveryStatsForTesting()["fullReads"] - before
-	if !waited || policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "panel-update-00") {
-		t.Fatalf("waited=%t policy queries=%d body queries=%d full recoveries=%d status=%d", waited, policies, bodies, full, w.Code)
+	if policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "panel-update-00") {
+		t.Fatalf("policy queries=%d body queries=%d full recoveries=%d status=%d", policies, bodies, full, w.Code)
 	}
 }
