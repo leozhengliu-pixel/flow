@@ -124,14 +124,22 @@ export function compareDateFilter(actual: string | readonly string[] | undefined
     if (!Number.isFinite(time)) return false
     return (!bounds.from || time >= new Date(`${bounds.from}T00:00:00`).getTime()) && (!bounds.until || time < new Date(`${bounds.until}T00:00:00`).getTime())
   }
+  return presetMatcher(parsed, operator, now)(actual)
+}
+
+function presetMatcher(parsed: ParsedDateValue, operator: DateFilterOperator, now: number) {
   const threshold = dateFilterThreshold(parsed, now)
   if (parsed.kind === 'due') {
-    const day = actual.slice(0, 10)
-    return operator === 'before' ? day < threshold : day > threshold
+    return (actual: string) => {
+      const day = actual.slice(0, 10)
+      return operator === 'before' ? day < threshold : day > threshold
+    }
   }
-  const time = Date.parse(actual), limit = Date.parse(threshold)
-  if (!Number.isFinite(time)) return false
-  return operator === 'before' ? time < limit : time > limit
+  const limit = Date.parse(threshold)
+  return (actual: string) => {
+    const time = Date.parse(actual)
+    return operator === 'before' ? time < limit : time > limit
+  }
 }
 
 const FUTURE = [['+1d', '1 day from now'], ['+3d', '3 days from now'], ['+1w', '1 week from now'], ['+1m', '1 month from now'], ['+3m', '3 months from now']] as const
@@ -247,15 +255,30 @@ export type DateFilterRecord = Partial<Record<Exclude<(typeof DATE_FILTER_FIELDS
 
 /** Whether one record matches a Dates option the way the issue list filters it (the menu's match counts). */
 export function dateOptionMatches(record: DateFilterRecord, value: string, now: number, operator?: DateFilterOperator): boolean | undefined {
+  return dateOptionMatcher(value, now, operator)?.(record)
+}
+
+function dateOptionMatcher(value: string, now: number, operator?: DateFilterOperator): ((record: DateFilterRecord) => boolean) | undefined {
   const parsed = parseDateFilterValue(value)
   if (parsed) {
-    const actual = parsed.kind === 'released' ? record.releasedDates : record[DATE_FILTER_FIELDS[parsed.kind] as keyof DateFilterRecord] as string | null | undefined
-    return compareDateFilter(actual ?? undefined, parsed, operator ?? defaultDateFilterOperator(value), now)
+    const comparison = operator ?? defaultDateFilterOperator(value)
+    const matches = parsed.days === undefined
+      ? (actual: string) => compareDateFilter(actual, parsed, comparison, now)
+      : presetMatcher(parsed, comparison, now)
+    const field = DATE_FILTER_FIELDS[parsed.kind]
+    if (field === 'releasedAt') return record => record.releasedDates?.some(matches) ?? false
+    return record => {
+      const actual = record[field]
+      return Boolean(actual && matches(actual))
+    }
   }
-  if (value === 'no-due-date') return !record.dueDate
-  if (value === 'no-completed-date') return !record.completedAt
-  if (value === 'no-released-date') return !record.releasedDates?.length
-  if (value === 'overdue') return Boolean(record.dueDate && record.dueDate.slice(0, 10) < localDay(now))
+  if (value === 'no-due-date') return record => !record.dueDate
+  if (value === 'no-completed-date') return record => !record.completedAt
+  if (value === 'no-released-date') return record => !record.releasedDates?.length
+  if (value === 'overdue') {
+    const today = localDay(now)
+    return record => Boolean(record.dueDate && record.dueDate.slice(0, 10) < today)
+  }
   return undefined
 }
 
@@ -274,7 +297,8 @@ export function withDateFilterCounts(options: MyIssuesFilterOption[], records: r
   return options.map(option => {
     if (option.children) return { ...option, children: withDateFilterCounts(option.children, records, now) }
     if (option.kind !== 'dueDate') return option
-    if (dateOptionMatches({}, option.id, now) === undefined) return option
-    return { ...option, count: records.reduce((sum, record) => sum + (dateOptionMatches(record, option.id, now) ? 1 : 0), 0) }
+    const matches = dateOptionMatcher(option.id, now)
+    if (!matches) return option
+    return { ...option, count: records.reduce((sum, record) => sum + (matches(record) ? 1 : 0), 0) }
   })
 }

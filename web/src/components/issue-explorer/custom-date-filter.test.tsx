@@ -76,6 +76,25 @@ describe('custom date and period values', () => {
     expect(again[0]).toMatchObject({ operator: 'before', value: 'created:2026-11-05' })
   })
 
+  it('resolves each timestamp preset once when counting a cycle of issues', () => {
+    const boundary = new Date(NOW - 86_400_000).toISOString()
+    const recent = new Date(NOW).toISOString()
+    const records = Array.from({ length: 30 }, (_, i) => ({
+      createdAt: i % 2 ? recent : boundary,
+      releasedDates: i % 3 ? [boundary, recent] : [boundary],
+    }))
+    const options = dateFilterMenu({ releasedDate: true }).flatMap(group => group.children ?? [])
+      .filter(option => option.id === 'created:-1d' || option.id === 'released:-1d')
+    const thresholds = vi.spyOn(Date.prototype, 'toISOString')
+    try {
+      const counts = withDateFilterCounts(options, records, NOW)
+      expect(counts.map(option => option.count)).toEqual([15, 20])
+      expect(thresholds).toHaveBeenCalledTimes(2)
+    } finally {
+      thresholds.mockRestore()
+    }
+  })
+
   it('counts the loaded issues each Dates option matches', () => {
     const menu = withDateFilterCounts(dateFilterMenu(), [{ createdAt: iso(2026, 11, 11, 3_600_000), dueDate: '2026-11-01' }, { createdAt: iso(2026, 10, 1), canceledAt: iso(2026, 11, 10) }], NOW)
     const created = menu.find(option => option.id === 'created-date')!.children!

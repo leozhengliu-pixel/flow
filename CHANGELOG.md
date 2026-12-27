@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
+- Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
 - The status history of an issue includes the type of each status for members too.
 - After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
 - The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
