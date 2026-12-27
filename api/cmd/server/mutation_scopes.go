@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -195,8 +196,7 @@ func workflowIssueScope(ctx context.Context, teamID string, stateIDs ...string) 
 // slaRuleScope loads the issues applySLARules can change once the rule write
 // lands: issues with an open SLA (non-matching ones are marked removed) and
 // issues an enabled rule can match, found through the rule's team, project,
-// label or status. A rule with none of those matches every issue and runs on
-// the full workspace path.
+// label, status or priority. Rules without a selector use the full workspace path.
 func slaRuleScope(ctx context.Context, ruleID string, input slaRuleInput) context.Context {
 	return store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 		if !slaEnabled(&data) {
@@ -258,6 +258,12 @@ func slaIssueScope(data domain.Bootstrap, rules []domain.SLARule) store.Mutation
 					}
 				}
 				scope.IssueColumns = append(scope.IssueColumns, store.IssueColumnScope{Column: "state_id", Values: states})
+			} else if priority, ok := value("priority"); ok {
+				n, err := strconv.ParseInt(priority, 10, 32)
+				if err != nil || strconv.FormatInt(n, 10) != priority {
+					return store.MutationScope{AllIssues: true}
+				}
+				scope.IssueColumns = append(scope.IssueColumns, store.IssueColumnScope{Column: "priority", Values: []string{priority}})
 			} else {
 				scope.AllIssues = true
 			}

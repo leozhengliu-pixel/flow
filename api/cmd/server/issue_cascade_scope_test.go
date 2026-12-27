@@ -186,7 +186,7 @@ func runIssueCascadeScript(t *testing.T, reload bool) cascadeScriptResult {
 	check(issueByID(inCycle).CycleID == nil, "deleting the team's cycles left the issue in a cycle")
 
 	// SLA rules: a team rule applies to the team's issues; a priority-only
-	// rule can match any issue (full path).
+	// rule can match across teams.
 	rule := call(http.MethodPost, "/api/sla-rules", map[string]any{"name": "Team SLA", "teamIds": []string{team.ID}, "targetMinutes": 60}, http.StatusCreated)
 	call(http.MethodPatch, "/api/sla-rules/"+id(rule), map[string]any{"targetMinutes": 120, "pauseStatuses": []string{"started"}}, http.StatusOK)
 	call(http.MethodPost, "/api/sla-rules", map[string]any{"name": "Urgent", "filters": map[string]any{"priority": 1}}, http.StatusCreated)
