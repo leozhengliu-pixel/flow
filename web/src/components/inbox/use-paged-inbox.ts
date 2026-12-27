@@ -1,3 +1,4 @@
+import { pausePaging } from '@/lib/read-retry'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
@@ -66,7 +67,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       const target = recipientOverlay ? requested : Math.min(MAX_RELOAD, requested)
       const items: Notification[] = []
       let cursor: string | undefined
-      let hasMore = false
+      let hasMore = false, empty = 0
       do {
         const result = await fetchInboxNotifications(query(Math.min(MAX_RELOAD, target - items.length), cursor))
         if (run !== generation.current || scopeRef.current !== targetScope) return
@@ -76,6 +77,8 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (cursor === result.nextCursor || recipientOverlay && !result.notifications?.length) hasMore = false
         cursor = result.nextCursor
         // A page can come back empty before the end: its rows are closed to the reader.
+        if (hasMore && cursor && !items.length && ++empty > 2) await pausePaging(undefined, '.flow-inbox-notification-list')
+        if (run !== generation.current) return
       } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
       setPage({ scope: targetScope, run, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
@@ -114,13 +117,15 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
-      let cursor: string | undefined = start
+      let cursor: string | undefined = start, empty = 0
       let result: Awaited<ReturnType<typeof fetchInboxNotifications>>
       do {
         const read: string = cursor
         result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, read))
         if (run !== generation.current || scopeRef.current !== targetScope) return
         cursor = result.nextCursor === read ? undefined : result.nextCursor
+        if (cursor && !result.notifications?.length && ++empty > 2) await pausePaging(undefined, '.flow-inbox-notification-list')
+        if (run !== generation.current) return
       } while (!result.notifications?.length && cursor)
       setPage(current => current.scope === targetScope
         ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], cursor: result.nextCursor, hasMore: Boolean(result.hasMore ?? result.nextCursor), loadingMore: false }

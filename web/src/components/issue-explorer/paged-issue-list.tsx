@@ -2,7 +2,7 @@ import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
-import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
+import { pausePaging, readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
@@ -42,6 +42,7 @@ const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
 async function fetchIssuePage(query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true, part = readParts()) {
   const page = await part(JSON.stringify(query), () => listIssueRecords(query, signal, workspaceKey))
+  if (page.hasMore && !page.items.length) await pausePaging(signal, includeHierarchy ? `.${styles.virtualList}, .${boardStyles.virtualCards}` : undefined)
   const projected = query.nested ? nestedIssuePage(page) : page
   const related = includeHierarchy ? await readIssueHierarchy(projected.items, workspaceKey, signal, false, part) : []
   return related.length ? { ...projected, related } : projected

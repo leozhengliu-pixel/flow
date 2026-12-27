@@ -23,10 +23,10 @@ vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
     Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => <>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>,
-    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style, className }: { className: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     const [start, setStart] = React.useState(0)
     let offset = 0
-    return <div data-testid="paged-list" style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
+    return <div data-testid="paged-list" className={className} style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
       const base = offset; offset += count
       return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={index}>{itemContent(base + start + index, group)}</div>)}</section>
     })}</div>
@@ -454,6 +454,50 @@ describe('server-backed issue groups', () => {
     expect(show).toHaveBeenCalledWith('state-backlog')
     expect(screen.getByRole('region', { name: 'Hidden columns' })).toBeInTheDocument()
   })
+  it('paces successive empty pages when selecting a group', async () => {
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: [makeIssue()], hasMore: false, total: 1 })
+    render(<I18nProvider><PagedIssueList data={makeBootstrap()} query={{ groupBy: 'status' }} onGroupCollapsedChange={vi.fn()} onSelectIssue={vi.fn()} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+    const select = await screen.findByRole('menuitem', { name: 'Select all in group' })
+    vi.useFakeTimers()
+    try {
+      let count = 0
+      vi.mocked(listIssueRecords).mockImplementation(async () => {
+        const nextCursor = String(++count)
+        await new Promise(resolve => setTimeout(resolve, 100))
+        return { items: [], hasMore: true, nextCursor, total: -1 }
+      })
+      fireEvent.click(select)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(count).toBe(6)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('paces successive empty pages in the visible group', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 500 }] })
+      const first = makeIssue({ title: 'First row' })
+      let count = 0
+      vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: [first], hasMore: true, nextCursor: 'start', total: -1 })
+        .mockImplementation(async () => {
+          count++
+          await new Promise(resolve => setTimeout(resolve, 100))
+          return { items: [], hasMore: true, nextCursor: String(count), total: -1 }
+        })
+      render(<I18nProvider><PagedIssueList data={makeBootstrap()} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+      await act(async () => {})
+      for (let i = 0; i < 300; i++) await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(count).toBe(6)
+      expect(screen.getByText('First row')).toBeVisible()
+      const before = count
+      fireEvent.scroll(screen.getByTestId('paged-list'))
+      await act(async () => {})
+      expect(count).toBe(before + 1)
+    } finally { vi.useRealTimers() }
+  })
+
   it('uses complete group counts and fetches a separate cursor page as the viewport advances', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 10000000 }] })
     vi.mocked(listIssueRecords).mockImplementation(async query => ({ items: Array.from({ length: 100 }, (_, index) => makeIssue({ id: `issue-${query?.cursor ? index + 100 : index}`, title: `Issue ${query?.cursor ? index + 100 : index}` })), hasMore: true, nextCursor: query?.cursor ? 'page-3' : 'page-2', total: -1 }))
