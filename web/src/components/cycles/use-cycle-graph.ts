@@ -9,6 +9,7 @@ import { getCycleGraph, type CycleGraphData } from '@/lib/api'
  */
 export function useCycleGraph(cycleId: string | undefined, refreshKey = '') {
   const [state, setState] = useState<{ cycleId?: string; graph?: CycleGraphData; error?: boolean }>({})
+  if (!cycleId && state.cycleId) setState({})
   const deadline = useRef(0)
   useEffect(() => { deadline.current = 0 }, [cycleId])
   useEffect(() => {

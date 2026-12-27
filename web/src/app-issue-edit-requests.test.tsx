@@ -171,7 +171,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const actions = record + '/comment-actions'
   const graph = `/api/cycles/${cycle.id}/graph`
   const groups = records + '/groups'
-  const probe: { holdHistory?: Promise<void>; visible?: boolean } = {}
+  const probe: { holdHistory?: Promise<void>; visible?: boolean; failGraph?: boolean } = {}
   let counts: Record<string, number> = {}
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
@@ -206,6 +206,7 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
       if (probe.holdHistory) await probe.holdHistory
       return Response.json({ comments, activities })
     }
+    if (path === graph && probe.failGraph) return Response.json({}, { status: 404 })
     if (path === actions) return Response.json([])
     if (url === badge) return Response.json({ unreadCount })
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
@@ -323,7 +324,12 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const revoke = () => act(() => {
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, force: true, issueId: issue.id } }))
   })
-  return { probe, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  const estimation = (estimateCountUnestimated: boolean) => {
+    const settings = { teamId: cycle.teamId, timezone: 'Asia/Tokyo', estimateType: 'fibonacci', estimateCountUnestimated } as BootstrapData['teamSettings'][string]
+    data.teamSettings[cycle.teamId] = settings
+    send('team.settings_updated', { timezone: settings.timezone }, cycle.teamId)
+  }
+  return { probe, estimation, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -607,4 +613,37 @@ it.each(['issue', 'list'] as const)('honors an own edit merged with another acto
   await advance(80)
   await advance(80)
   expect(reads(page === 'issue' ? history : groups)).toBe(2)
+})
+
+it('refreshes the cycle graph on estimate settings changes', async () => {
+  const { reads, graph, estimation } = await openPage({ page: 'cycle', local: false, inbox: 'none' })
+  for (const count of [1, 2]) {
+    estimation(count === 1)
+    // Allow the 80 ms drain and the metadata coalescer's 0–999 ms spread.
+    await advance(1080)
+    expect(reads('/api/issue-records/bootstrap')).toBe(count)
+    await advance(250)
+    expect(reads(graph)).toBe(count)
+  }
+})
+
+it('refreshes the cycle graph on the next day', async () => {
+  const { reads, graph, edit } = await openPage({ page: 'cycle', local: false, inbox: 'none' })
+  vi.setSystemTime(Date.parse('2026-08-04T00:01:00Z'))
+  edit()
+  await advance(80)
+  await advance(250)
+  expect(reads(graph)).toBe(1)
+})
+
+it('hides the previous cycle graph after a failed reopen', async () => {
+  const { probe, changeStatus, reads, graph } = await openPage({ page: 'cycle', local: false, inbox: 'none' })
+  fireEvent.click(screen.getByLabelText('Close cycle details'))
+  changeStatus()
+  await advance(400)
+  probe.failGraph = true
+  fireEvent.click(screen.getByLabelText('Open cycle details'))
+  await advance(300)
+  expect(reads(graph)).toBe(1)
+  expect(document.querySelector('[data-cycle-progress]')).toBeNull()
 })

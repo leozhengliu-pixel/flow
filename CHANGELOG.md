@@ -8,9 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
-- Open issues combine history refreshes during bursts of edits by other people. New comments still refresh immediately.
+- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
-- Cycle boards skip graph requests when the panel is closed or only priority or issue order changes.
+- Cycle boards skip graph requests while the panel is closed and reuse the graph across priority and order changes when its inputs stay the same.
 - Creating, editing or deleting a meeting no longer loads every issue and discussion in the workspace.
 - Agent comment tools skip unrelated issues and comments when writing to documents, project updates and initiative updates.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
