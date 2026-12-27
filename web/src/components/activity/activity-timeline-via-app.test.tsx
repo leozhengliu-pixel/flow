@@ -43,7 +43,7 @@ describe('Flow agent attribution in the issue activity timeline', () => {
     const { container } = render(<MemoryRouter><I18nProvider><ActivityTimeline {...base} events={events} comments={[]} /></I18nProvider></MemoryRouter>)
     const rows = Array.from(container.querySelectorAll('.activity-row'))
     expect(rows).toHaveLength(3)
-    expect(rows[0]).toHaveTextContent(`Flow set priority to Urgent and estimated complexity as 3 points on behalf of ${viewer.displayName}`)
+    expect(rows[0]).toHaveTextContent(`Flow set priority to Urgent and increased estimate from 0 points to 3 points on behalf of ${viewer.displayName}`)
     expect(rows[0].querySelector('strong')).toHaveTextContent(/^Flow$/)
     // A row that changed several fields shows its actor: the agent's avatar.
     expect(container.querySelector('#activity-e1 .activity-event-icon svg')).toBeInTheDocument()
@@ -64,7 +64,7 @@ describe('Flow agent attribution in the issue activity timeline', () => {
     await loadChineseDictionary()
     try {
       const { container } = render(<MemoryRouter><I18nProvider><ActivityTimeline {...base} events={events.slice(0, 3)} comments={[]} /></I18nProvider></MemoryRouter>)
-      expect(container.querySelector('.activity-row')).toHaveTextContent(`Flow 代表 ${viewer.displayName} 将优先级设为 紧急，并将复杂度估算为 3 点`)
+      expect(container.querySelector('.activity-row')).toHaveTextContent(`Flow 代表 ${viewer.displayName} 将优先级设为 紧急，并将估算从 0 点 提高到 3 点`)
     } finally {
       if (previous === null) localStorage.removeItem('flow:locale')
       else localStorage.setItem('flow:locale', previous)

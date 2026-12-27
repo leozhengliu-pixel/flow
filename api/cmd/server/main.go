@@ -1555,7 +1555,15 @@ func sanitizeBootstrap(data *domain.Bootstrap) {
 	}
 	data.AgentSkills = slices.DeleteFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool { return item.UserID != data.Viewer.ID })
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.UserID != data.Viewer.ID })
+	data.ProjectEstimates()
 	store.OmitDirectoryExcludedTeams(data)
+	for id, settings := range data.TeamSettings {
+		if _, visible := data.TeamSettings[settings.ParentTeamID]; settings.InheritIssueEstimation && settings.ParentTeamID != "" && !visible {
+			settings.ParentTeamID = ""
+			data.TeamSettings[id] = settings
+			delete(data.TeamParents, id)
+		}
+	}
 	data.FavoriteFolders = slices.DeleteFunc(data.FavoriteFolders, func(item domain.FavoriteFolder) bool { return item.UserID != data.Viewer.ID })
 	// Passkey credentials are account-scoped. Expose only public metadata for
 	// the current viewer and never serialize in-flight registration sessions.
@@ -2391,7 +2399,8 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 			sourceTeamID = input.ParentTeamID
 		}
 		if sourceTeamID != "" {
-			if source, exists := data.TeamSettings[sourceTeamID]; exists {
+			if _, exists := data.TeamSettings[sourceTeamID]; exists {
+				source := domain.EffectiveEstimates(data.TeamSettings, sourceTeamID)
 				source.Access = settings.Access
 				settings = source
 				settings.TeamID = team.ID
@@ -6556,6 +6565,10 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 }
 
 func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput) (map[string]string, error) {
+	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
+		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
+	}
+	normalizeZeroEstimate(data.TeamSettings, issue, &input)
 	if err := checkArchivedIssueUpdate(*issue, input); err != nil {
 		return nil, err
 	}
@@ -6596,7 +6609,12 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		if nextTeam.RetiredAt != nil {
 			return nil, fmt.Errorf("%w: team is retired", errInvalid)
 		}
-		moveIssueToTeam(data, issue, nextTeam, nil, changes)
+		scale := moveIssueToTeam(data, issue, nextTeam, nil, changes)
+		if scale.EstimateType == "notUsed" {
+			input.Estimate = nil // The move already recorded the original estimate.
+		} else if input.Estimate != nil && *input.Estimate == 0 && !sameEstimate(issue.Estimate, 0) && !scale.EstimateAllowZero {
+			input.Estimate = new(-1.0)
+		}
 	}
 	if input.Title != nil && strings.TrimSpace(*input.Title) != issue.Title {
 		changes["title"] = *input.Title
@@ -6716,18 +6734,13 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		issue.PriorityLabel = priorityLabel(*input.Priority)
 		changes["priority"] = issue.PriorityLabel
 	}
-	if input.Estimate != nil {
-		// -1 clears the estimate. 0 is a real estimate only for teams that allow
-		// zero estimates; otherwise it also clears, as it always has.
-		if *input.Estimate < 0 && *input.Estimate != -1 {
-			return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
-		}
+	if input.Estimate != nil && !sameEstimate(issue.Estimate, *input.Estimate) {
 		if issue.Estimate != nil {
 			changes["estimateBefore"] = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64)
 		} else {
 			changes["estimateBefore"] = ""
 		}
-		if *input.Estimate < 0 || (*input.Estimate == 0 && !teamSettings(data, issue.Team.ID).EstimateAllowZero) {
+		if *input.Estimate < 0 {
 			issue.Estimate = nil
 		} else {
 			estimate := *input.Estimate

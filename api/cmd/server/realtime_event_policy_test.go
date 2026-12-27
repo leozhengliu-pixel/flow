@@ -413,3 +413,31 @@ func TestRealtimeReplayAndPeerEventsFollowReadAccess(t *testing.T) {
 		t.Errorf("a peer event's raw entity reached the insider: %v", label)
 	}
 }
+
+func TestRealtimeHiddenEstimateSettingsRefresh(t *testing.T) {
+	s := &server{realtime: newTestRealtimeHub(t)}
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/events", nil)
+	data := domain.Bootstrap{Viewer: domain.User{ID: "reader"}, ViewerRole: "member", Teams: []domain.Team{{ID: "parent", Private: true}, {ID: "child"}}}
+	for _, field := range []string{"estimateType", "estimateAllowZero", "estimateExtended", "estimateCountUnestimated", "inheritIssueEstimation"} {
+		var value any = false
+		if field == "estimateType" {
+			value = "notUsed"
+		}
+		event := domain.RealtimeEvent{ID: field, Seq: 7, Type: "team.settings_updated", AggregateID: "parent", ActorID: "owner", ClientID: "tab", Payload: mustJSON(t, map[string]any{field: value})}
+		check := func(got domain.RealtimeEvent, visible bool) {
+			t.Helper()
+			if !visible || got.ID != field || got.Seq != event.Seq || got.Type != event.Type || got.ActorID != "" || got.ClientID != "" || got.AggregateID != "" || len(got.Payload) != 0 {
+				t.Errorf("%s: expected anonymous refresh, got %+v, visible=%v", field, got, visible)
+			}
+		}
+		source := &EventSource{kind: "policy", event: event, policyRecord: realtimeRecord{TeamID: "parent"}, policyFound: true}
+		check(s.pagedPolicyEvent(r, data, store.IssueRecordQuery{}, event))
+		check(source.policyProjection(data, store.IssueRecordQuery{}))
+		admin := data
+		admin.ViewerRole = "admin"
+		check(source.policyProjection(admin, store.IssueRecordQuery{AllowedTeamIDs: []string{"child"}}))
+		if got, ok := source.policyProjection(admin, store.IssueRecordQuery{}); !ok || got.AggregateID != "parent" || string(got.Payload) != string(event.Payload) {
+			t.Fatal("expected full settings event for a reader of the parent")
+		}
+	}
+}

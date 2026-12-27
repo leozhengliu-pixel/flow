@@ -767,7 +767,7 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, http.StatusForbidden, issueEditForbiddenMessage)
 		return nil
 	}
-	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoop(page.Items[0], input) {
+	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoopWithSettings(metadata.TeamSettings, page.Items[0], input) {
 		// grantWrite validates a pinned result after releasing the snapshot.
 		_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); !pinned && read.HasPointPolicy() {
@@ -964,7 +964,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 				return store.ErrIssueVersion
 			}
 		}
-		if issueUpdateIsNoop(*issue, input) {
+		if issueUpdateIsNoopWithSettings(data.TeamSettings, *issue, input) {
 			return store.ErrNoMutation
 		}
 		previousDocumentID := "document_content_" + issue.ID
@@ -1288,6 +1288,28 @@ func sameStringSet(left, right []string) bool {
 	return true
 }
 
+func sameEstimate(current *float64, requested float64) bool {
+	if requested == -1 {
+		return current == nil
+	}
+	return current != nil && *current == requested
+}
+
+// A move applies the destination's rules after validating the new team.
+func normalizeZeroEstimate(settings map[string]domain.TeamSettings, issue *domain.Issue, input *domain.IssueUpdateInput) {
+	if input.Estimate == nil || *input.Estimate != 0 || sameEstimate(issue.Estimate, 0) {
+		return
+	}
+	if (input.TeamID == nil || *input.TeamID == issue.Team.ID) && !domain.EffectiveEstimates(settings, issue.Team.ID).EstimateAllowZero {
+		input.Estimate = new(-1.0)
+	}
+}
+
+func issueUpdateIsNoopWithSettings(settings map[string]domain.TeamSettings, issue domain.Issue, input domain.IssueUpdateInput) bool {
+	normalizeZeroEstimate(settings, &issue, &input)
+	return issueUpdateIsNoop(issue, input)
+}
+
 func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 	if input.Description != nil || input.DescriptionState != nil || input.DescriptionData != nil || input.ContentState != nil || input.ExpectedDocumentVersion != nil || len(input.DocumentUpdateIDs) > 0 {
 		return false
@@ -1304,15 +1326,8 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 	if input.Priority != nil && *input.Priority != issue.Priority {
 		return false
 	}
-	if input.Estimate != nil {
-		current := 0.0
-		if issue.Estimate != nil {
-			current = *issue.Estimate
-		}
-		// -1 clears the estimate: on an unestimated issue it changes nothing.
-		if current != *input.Estimate && !(*input.Estimate == -1 && issue.Estimate == nil) {
-			return false
-		}
+	if input.Estimate != nil && !sameEstimate(issue.Estimate, *input.Estimate) {
+		return false
 	}
 	if input.AssigneeID != nil {
 		current := ""

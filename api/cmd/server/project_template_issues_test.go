@@ -31,7 +31,12 @@ func newProjectTemplateFixture(t *testing.T) projectTemplateFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repository.Close() })
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	return projectTemplateFixtureForStore(t, repository)
+}
+
+func projectTemplateFixtureForStore(t *testing.T, repository *store.SQLiteStore) projectTemplateFixture {
+	t.Helper()
+	handler := newTestHandler(t, &server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	fixture := projectTemplateFixture{handler: handler, store: repository, bootstrap: bootstrap}
 	active := []domain.Team{}
@@ -335,5 +340,57 @@ func TestProjectTemplateIssueStateIsValidatedAndApplied(t *testing.T) {
 	}
 	if got := created["Starts in default"].State.Type; got == "started" {
 		t.Fatalf("an issue without a status must keep the team default, got %q", got)
+	}
+}
+
+func TestInheritedEstimateSettingsAndTemplates(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	patch := func(id string, changes map[string]any) domain.TeamSettings {
+		t.Helper()
+		return requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+id+"/settings", changes, http.StatusOK)
+	}
+	patch(f.teamB.ID, map[string]any{"estimateType": "flow", "estimateAllowZero": false, "estimateExtended": false, "estimateCountUnestimated": true})
+	patch(f.teamB.ID, map[string]any{"parentTeamId": f.teamA.ID, "timezone": "Asia/Tokyo"})
+	patch(f.teamA.ID, map[string]any{"estimateType": "fibonacci", "estimateExtended": true, "estimateAllowZero": true, "estimateCountUnestimated": false})
+	for _, settings := range []domain.TeamSettings{
+		patch(f.teamB.ID, map[string]any{"description": "child"}),
+		requestJSON[domain.TeamSettings](t, f.handler, http.MethodGet, "/api/teams/"+f.teamB.ID+"/settings", nil, http.StatusOK),
+		requestJSON[domain.Bootstrap](t, f.handler, http.MethodGet, "/api/issue-records/bootstrap", nil, http.StatusOK).TeamSettings[f.teamB.ID],
+	} {
+		if settings.EstimateType != "fibonacci" || !settings.EstimateExtended || !settings.EstimateAllowZero || settings.EstimateCountUnestimated == nil || *settings.EstimateCountUnestimated || settings.Timezone != "Asia/Tokyo" {
+			t.Error("expected inherited scale and local timezone")
+		}
+	}
+	visible := requestJSON[domain.TeamSettings](t, f.handler, http.MethodGet, "/api/teams/"+f.teamB.ID+"/settings", nil, http.StatusOK)
+	patch(f.teamB.ID, map[string]any{
+		"estimateType": visible.EstimateType, "estimateExtended": visible.EstimateExtended,
+		"estimateAllowZero": visible.EstimateAllowZero, "estimateCountUnestimated": visible.EstimateCountUnestimated,
+	})
+	copyTeam := requestJSON[domain.Team](t, f.handler, http.MethodPost, "/api/workspaces/"+f.bootstrap.Workspace.URLKey+"/teams", map[string]any{"name": "Estimate copy", "key": "ECP", "copyFromTeamId": f.teamB.ID}, http.StatusCreated)
+	if copied := f.stored(t).TeamSettings[copyTeam.ID]; copied.EstimateType != "fibonacci" || !copied.EstimateExtended || copied.InheritIssueEstimation {
+		t.Error("copy did not start with the effective scale")
+	}
+	template := requestJSON[domain.ProjectTemplate](t, f.handler, http.MethodPost, "/api/project-templates", map[string]any{
+		"name": "Inherited", "projectName": "Inherited estimates", "teamIds": []string{f.teamB.ID},
+		"issues": []map[string]any{{"id": "large", "title": "Large", "teamId": f.teamB.ID, "estimate": 21}, {"id": "zero", "title": "Zero", "teamId": f.teamB.ID, "estimate": 0}},
+	}, http.StatusCreated)
+	project := requestJSON[domain.Project](t, f.handler, http.MethodPost, "/api/projects", map[string]any{"templateId": template.ID}, http.StatusCreated)
+	own := patch(f.teamB.ID, map[string]any{"inheritIssueEstimation": false})
+	if own.EstimateType != "flow" || own.EstimateAllowZero || own.EstimateExtended || own.EstimateCountUnestimated == nil || !*own.EstimateCountUnestimated {
+		t.Error("local settings changed while inheriting")
+	}
+	patch(f.teamB.ID, map[string]any{"inheritIssueEstimation": true})
+	explicit := patch(f.teamB.ID, map[string]any{"inheritIssueEstimation": false, "estimateType": "tShirt", "estimateAllowZero": true, "estimateExtended": true, "estimateCountUnestimated": false})
+	if explicit.EstimateType != "tShirt" || !explicit.EstimateAllowZero || !explicit.EstimateExtended || explicit.EstimateCountUnestimated == nil || *explicit.EstimateCountUnestimated {
+		t.Error("explicit local options not saved on opt-out")
+	}
+	want := map[string]float64{"Large": 21, "Zero": 0}
+	for _, issue := range f.stored(t).Issues {
+		if issue.Project != nil && issue.Project.ID == project.ID && issue.Estimate != nil && *issue.Estimate == want[issue.Title] {
+			delete(want, issue.Title)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing estimates after changing settings: %v", want)
 	}
 }
