@@ -3403,7 +3403,21 @@ export function batchUpdateIssues(
   versions?: Record<string, number>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  return queueIssuesWrite(issueIds, update, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
+  return queueIssuesWrite(issueIds, update, async expectedVersions => {
+    const signal = currentWriteSession();
+    try {
+      return await send<Issue[]>("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions }));
+    } catch (error) {
+      if (!expectedVersions || !(error instanceof PulseApiError) || error.status !== 400 || error.message !== 'Unsupported field "expectedVersions"') throw error;
+      // Only a single selection can retain both version checking and atomicity on older servers.
+      if (issueIds.length !== 1) throw new PulseApiError("This server cannot check bulk edits. Reload the page and review your selection.", 400, error.code);
+      const id = issueIds[0];
+      return send<Issue>(`/api/issue-records/${encodeURIComponent(id)}`, { ...jsonRequest("PATCH", { ...update, expectedVersion: expectedVersions[id] }), signal }).then(issue => [issue], conflict => {
+        if (conflict instanceof PulseApiError && conflict.code === "VERSION_CONFLICT" && conflict.current?.id === id) { conflict.staleIds = [id]; conflict.current = [conflict.current]; }
+        throw conflict;
+      });
+    }
+  }, workspace, versions);
 }
 
 export async function createComment(
