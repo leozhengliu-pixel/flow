@@ -378,7 +378,7 @@ import { applyProjectBody, documentContentPending, loadProjectBody, projectDescr
 import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
 import { beginProjectEdit, confirmProjectReads, retiredProjectRead } from "@/lib/project-journal";
-import { ProjectUpdateDates, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
+import { ProjectUpdateDates, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, requestEntityUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
 import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCES_UPDATED, type ResourcePreferences } from '@/lib/resource-preferences';
@@ -4464,6 +4464,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!owner.aborted) replaceInitiativeUpdate(initiativeId, update);
     return update;
   };
+  const refreshMissingHistory = (id: string) => {
+    const current = dataRef.current;
+    if (sameWorkspace(current) && current.issueCollectionPaged && !current.projectUpdates?.[id]) requestEntityUpdates("project", [id], true);
+  };
   const addProjectUpdate = async (
     id: string,
     input: {
@@ -4478,11 +4482,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post project update",
     );
     if (owner.aborted) return update;
+    refreshMissingHistory(id);
     setData((current) =>
       current
         ? {
             ...current,
-            projectUpdates: {
+            projectUpdates: current.issueCollectionPaged && !current.projectUpdates?.[id] ? current.projectUpdates : {
               ...(current.projectUpdates ?? {}),
               [id]: [update, ...(current.projectUpdates?.[id] ?? []).filter(item => item.id !== update.id)],
             },
@@ -4513,6 +4518,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => updateProjectUpdate(projectId, updateId, input),
       "Could not edit project update",
     );
+    refreshMissingHistory(projectId);
     setData((current) =>
       current?.projectUpdates?.[projectId]
         ? {
@@ -4543,9 +4549,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => deleteProjectUpdate(projectId, updateId),
       "Could not delete project update",
     );
+    refreshMissingHistory(projectId);
     setData((current) => {
-      if (!current) return current;
-      const remaining = (current.projectUpdates?.[projectId] ?? []).filter(
+      if (!current?.projectUpdates?.[projectId]) return current;
+      const remaining = current.projectUpdates[projectId].filter(
         (update) => update.id !== updateId,
       );
       return {

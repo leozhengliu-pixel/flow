@@ -17,13 +17,13 @@ import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } fr
 export type EntityUpdatesKind = 'project' | 'initiative'
 const FAILURE_EVENT = 'flow:project-history-failed'
 const REQUEST_EVENT = 'flow:entity-updates-request'
-type Request = { kind: EntityUpdatesKind; ids: string[] }
+type Request = { kind: EntityUpdatesKind; ids: string[]; refresh?: boolean }
 
 /** Asks the app to load updates for these entities (no-op outside paged mode). */
-export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[]) {
+export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], refresh = false) {
   const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))]
   for (let i = 0; i < unique.length; i += MAX_PER_REQUEST) {
-    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
+    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, refresh, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
   }
 }
 
@@ -164,6 +164,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     }
     const enqueue = (kind: EntityUpdatesKind, id: string, force = false) => {
       const key = `${kind}:${id}`
+      if (force && inflight.has(key)) superseded.add(key)
       if (inflight.has(key) || (!force && loaded.has(key))) return
       inflight.add(key)
       queue.push({ kind, id })
@@ -171,7 +172,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     const onRequest = (event: Event) => {
       const detail = (event as CustomEvent<Request>).detail
       if (!detail) return
-      detail.ids.slice(0, MAX_PER_REQUEST).forEach(id => enqueue(detail.kind, id))
+      detail.ids.slice(0, MAX_PER_REQUEST).forEach(id => enqueue(detail.kind, id, detail.refresh))
       pump()
     }
     const onActivity = (event: Event) => {
@@ -179,8 +180,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       if (!target) return
       if (target.kind === 'project') dates.delete(target.id)
       const key = `${target.kind}:${target.id}`
-      if (inflight.has(key)) superseded.add(key)
-      if (!loaded.has(key)) return
+      if (!loaded.has(key) && !inflight.has(key)) return
       enqueue(target.kind, target.id, true)
       pump()
     }
