@@ -486,6 +486,7 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		// A chat reply: the prompt was rendered when the message was sent, in the owner's request
 		// (agent_worker_chat.go); a resume continues from the suspended state instead.
 		response["chat"] = info
+		response["settled"] = false // Activity replies distinguish settlement from a temporary read failure.
 		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err != nil {
 			if !writeStoreReadUnavailable(w, err) {
 				writeReceiverFailure(w, err, "the run's prompt could not be read")

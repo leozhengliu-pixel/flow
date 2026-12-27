@@ -18,6 +18,7 @@ type Start = {
   stall?: boolean
   finishLoop?: boolean
   responseErrors?: number[]
+  thoughts?: number
   earlyDelta?: boolean
   stalledActivity?: boolean
 }
@@ -113,6 +114,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
     send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
+      for (let i = 0; i < (start?.thoughts ?? 0); i++) sink({ type: 'thought', at: 0, body: 'Working', ephemeral: false })
       if (start?.earlyDelta) sink({ type: 'text.delta', at: 0, delta: 'Ready', ephemeral: true })
       if (start?.responseErrors || start?.stalledActivity) sink({ type: 'response', at: 0, body: 'Ready.', usage: {} as never })
       if (start?.finishLoop) {
@@ -501,5 +503,19 @@ for (const cancel of [false, true]) {
     assert.deepEqual(requests, Array(cancel ? 2 : 4).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
     // The answer was complete before the cancel and reached Flow.
     assert.deepEqual(result.completions, cancel ? ['done'] : [])
+  })
+}
+
+for (const legacy of [true, false]) {
+  test(`early settlement drains a queued chat answer only for a legacy server (legacy=${legacy})`, async t => {
+    const posted: string[] = []
+    t.mock.method(FlowRuntimeClient.prototype, 'activity', async (_: string, activity: { type: string }) => {
+      posted.push(activity.type)
+      return { settled: true }
+    })
+    const details = legacy ? chatDetails : { ...chatDetails, settled: false }
+    const result = await startup(t, { kind: 'chat', details, thoughts: 1, stalledActivity: true })
+    assert.deepEqual(posted, legacy ? ['thought', 'response'] : ['thought'])
+    assert.deepEqual(result.completions, [legacy ? 'done' : 'canceled'])
   })
 }

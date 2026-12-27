@@ -154,8 +154,8 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
         if (activity.type === 'response' && retryablePostError(error)) activityUnavailable = true
         onError(error)
       },
-      // The reply was settled on Flow (stopped, edited away): the run stops too.
-      onSettled: abandon,
+      // Older servers omit settlement from the payload. Stop generation but drain queued posts there.
+      onSettled: details?.settled === false ? abandon : stop,
     })
     : thread
       ? new ThreadActivityPoster(post, {
