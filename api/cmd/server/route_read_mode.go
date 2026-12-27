@@ -36,15 +36,16 @@ type peerReadProbe struct{}
 
 func (s *server) peerSnapshot(r *http.Request, workspace string) bool {
 	ctx, v := r.Context(), &s.workspaceVersions
+	restart := writeRestartFrom(r)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.loading[workspace] != nil || ctx.Value(peerReadProbe{}) != nil || ctx.Value(issueReadRetryKey{}) != nil ||
-		ctx.Value(searchCheckpointAttemptKey{}) != nil || ctx.Value(realtimeSessionKey{}) != nil || writeRestartFrom(r) != nil
+		ctx.Value(searchCheckpointAttemptKey{}) != nil || ctx.Value(realtimeSessionKey{}) != nil || restart != nil && restart.count > 0
 }
 
 func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
-	if r.Method != http.MethodGet && (r.Method != http.MethodPost || r.URL.Path != "/api/issue-records/visibility") || workspace == "" || s.coordinator == nil ||
-		!s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
+	post := r.Method == http.MethodPost && slices.Contains([]string{"/api/issue-records/visibility", "/api/recent", "/api/realtime/presence"}, r.URL.Path)
+	if r.Method != http.MethodGet && !post || workspace == "" || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
 		return waitForInstall("outside coordinated workspace reads with a ready journal")
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
@@ -52,6 +53,10 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		return waitForInstall("no matched workspace route")
 	}
 	_, pattern := mux.Handler(r)
+	switch pattern {
+	case "GET /api/realtime/events", "GET /api/issue-records/bootstrap", "POST /api/recent", "POST /api/realtime/presence":
+		return routeReadRule{mode: installedWait, probe: true, reason: "check session admission before waiting"}
+	}
 	rule, registered := routeReadModes[pattern]
 	if !registered {
 		return waitForInstall("cold or unknown route without a snapshot contract")

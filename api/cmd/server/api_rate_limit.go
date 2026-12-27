@@ -452,6 +452,14 @@ func apiRateLimitedRoute(path string) bool {
 
 type readRateChargedKey struct{}
 
+func (retry *issueReadRetry) charge(w http.ResponseWriter, r *http.Request, limiter *apiRateLimiter, subject apiRateSubject) bool {
+	if retry.rate == nil {
+		decision := limiter.check(r.Context(), r, subject)
+		retry.rate = &decision
+	}
+	return retry.rate.write(w)
+}
+
 // limitAuthenticatedAPI runs after authentication so the bucket belongs to
 // the resolved user or application rather than to an individual token.
 func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
@@ -480,6 +488,10 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 				restart.rate, restart.rateSubject = &decision, subject
 			}
 			if !restart.rate.write(w) {
+				return
+			}
+		} else if installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry); installed != nil {
+			if !installed.charge(w, r, limiter, subject) {
 				return
 			}
 		} else if state != nil && subject.Category == apiRateSession {

@@ -312,10 +312,12 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 	return nil
 }
 
+var errPeerReadAdmitted = errors.New("request admitted to peer snapshot")
+
 // A write's deadline limits only its own wait, whoever started the reload.
 func (load *workspaceReload) wait(ctx context.Context) error {
-	if ctx.Value(peerReadProbe{}) != nil {
-		return store.ErrPeerSnapshotRequired
+	if choose, _ := ctx.Value(peerReadProbe{}).(func() bool); choose != nil && choose() {
+		return errPeerReadAdmitted
 	}
 	defer telemetry.Begin(ctx, telemetry.WorkspacePeerWait).End()
 	write := store.WriteAdmissionFrom(ctx)
