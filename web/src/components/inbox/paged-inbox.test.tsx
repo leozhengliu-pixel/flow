@@ -193,6 +193,33 @@ describe('paged inbox', () => {
     expect(inboxUnread.state.count).toBe(1)
   })
 
+  it('stops looking up the linked row when a reload omits a snoozed notification', async () => {
+    history.replaceState(null, '', desktopInboxLink('workspace', dailyPulse.id))
+    renderInbox(pagedData())
+    await screen.findByRole('heading', { name: 'Daily Pulse' })
+    vi.mocked(fetchInboxNotifications).mockClear().mockImplementation(async query =>
+      new URLSearchParams(query).has('id') ? list([{ ...dailyPulse, snoozedUntil: '2099-01-01T00:00:00Z' }]) : list([assignment]))
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(screen.queryByText('Daily Pulse')).toBeNull()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the keyboard read while a link is pending and drops the link on rollback', async () => {
+    history.replaceState(null, '', desktopInboxLink('workspace', 'off-page'))
+    vi.mocked(fetchInboxNotifications).mockImplementation(async query =>
+      new URLSearchParams(query).has('id') ? new Promise<NotificationList>(() => {}) : list([dailyPulse, assignment]))
+    let fail!: () => void
+    vi.mocked(updateInboxNotification).mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('offline')) }))
+    renderInbox(pagedData())
+    await screen.findByText('Paged issue')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    fireEvent.keyDown(row('Daily Pulse'), { key: 'ArrowDown' })
+    expect.soft(row('Paged issue')).toHaveAttribute('data-read', 'true')
+    await act(async () => fail())
+    expect(row('Paged issue')).toHaveAttribute('data-read', 'false')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+
   it('opens a linked notification outside the first page', async () => {
     const data = pagedData()
     const address = new URL(desktopInboxLink(data.workspace.urlKey, dailyPulse.id), location.origin)

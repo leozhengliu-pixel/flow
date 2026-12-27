@@ -122,8 +122,9 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
   // Desktop/email notifications link to `/inbox?notification=<id>`.
-  const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
-  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId })
+  const [linkedId, setLinkedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
+  const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
   const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
   const savedPulseFrequency = effectivePulseFrequency(data)
@@ -214,12 +215,16 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ? (pagedInbox.loading || !pagedInbox.settled) && !pagedInbox.notifications.length
     : pending
   // The local list follows a fresh source (adjusted while rendering; unset so the first render also reconciles the selection).
-  const selectionPending = listPending || (paged && pagedInbox.selecting)
-  const [syncedSource, setSyncedSource] = useState<{ selectionPending: boolean; source: InboxProjection[] }>()
-  if (syncedSource?.selectionPending !== selectionPending || syncedSource.source !== source) {
-    setSyncedSource({ selectionPending, source })
+  const [syncedSource, setSyncedSource] = useState<{ listPending: boolean; source: InboxProjection[] }>()
+  if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {
+    setSyncedSource({ listPending, source })
     setNotifications(source)
-    if (!selectionPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
+    if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
+  }
+
+  if (paged && linkedId && !pagedInbox.selecting) {
+    setLinkedId(null)
+    if (source.some(item => item.id === linkedId)) setSelectedId(linkedId)
   }
 
   const { replace: replacePaged, reload: reloadPaged } = pagedInbox
@@ -281,7 +286,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     return notifications.filter(notification => matchesInboxTab(notification, scope))
   }, [activeTab, displayOptions.priorityInbox, notifications])
   useEffect(() => {
-    if (selectionPending) return
+    if (listPending) return
     const scope = activeTab === 'all' && displayOptions.priorityInbox ? 'priority' : activeTab
     // The list state lags a fresh source by one render: look the row up in either.
     setSelectedId(current => {
@@ -289,7 +294,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       const projection = tabNotifications.find(notification => notification.id === current) ?? sourceByIdRef.current.get(current)
       return projection && matchesInboxTab(projection, scope) ? current : null
     })
-  }, [activeTab, displayOptions.priorityInbox, selectionPending, sourceByIdRef, tabNotifications])
+  }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
   const now = useCurrentTimeMs()
   const visibleNotifications = useMemo(() => {
     let visible = tabNotifications.filter(notification => {
@@ -327,7 +332,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
-    onSelectedIdChange={setSelectedId}
+    onSelectedIdChange={id => { setLinkedId(null); setSelectedId(id) }}
     adapter={adapter}
     displayOptions={displayOptions}
     onDisplayOptionsChange={setDisplayOptions}
