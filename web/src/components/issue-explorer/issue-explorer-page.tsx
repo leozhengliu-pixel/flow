@@ -780,6 +780,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
         onSelectIssue={selection.selectIssue}
+        onSelectIssues={selection.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
       /> : scopedDisplayResult.loading || scopedDisplayResult.error || display.layout !== 'board' || (desktop && filteredEmptyState && visibleCount === 0) ? <MyIssuesList
@@ -803,6 +804,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onPropertyChange={changeProperty}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
         onSelectIssue={selection.selectIssue}
+        onSelectIssues={selection.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
       /> : <IssueBoard
         groups={groups}

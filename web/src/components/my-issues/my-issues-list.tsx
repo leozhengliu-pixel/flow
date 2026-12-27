@@ -227,6 +227,7 @@ export interface MyIssuesListProps {
   onOpenIssue?: (issue: MyIssuesRowData) => void
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
   onRetryMutation?: (issue: MyIssuesRowData) => void
+  onSelectIssues?: (ids: readonly string[]) => void
   onSelectIssue?: (issueId: string, selected: boolean, range: boolean) => void
   createIssueLabel?: string
   loadingMore?: boolean
@@ -250,7 +251,7 @@ function MyIssuesVirtualFooter({ context }: { context: MyIssuesListContext }) {
   return context.loadingMore ? <LoadingListFooter label="Loading issues"/> : null
 }
 
-export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
+export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, onSelectIssues, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
   useIssueRowShortcuts()
   const entries = useMemo<MyIssuesListEntry[]>(() => groups.flatMap((group, index) => {
     const collapsed = collapsedGroupIds.has(group.id)
@@ -273,7 +274,8 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const groupMenuActions = (group: MyIssuesGroupData): IssueGroupMenuActions => ({
     onCollapseAll: onGroupCollapsedChange ? () => groups.forEach(item => onGroupCollapsedChange(item.id, true)) : undefined,
-    onSelectAll: onSelectIssue ? () => group.issues.forEach(issue => onSelectIssue(issue.id, true, false)) : undefined,
+    onSelectAll: onSelectIssues ? () => onSelectIssues(group.issues.map(issue => issue.id))
+      : onSelectIssue ? () => group.issues.forEach(issue => onSelectIssue(issue.id, true, false)) : undefined,
     onHideGroup: onHideGroup ? () => onHideGroup(group.id) : undefined,
   })
   if (loading) return <LoadingContainer loading label="Loading issues"/>

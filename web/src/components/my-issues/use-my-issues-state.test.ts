@@ -22,3 +22,16 @@ it('keeps repeated rows in display order and previews the first occurrence', () 
   rerender([])
   expect(result.current.previewIssue).toBeUndefined()
 })
+
+it('adds a group to the latest selection and uses its last ID for the next range', () => {
+  const issues = ['a', 'b', 'c', 'd'].map(id => issueToExplorerRow(makeIssue({ id }), 'flow'))
+  const groups = [{ id: 'all', label: 'All', issues }]
+  const { result } = renderHook(() => useMyIssuesSelection(groups, false))
+  act(() => {
+    result.current.selectIssue('earlier-page', true, false)
+    result.current.selectIssues(['a', 'c'])
+  })
+  expect([...result.current.selectedIds]).toEqual(['earlier-page', 'a', 'c'])
+  act(() => result.current.selectIssue('d', true, true))
+  expect([...result.current.selectedIds]).toEqual(['earlier-page', 'a', 'c', 'd'])
+})

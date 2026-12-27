@@ -10,6 +10,7 @@ export interface MyIssuesSelectionState {
   closePreview: () => void
   openPreview: (issue: MyIssuesRowData) => void
   selectIssue: (issueId: string, selected: boolean, range: boolean) => void
+  selectIssues: (ids: readonly string[]) => void
   setSelectedIds: (ids: Iterable<string>) => void
 }
 
@@ -75,6 +76,11 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
     closePreview: () => setPreviewIssueId(undefined),
     openPreview: issue => setPreviewIssueId(issue.id),
     selectIssue,
+    selectIssues: ids => {
+      if (!ids.length) return
+      updateSelectedIds(current => new Set([...current, ...ids]))
+      rangeAnchor.current = ids.at(-1)
+    },
     setSelectedIds: ids => updateSelectedIds(new Set(ids)),
   }
 }

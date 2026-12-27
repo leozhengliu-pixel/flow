@@ -612,7 +612,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         pages.forEach(({ page }) => page.items.forEach(issue => groupSelection.current.records.set(issue.id, issue)))
         onLoadedIssuesChange?.([...new Map([...cache.records(), ...groupSelection.current.records.values()].map(issue => [issue.id, issue])).values()])
         updateGroups(current => current.map(item => item.value === group.value ? { ...item, loaded: ids.size, hasMore: false } : item))
-        ids.forEach(id => rowProps.onSelectIssue?.(id, true, false))
+        if (rowProps.onSelectIssues) rowProps.onSelectIssues([...ids])
+        else ids.forEach(id => rowProps.onSelectIssue?.(id, true, false))
       }
     } catch (error) {
       if (!request.abort.signal.aborted) setError(String(error instanceof Error ? error.message : error))
