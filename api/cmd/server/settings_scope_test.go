@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -230,4 +231,63 @@ func TestSettingsScopeUnavailable(t *testing.T) {
 			t.Fatalf("canceled membership read returned HTTP %d, want 408 without retry", w.Code)
 		}
 	})
+}
+
+func TestSettingsWebhookReadReleasedBeforeDelivery(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace
+	receiver := newWebhookReceiver(t, http.StatusOK)
+	id := idgen.New("settings-hook-")
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.settings_delivery", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: id, Enabled: true, URL: receiver.server.URL, CreatorID: f.data.Viewer.ID})
+		return nil
+	}); err != nil {
+		t.Fatal("webhook fixture failed")
+	}
+	before := repo.MetadataWorkUsedForTesting()
+	probe, err := repo.BeginWebhookSettingsRead(t.Context(), ws.URLKey, ws.ID, id, false)
+	if err != nil {
+		t.Fatal("webhook read failed")
+	}
+	reserved := repo.MetadataWorkUsedForTesting() - before
+	probe.Close()
+	if reserved <= 0 || repo.MetadataWorkUsedForTesting() != before {
+		t.Fatal("webhook reservation was not observable")
+	}
+	// The receiver cannot answer until it has measured the work still held by the sender.
+	during := make(chan int, 2)
+	receiver.mu.Lock()
+	receiver.status = func() int {
+		during <- repo.MetadataWorkUsedForTesting()
+		return http.StatusOK
+	}
+	receiver.mu.Unlock()
+	service := &server{store: repo, authDisabled: true}
+	var original string
+	for _, action := range []string{"test", "redeliver"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/webhooks/"+id+"/"+action, nil)
+		r.Header.Set("X-Workspace-Key", ws.URLKey)
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		if action == "test" {
+			service.testWebhook(w, r)
+		} else {
+			r.SetPathValue("deliveryId", original)
+			service.redeliverWebhookDelivery(w, r)
+		}
+		var result domain.WebhookDelivery
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" || result.Status != domain.WebhookDeliverySucceeded {
+			t.Fatalf("%s did not complete delivery (HTTP %d)", action, w.Code)
+		}
+		original = result.ID
+		select {
+		case used := <-during:
+			if used != before {
+				t.Errorf("%s held %d additional bytes before the response, want zero", action, used-before)
+			}
+		default:
+			t.Fatalf("%s did not reach the receiver", action)
+		}
+	}
 }

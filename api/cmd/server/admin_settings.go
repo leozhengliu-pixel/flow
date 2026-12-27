@@ -641,8 +641,8 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 	if read == nil {
 		return
 	}
-	defer read.Close()
-	webhook := read.Data.Webhooks[0]
+	webhook := store.CloneHydratedReadSnapshot(r.Context(), read.Data).Webhooks[0]
+	read.Close()
 	original, err := s.store.WebhookDelivery(r.Context(), workspaceKey(r), r.PathValue("deliveryId"))
 	if err != nil || original.WebhookID != webhook.ID {
 		writeError(w, http.StatusNotFound, "delivery not found")
@@ -694,8 +694,8 @@ func (s *server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	if read == nil {
 		return
 	}
-	defer read.Close()
-	webhook := read.Data.Webhooks[0]
+	webhook := store.CloneHydratedReadSnapshot(r.Context(), read.Data).Webhooks[0]
+	read.Close()
 	data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "webhook not found")
