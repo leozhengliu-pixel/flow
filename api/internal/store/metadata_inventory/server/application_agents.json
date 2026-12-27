@@ -13,7 +13,7 @@
     "applicationTaskContext": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Browser coding sessions, diffs and artifact lists check project headers and environment administrator access in the pinned task snapshot. Realtime session events use the installed project header and viewer check, releasing the read before delivery. Other bounded non-issue contexts retain the installed resource, guidance, actors and live policy through use. External project events request the scoped count for both project fields. Access checks and built-in execution omit it. A task context budget refusal returns a retryable response for mutations and defers pending delivery for one minute. Paged and authorized handoffs, issue and anchor branches and off-mode workspaceData keep their original precedence.",
+      "reason": "Browser coding sessions and artifact lists check project headers and environment administrator access in the pinned task snapshot. Realtime session events use the installed project header and viewer check, releasing the read before delivery. Other bounded non-issue contexts retain the installed resource, guidance, actors and live policy through use. External project events request the scoped count for both project fields. Access checks and built-in execution omit it. A task context budget refusal returns a retryable response for mutations and defers pending delivery for one minute. Paged and authorized handoffs, issue and anchor branches and off-mode workspaceData keep their original precedence.",
       "accessors": [
         "Bootstrap",
         "workspaceData"

@@ -13,7 +13,6 @@ import (
 	"flow/api/internal/codehost"
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 // The coding session page (the reference app's /diff/<id> page): the full
@@ -73,19 +72,7 @@ func (s *server) getCodingSessionDiff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Release the connection before contacting the code host. Only cache a
-	// new comparison once the session and workspace policy are confirmed.
-	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !s.endRealtimeSessionRead(w, r, viewer.data, store.IssueRecordAccess{}) {
-		return
-	}
-	view, key := s.codingSessionDiff(r.Context(), viewer.workspace, session)
-	if !s.validateIssueRead(w, r, nil) {
-		return
-	}
-	if key != "" {
-		codingDiffStore(session.ID, key, view)
-	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, s.codingSessionDiff(r.Context(), viewer.workspace, session))
 }
 
 // codingDiffRefs are the refs the session's changes are compared between:
@@ -98,7 +85,7 @@ func codingDiffRefs(session domain.CodingSession) (base, head string) {
 	return base, head
 }
 
-func (s *server) codingSessionDiff(ctx context.Context, workspace string, session domain.CodingSession) (codingDiffView, string) {
+func (s *server) codingSessionDiff(ctx context.Context, workspace string, session domain.CodingSession) codingDiffView {
 	base, head := codingDiffRefs(session)
 	view := codingDiffView{Source: "none", Base: base, Head: head, Files: []codingDiffFile{}}
 	pushed := session.Pushed || session.ExistingBranch || session.LatestPullRequest != nil || len(session.PullRequests) > 0 || len(session.CommitsByTurnActivityID) > 0
@@ -110,13 +97,15 @@ func (s *server) codingSessionDiff(ctx context.Context, workspace string, sessio
 	if canCompare && pushed && base != "" && head != "" && session.Repository != "" {
 		key := strings.Join([]string{session.ID, base, head, session.HeadSHA}, "\x00")
 		if cached, ok := codingDiffCached(session.ID, key); ok {
-			return cached, ""
+			return cached
 		}
 		compareCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		comparison, err := comparer.Compare(compareCtx, workspace, codehost.RepoRef{CodeHost: session.CodeHost, HostName: session.HostName, FullName: session.Repository}, base, head)
 		cancel()
 		if err == nil {
-			return codingDiffFromComparison(view, comparison), key
+			view = codingDiffFromComparison(view, comparison)
+			codingDiffStore(session.ID, key, view)
+			return view
 		}
 		if !errors.Is(err, codehost.ErrNotFound) {
 			slog.WarnContext(ctx, "coding session diff: compare failed", "session", session.ID, "error", err)
@@ -129,7 +118,7 @@ func (s *server) codingSessionDiff(ctx context.Context, workspace string, sessio
 		view.Deletions += diff.Deletions
 		view.Files = append(view.Files, codingDiffFile{Path: diff.Path, Status: diff.Status, Additions: diff.Additions, Deletions: diff.Deletions, Hunks: []codehost.DiffHunk{}})
 	}
-	return view, ""
+	return view
 }
 
 func codingDiffFromComparison(view codingDiffView, comparison codehost.Comparison) codingDiffView {

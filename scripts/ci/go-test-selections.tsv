@@ -388,7 +388,6 @@ dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingPanelsDuringPeerLag
 dialect	./cmd/server	TestCodingSessionArtifactsDuringPeerLag
-dialect	./cmd/server	TestCodingSessionDiffDuringPeerLag
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingSnapshotLogsDuringPeerLag
 dialect	./cmd/server	TestCodingSnapshotsDuringPeerLag

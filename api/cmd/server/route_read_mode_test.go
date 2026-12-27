@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 36,
+		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 37,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -86,7 +86,6 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"resource-windows/trash",
 		"application-installations",
 		"coding/sessions/{id}/artifacts",
-		"coding/sessions/{id}/diff",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -136,7 +135,6 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/resource-windows/trash",
 		"GET /api/application-installations",
 		"GET /api/coding/sessions/{id}/artifacts",
-		"GET /api/coding/sessions/{id}/diff",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -399,8 +397,6 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/application-installations", snapshotOnly},
 		{"/api/coding/sessions/session/artifacts", snapshotOnly},
 		{"/api/coding/sessions/session/artifacts?extra=1", installedWait},
-		{"/api/coding/sessions/session/diff", snapshotOnly},
-		{"/api/coding/sessions/session/diff?extra=1", installedWait},
 		{"/api/application-installations?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
