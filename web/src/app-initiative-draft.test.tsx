@@ -105,7 +105,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
 
-async function visitInitiative(history?: Promise<Response>, unsupported = false) {
+async function visitInitiative(history?: () => Promise<Response>, unsupported = false) {
   stubEditorEnvironment()
   Element.prototype.scrollTo = vi.fn()
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
@@ -123,7 +123,7 @@ async function visitInitiative(history?: Promise<Response>, unsupported = false)
       versions: { p0: '1', p1: '1', p2: '1' }, latestUpdates: { p0: report.createdAt },
     })
     if (url.startsWith('/api/projects?')) return Response.json({ items: projects, total: 3, hasMore: false })
-    if (url === '/api/projects/p0/updates') return history ?? Response.json([report])
+    if (url === '/api/projects/p0/updates') return history?.() ?? Response.json([report])
     if (url.includes('/updates/u/')) return Response.json(report)
     return Response.json([])
   })
@@ -165,4 +165,34 @@ it('checks histories instead of editable health when grouped reads are unavailab
   await visitInitiative(undefined, true)
   expect(screen.getByLabelText('Open updates for Project 0')).toBeVisible()
   expect(screen.queryByLabelText('Open updates for Project 1')).toBeNull()
+})
+
+const previewReports = ['September', 'August'].map((month, i) => ({
+  id: month, projectId: 'p0', body: month + ' report', user: viewer, health: 'onTrack',
+  createdAt: '2026-0' + (9 - i) + '-01T00:00:00Z', reactions: {}, comments: [],
+}))
+
+it('keeps Shift+Down while waiting for the first history without showing an empty prompt', async () => {
+  let release!: (response: Response) => void
+  await visitInitiative(() => new Promise(resolve => { release = resolve }))
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+  const panel = screen.getByRole('dialog', { name: 'Project 0 project updates' })
+  expect(panel).toHaveFocus()
+  expect(panel.querySelector('.lp-project-updates-preview__empty')).toBeNull()
+  expect(panel.querySelector('[role=status]')).toBeVisible()
+  await act(async () => release(Response.json(previewReports)))
+  expect(panel.querySelector('article.is-active')).toHaveTextContent('August report')
+})
+
+it.each(['online', 'click'])('recovers a failed first preview on %s', async action => {
+  const load = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 500 })).mockResolvedValueOnce(Response.json(previewReports))
+  await visitInitiative(load)
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(document.querySelector('.lp-project-updates-preview__empty')).toBeNull()
+  if (action === 'click') await userEvent.click(retry)
+  else await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(await screen.findByText('August report')).toBeVisible()
+  expect(load).toHaveBeenCalledTimes(2)
 })

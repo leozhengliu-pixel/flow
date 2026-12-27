@@ -1,4 +1,6 @@
-import { createContext, useEffect, useMemo } from 'react'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
@@ -13,6 +15,7 @@ import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } fr
  * bootstrap copy and requests are ignored.
  */
 export type EntityUpdatesKind = 'project' | 'initiative'
+const FAILURE_EVENT = 'flow:project-history-failed'
 const REQUEST_EVENT = 'flow:entity-updates-request'
 type Request = { kind: EntityUpdatesKind; ids: string[] }
 
@@ -30,6 +33,26 @@ export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (
   useEffect(() => {
     if (key) requestEntityUpdates(kind, key.split(','))
   }, [key, kind])
+}
+
+export function useProjectHistory(id?: string) {
+  const data = useContext(ApplicationStoreContext)?.data
+  const missing = Boolean(id && data?.issueCollectionPaged && !data.projectUpdates?.[id])
+  const [failed, setFailed] = useState<string>()
+  const error = missing && failed === id
+  const reload = useCallback(() => setFailed(undefined), [])
+  useEffect(() => {
+    if (!missing) return
+    const onFailure = (event: Event) => { if ((event as CustomEvent).detail === id) setFailed(id) }
+    window.addEventListener(FAILURE_EVENT, onFailure)
+    if (error) window.addEventListener('online', reload)
+    else requestEntityUpdates('project', [id])
+    return () => {
+      window.removeEventListener(FAILURE_EVENT, onFailure)
+      window.removeEventListener('online', reload)
+    }
+  }, [error, id, missing, reload])
+  return { loading: missing && !error, error, reload }
 }
 
 /** Realtime update events name the project/initiative they belong to. */
@@ -98,7 +121,8 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
-  const dates = useMemo(() => new Map<string, string | null>(), [data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged])
+  const [dates, setDates] = useState(() => new Map<string, string | null>())
+  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
 
   useEffect(() => {
     if (!paged || !workspaceKey || !viewerId) return
@@ -125,7 +149,11 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
             const rebased = rebaseEntityUpdates(before, entityUpdates(current, next.kind, next.id), Array.isArray(updates) ? updates : [])
             return mergeEntityUpdates(current, next.kind, next.id, rebased as ProjectUpdate[] | InitiativeUpdate[])
           })
-        }).catch(() => undefined).finally(() => {
+        }).catch(() => {
+          if (next.kind === 'project' && !controller.signal.aborted && !superseded.has(key)) {
+            window.dispatchEvent(new CustomEvent(FAILURE_EVENT, { detail: next.id }))
+          }
+        }).finally(() => {
           if (superseded.delete(key)) queue.push(next)
           else inflight.delete(key)
           active -= 1
