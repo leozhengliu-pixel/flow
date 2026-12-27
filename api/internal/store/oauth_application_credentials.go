@@ -321,12 +321,15 @@ func (s *SQLiteStore) SetApplicationDeveloperToken(ctx context.Context, workspac
 // its API key ID, if one was issued.
 func (s *SQLiteStore) ApplicationDeveloperToken(ctx context.Context, workspace, clientID string) (string, string, bool, error) {
 	stored, ok, err := s.WebhookSigningSecret(ctx, applicationDeveloperTokenRef(workspace, clientID))
+	if errors.Is(err, errSecretUnreadable) || errors.Is(err, ErrSecretKeyMissing) {
+		return "", "", false, nil
+	}
 	if err != nil || !ok {
 		return "", "", false, err
 	}
 	keyID, token, found := strings.Cut(stored, " ")
 	if !found || keyID == "" || token == "" {
-		return "", "", false, errSecretUnreadable
+		return "", "", false, nil
 	}
 	return keyID, token, true, nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -172,6 +173,9 @@ func TestSettingsWebhookConfirmationFailure(t *testing.T) {
 }
 
 func TestSettingsDeveloperTokenReadFailure(t *testing.T) {
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY_FILE", "")
+	t.Setenv("FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS_FILE", "")
+	t.Setenv("FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS", "")
 	enableConnectorSecrets(t)
 	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	f := resourceAccessScaleFixture(t, repo)
@@ -183,7 +187,8 @@ func TestSettingsDeveloperTokenReadFailure(t *testing.T) {
 	const input = `{"actor":"app","scopes":["read"]}`
 	get := outageRequest{"GET", path, "", owner}
 	checkSettingsFailure(t, get.serve(t.Context(), handler), 404, "No active app developer token")
-	issued := outageResponse[applicationTokenResponse](t, handler, outageRequest{"POST", path, input, owner}, 200)
+	post := outageRequest{"POST", path, input, owner}
+	issued := outageResponse[applicationTokenResponse](t, handler, post, 200)
 	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws, issued.Subject})
 	if issued.Token == "" {
 		t.Fatal("missing fixture token")
@@ -197,6 +202,7 @@ func TestSettingsDeveloperTokenReadFailure(t *testing.T) {
 				message string
 			}{
 				{"outage", syscall.ECONNRESET, 503, databaseUnavailableMessage},
+				{"deadline", context.DeadlineExceeded, 503, databaseUnavailableMessage},
 				{"cancel", context.Canceled, 408, "Request canceled"},
 			} {
 				t.Run(method+"/"+read+"/"+test.name, func(t *testing.T) {
@@ -228,10 +234,29 @@ func TestSettingsDeveloperTokenReadFailure(t *testing.T) {
 			}
 		}
 	}
-	if err := repo.SetWebhookSigningSecret(t.Context(), "devtoken:"+ws+":"+app.ClientID, ws, "invalid"); err != nil {
-		t.Fatal("could not store malformed token fixture")
+	recoverToken := func(t *testing.T) {
+		t.Helper()
+		checkSettingsFailure(t, get.serve(t.Context(), handler), 404, "No active app developer token")
+		replacement := outageResponse[applicationTokenResponse](t, handler, post, 200)
+		if replacement.Token == "" || replacement.Token == issued.Token {
+			t.Fatal("expected a new developer token")
+		}
+		if current := outageResponse[applicationTokenResponse](t, handler, get, 200); current.Token != replacement.Token {
+			t.Fatal("GET did not return the replacement token")
+		}
 	}
-	for _, req := range []outageRequest{get, {"POST", path, input, owner}} {
-		checkSettingsFailure(t, req.serve(t.Context(), handler), 500, internalErrorMessage)
-	}
+	t.Run("missing key", func(t *testing.T) {
+		t.Setenv("FLOW_CONNECTOR_SECRET_KEY", "")
+		checkSettingsFailure(t, get.serve(t.Context(), handler), 404, "No active app developer token")
+	})
+	t.Run("changed key", func(t *testing.T) {
+		t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
+		recoverToken(t)
+	})
+	t.Run("broken format", func(t *testing.T) {
+		if err := repo.SetWebhookSigningSecret(t.Context(), "devtoken:"+ws+":"+app.ClientID, ws, "invalid"); err != nil {
+			t.Fatal("could not store malformed token fixture")
+		}
+		recoverToken(t)
+	})
 }
