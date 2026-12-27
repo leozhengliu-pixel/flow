@@ -204,6 +204,7 @@ func TestRealtimeNotificationPeerBurst(t *testing.T) {
 			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
 			f := scaleNewFixture(t, 0)
 			peer := f.service
+			peer.realtime.ordered = true
 			cleanupTestServer(t, peer)
 			app := resourceAccessScaleFixture(t, f.writer)
 			key, team := app.data.Workspace.URLKey, app.data.Teams[0]

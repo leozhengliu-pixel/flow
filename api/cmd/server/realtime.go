@@ -470,15 +470,23 @@ func (h *realtimeHub) resyncAll() {
 	}
 }
 
-func foreignNotification(event domain.RealtimeEvent) func(string) bool {
+func notificationSignalRecipient(event domain.RealtimeEvent) string {
 	var hint struct{ ID, RecipientID string }
-	pending, valid := event.Type == "notification.created", false
+	if event.Type == "notification.created" && len(event.Payload) <= domain.MaxRealtimeLivePayloadBytes &&
+		json.Unmarshal(event.Payload, &hint) == nil && strings.TrimSpace(hint.RecipientID) != "" &&
+		(hint.ID == "" || event.AggregateID == "" || hint.ID == event.AggregateID) {
+		return hint.RecipientID
+	}
+	return ""
+}
+
+func foreignNotification(event domain.RealtimeEvent) func(string) bool {
+	pending, recipient := event.Type == "notification.created", event.ResyncRecipientID
 	return func(userID string) bool {
 		if pending && userID != "" {
-			pending = false
-			valid = json.Unmarshal(event.Payload, &hint) == nil && strings.TrimSpace(hint.RecipientID) != "" && (hint.ID == "" || event.AggregateID == "" || hint.ID == event.AggregateID)
+			pending, recipient = false, notificationSignalRecipient(event)
 		}
-		return valid && userID != "" && userID != hint.RecipientID
+		return recipient != "" && userID != "" && userID != recipient
 	}
 }
 
