@@ -91,6 +91,29 @@ func (f *issueDeleteFixture) check(t *testing.T, callbacks, events int) {
 	}
 }
 
+func TestIssueDeleteCanceledBeforeWrite(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	// Keep the transaction alive independently of the request. Count entry
+	// into the write path even when the driver would return cancellation.
+	tx, err := f.store.db.BeginTx(t.Context(), f.store.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	id := f.selection.ID
+	p := issueDeleteImage{deleting: map[string]bool{id: true}}
+	loaded := map[string]domain.Issue{id: {ID: id}}
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	writes := tx.metadataWrites
+	_, err = p.persistDeleted(ctx, tx, f.data.Workspace.URLKey, loaded)
+	if !errors.Is(err, context.Canceled) || tx.issueCounts != nil || tx.metadataWrites != writes || len(loaded) != 1 {
+		t.Fatalf("canceled delete: err=%v queued counts=%t writes=%d remaining=%d", err, tx.issueCounts != nil, tx.metadataWrites-writes, len(loaded))
+	}
+	tx.Rollback()
+	f.check(t, 0, 0)
+}
+
 func TestIssueDeleteSessionCoordinated(t *testing.T) {
 	f := newIssueDeleteFixture(t, nil)
 	unlocked := func() {
