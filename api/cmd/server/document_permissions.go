@@ -79,16 +79,20 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 			}
 			defer release()
 			viewerData.Users = nil
-			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
+			err = store.VisitMetadataBatches(scope.Read, 1, func(batch []store.RecordKey) error {
 				part, err := read.Select(r.Context(), store.MetadataRecordScope{Read: batch})
 				if err != nil {
-					respondMutation(w, err, http.StatusOK, nil)
-					return
+					return err
 				}
 				for _, user := range part.Data.Users {
 					viewerData.Users = append(viewerData.Users, domain.User{ID: strings.Clone(user.ID)})
 				}
 				part.Close()
+				return nil
+			})
+			if err != nil {
+				respondMutation(w, err, http.StatusOK, nil)
+				return
 			}
 		}
 	}
