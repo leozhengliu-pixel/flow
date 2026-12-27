@@ -191,8 +191,8 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 		ctx = reviewActivityScope(ctx, &input, match)
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.Reviews, match)
-		if index < 0 {
+		index := reviewIndex(*data, id)
+		if index < 0 || !match(data.Reviews[index]) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
@@ -645,11 +645,15 @@ func reviewIDIndex(data domain.Bootstrap, id string) int {
 }
 
 func reviewIndex(data domain.Bootstrap, id string) int {
-	return slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == id || item.SlugID == id })
+	if i := reviewIDIndex(data, id); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.SlugID == id })
 }
 
 func reviewByID(data domain.Bootstrap, id string) (domain.CodeReview, error) {
-	index := reviewIndex(data, id)
+	// Page reads already selected the reference. Notification projections use collection order.
+	index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == id || item.SlugID == id })
 	if index < 0 {
 		return domain.CodeReview{}, errNotFound
 	}

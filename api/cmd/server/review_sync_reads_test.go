@@ -91,7 +91,7 @@ func fullReviewRequest(t *testing.T, s *server, w http.ResponseWriter, r *http.R
 	if r.Method == http.MethodPut {
 		var input domain.DeployPreviewInput
 		if decodeJSON(w, r, &input) {
-			s.saveReviewPreview(w, r, input)
+			s.saveReviewPreview(w, r, review.ID, input)
 		}
 		return
 	}

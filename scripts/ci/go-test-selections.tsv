@@ -1260,6 +1260,7 @@ dialect	./cmd/server	TestReviewMergeUsesCanonicalID
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewOpenVisibility
 dialect	./cmd/server	TestReviewPatchLocksReviewBeforeIssue
+dialect	./cmd/server	TestReviewPreviewExactID
 dialect	./cmd/server	TestReviewSyncAndPreviewDifferential
 dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewSyncExactID

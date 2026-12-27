@@ -446,7 +446,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Edit preflight filters owned fields and rechecks the live policy.
 		// Both favorite layouts return only matching resource IDs.
 		// Coding session starts return only the requested IDs after checking the live policy.
-		"review_list.go": "d9854997514acd9731e0aaf162d2fd125155097d1d93987b606431de380b561b",
+		"review_list.go": "2aa01aa993a00a5168b60cc1af2bf2814e7b74b6a5a31e054a16bbbb974747d1",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",
