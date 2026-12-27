@@ -20,7 +20,10 @@ import { useOptionalTranslate } from '@/i18n/i18n'
 
 type CommentProps = { body: string; data?: Record<string, unknown>; version?: number }
 
-// Only defer Markdown whose static blocks have the same geometry and interaction.
+// Only defer whole words and a single bold span separated by spaces.
+const words = /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u
+const simpleBold = /^(?:[\p{L}\p{N}]+ )*\*\*[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*\*\*(?: [\p{L}\p{N}]+)*$/u
+
 function needsRichView(body: string, data?: Record<string, unknown>) {
   return validDocument(data) || /[[\]`|@$<>\\]|::|~~~|https?:|www\.|\b[A-Z][A-Z0-9]*-\d+|^(?: {4}|\t)/im.test(body)
 }
@@ -29,10 +32,10 @@ export function ActivityComment(props: CommentProps) {
   const t = useOptionalTranslate()
   const { body, data } = props
   // A literal paragraph has no interactive nodes, marks or references.
-  if (!data && /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u.test(body)) {
+  if (!data && words.test(body)) {
     return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"><p>{body}</p></div></div>
   }
-  return <NearEditor full={needsRichView(body, data)} preview={<CommentPreview {...props}/>}>
+  return <NearEditor full={validDocument(data) || (!words.test(body) && !simpleBold.test(body))} preview={<CommentPreview {...props}/>}>
     <RichComment {...props} immediate/>
   </NearEditor>
 }
