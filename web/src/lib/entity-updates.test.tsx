@@ -99,3 +99,20 @@ it('loads both Team Updates reports from project 61 in bounded requests', async 
   expect(latest?.projectUpdates[ids[60]]).toEqual(reports)
   expect(batches).toEqual([60, 1])
 })
+
+it('accepts the first answer when activity precedes dispatch of a queued read', async () => {
+  let release!: (rows: ProjectUpdate[]) => void
+  const gate = new Promise<ProjectUpdate[]>(resolve => { release = resolve })
+  let attempts = 0
+  vi.mocked(listProjectUpdates).mockImplementation(id => id !== project.id ? gate :
+    ++attempts === 1 ? Promise.resolve([update]) : Promise.reject(Error('offline')))
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })}/>)
+  await act(async () => {
+    requestEntityUpdates('project', ['1', '2', '3', '4', project.id])
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: { type: 'project.update_updated', aggregateId: project.id } }))
+    expect(listProjectUpdates).toHaveBeenCalledTimes(4)
+    release([])
+  })
+  expect(latest?.projectUpdates[project.id]).toEqual([update])
+  expect(attempts).toBe(1)
+})

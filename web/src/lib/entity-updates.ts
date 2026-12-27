@@ -136,6 +136,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       while (!controller.signal.aborted && active < MAX_CONCURRENT && queue.length) {
         const next = queue.shift()!
         const key = `${next.kind}:${next.id}`
+        superseded.delete(key)
         active += 1
         const before = entityUpdates(latest.current, next.kind, next.id)
         const load = next.kind === 'project'
