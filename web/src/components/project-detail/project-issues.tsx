@@ -1,7 +1,7 @@
 import { agentsAvailable } from "@/lib/agent-members";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { REMOVE_ALL_LABELS } from "@/lib/labels";
+import { useBulkLabels } from "@/lib/issue-label-choices";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Plus, Trash2, X } from "lucide-react";
@@ -518,6 +518,7 @@ export function ProjectIssues({
     editReads.current = controller;
     return () => controller.abort();
   }, []);
+  const bulkLabels = useBulkLabels();
   const [editingLists, setEditingLists] = useState(false);
   const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
@@ -565,7 +566,7 @@ export function ProjectIssues({
         : issueData
           ? explorerBoardGroupUpdate(row, display.grouping, targetGroupId, issueData, display.labelGroupId)
           : groupMoveUpdate(row, display.grouping, targetGroupId, { states: allStates, labelGroupId: display.labelGroupId }) ?? {};
-    void onUpdateIssue(row.id, { sortOrder, ...groupUpdate });
+    void onUpdateIssue(row.id, { sortOrder, ...groupUpdate }).catch(() => {});
   };
 
   const content = (
@@ -678,20 +679,22 @@ export function ProjectIssues({
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, deleteRows, value) => {
+            if (action === "labels" && value && bulkLabels) return bulkLabels(deleteRows, value, keep =>
+              setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id)))));
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
             const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
             const session = AbortSignal.any([currentReadSession(), editReads.current!.signal]);
             const selectLabel = action === "labels" && !selectedRows.every(row => row.labels?.some(label => label.id === value));
-            const listEdit = action === "labels" || action === "subscribers" || action === "removeSubscribers";
+            const listEdit = action === "subscribers" || action === "removeSubscribers";
             const writes: Promise<Issue>[] = [];
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
             let records = rowIssues;
-            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
+            const needsLists = action === "subscribers";
             if (issueData.issueCollectionPaged && needsLists) {
               try {
-                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !row.subscriberIds.length));
                 records = new Map(rowIssues);
                 await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session, issue => {
                   const { id, labels, subscriberIds, version } = issue;

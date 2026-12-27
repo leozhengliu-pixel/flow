@@ -1,9 +1,10 @@
-import { createContext, useCallback, useContext } from 'react'
+import { commonIssueLabels } from '@/lib/labels'
+import { createContext, useCallback, useContext, useMemo } from 'react'
 import { useFlowRowShortcuts } from '@/components/ui/menu-shortcuts'
 import type { BootstrapData, Issue, IssueUpdateInput, TeamSettings } from '@/types/flow'
 import type { IssueConversionKind } from '@/components/issue/issue-options-menu'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
-import type { MyIssuesCreateContext } from './my-issues-list'
+import type { MyIssuesCreateContext, MyIssuesRowPropertyOptions } from './my-issues-list'
 
 /**
  * Host callbacks for the full row context menu. Pages that render issue lists provide this once;
@@ -23,6 +24,12 @@ export interface IssueRowActionContextValue {
 export const IssueRowActionContext = createContext<IssueRowActionContextValue | undefined>(undefined)
 
 export function useIssueRowActions() { return useContext(IssueRowActionContext) }
+
+export function useRowLabels({ labels }: MyIssuesRowPropertyOptions, teamId?: string) {
+  const { teams, teamSettings } = useIssueRowActions()?.data ?? {}
+  return useMemo(() => teams ? commonIssueLabels(labels, [teamId], { teams, teamSettings: teamSettings ?? {} }) : labels,
+    [labels, teamId, teams, teamSettings])
+}
 
 export function useIssueRowShortcuts(enabled = true) {
   const actions = useIssueRowActions()

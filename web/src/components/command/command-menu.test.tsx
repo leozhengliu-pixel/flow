@@ -101,6 +101,18 @@ describe('context-aware command menu', () => {
     await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { addedLabelIds: ['label-1'] }))
   })
 
+  it('uses the paged label selection for a shared removal across teams', async () => {
+    const shared = { ...first.labels[0], groupId: undefined }
+    const selection = [first, second].map((issue, i) => ({ ...issue, labels: [shared], team: { ...issue.team, id: 'team-' + i } }))
+    const { user, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: selection }, {}, {
+      ...data, issueCollectionPaged: true, issues: [], labels: [shared, { ...shared, id: 'private', scope: 'team-0', name: 'Team zero' }],
+    })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    expect(screen.queryByRole('option', { name: /Team zero/ })).toBeNull()
+    await user.click(screen.getByRole('option', { name: /Feature/ }))
+    expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { removedLabelIds: [shared.id] })
+  })
+
   it('shows only global actions without a context', () => {
     setup()
     expect(screen.queryByLabelText('Command context')).not.toBeInTheDocument()

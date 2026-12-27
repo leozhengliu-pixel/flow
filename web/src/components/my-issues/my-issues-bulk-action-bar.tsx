@@ -1,3 +1,4 @@
+import { useLabelPreview } from '@/lib/issue-label-choices'
 import { memo, Suspense, useLayoutEffect, useMemo, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
 import { NoAssigneeIcon } from '@/components/issue/issue-icons'
 import { avatarColor } from '@/components/issue/avatar-color'
@@ -148,6 +149,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
   const directory = usePeopleDirectory()
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const preview = useLabelPreview(undefined, open)
   const [pendingAction, setPendingAction] = useState<MyIssuesBulkAction>()
   const commandInput = useRef<HTMLInputElement>(null)
   // Label commands clear the parent search. Other command pages inherit it.
@@ -162,7 +164,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (!selectedIssues.length) setOpen(false)
   }
   // ⌘K acts on the selection too: it lists issue actions for these rows first.
-  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
+  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version, labels: issue.labels, teamId: issue.teamId })) } : undefined)
   const present = useExitPresence(open)
   if (!open && (pendingAction || labelGroup || labelQuery)) { setPendingAction(undefined); setLabelGroup(undefined); setLabelQuery('') }
   useFlowHotkeys({ Escape: onClear }, selectedIssues.length > 0 && !loading)
@@ -190,7 +192,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (first.length) sections.unshift({ items: first })
     return <CommandWindow key={labelGroup?.id} sections={sections} query={labelQuery} windowed={windowed} label={title} input={input} shortcut={shortcut} filtered={filtered} labels={pendingAction === 'labels'}/>
   }
-  const labelItems = pendingAction === 'labels' && <LabelCommandItems renderSections={renderWindow} labels={options.map(option => ({ id: option.id, name: option.label, color: option.color, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor }))} state={labelId => { const count = selectedIssues.filter(issue => issue.labels?.some(label => label.id === labelId)).length; return count > 0 && count === selectedIssues.length ? true : count > 0 ? 'mixed' : false }} query={labelQuery} groupId={labelGroup?.id} itemClassName={styles.commandItem} onOpenGroup={group => { setLabelGroup(group); setLabelQuery('') }} onToggle={labelId => { onAction('labels', selectedIssues, labelId); setOpen(false) }} onRemoveAll={() => { onAction('labels', selectedIssues, REMOVE_ALL_LABELS); setOpen(false) }}/>
+  const labelItems = pendingAction === 'labels' && <LabelCommandItems renderSections={renderWindow} labels={options.map(option => ({ id: option.id, name: option.label, color: option.color, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor }))} state={labelId => { const count = selectedIssues.filter(issue => preview(issue).some(label => label.id === labelId)).length; return count > 0 && count === selectedIssues.length ? true : count > 0 ? 'mixed' : false }} query={labelQuery} groupId={labelGroup?.id} itemClassName={styles.commandItem} onOpenGroup={group => { setLabelGroup(group); setLabelQuery('') }} onToggle={labelId => { onAction('labels', selectedIssues, labelId); setOpen(false) }} onRemoveAll={() => { onAction('labels', selectedIssues, REMOVE_ALL_LABELS); setOpen(false) }}/>
   const select = (option: MyIssuesBulkActionOption) => { if (pendingAction) onAction(pendingAction, selectedIssues, option.id); setOpen(false) }
   const renderOption = (option: MyIssuesBulkActionOption, position: number) => {
     const person = people ? directoryPerson(directory.users, option.id) : undefined

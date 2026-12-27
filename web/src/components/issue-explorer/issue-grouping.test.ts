@@ -79,6 +79,7 @@ describe('issue grouping engine', () => {
     const rows = [row('1', { labels: [labels.web, labels.api] }), row('2', { labels: [labels.web] })]
     const groups = buildIssueGroups(rows, createIssueDisplayOptions({ grouping: 'labelGroup', completedWindow: 'all' }), { data })
     // No stored group: the first option (Area) is the default.
+    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-none', { data })).toEqual({ removedLabelIds: ['web', 'api'] })
     expect(groups.map(group => [group.label, group.issues.map(issue => issue.id)])).toEqual([['API', ['1']], ['Web', ['1', '2']]])
     expect(groupMoveUpdate(rows[1], 'labelGroup', 'labelgroup-api', { labelGroupId: 'area', data })).toEqual({ addedLabelIds: ['api'] })
   })

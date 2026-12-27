@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -95,6 +95,28 @@ it('builds no project options for 30 closed issue badges', async () => {
 })
 
 describe('MyIssuesList label preview', () => {
+  it.each(['chip', 'context menu'])('sends the clicked ID from the %s and limits choices to the row team', async source => {
+    const user = userEvent.setup()
+    const label = { id: 'bug', name: 'Bug', color: '#eb5757' }
+    const issue = makeIssue({ labels: [label] })
+    const data = makeBootstrap({ issues: [issue], labels: [label, { ...label, id: 'other', name: 'Other', scope: 'another-team' }] })
+    const row = issueToExplorerRow(issue, 'flow')
+    const change = vi.fn()
+    render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={row} propertyOptions={explorerPropertyOptions(data)} onPropertyChange={change}/>
+    </IssueRowActionsProvider></I18nProvider>)
+    if (source === 'chip') await user.click(screen.getByText('Bug'))
+    else {
+      fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(issue.identifier) }))
+      const trigger = await screen.findByRole('menuitem', { name: /^Labels/ })
+      fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+    }
+    const option = await screen.findByRole('option', { name: /Bug/ })
+    expect(screen.queryByRole('option', { name: /Other/ })).toBeNull()
+    await user.click(option)
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', label.id)
+  })
+
   it('follows the directory count by ID while the issue stays the same', async () => {
     const user = userEvent.setup()
     const label = { id: 'bug', name: 'Bug', color: '#eb5757' }

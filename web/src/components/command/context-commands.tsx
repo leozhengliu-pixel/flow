@@ -1,3 +1,4 @@
+import { useLabelPreview } from '@/lib/issue-label-choices'
 /**
  * Context actions for ⌘K: with an issue open or issues selected
  * the menu leads with issue actions, and "…" actions open a nested page of
@@ -32,7 +33,7 @@ import { changePulseSubscription, projectPulseSubscribed, sessionPulseChoice } f
 import { estimatePickerOptions } from '@/lib/estimates'
 import { EstimateIcon, EstimateValueIcon } from '@/components/issue/estimate-icon'
 import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
-import { labelTeamScopeIds, labelsForResource, setGroupedLabelSelected } from '@/lib/labels'
+import { commonIssueLabels, labelsForResource, labelChoice, isLabelChoice } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { statesForTeams, teamStateChanges } from '@/lib/team-workflow'
@@ -140,11 +141,11 @@ export function contextChip(context: CommandContext | undefined, t: (value: stri
 }
 
 /** Resolves the context issues to full records (loaded, surface-provided, or fetched). */
-function useContextIssues(context: CommandContext | undefined, data: BootstrapData | undefined) {
+function useContextIssues(context: CommandContext | undefined, data: BootstrapData | undefined, labelsOnly: boolean) {
   const refs: CommandIssueRef[] = context?.kind === 'issues' ? context.issues : []
   const [overlay, setOverlay] = useState<Map<string, Issue>>(() => new Map())
   const loaded = new Map((data?.issues ?? []).map(issue => [issue.id, issue]))
-  const missing = refs.filter(ref => !loaded.has(ref.id) && !isFullIssue(ref)).map(ref => ref.id)
+  const missing = refs.filter(ref => !loaded.has(ref.id) && !isFullIssue(ref) && !(labelsOnly && ref.labels)).map(ref => ref.id)
   const fetched = useIssuesById(data ? missing : [], data ?? EMPTY_DATA)
   const issues = refs.flatMap(ref => {
     const issue = loaded.get(ref.id) ?? (isFullIssue(ref) ? ref : undefined) ?? overlay.get(ref.id) ?? fetched.get(ref.id)
@@ -170,7 +171,9 @@ export function useContextCommands({ context, data, page, query, handlers, close
   close: () => void
   t: (value: string) => string
 }): { heading: string; actions: ContextAction[]; options: PageOption[]; labels?: LabelCommands } {
-  const { refs, issues, remember } = useContextIssues(context, data)
+  const labelsOnly = page?.id === 'labels' || page?.id === 'labelGroup'
+  const preview = useLabelPreview(undefined, labelsOnly)
+  const { refs, issues, remember } = useContextIssues(context, data, labelsOnly)
   const { formatDate } = useI18n()
   const pickerOpen = Boolean(data && page && ['relatedIssue', 'parent', 'subIssue'].includes(page.id))
   const candidates = useIssueSearch(pickerOpen ? query : '', data?.issues ?? [], pickerOpen)
@@ -180,11 +183,11 @@ export function useContextCommands({ context, data, page, query, handlers, close
   if (context.kind === 'document') return { heading: 'Document', actions: [], options: [] }
   if (context.kind === 'release') return { heading: '', actions: [], options: [] }
   const batch = handlers.onUpdateIssues
-  if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
-  return issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate })
+  if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => isLabelChoice(input) ? batch(ids, input) : batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
+  return issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview })
 }
 
-function issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate }: {
+function issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview }: {
   context: IssueCommandContext
   data: BootstrapData
   page: CommandPage | undefined
@@ -194,6 +197,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
   t: (value: string) => string
   refs: CommandIssueRef[]
   issues: Issue[]
+  preview: ReturnType<typeof useLabelPreview>
   remember: (updated: unknown) => void
   candidates: Issue[]
   formatDate: (value: string, options?: Intl.DateTimeFormatOptions) => string
@@ -219,7 +223,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     const teamOf = new Map(issues.map(issue => [issue.id, issue.team.id]))
     return Promise.all(teamStateChanges(data, ids.map(id => ({ id, teamId: teamOf.get(id) })), stateId).map(change => guard(onUpdateIssues(change.ids, { stateId: change.stateId }))))
   }
-  /** Per-issue changes (labels, subscribers) that depend on each issue's current value. */
+  /** Per-issue changes that depend on each issue's current value. */
   const applyEach = (build: (issue: Issue) => IssueUpdateInput | undefined) => Promise.all(issues.map(issue => {
     const input = build(issue)
     if (!input) return undefined
@@ -294,18 +298,24 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
   return { heading: single ? 'Issue' : 'Issues', actions, options, labels: page && (page.id === 'labels' || page.id === 'labelGroup') ? labelCommands() : undefined }
 
   function labelCommands(): LabelCommands {
-    const labels = labelsFor(data, teamIds)
+    const loaded = new Map(issues.map(issue => [issue.id, issue]))
+    const rows: CommandIssueRef[] = refs.map(ref => {
+      const issue = loaded.get(ref.id)
+      return issue && (issue.version ?? 0) >= (ref.version ?? 0) ? issue : ref
+    })
+    const labels = labelsFor(data, rows.map(row => row.team?.id ?? row.teamId))
+    const shown = rows.map(preview)
     const groups = new Map(data.labelGroups.map(group => [group.id, group]))
     const state = (labelId: string): LabelCommandState => {
-      const count = issues.filter(issue => issue.labels.some(item => item.id === labelId)).length
-      return count > 0 && count === issues.length ? true : count > 0 ? 'mixed' : false
+      const count = shown.filter(items => items.some(item => item.id === labelId)).length
+      return count > 0 && count === ids.length ? true : count > 0 ? 'mixed' : false
     }
     return {
       labels: labels.map(label => ({ id: label.id, name: label.name, color: label.color, scope: label.scope, groupId: label.groupId && groups.has(label.groupId) ? label.groupId : undefined, groupLabel: label.groupId ? groups.get(label.groupId)?.name : undefined, groupColor: label.groupId ? groups.get(label.groupId)?.color : undefined })),
       state,
       // Picking a label of a group sets it on every issue (replacing the group's other label) and closes the menu.
-      toggle: labelId => { const grouped = Boolean(labels.find(label => label.id === labelId)?.groupId); const run = () => applyEach(issue => ({ labelIds: setGroupedLabelSelected(issue.labels.map(item => item.id), labelId, labels, state(labelId) !== true) })); if (grouped) void choose(run)(); else void run() },
-      removeAll: issues.some(issue => issue.labels.length) ? () => void choose(() => apply({ labelIds: [] }))() : undefined,
+      toggle: labelId => { const grouped = Boolean(labels.find(label => label.id === labelId)?.groupId); const run = () => apply(labelChoice(labelId, state(labelId) !== true)); if (grouped) void choose(run)(); else void run() },
+      removeAll: shown.some(items => items.length) ? () => void choose(() => apply({ clearLabels: true }))() : undefined,
     }
   }
 
@@ -428,9 +438,8 @@ function statesFor(data: BootstrapData, teamIds: string[]): WorkflowState[] {
   return (workspace.length ? workspace : data.states).slice().sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
 }
 
-function labelsFor(data: BootstrapData, teamIds: string[]) {
-  const scopes = new Set(teamIds.flatMap(teamId => labelTeamScopeIds(teamId, data.teams, data.teamSettings)))
-  return labelsForResource(data.labels, 'issue', data.labelGroups).filter(label => !label.scope || label.scope === 'Workspace' || scopes.has(label.scope))
+function labelsFor(data: BootstrapData, teamIds: (string | undefined)[]) {
+  return commonIssueLabels(labelsForResource(data.labels, 'issue', data.labelGroups), teamIds, data)
 }
 
 function copyContext(issue: Issue): MyIssuesCreateContext {

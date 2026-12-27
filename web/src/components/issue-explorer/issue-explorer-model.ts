@@ -15,7 +15,7 @@ import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
 import { compareDateFilter, localDay, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
-import { labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
+import { labelsForResource, commonIssueLabels, labelChoice } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
 import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy'
 import { estimateOnTeamScale } from '@/lib/estimates'
@@ -445,10 +445,8 @@ export function explorerBulkOptions(action: MyIssuesBulkAction, options: Explore
   if (action === 'assign') return options.assignee
   if (action === 'project') return options.project
   if (action === 'labels') {
-    // Team labels of other teams are not offered (the selection's teams and their parents' labels are).
     if (!selection) return options.labels
-    const scopes = new Set(selection.teamIds.flatMap(teamId => teamId ? labelTeamScopeIds(teamId, selection.data.teams, selection.data.teamSettings) : []))
-    return options.labels.filter(label => !label.scope || label.scope === 'Workspace' || scopes.has(label.scope))
+    return commonIssueLabels(options.labels, selection.teamIds, selection.data)
   }
   if (action === 'dueDate') return explorerDueDateOptions()
   if (action === 'subscribers') return options.assignee.filter(option => option.id && !('agent' in option && option.agent))
@@ -529,10 +527,9 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
-  if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
-    return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
+    return onUpdateIssues(ids, labelChoice(value, selected))
   }
   if (action === 'subscribers' && value != null) {
     const cached = (id: string) => { const row = issuesById.get(id); return subscribersLoaded || !row?.isSummary && !row?.needsDetailRefresh ? row : undefined }
@@ -572,8 +569,8 @@ export function explorerUpdateForAction(action: MyIssuesBulkAction | MyIssuesCon
 }
 
 export function explorerUpdateForProperty(property: MyIssuesEditableProperty, value: string | string[]): IssueUpdateInput | undefined {
-  if (property === 'labels' && Array.isArray(value)) return { labelIds: value }
   if (Array.isArray(value)) return
+  if (property === 'labels' || property === 'removeLabel') return labelChoice(value, property === 'labels')
   if (property === 'status') return { stateId: value }
   if (property === 'priority') return { priority: Number(value) }
   if (property === 'assignee') return assigneeUpdate(value)
@@ -585,11 +582,6 @@ export function explorerUpdateForProperty(property: MyIssuesEditableProperty, va
 /** Build the persisted property change when a card is moved between board groups. */
 export function explorerBoardGroupUpdate(row: MyIssuesRowData, grouping: MyIssuesGrouping, targetGroupId: string, data: BootstrapData, labelGroupId?: string): IssueUpdateInput {
   const groupId = targetGroupId.split('::')[0]
-  if (grouping === 'label' && groupId.startsWith('label-') && groupId !== 'label-none') {
-    const labelId = groupId.slice('label-'.length)
-    const current = (row.labels ?? []).map(label => label.id)
-    return current.includes(labelId) ? {} : { labelIds: toggleGroupedLabelIds(current, labelId, data.labels) }
-  }
   return groupMoveUpdate(row, grouping, groupId, { data, labelGroupId }) ?? {}
 }
 

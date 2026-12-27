@@ -1,3 +1,4 @@
+import { useLabelPreview } from '@/lib/issue-label-choices'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
@@ -7,7 +8,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
-import { useIssueRowActions, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
+import { useRowLabels, useIssueRowActions, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { IssueReleaseChip } from '@/components/issue/issue-release-chip'
 import { Virtuoso } from 'react-virtuoso'
@@ -22,7 +23,7 @@ import { DueDatePicker } from '@/components/issue/due-date-picker'
 import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
-import { labelChips, toggleGroupedLabelIds } from '@/lib/labels'
+import { labelChips } from '@/lib/labels'
 import { boardDropRejectReason } from './issue-board-drop'
 
 const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
@@ -442,7 +443,9 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
 }
 
 function CardProperties({ issue, properties, propertyOptions, onPropertyChange, onOpenSubIssue }: { issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onOpenSubIssue: (issue: MyIssuesRowData) => void }) {
-  const labels = properties.has('labels') ? issue.labels ?? [] : []
+  const preview = useLabelPreview(issue.id, properties.has('labels'))
+  const labelOptions = useRowLabels(propertyOptions, issue.teamId)
+  const labels = properties.has('labels') ? preview(issue) : []
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
@@ -451,7 +454,7 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!hasEstimateContext || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
   const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
-  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={propertyOptions.labels} onSelect={value => onPropertyChange('labels', toggleGroupedLabelIds(labels.map(label => label.id), value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={content}/>
+  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={labelOptions} onSelect={value => onPropertyChange(labels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={content}/>
   if (!visible) return null
   return <div className={styles.cardMeta}>
     {properties.has('priority') && <RowCommandPicker propertyLabel="Priority" label={`${priorityName(issue.priority)} priority`} searchLabel="Change priority to..." selectedIds={[String(issue.priority)]} options={propertyOptions.priority} onSelect={value => onPropertyChange('priority', value)} triggerClassName={`${styles.metaTrigger} ${styles.iconBadge}`} trigger={<PriorityIcon priority={issue.priority} size={14}/>}/>}

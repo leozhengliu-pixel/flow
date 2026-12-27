@@ -7,7 +7,7 @@ import { viewer } from '@/test/fixtures'
 import { confirmAuthSession } from './api-startup'
 import { fetchAuthSession, logoutAccount, updateIssue } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
-import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
+import { connectLocalOutbox, drainIssueEdits, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
 import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 
@@ -683,6 +683,36 @@ it('retains the same mutation ID for a versionless label choice after a lost rep
     expect(pending[0].input).toEqual(change)
     const id = pending[0].id
     await vi.advanceTimersByTimeAsync(2000)
+    await expect(queued!.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
+  } finally { tab.close() }
+})
+
+it('drains an overlapping retained issue edit before a batch', async () => {
+  const { tab, patch, enqueue, pending } = fixture()
+  try {
+    const queued = await enqueue()
+    const signal = new AbortController().signal
+    await drainIssueEdits(scope, new Set(['another']), signal)
+    expect(patch).not.toHaveBeenCalled()
+    await drainIssueEdits(scope, new Set(['issue']), signal)
+    await expect(queued.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending).toEqual([])
+  } finally { tab.close() }
+})
+
+it('pauses a durable choice on an unsupported peer and keeps the original ID', async () => {
+  const { tab, patch, pending } = fixture()
+  try {
+    patch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "clearLabels"' }, { status: 400 }))
+    tab.owner(true)
+    const queued = await queueDurableIssueEdit(scope, 'issue', { clearLabels: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending[0].input).toEqual({ clearLabels: true })
+    const id = pending[0].id
+    await vi.advanceTimersByTimeAsync(60_000)
     await expect(queued!.acknowledged).resolves.toHaveProperty('issue')
     expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
   } finally { tab.close() }

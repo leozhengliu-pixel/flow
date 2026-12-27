@@ -66,9 +66,9 @@ export function createLabelChoices() {
 
 export const LabelChoices = createContext<{ store: ReturnType<typeof createLabelChoices>; directory: Directory; write: Write } | undefined>(undefined)
 const idle = () => () => {}
-export function useLabelPreview(id?: string) {
+export function useLabelPreview(id?: string, enabled = true) {
   const context = useContext(LabelChoices)
-  useSyncExternalStore(context?.store.subscribe ?? idle, () => context?.store.snapshot(id))
+  useSyncExternalStore(enabled && context ? context.store.subscribe : idle, () => enabled && context?.store.snapshot(id))
   return (row: Row) => context ? context.store.preview(row, context.directory) : row.labels ?? []
 }
 
