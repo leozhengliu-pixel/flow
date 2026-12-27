@@ -14,12 +14,12 @@ vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => (
 vi.mock('@/lib/route-pages', async original => ({
   ...await original<typeof import('@/lib/route-pages')>(),
   ProjectsPage: ({ onOpenProject, onOpenProjectIssues }: ProjectsPageProps) => <>
-    <button onClick={() => onOpenProject?.(project)}>Open overview</button>
+    <button className="lp-project-row" onClick={() => onOpenProject?.(project)}>Open overview</button>
     <button onClick={() => onOpenProjectIssues?.(project)}>Open issues</button>
   </>,
   WorkspaceSearchPage: ({ onOpenResult }: { onOpenResult: (result: SearchResult) => void }) =>
     <button onClick={() => onOpenResult({ type: 'project', id: project.id, title: project.name, score: 1 })}>Open result</button>,
-  ProjectDetailPage: ({ project: current, onReorderMilestones, onCreateMilestone, onUpdateMilestone, onDeleteMilestone }: ProjectDetailProps) => <>
+  ProjectDetailPage: Object.assign(({ project: current, onReorderMilestones, onCreateMilestone, onUpdateMilestone, onDeleteMilestone }: ProjectDetailProps) => <>
     <output data-testid="order">{current.milestones.map(item => item.id).join('')}</output>
     <output data-testid="names">{current.milestones.map(item => item.name).join('')}</output>
     <button onClick={() => void onCreateMilestone(current.id, { name: 'd' })}>Create</button>
@@ -28,7 +28,7 @@ vi.mock('@/lib/route-pages', async original => ({
     {['bac', 'bca'].map(order => <button key={order} onClick={() => void onReorderMilestones(current.id, [...order]).catch(() => {})}>{order}</button>)}
     <Link to={projectsPath('workspace')}>Back to projects</Link>
     <Link to={searchPath('workspace')}>Search projects</Link>
-  </>,
+  </>, { preload: async () => {} }),
 }))
 
 afterEach(() => {
@@ -117,7 +117,10 @@ it.each([false, true])('records each project visit once, including a return thro
     render(<MemoryRouter initialEntries={[projectsPath(data.workspace.urlKey)]}><I18nProvider><App /></I18nProvider></MemoryRouter>)
   })
   const visit = { type: 'project', id: project.id }
-  fireEvent.click(await screen.findByText('Open overview'))
+  const overview = await screen.findByText('Open overview')
+  fireEvent.pointerOver(overview)
+  expect(recent).toEqual([])
+  fireEvent.click(overview)
   const back = await screen.findByText('Back to projects')
   expect(recent).toEqual([visit])
   fireEvent.click(back)
