@@ -122,9 +122,10 @@ With more than 25, that loop starts no runs for the batch. History shows one ent
 count as a string in `triggerValue`. The entry takes a history slot but does not count toward
 usage, cooldown or run limits. Other loops evaluate the same batch independently.
 
-Single and bulk edits hand off loop starts in memory. A server restart can lose pending starts.
-If the batch exceeds the 2 MiB trigger snapshot budget or the queue cannot accept it, the server
-logs the omission. The issue changes stay saved.
+Single and bulk edits hand off loop starts in memory. For bulk edits, loop starts and
+[team channel messages](../api.md#updates-that-change-nothing) share a 2 MiB snapshot limit.
+If the snapshot exceeds that limit or the queue is full, Flow logs the omission. A restart can
+also lose pending work. In each case the issue changes stay saved.
 
 ## Loop run
 

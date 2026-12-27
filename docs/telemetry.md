@@ -296,6 +296,11 @@ is `timeout` and clients see “The tool timed out. Please retry.”
 Traces and slow logs include the error category. The duration metric
 groups calls by route and tool.
 
+If a tool call is still running 30 seconds after the workspace check, Flow
+logs `mcp tool still running` with `tool`, `stage` and `elapsed_ms`. The call
+continues. This warning can appear while the call waits for a slot. Look for
+`mcp tool finished`, `mcp caller gone` or a failure log to see how it ended.
+
 The MCP handler records `mcp.protocol` when it handles no tool call.
 For tool calls, the `mcp.tool` stage total sums their durations.
 `authorization.workspace_freshness` measures the check before dispatch.

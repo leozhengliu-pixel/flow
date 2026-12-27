@@ -158,7 +158,7 @@ The worker iterates the `StreamedRunResult` and produces activities (`agent-work
 | thrown error / `MaxTurnsExceededError` | `error` | yes | `error` |
 | abort after a stop signal | `response` "Stopped" (AIG: halt, then respond) | yes, status `canceled` | `error` "Generation stopped" |
 
-**Fan-out.** The worker posts activities to `POST /internal/agent-runtime/runs/{id}/activities` (phase 0, idempotent by `activityId`). Ephemeral events go straight to `publishRealtime`, using the per-workspace replay ring, so every tab sees the deltas and a reloaded tab reattaches with `Last-Event-ID`. In cluster mode, cross-instance delivery already uses Redis pub/sub (`startCoordination`).
+**Fan-out.** The worker posts activities to `POST /internal/agent-runtime/runs/{id}/activities`. Thread activities use `activityId` for retries. Chat activities use the run attempt and `seq`. Ephemeral events go straight to `publishRealtime`, using the per-workspace replay ring, so every tab sees the deltas and a reloaded tab reattaches with `Last-Event-ID`. In cluster mode, cross-instance delivery already uses Redis pub/sub (`startCoordination`).
 
 ## 6. How existing features map
 
@@ -364,7 +364,7 @@ sequenceDiagram
 - For requests on a claimed run, workers send `Flow-Run-Attempt` with the `attempts` value returned by the claim. The API checks the worker, lease and attempt. A 409 saying the worker no longer holds the run ends that attempt. A temporary database refusal can return 503 with `Retry-After`.
 - Heartbeat every 15 s extends the 60 s lease; the response carries `cancel` (cancel requested, or the session was stopped).
 - Stops are pushed: each worker keeps one long-poll open, `POST /internal/agent-runtime/cancels {waitMs ≤ 25 000, ignore: [runIds already stopping]}`, answered `{cancel: [runIds]}` as soon as a run it holds is cancelled or its session is stopped (an in-process wake; it also re-checks SQL every second for stops recorded by another API process). The worker's `CancelWatcher` (`runtime-client.ts`) calls `session.stop()`; the heartbeat's `cancel` stays the fallback. Measured: 1–2 ms from the stop to the answer in-process, 0.5 s across processes (§16.6).
-- If a lease expires, Flow can requeue a run with no writes and fewer than two attempts. A stop request cancels it. On the last attempt, Flow checks for a completed chat answer before marking the run interrupted.
+- If a lease expires, Flow can requeue a run with no writes and fewer than two attempts. A stop request cancels it. When a chat run cannot be requeued and no stop was requested, Flow checks for a complete saved answer before marking the run interrupted.
 - Wake-up: `INSERT` calls a local `kick()`; the claim long-polls up to 20 s, so idle CPU is near zero and pickup latency is under 50 ms.
 - The spike's `queue-worker.ts` implements the worker side (claim loop, token, heartbeat with cancel, complete).
 
@@ -439,7 +439,7 @@ The claim still does the SQL CAS, which keeps it idempotent if the stream redeli
 | Model call hangs | `timeoutMs` (240 s) per model call; then the rules above. Without it, a stalled provider held runs for 17–32 minutes in the gpt run. |
 | Tool argument errors | Flow returns schema failures as `isError` tool results whose text is the reason ("Invalid arguments for list_issues: … enum: identifier does not equal any of …"), so the model corrects (0.4 per case in the eval, nearly all `fields` enum misses on list tools). Malformed JSON-RPC and unknown tools stay protocol errors. |
 | Max turns | `MaxTurnsExceededError` → `error` activity. Seen on 1 of 200 read sessions under load (paging loops); keep `maxTurns` at 24 for chat. |
-| Duplicate delivery | The claim CAS makes it a no-op; activities are idempotent by `activityId`; write tools accept `Idempotency-Key: <runId>:<callId>` (phase 0 `agent_run_keys`). |
+| Duplicate delivery | A repeated claim cannot take an active lease. Flow records chat activities by run attempt and `seq`. Tool keys distinguish the run, call ID, tool, arguments and occurrence. Replaying a turn can reuse the saved result. A later turn can require a new approval even if the provider repeats the call ID. |
 | Stale or unresponsive sessions | `firstActivityAt` comes from the ack thought posted before any network call. |
 | Approval or ask timeout | Runs are suspended, not waiting; suspended sessions follow existing stale rules. |
 | Flow API restart (embedded) | Runs in flight fail their next MCP call or heartbeat; the worker posts the error and the run is retried by the reconciler if nothing was written. |

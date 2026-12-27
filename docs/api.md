@@ -71,10 +71,9 @@ Lists are Relay-style connections:
 | `includeArchived` | Include archived resources (default `false`) |
 | `filter` | Filter object, see below |
 
-Cursors are opaque, encode the sort key and the id, and stay valid when new
-resources are created: continuing from a cursor never repeats or skips a node
-that existed when the cursor was issued. A cursor only works with the
-`orderBy` it was issued for.
+Treat cursors as opaque. Keep the same filters and ordering between pages.
+New records can appear as you page. If a record’s sort key or membership in
+the result changes, it can move across the cursor.
 
 | Endpoint | Nodes | Extra parameters |
 | --- | --- | --- |
@@ -137,11 +136,11 @@ additional matches.
 Both forms accept `archived=false` (default), `true` (only archived) or `all`.
 On connections, `includeArchived=true` selects `all` if you omit `archived`.
 `filter` takes the filter tree used by saved views (`IssueFilter` in the
-OpenAPI document). A cursor is
-bound to the filter and ordering it was issued for. If the issues of a
-selected release change, the next page can return HTTP 400. Start again from
-the first page. `GET /api/issue-records/{id}`
-accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
+OpenAPI document). For issue lists and group counts, pass a comma-separated
+list of release IDs or slugs in `releaseId`. If the set of issues in a selected
+release changes, the next page can return HTTP 400. Restart at the first page.
+
+`GET /api/issue-records/{id}` accepts an ID or an identifier such as `ENG-123`. For `creator` or `creatorId`,
 `is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
 nonempty checks also use the ID, even when a display name remains.
 
@@ -307,8 +306,8 @@ Optimistic locking is checked first. For issues, a stale `expectedVersion`
 is accepted only when stored change history proves none of the patched fields
 changed since that version. A child write that auto-closes a parent therefore
 does not block a stale priority or title edit on the parent. Editing a field
-that changed (even if changed back), a future version, or a version without
-sufficient history returns `409 VERSION_CONFLICT` with the current issue.
+that changed (even if changed back) returns `409 VERSION_CONFLICT` with
+the current issue. A future version or insufficient history gives the same response.
 Without `expectedVersion`, the given fields apply to the current issue.
 Other versioned resources still refuse every stale version, even when values
 match. The collaborative description's `expectedDocumentVersion` remains strict.
@@ -325,14 +324,16 @@ If you lose read access, you can get `403` instead of conflict details.
 Other requests may have succeeded. Each committed batch has its own
 [loop trigger limit](verification/loops-api-contract.md#bulk-issue-edits).
 
-After a successful bulk edit, each team channel receives the status notifications enabled for its team.
+After a bulk edit commits, Flow queues enabled status notifications for team
+channels. Group chats are excluded.
 Up to 10 messages per channel go out individually. Above 10, the channel receives one summary with
 the number of distinct issues, their new status when shared, and links to the first three issues.
 The summary follows the request’s `Accept-Language` header and defaults to English.
 Only changed, selected issues count. Messages use the status and title from the edit. Before posting,
 the sender omits issues that are missing, in the trash, or now on a different team. A retry keeps
-the original choice of individual messages or a summary. Delivery shares the in-memory 2 MiB
-snapshot limit with issue loops.
+the original choice of individual messages or a summary. Channel messages and
+loop starts share a 2 MiB snapshot limit. A larger snapshot, a full queue or a
+server restart can prevent delivery even though the edit was saved.
 
 ## People who left the workspace
 
@@ -428,9 +429,8 @@ arrays of selected strings. The existing 2 MiB request limit includes metadata.
 `X-Next-Cursor` response header as `cursor` until the header is absent.
 A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
 stops the list with HTTP 400.
-Only the owner's personal export includes these drafts.
-Older servers preserve the metadata. Older web clients
-ignore the answers and can drop them when saving again.
+The owner's personal export includes saved form answers. Reload older browser
+tabs before editing a draft. Older clients can drop the answers when saving.
 
 ### Agent chat history
 
@@ -473,9 +473,12 @@ returns 429 before checking complexity or endpoint limits.
 | `X-RateLimit-Complexity-Limit` / `-Remaining` / `-Reset` | complexity budget |
 | `X-RateLimit-Endpoint-Name` / `-Requests-Limit` / `-Remaining` / `-Reset` | endpoint budget, where one applies |
 
-An exhausted budget returns HTTP 429 with `Retry-After` (seconds) and
+An exhausted hourly budget returns HTTP 429 with `Retry-After` (seconds) and
 `{"type":"RATELIMITED"}`. Back off until then, reduce page sizes, and prefer
 webhooks to polling.
+
+An internal read retry counts once with the original request for the same
+caller and API key. A new request from the client counts separately.
 
 Buckets live in process memory on a single instance and in Redis when
 `FLOW_REDIS_MODE` is enabled, so limits hold across API instances. Operators
@@ -733,11 +736,10 @@ and now also:
 | `result` | `success`, `failure` for a refused attempt, or `unconfirmed` when Flow cannot confirm a deletion in an agent batch. In that case `metadata.status` is also `unconfirmed`. Check the item before retrying. |
 | `seq`, `hash` | The entry's number in the workspace's log and its chain hash |
 
-The log is an append-only table: entries are never edited, and only retention
-removes the oldest ones (`FLOW_AUDIT_LOG_RETENTION_DAYS`, 180 days by default;
-see the configuration guide). Each entry's `hash` covers the previous entry's
-hash and every stored field, so `GET /api/workspace/audit-log/verify` (admins)
-can tell whether any retained entry was changed, removed or inserted:
+Retention removes the oldest entries after `FLOW_AUDIT_LOG_RETENTION_DAYS`
+(180 days by default). [Personal data erasure](operations.md#audit-log)
+rewrites personal details and records the affected entries. Administrators
+can check the retained chain with `GET /api/workspace/audit-log/verify`.
 
 ```json
 {"valid": true, "entries": 1824, "firstSeq": 1, "lastSeq": 1824, "prunedThrough": 0, "headHash": "9f2c…"}

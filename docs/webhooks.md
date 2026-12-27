@@ -79,7 +79,7 @@ This table describes the current webhook format.
 
 | Resource type (`resourceTypes`) | Payload `type` | Sent when |
 | --- | --- | --- |
-| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. Editing several issues at once doesn't send an issue webhook. |
+| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. The [batch update routes](domain-model.md#6-implemented-issue-aggregate) can trigger loops and team channel messages but do not send individual issue webhooks. |
 | `attachments` | `Attachment` | A file or link attachment is added to or removed from an issue |
 | `comments` | `Comment` | A comment on an issue, project, project update, initiative, initiative update or document is created, edited, resolved or deleted |
 | `labels` | `IssueLabel` | A label is created, updated, merged or deleted |
@@ -280,6 +280,10 @@ application's user. `action` is one of `issueMention`, `issueCommentMention`,
 }
 ```
 
+If an issue or comment lookup keeps failing, Flow can send a recent inbox
+notification with the available details after five minutes. This fallback
+excludes assignments. Handle missing `issue` and `comment` objects.
+
 `WebhookTest` is sent by **Send test event** (and `POST /api/webhooks/{id}/test`):
 `{"action":"test","type":"WebhookTest","data":{"webhookId":"...","message":"This is a test event from Flow."}, ...}`.
 
@@ -410,7 +414,9 @@ A delivery fails when the endpoint cannot be reached, does not answer within
 5 seconds, or answers with a non-`2xx` status. For queued data changes, Flow
 schedules retries **after 1 minute, after 1 hour and after 6 hours**. Each
 attempt has a fresh `Flow-Timestamp`, `webhookTimestamp` and signature, and the
-same `Flow-Delivery`. A retry can reflect changes since the original event.
+same `Flow-Delivery` for that queued change. [Agent session events](application-agents.md#receive-work)
+can arrive with a different delivery ID for the same `eventId`.
+A retry can reflect changes since the original event.
 Issue labels omit `issueCount` and deleted labels are removed, including
 in issues embedded in comment actions. For `IssueSLA`, erased creators and
 assignees appear as “Deleted user”.
