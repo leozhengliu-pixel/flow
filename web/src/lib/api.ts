@@ -4090,11 +4090,8 @@ export function reorderProjectMilestones(
   projectId: string,
   ids: string[],
 ): Promise<ProjectMilestone[]> {
-  return request(`/api/projects/${projectId}/milestones/reorder`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
-  });
+  const workspace = currentWorkspaceKey(), key = JSON.stringify(["milestones", workspace, projectId]);
+  return enqueueDocumentWrite(key, () => workspaceRequest(workspace)<ProjectMilestone[]>(`/api/projects/${projectId}/milestones/reorder`, jsonRequest("POST", { ids })));
 }
 export function updateProjectMilestone(
   projectId: string,

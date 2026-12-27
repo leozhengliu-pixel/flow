@@ -720,6 +720,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
     return () => { unsubscribe(); syncClient.dispose(); };
   }, [syncClient, recordSyncReset]);
+  const milestoneMoves = useRef(new Map<string, { pending: number; confirmed: ProjectMilestone[] }>());
   // Issue edits still waiting for an answer, by issue (see updateIssueById).
   const issueEditBursts=useRef(new Map<string,{pending:number;latest:Issue;settled:Issue}>());
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
@@ -4820,17 +4821,22 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             }
           : current,
       );
+    const key = JSON.stringify([data?.viewer.id, data?.workspace.id, projectId]);
+    const moves = milestoneMoves.current.get(key) ?? { pending: 0, confirmed: original };
+    moves.pending++;
+    milestoneMoves.current.set(key, moves);
     setMilestones(optimistic);
     try {
       const milestones = await reorderProjectMilestones(projectId, ids);
-      setMilestones(milestones);
+      moves.confirmed = milestones;
       return milestones;
     } catch (error) {
-      setMilestones(original);
       toast.error("Could not reorder project milestones", {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
+    } finally {
+      if (--moves.pending === 0) { milestoneMoves.current.delete(key); setMilestones(moves.confirmed); }
     }
   };
   const moveProjectMilestone = async (
