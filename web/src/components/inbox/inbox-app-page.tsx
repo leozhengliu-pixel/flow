@@ -242,7 +242,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     const prior = new Map(notifications.map(row => [row.id, row]))
     setNotifications(source.map(row => {
       const previous = prior.get(row.id)
-      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp } : row
+      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
     }))
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }

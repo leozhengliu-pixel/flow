@@ -1111,3 +1111,20 @@ it('retries the queued deletion after a receipt and a deletion both fail', async
   expect(writes.mock.calls).toEqual([['n-1', { read: true }], ['n-1', { deleted: true }], ['n-1', { deleted: true }]])
   expect(queryRow('Alpha')).toBeUndefined()
 })
+
+it('keeps the visible time and tooltip in sync with the occurrence used for ordering', async () => {
+  vi.setSystemTime(new Date('2026-10-02T01:00:00Z'))
+  try {
+    renderInbox()
+    await screen.findByText('Alpha')
+    const time = () => row('Bravo').querySelector('time')
+    expect(time()).toHaveTextContent('17h')
+    await userEvent.click(row('Bravo'))
+    expect(time()).toHaveAttribute('title', unread[1].updatedAt)
+    expect(time()).toHaveTextContent('17h')
+    live({ ...unread[1], occurrenceCount: 2, updatedAt: READ_AT })
+    expect(time()).toHaveAttribute('title', READ_AT)
+    expect(time()).toHaveTextContent('1h')
+    expect(titles()[0]).toBe('Bravo')
+  } finally { vi.useRealTimers() }
+})
