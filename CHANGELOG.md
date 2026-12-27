@@ -98,6 +98,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On PostgreSQL, Inbox pages can load recent notifications without sorting the full notification history.
 - Restoring a customer request after a merge now returns it to the surviving customer.
 - Customer merges keep both sets of external IDs and domains. The merge stops if either list would exceed 50.
+- Fixed errors when deleting labels or label groups used by many projects or templates.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - Document pages filter by creator ID, icon and title before pagination.
 - New document cursors require matching filters. Older cursors still work with the filters they supported.
