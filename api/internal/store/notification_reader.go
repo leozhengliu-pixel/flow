@@ -106,9 +106,12 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 		bindings = slices.Concat(rows.prefixArgs, args, rows.args, keyArgs)
 	}
 	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
-	// Allow one rejection in three, then one larger window before falling back.
+	// Try the larger window only if the first filled at least a quarter of the page.
 	first := (3*size + 1) / 2
 	for attempt, width := range [...]int{first, 2 * size, 0} {
+		if attempt == 1 && 4*len(page) < size {
+			continue
+		}
 		query, values := statement, args
 		if keys && width > 0 {
 			query, values = keySQL, append(bindings, width, attempt*first)
@@ -185,7 +188,8 @@ func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q Notifica
 	var last contentCursor
 	for read := 1; ; read++ {
 		count := read == 1 && !q.SkipUnreadCount
-		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, read == 1)
+		keys := read == 1 && q.ID == "" && !q.PendingDesktop
+		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, keys)
 		if err != nil {
 			return result, err
 		}
