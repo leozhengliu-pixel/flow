@@ -33,7 +33,7 @@ func awaitRowLockWaiters(t *testing.T, repo *SQLiteStore, count int, done <-chan
 // starting either transaction, then require a wait between two of them.
 func fixtureLockWait(t *testing.T, ctx context.Context, repo *SQLiteStore) func(<-chan struct{}) bool {
 	t.Helper()
-	identity := "SELECT CONNECTION_ID()"
+	identity := "SELECT PS_CURRENT_THREAD_ID()"
 	if repo.dialect == "postgres" {
 		identity = "SELECT pg_backend_pid()"
 	}
@@ -51,10 +51,10 @@ func fixtureLockWait(t *testing.T, ctx context.Context, repo *SQLiteStore) func(
 		ids = append(ids, strconv.FormatInt(id, 10))
 	}
 	list := strings.Join(ids, ",")
-	query := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w
-		JOIN information_schema.innodb_trx waiting ON CAST(waiting.trx_id AS UNSIGNED)=w.requesting_engine_transaction_id
-		JOIN information_schema.innodb_trx holder ON CAST(holder.trx_id AS UNSIGNED)=w.blocking_engine_transaction_id
-		WHERE waiting.trx_mysql_thread_id IN (` + list + `) AND holder.trx_mysql_thread_id IN (` + list + `)`
+	// Match the live wait directly. The transaction table can describe
+	// a different instant from the two thread IDs on the wait.
+	query := `SELECT COUNT(*) FROM performance_schema.data_lock_waits
+		WHERE requesting_thread_id IN (` + list + `) AND blocking_thread_id IN (` + list + `)`
 	if repo.dialect == "postgres" {
 		query = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid IN (` + list + `)
 			AND pg_blocking_pids(pid) && ARRAY[` + list + `]`

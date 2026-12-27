@@ -417,50 +417,46 @@ func TestIssueEditAttemptsWhileAMessageIsSent(t *testing.T) {
 	}
 }
 
-// On one server: the dispatcher does not wait for the edit, a person's own
-// change of the notification does.
+// Commit both inbox changes after the edit reads the rows and before it stores the title.
 func TestIssueEditOnOneServerKeepsRows(t *testing.T) {
 	externalIssueRows(t)
 	f := issueRows(t, true, 3)
+	initial, err := f.other.IssueRecord(t.Context(), f.workspace, f.issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	value, sent, calls := "Edited", 0, 0
-	done := make(chan error, 1)
-	if _, err := f.edit.UpdateIssueRecord(f.context(t), f.workspace, f.issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &value}}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+	now := time.Now().UTC()
+	edited, err := f.edit.UpdateIssueRecord(f.context(t), f.workspace, f.issue.ID, &initial.Version, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &value}}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
 		if calls++; calls == 1 {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			if err := f.send(ctx, f.edit, &sent); err != nil {
-				t.Error("send", err)
+				return err
 			}
-			go func() {
-				now := time.Now().UTC()
-				_, err := f.edit.UpdateNotificationRecord(ContextWithActor(context.WithoutCancel(ctx), f.viewer), f.workspace, f.viewer.ID, f.notice(2), "notification.updated", nil, func(item *domain.Notification) { item.ReadAt = &now })
-				done <- err
-			}()
-			select {
-			case err := <-done:
-				t.Error("the change did not wait for the edit", err)
-				done <- err
-			case <-time.After(time.Second):
+			if _, err := f.edit.UpdateNotificationRecord(ContextWithActor(ctx, f.viewer), f.workspace, f.viewer.ID, f.notice(2), "notification.updated", nil, func(item *domain.Notification) { item.ReadAt = &now }); err != nil {
+				return err
 			}
 		}
 		issue.Title = value
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	stored, err := f.other.IssueRecord(t.Context(), f.workspace, f.issue.ID)
+	if err != nil || edited.Title != value || edited.Version != initial.Version+1 || stored.Title != value || stored.Version != edited.Version {
+		t.Fatalf("issue versions %d -> %d -> %d, stored title %q, err=%v", initial.Version, edited.Version, stored.Version, stored.Title, err)
 	}
 	var read domain.Notification
-	f.row(t, "notification", f.notice(2), &read)
+	if !f.row(t, "notification", f.notice(2), &read) || read.ReadAt == nil || !read.ReadAt.Equal(now) {
+		t.Error("missing notification read time")
+	}
 	if err := f.send(t.Context(), f.edit, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if read.ReadAt == nil {
-		t.Error("READ: the notification is unread")
-	}
-	if sent != 1 {
-		t.Errorf("SENT: the message was sent %d times", sent)
+	if status := f.status(t, 0, "chat"); sent != 1 || status != "delivered" {
+		t.Errorf("message sent %d times, status %q", sent, status)
 	}
 }
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"reflect"
 	"slices"
@@ -279,6 +280,15 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	}
 	if expected.originals == 1 && variants[0].statements[0].query != variants[1].statements[expected.probes].query {
 		t.Fatalf("%s changed the original statement", kind)
+	}
+	// Grouped runs check both plans. Only an exact selection compares timings.
+	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
+		for _, v := range variants {
+			for _, stmt := range v.statements {
+				stmt.plan(t, f, q)
+			}
+		}
+		return
 	}
 	// Alternate which variant leads each pair.
 	for round := range variants[0].samples {

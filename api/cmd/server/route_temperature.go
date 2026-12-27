@@ -309,7 +309,7 @@ var scaleRouteTemperature = map[string]string{
 	"GET /api/notification-preferences":                                          "hot",
 	"GET /api/notifications":                                                     "hot",
 	"GET /api/notifications/state":                                               "hot",
-	"GET /api/notion/link-preview":                                               "cold: server/server.getLinkPreview",
+	"GET /api/notion/link-preview":                                               "cold: server/server.writeLinkPreview",
 	"GET /api/oauth-applications":                                                "hot",
 	"GET /api/oauth-applications/{id}":                                           "hot",
 	"GET /api/oauth-applications/{id}/client-secret":                             "cold: server/server.workspaceOAuthApplication",
