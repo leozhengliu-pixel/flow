@@ -1317,6 +1317,7 @@ dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive
 dialect	./cmd/server	TestQueuedEventWorkWait
 dialect	./cmd/server	TestReadLeafRoutesDifferential
+dialect	./cmd/server	TestRealtimeChangesRequiresResyncHead
 dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeErasureSignals
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
@@ -2067,6 +2068,7 @@ dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels
 dialect	./cmd/server	TestTrashRestoreCustomerRequestTargets
 dialect	./cmd/server	TestTrashRestoreFamilyLinks
+dialect	./cmd/server	TestTrashRestoreKeepsCurrentProject
 dialect	./cmd/server	TestTrashRestoreParentRelations
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
@@ -2238,6 +2240,7 @@ dialect	./cmd/server	TestWorkflowRetryLegacyIssueByRunID
 dialect	./cmd/server	TestWorkflowRetryOccurrenceLimit
 dialect	./cmd/server	TestWorkflowRetryOrdinalReceipts
 dialect	./cmd/server	TestWorkflowRetryReadFailures
+dialect	./cmd/server	TestWorkflowRetrySkipsNoticeForRemovedIssue
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow

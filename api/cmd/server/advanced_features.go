@@ -3546,6 +3546,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		ctx, accessErr = editors.bind(r)
 	}
 	var restored any
+	projectExists := errors.New("This project has already been restored")
 	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		restored = nil
@@ -3695,6 +3696,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			if _, err := fullProjectByID(data, value.Project.ID); err == nil {
+				return projectExists
+			}
 			value.Project.LabelIDs = slices.DeleteFunc(value.Project.LabelIDs, incompatibleLabel)
 			store.OmitProjectProgress(&value.Project)
 			// A project deleted before slugs carried a stable suffix gets one.
@@ -3747,6 +3751,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		appendAudit(data, "restored", entry.ResourceType, entry.ResourceID, nil)
 		return nil
 	})
+	if errors.Is(err, projectExists) {
+		writeError(w, http.StatusConflict, projectExists.Error())
+		return
+	}
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "resource cannot be restored until its dependencies are available")
 		return

@@ -11,6 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open cycle pages pick up issues moved into the cycle while you’re viewing it.
 - Discarded project drafts stay cleared when you switch between Comment and Update.
 - Autosave keeps your latest edit in a new draft when the previous draft is gone.
+- When a change cursor needs replacing, live updates ask the client to retry if the latest cursor is unavailable.
+- Workflow retries skip notifications for removed issues and continue with the remaining actions.
+- Restoring an older Trash entry keeps the current project and its updates intact.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
