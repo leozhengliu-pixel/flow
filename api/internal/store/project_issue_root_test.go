@@ -12,11 +12,27 @@ import (
 )
 
 func TestProjectIssueRootStatements(t *testing.T) {
-	_, p := projectIssueFixture(t)
+	t.Run("project", func(t *testing.T) {
+		_, p := projectIssueFixture(t)
+		checkProjectIssueRootStatements(t, p, p.bind(t))
+	})
+	t.Run("milestone", func(t *testing.T) {
+		f := newIssueRowCopyFixture(t, false)
+		state := "ci-state-0"
+		p := &issueCreateFixture{store: f.view, data: f.data, input: domain.IssueCreateInput{
+			TeamID: f.teamA.ID, StateID: &state, Title: "Milestone issue",
+			ProjectID: &f.project.ID, ProjectMilestoneID: &f.milestone.ID,
+		}}
+		checkProjectIssueRootStatements(t, p, ContextWithActor(t.Context(), f.data.Viewer))
+	})
+}
+
+func checkProjectIssueRootStatements(t *testing.T, p *issueCreateFixture, ctx context.Context) {
+	t.Helper()
 	// Count the root reads between planning the physical shape and
 	// checking the selected project rows, excluding later viewer checks.
 	entered, started, checked, reads := false, false, false, 0
-	ctx := WithSQLStatementObserver(p.bind(t), func(q string) {
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
 		if !entered || checked {
 			return
 		}
@@ -32,6 +48,7 @@ func TestProjectIssueRootStatements(t *testing.T) {
 	})
 	if _, err := p.create(ctx, func(data *domain.Bootstrap) error {
 		entered = true
+		data.Issues[0].ProjectMilestoneID = p.input.ProjectMilestoneID
 		return projectIssueCallback(data)
 	}); err != nil {
 		t.Fatal(err)
@@ -67,14 +84,17 @@ func TestProjectIssueRootParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			key := workspace + tc.suffix
+			key := workspace + "-root" + tc.suffix
 			missing := view.dialect == "postgres" && tc.name == "nulKey"
 			if !missing {
+				// Insert a fresh row so update-time JSON projections do not
+				// parse malformed fixture bytes ahead of the reader.
 				value := "?"
 				if view.dialect == "sqlite" && tc.name == "escaped" {
 					value = "CAST(? AS TEXT)"
 				}
-				if _, err := tx.ExecContext(ctx, "UPDATE workspace_states SET workspace_key=?, data="+value+" WHERE workspace_key=?", key, []byte(tc.root), workspace); err != nil {
+				query := "INSERT INTO workspace_states(workspace_key,workspace_id,data,updated_at) VALUES(?,?," + value + ",?)"
+				if _, err := tx.ExecContext(ctx, query, key, workspace+"-root-id", []byte(tc.root), "now"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -137,6 +157,9 @@ func TestProjectIssueRootParity(t *testing.T) {
 			got, newErr := plan(false)
 			if tc.name == "mixed" && !errors.Is(newErr, ErrBoundedMetadataCoverage) {
 				t.Fatalf("mixed shape: %v", newErr)
+			}
+			if tc.name == "nul" && !errors.Is(newErr, errMetadataCollectionJSON) {
+				t.Fatalf("NUL inside string: %v", newErr)
 			}
 			if !missing && tc.name != "mixed" && tc.name != "nul" && newErr != nil {
 				t.Fatal(newErr)
