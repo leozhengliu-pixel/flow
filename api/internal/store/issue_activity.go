@@ -122,8 +122,6 @@ func dropActivityField(metadata domain.ActivityMetadata, field string) {
 	delete(metadata, field)
 	delete(metadata, field+"Before")
 	switch field {
-	case "estimate":
-		delete(metadata, "estimateBeforePoints")
 	case "state":
 		for _, key := range []string{"stateId", "stateType", "stateBeforeId", "stateBeforeType", "viaDuplicate", "automation"} {
 			delete(metadata, key)

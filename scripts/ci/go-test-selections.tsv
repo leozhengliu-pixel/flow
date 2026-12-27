@@ -3932,7 +3932,6 @@ dialect	./internal/store	TestProjectEventPeerBounds
 dialect	./internal/store	TestProjectEventProofPools
 dialect	./internal/store	TestProjectEventReadsByKey
 dialect	./internal/store	TestProjectEventSmallRow
-dialect	./internal/store	TestProjectHistoryReadsEmptyEstimateActivity
 dialect	./internal/store	TestProjectIssueRootParity
 dialect	./internal/store	TestProjectIssueRootStatements
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential

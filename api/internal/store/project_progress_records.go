@@ -123,12 +123,11 @@ func progressActivities(ctx context.Context, reader progressReader, workspace st
 				rows.Close()
 				return nil, err
 			}
-			_, estimated := activity.Metadata["estimateBefore"]
-			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && !estimated {
+			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && activity.Metadata["estimateBefore"] == "" {
 				continue
 			}
 			metadata := map[string]string{}
-			for _, key := range []string{"stateBeforeId", "stateBeforeType", "stateBefore", "estimateBefore", "estimateBeforePoints"} {
+			for _, key := range []string{"stateBeforeId", "stateBeforeType", "stateBefore", "estimateBefore"} {
 				if value, ok := activity.Metadata[key]; ok {
 					metadata[key] = value
 				}
@@ -276,11 +275,10 @@ type progressContribution struct {
 	day      time.Time
 	state    string
 	estimate float64
-	zero     bool
 }
 
 func issueProgressContribution(issue domain.Issue, teamSettings map[string]domain.TeamSettings) progressContribution {
-	return progressContribution{zero: issue.Estimate != nil && *issue.Estimate == 0, id: issue.ID, day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unestimatedPoints(teamSettings, issue.Team.ID))}
+	return progressContribution{id: issue.ID, day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unestimatedPoints(teamSettings, issue.Team.ID))}
 }
 
 func issueProgressCandidates(before, after []domain.Issue) map[string]*issueProgressChange {
