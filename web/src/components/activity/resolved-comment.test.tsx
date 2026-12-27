@@ -51,3 +51,15 @@ describe('ResolvedComment', () => {
     expect(screen.queryByRole('group', { name: 'Comment thread' })).toBeNull()
   })
 })
+
+it('mounts a retained thread on first expansion and keeps its draft when closed', () => {
+  const { container } = render(<I18nProvider><ResolvedComment comment={{ ...base, resolved: true }} keepMounted activitySummary="2 resolved comments from Viewer"><input defaultValue="Draft"/></ResolvedComment></I18nProvider>)
+  const toggle = screen.getByRole('button', { name: '2 resolved comments from Viewer' })
+  expect(container.querySelector('input')).toBeNull()
+  fireEvent.click(toggle)
+  const draft = screen.getByRole('textbox')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(toggle)
+  expect(screen.getByRole('textbox')).toBe(draft)
+})

@@ -45,6 +45,9 @@ export function ResolvedComment({
   const [thread, setThread] = useState({ revealKey, open: !!revealKey || (defaultExpanded ?? !resolved) })
   if (thread.revealKey !== revealKey) setThread({ revealKey, open: !!revealKey || thread.open })
   const isExpanded = expanded ?? thread.open
+  const visible = isExpanded || !resolved
+  const [opened, setOpened] = useState(visible)
+  if (visible && !opened) setOpened(true)
   const setExpanded = (next: boolean) => {
     onExpandedChange?.(next)
     if (expanded === undefined) setThread({ revealKey, open: next })
@@ -84,8 +87,8 @@ export function ResolvedComment({
 
       {!hideThreadSeparator && resolved && isExpanded && showSummary ? null : null}
 
-      <div className="resolved-comment__thread" data-expanded={isExpanded || !resolved ? 'true' : 'false'}>
-        {(isExpanded || !resolved || keepMounted) ? children : (
+      <div className="resolved-comment__thread" data-expanded={visible ? 'true' : 'false'}>
+        {(visible || (keepMounted && opened)) ? children : (
           <p className="resolved-comment__collapsed">{t('Thread collapsed')}</p>
         )}
       </div>
