@@ -311,13 +311,18 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 		for _, kind := range parents {
 			for _, op := range []string{"create", "reply", "update", "delete", "application"} {
 				target := id(kind, op)
+				writer := actor
+				if op == "create" || op == "reply" {
+					// A colleague triggers update-author notices as well as document mentions.
+					writer.User = f.people["colleague"]
+				}
 				var result any
 				var err error
 				switch {
 				case reference && op == "application":
 					result = f.referenceComment(t, app.User, kind, "delete", target)
 				case reference:
-					result = f.referenceComment(t, actor.User, kind, op, target)
+					result = f.referenceComment(t, writer.User, kind, op, target)
 				case op == "application":
 					result, err = f.changeComment(call, app, kind, "delete", target)
 				case op == "delete":
@@ -337,14 +342,14 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 					replies = append(replies, response.Result)
 					continue
 				default:
-					result, err = f.changeComment(call, actor, kind, op, target)
+					result, err = f.changeComment(call, writer, kind, op, target)
 				}
 				if err != nil {
 					t.Fatalf("%s %s: %v", kind, op, err)
 				}
 				if op != "delete" && op != "application" {
 					comment, ok := result.(domain.Comment)
-					if !ok || comment.User.ID != actor.User.ID || !slices.Equal(mentionKinds(comment.BodyData), []string{"user:" + f.people["author"].ID}) ||
+					if !ok || comment.User.ID != writer.User.ID || !slices.Equal(mentionKinds(comment.BodyData), []string{"user:" + f.people["author"].ID}) ||
 						op == "reply" && optionalID(comment.ParentID) != target || op == "update" && (comment.ID != target || comment.Version != 2) {
 						t.Fatalf("reference=%t %s %s: unexpected comment identity, parent, version or mention", reference, kind, op)
 					}

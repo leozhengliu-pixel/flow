@@ -388,7 +388,7 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 			for _, reply := range []bool{false, true} {
 				when := target.kind + " " + caller + " reply=" + strconv.FormatBool(reply)
 				parent := ""
-				input := map[string]any{"body": when, "bodyData": f.commentBodyData()}
+				input := map[string]any{"body": when}
 				if reply {
 					parent = id(target.kind, caller+" edit api")
 					input["parentId"] = parent
@@ -411,10 +411,30 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 				}
 				var saved domain.Comment
 				if code != http.StatusCreated || refused != "" || json.Unmarshal([]byte(answer), &saved) != nil || saved.ID == "" ||
-					saved.Body != when || optionalID(saved.ParentID) != parent || !slices.Equal(mentionKinds(saved.BodyData), []string{"user:" + f.people["author"].ID}) {
+					saved.Body != when || optionalID(saved.ParentID) != parent {
 					t.Errorf("%s: API %d, tool %q, comment %q parent %q", when, code, refused, saved.ID, optionalID(saved.ParentID))
 				}
 			}
+		}
+	}
+
+	shared := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "Shared"}, f.key, http.StatusCreated)
+	authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+shared.ID+"/permissions", map[string]any{"permissions": []map[string]string{
+		{"subjectType": "user", "subjectId": f.people["author"].ID, "role": "commenter"},
+		{"subjectType": "user", "subjectId": f.people["colleague"].ID, "role": "viewer"},
+	}}, f.key, http.StatusOK)
+	post := map[string]any{"documentId": shared.SlugID, "body": "Shared thread"}
+	answer, denial := f.tool(t, "author", "save_comment", post)
+	var root domain.Comment
+	if denial != "" || json.Unmarshal([]byte(answer), &root) != nil || root.ID == "" {
+		t.Fatalf("commenter by slug: %q", denial)
+	}
+	for _, args := range []map[string]any{post, {"parentId": root.ID, "body": "Reply"}, {"id": root.ID, "body": "Edit"}} {
+		if _, said := f.tool(t, "colleague", "save_comment", args); said == "" {
+			t.Error("viewer changed a shared thread")
+		}
+		if _, said := f.tool(t, "author", "save_comment", args); said != "" {
+			t.Errorf("commenter: %q", said)
 		}
 	}
 
@@ -437,6 +457,17 @@ func TestCommentToolAsksForThePersonsTeam(t *testing.T) {
 	f.document = authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Private document", "teamIds": []string{team}}, f.key, http.StatusCreated).ID
 	_, f.people["second admin"] = resourceAccessScaleJoin(t, f.scalePlatformFixture, "Second admin", idgen.New("comment-second-")+"@example.test", "admin", team)
 	id := f.write(t, f.people["author"], []string{"on", "off"})
+	for _, caller := range []string{"app", "outsider"} {
+		for field, ref := range map[string]string{"documentId": f.document, "parentId": id("document", "off"), "id": id("document", "off")} {
+			want := "comment not found"
+			if field == "documentId" {
+				want = "comment parent not found"
+			}
+			if _, said := f.tool(t, caller, "save_comment", map[string]any{field: ref, "body": "Private"}); said != want {
+				t.Errorf("%s %s: got %q, want %q", caller, field, said, want)
+			}
+		}
+	}
 	comment := func(name string) error {
 		return f.toolFor(t, "second admin", "delete_comment", map[string]any{"id": id("document", name)})
 	}
