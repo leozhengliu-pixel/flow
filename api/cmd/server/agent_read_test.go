@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,4 +109,77 @@ func TestAgentSessionsWithoutReadStampCountAsRead(t *testing.T) {
 	if agentSessionRead(domain.AgentSession{UpdatedAt: at, LastReadAt: &earlier}) {
 		t.Fatal("a change after the read stamp is unread")
 	}
+}
+
+func TestAgentHistoryPages(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	repo := openScaleServerTestStore(t, config)
+	data := repo.Bootstrap()
+	handler := newTestHandler(t, &server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
+	db := openOutageVerificationDB(t, config)
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	values := "(?, 'agentSessions', ?, ?, ?)"
+	if config.Driver == "postgres" {
+		values = "($1, 'agentSessions', $2, $3, $4)"
+	}
+	stmt, err := tx.PrepareContext(t.Context(), "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES "+values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	id := func(i int) string { return fmt.Sprintf("session_%05d", i) }
+	const n = 8919
+	for i := 1; i <= n+2; i++ {
+		session := domain.AgentSession{ID: id(i), SlugID: id(i), UserID: data.Viewer.ID, UpdatedAt: at.Add(time.Duration(i/100) * time.Nanosecond), Messages: []domain.AgentMessage{{Role: "user", Content: strings.Repeat("x", 4096)}}}
+		if i == n+1 {
+			session.UserID = "someone-else"
+		}
+		if i == n+2 {
+			session.DeletedAt = &at
+		}
+		raw, err := json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stmt.ExecContext(t.Context(), data.Workspace.URLKey, session.ID, i, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	defer repo.SetMetadataWorkLimitForTesting(64 << 20)()
+	const path = "/api/agent/sessions"
+	first := requestJSON[[]domain.AgentSession](t, handler, http.MethodGet, path, nil, 200)
+	if len(first) != 50 || first[0].ID != id(n) || len(first[0].Messages) != 1 {
+		t.Fatal("legacy first page")
+	}
+	type page struct {
+		Items      []domain.AgentSession
+		NextCursor string
+	}
+	cursor := ""
+	for i := 0; i < 2; i++ {
+		got := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+cursor, nil, 200)
+		if len(got.Items) != 50 || got.NextCursor == "" {
+			t.Fatal("incomplete page", i)
+		}
+		for j, s := range got.Items {
+			if s.ID != id(n-50*i-j) || !s.MessagesOmitted || len(s.Messages) != 0 {
+				t.Fatalf("page %d item %d: %s", i, j, s.ID)
+			}
+		}
+		cursor = got.NextCursor
+	}
+	last := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+(pageKey{At: at, ID: id(3)}).cursor("updatedAt"), nil, 200)
+	if len(last.Items) != 2 || last.Items[1].ID != id(1) || last.NextCursor != "" {
+		t.Fatal("last page")
+	}
+	requestJSON[any](t, handler, http.MethodGet, path+"?cursor=bad", nil, 400)
 }

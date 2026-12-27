@@ -20,6 +20,7 @@ export const agentHistoryZhCN: Record<string, string> = {
   "Yesterday": "昨天",
   "{count} weeks ago": "{count} 周前",
   "Toolbar": "工具栏",
+  "Couldn't load chat history.": "无法加载聊天记录。",
   "No matching history": "没有匹配的历史记录",
   "Showing {count} items": "显示 {count} 项",
 };

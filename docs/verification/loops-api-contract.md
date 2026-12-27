@@ -184,6 +184,7 @@ interface LoopTemplate {
 
 ## Agent (loop builder)
 
+- `GET /api/agent/sessions?cursor=` returns `{items, nextCursor}` for the viewer's active chats, newest update first, then descending ID. Each page has up to 50 summaries with `messagesOmitted: true`. Pass back the nonempty cursor to continue. Open a chat with `GET /api/agent/sessions/{id}`. Without the cursor parameter the first page is an array and keeps inline messages.
 - Agent session create (`POST /api/agent/sessions[/stream]`) and follow-up messages accept `loopIds: string[]`
   (stored on the session as `loopIds`). When a loop in `loopIds` is a draft, the agent gets a loop-builder system
   prompt section and a `ask_question` tool.

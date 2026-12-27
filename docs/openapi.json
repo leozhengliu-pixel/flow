@@ -1575,20 +1575,61 @@
         "summary": "GET /api/agent/sessions",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Up to 50 active chats, newest first. Cursor pages omit messages and set messagesOmitted.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "nextCursor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "nextCursor"
+                      ]
+                    }
+                  ]
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "allowEmptyValue": true,
+            "description": "Start with an empty cursor. Follow nextCursor until empty. Omit cursor for the first page as an array with inline messages.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "post_agent_sessions",

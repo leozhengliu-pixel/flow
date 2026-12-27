@@ -89,19 +89,26 @@ function ChatHistoryDialog({
 
   // Some pages load the workspace without the viewer's chats (project and issue pages), so ask for them on open.
   const [listed, setListed] = useState<AgentSession[]>();
+  const [cursor, setCursor] = useState("");
+  const [next, setNext] = useState("");
+  const [failed, setFailed] = useState(false);
+  const more = () => { setCursor(next); setNext(""); };
   useEffect(() => {
     let active = true;
-    void Promise.resolve()
-      .then(() => listAgentSessions())
-      .then((next) => { if (active && Array.isArray(next)) setListed(next); })
-      .catch(() => undefined);
+    if (failed) return;
+    void listAgentSessions(cursor).then(page => {
+      if (!active || (Array.isArray(page) && !page.length)) return;
+      const { items, nextCursor } = Array.isArray(page) ? { items: page, nextCursor: "" } : page;
+      setListed(previous => (previous ?? []).concat(items));
+      setNext(nextCursor ?? "");
+    }).catch(() => active && setFailed(true));
     return () => { active = false; };
-  }, []);
+  }, [cursor, failed]);
   const sourceSessions = useMemo(() => {
-    const byId = new Map((sessions ?? []).map((item) => [item.id, item]));
-    for (const item of listed ?? []) {
+    const byId = new Map((listed ?? sessions ?? []).map((item) => [item.id, item]));
+    for (const item of sessions ?? []) {
       const known = byId.get(item.id);
-      if (!known || Date.parse(item.updatedAt) > Date.parse(known.updatedAt)) byId.set(item.id, item);
+      if (known && Date.parse(item.updatedAt) >= Date.parse(known.updatedAt)) byId.set(item.id, item);
     }
     return chatHistorySessions([...byId.values()]);
   }, [sessions, listed]);
@@ -290,10 +297,13 @@ function ChatHistoryDialog({
         </form>
       </div>
       <div className={styles.body}>
-        <div className={styles.viewport} onScroll={updateFade} ref={viewportRef}>
+        <div className={styles.viewport} onScroll={({ currentTarget: el }) => {
+          updateFade();
+          if (next && el.scrollTop + el.clientHeight >= el.scrollHeight - 80) more();
+        }} ref={viewportRef}>
           <div aria-hidden="true" className={styles.fadeTop} data-visible={fade.top} />
           <div aria-label={t("Chat history")} className={styles.list} id={listId} role="listbox">
-            {rows.length === 0 ? (
+            {rows.length === 0 && !failed && !next ? (
               <div className={styles.empty}>{t("No matching history")}</div>
             ) : history.sections.map((section, index) => (
               <div className={styles.section} key={section.id} role="group" aria-label={history.flat ? undefined : sectionLabel(section)}>
@@ -303,6 +313,8 @@ function ChatHistoryDialog({
               </div>
             ))}
           </div>
+          {failed && <div role="alert">{t("Couldn't load chat history.")} <button onClick={() => setFailed(false)}>{t("Retry")}</button></div>}
+          {next && <button onClick={more}>{t("Load more")}</button>}
           <div aria-hidden="true" className={styles.fadeBottom} data-visible={fade.bottom} />
         </div>
       </div>

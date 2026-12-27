@@ -108,6 +108,9 @@ paths['/api/documents/{id}/checkpoint'].patch.responses = {
 }
 
 // These controls remain internal. Describe the fields clients use to select and confirm changes.
+const history = paths['/api/agent/sessions'].get
+history.parameters = [{ name: 'cursor', in: 'query', allowEmptyValue: true, description: 'Start with an empty cursor. Follow nextCursor until empty. Omit cursor for the first page as an array with inline messages.', schema: { type: 'string' } }]
+history.responses = { 200: { description: 'Up to 50 active chats, newest first. Cursor pages omit messages and set messagesOmitted.', content: jsonBody({ oneOf: [{ type: 'array', items: { type: 'object' } }, { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, nextCursor: { type: 'string' } }, required: ['items', 'nextCursor'] }] }) }, 503: unavailable, default: errorResponse }
 const chat = '/api/agent/sessions/{id}'
 const stop = paths[chat + '/stop'].post
 stop.parameters.push({ name: 'messageId', in: 'query', description: 'Stop only this assistant reply. Omit to stop the running reply in this chat.', schema: { type: 'string' } })

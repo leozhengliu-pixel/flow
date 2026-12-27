@@ -852,7 +852,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!event.type.startsWith('agent.session_') && !event.type.startsWith('agent.message_')) return;
     const id = event.aggregateId;
     if (!id) {
-      const agentSessions = await listAgentSessions();
+      const agentSessions: AgentSession[] = [];
+      let page = await listAgentSessions();
+      while (!Array.isArray(page) && page.nextCursor) {
+        agentSessions.push(...page.items);
+        page = await listAgentSessions(page.nextCursor);
+      }
+      agentSessions.push(...(Array.isArray(page) ? page : page.items));
       // Lists send long chats as summaries: chats read whole keep their messages.
       if (Array.isArray(agentSessions)) setData(current => applies(current) ? { ...current!, agentSessions: mergeAgentSessions(current!.agentSessions, agentSessions) } : current);
       return;

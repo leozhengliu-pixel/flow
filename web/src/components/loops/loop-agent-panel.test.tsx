@@ -58,6 +58,22 @@ describe('LoopAgentPanel', () => {
     api.fetchAgentStatus.mockResolvedValue({ enabled: true })
   })
 
+  it('finds the loop on a later history page and opens the conversation', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: [{ ...session([]), loopIds: [] }], nextCursor: 'older' })
+      .mockResolvedValueOnce({ items: [session([])] })
+    api.getAgentSession.mockResolvedValueOnce(session([userMessage, reply]))
+    renderPanel()
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledWith('session-1'))
+    expect(api.listAgentSessions).toHaveBeenLastCalledWith('older')
+  })
+
+  it('shows a failed history read without starting a second conversation', async () => {
+    api.listAgentSessions.mockRejectedValueOnce(new Error('busy'))
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByText("Couldn't load chat history.")).toBeVisible()
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
   it('polls a turn still running on the server and then shows the whole conversation', async () => {
     // Asked a moment ago (the stream dropped when the page moved on): its reply is still on the way.
     const asked = { ...userMessage, createdAt: new Date().toISOString() }

@@ -57,6 +57,7 @@ export function LoopAgentPanel({
   const [status, setStatus] = useState<AgentStatus>();
   const [loading, setLoading] = useState(false);
   const [scrollRequest, setScrollRequest] = useState(0);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [streamParts, setStreamParts] = useState<AgentMessagePart[]>([]);
   const [error, setError] = useState<string>();
@@ -73,6 +74,7 @@ export function LoopAgentPanel({
   const [seen, setSeen] = useState({ loopId, open });
   if (seen.loopId !== loopId || seen.open !== open) {
     setSeen({ loopId, open });
+    setHistoryFailed(false);
     if (open) setHydrated(false);
   }
 
@@ -95,19 +97,22 @@ export function LoopAgentPanel({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    listAgentSessions()
-      .then(async (sessions) => {
-        const match = (Array.isArray(sessions) ? sessions : [])
-          .filter((item) => item.loopIds?.includes(loopId))
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-        if (!match || !active) return;
-        const full = match.messages?.length ? match : await getAgentSession(match.id);
+    void (async () => {
+      let cursor = "";
+      while (active) {
+        const page = await listAgentSessions(cursor);
+        if (!active) return;
+        const match = (Array.isArray(page) ? page : page.items).find(item => item.loopIds?.includes(loopId));
+        cursor = Array.isArray(page) ? "" : page.nextCursor;
+        if (!match && cursor) continue;
+        const full = !match || match.messages?.length ? match : await getAgentSession(match.id);
         if (!active) return;
         setSession(full);
-        setMessages(full.messages ?? []);
-      })
-      .catch(() => undefined)
-      .finally(() => active && setHydrated(true));
+        setMessages(full?.messages ?? []);
+        setHydrated(true);
+        return;
+      }
+    })().catch(() => active && setHistoryFailed(true));
     return () => {
       active = false;
     };
@@ -245,13 +250,13 @@ export function LoopAgentPanel({
     <AgentPanel
       aria-label={t("Loop agent")}
       dock="right"
-      loading={!hydrated}
+      loading={!hydrated && !historyFailed}
       open={open}
       onRequestClose={onClose}
       title={heading}
       variant="sidebar"
     >
-      <EntityAgentThread
+      {historyFailed ? <div role="alert">{t("Couldn't load chat history.")}</div> : <EntityAgentThread
         approvalBusy={approvalBusy}
         conversationDraftKey={draftKey}
         emptyLabel={t("Describe what this loop should do")}
@@ -286,7 +291,7 @@ export function LoopAgentPanel({
             onToolApproval={(call, decision) => void decide(call, decision)}
           />
         )}
-      />
+      />}
     </AgentPanel>
   );
 }

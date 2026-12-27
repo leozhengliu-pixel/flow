@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRef } from 'react'
@@ -215,6 +215,27 @@ describe('AgentChatHistoryPopover', () => {
     renderPopover({ sessions: [session('x', 'Unsaved chat', MINUTE, { slugId: '' }), session('y', 'Loop builder', MINUTE, { loopIds: ['loop-1'] }), session('z', 'Saved chat', MINUTE)] })
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
+  })
+
+  it('continues on scroll and keeps earlier chats when a page fails', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
+      .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[2]], nextCursor: '' })
+    renderPopover({ sessions: [] })
+    expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    expect(screen.getByText(sessions[0].title)).toBeVisible()
+    fireEvent.click(screen.getByText('Retry'))
+    expect(await screen.findByText(sessions[2].title)).toBeVisible()
+    expect(api.listAgentSessions).toHaveBeenLastCalledWith('older')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows a failed first read instead of an empty list', async () => {
+    api.listAgentSessions.mockRejectedValueOnce(new Error('busy'))
+    renderPopover({ sessions: [] })
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(screen.queryByText('No matching history')).toBeNull()
   })
 
   it('asks the server for chats when the page loaded without them', async () => {
