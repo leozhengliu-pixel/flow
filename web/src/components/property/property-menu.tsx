@@ -250,9 +250,11 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   })
   const rows = (items: ReactElement[]) => {
     if (!longList || items.length <= 32) return items
-    const blocks = []
+    // Keep the first five blocks in normal flow. Deferring paint closer to the
+    // top changes the antialiasing of project icons on the first scroll.
+    const blocks = kind === 'project' ? items.slice(0, 5 * 32) : []
     const rowHeight = phone && !phonePopover && !embedded ? 46 : 32
-    for (let start = 0; start < items.length;) {
+    for (let start = blocks.length; start < items.length;) {
       // Keep group triggers in place so an open submenu retains its search.
       if (items[start].type === LabelGroupOption) {
         blocks.push(items[start++])

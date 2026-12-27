@@ -116,3 +116,10 @@ it('shows projects that arrive after the popover opened with a short list', () =
   rerender(menu(240))
   expect(list.querySelectorAll('button')).toHaveLength(240)
 })
+
+it('keeps the first five project blocks in normal flow and defers layout farther down', () => {
+  render(<I18nProvider><PropertyMenu embedded label="Project" options={projects}/></I18nProvider>)
+  const list = screen.getByRole('listbox')
+  expect(list.querySelectorAll(':scope > button')).toHaveLength(160)
+  expect(list.querySelectorAll(':scope > [role=presentation] > button')).toHaveLength(80)
+})
