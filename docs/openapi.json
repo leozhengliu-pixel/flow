@@ -8428,7 +8428,7 @@
     },
     "/api/documents": {
       "get": {
-        "description": "Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).",
+        "description": "Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array reads only q, teamId and archived.",
         "operationId": "get_documents",
         "parameters": [
           {
@@ -8476,7 +8476,7 @@
             "name": "filter"
           },
           {
-            "description": "Only resources of these teams (comma-separated ids).",
+            "description": "One team ID for the array or comma-separated team IDs for pages.",
             "in": "query",
             "name": "teamId",
             "schema": {
@@ -8492,13 +8492,30 @@
             }
           },
           {
-            "description": "Text search over title and content.",
+            "description": "Match the creator ID exactly.",
+            "in": "query",
+            "name": "creatorId",
+            "schema": {
+              "type": "string"
+            },
+            "x-flow-form": "connection"
+          },
+          {
+            "description": "Match the document icon exactly.",
+            "in": "query",
+            "name": "icon",
+            "schema": {
+              "type": "string"
+            },
+            "x-flow-form": "connection"
+          },
+          {
+            "description": "Case-insensitive substring in the title for pages, or in the title and content for the array.",
             "in": "query",
             "name": "q",
             "schema": {
               "type": "string"
-            },
-            "x-flow-form": "legacy"
+            }
           },
           {
             "description": "false (default) returns active documents, true only archived ones, all both.",

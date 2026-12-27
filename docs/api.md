@@ -86,7 +86,7 @@ that existed when the cursor was issued. A cursor only works with the
 | `GET /api/projects` ¹ | Project | `teamId` |
 | `GET /api/project-milestones` | ProjectMilestone | `projectId` |
 | `GET /api/initiatives` | Initiative | |
-| `GET /api/documents` ¹ | Document | `teamId` |
+| `GET /api/documents` ¹ | Document | `teamId`, `creatorId`, `icon`, `q`, `query` |
 | `GET /api/comments` | Comment | exactly one of `issueId`, `documentId`, `projectId`, `initiativeId` |
 | `GET /api/attachments` | Attachment | `issueId` and/or `url` |
 | `GET /api/customers` | Customer | |
@@ -99,6 +99,13 @@ that existed when the cursor was issued. A cursor only works with the
 directory page) unless a pagination argument (`first`, `last`, `after`,
 `before` or `orderBy`) or `connection=1` is present. The OpenAPI document
 describes both shapes (`oneOf`, and `x-flow-response-shapes` for generators).
+
+Document pages match `creatorId` and `icon` exactly. The `q` parameter matches
+a case-insensitive substring of the title. Use `query` for indexed keyword
+search across titles and content. Filters apply together. Keep them unchanged
+when using a cursor. To page with `limit` and `cursor`, also set `connection=1`.
+The array accepts only one `teamId`, `archived` (`false`, `true` or `all`) and
+`q`, which searches both title and content.
 
 With a team-restricted key, both forms of `GET /api/releases` list and count
 only issues the key can read. Labels embedded in issues omit `issueCount`.

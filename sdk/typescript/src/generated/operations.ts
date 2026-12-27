@@ -300,10 +300,16 @@ export interface GetDocumentsQuery {
   includeArchived?: boolean
   /** Filter object (JSON). Filterable fields: id, title, slugId, creator, teams, projects, issue, createdAt, updatedAt, archivedAt. Comparators: eq, neq, in, nin, lt, lte, gt, gte, eqIgnoreCase, neqIgnoreCase, startsWith, startsWithIgnoreCase, notStartsWith, endsWith, notEndsWith, contains, notContains, containsIgnoreCase, notContainsIgnoreCase, null; combine with and/or. */
   filter?: Record<string, unknown>
-  /** Only resources of these teams (comma-separated ids). */
+  /** One team ID for the array or comma-separated team IDs for pages. */
   teamId?: string
   /** Indexed title and content keyword search for connections (up to 500 candidates), with searchSnippet and matchedTerms on each match. */
   query?: string
+  /** Match the creator ID exactly. */
+  creatorId?: string
+  /** Match the document icon exactly. */
+  icon?: string
+  /** Case-insensitive substring in the title for pages, or in the title and content for the array. */
+  q?: string
 }
 
 /** Arguments of `getDocuments`. */
@@ -317,11 +323,11 @@ export interface GetDocumentsLegacyQuery {
   includeArchived?: boolean
   /** Filter object (JSON). Filterable fields: id, title, slugId, creator, teams, projects, issue, createdAt, updatedAt, archivedAt. Comparators: eq, neq, in, nin, lt, lte, gt, gte, eqIgnoreCase, neqIgnoreCase, startsWith, startsWithIgnoreCase, notStartsWith, endsWith, notEndsWith, contains, notContains, containsIgnoreCase, notContainsIgnoreCase, null; combine with and/or. */
   filter?: Record<string, unknown>
-  /** Only resources of these teams (comma-separated ids). */
+  /** One team ID for the array or comma-separated team IDs for pages. */
   teamId?: string
   /** Indexed title and content keyword search for connections (up to 500 candidates), with searchSnippet and matchedTerms on each match. */
   query?: string
-  /** Text search over title and content. */
+  /** Case-insensitive substring in the title for pages, or in the title and content for the array. */
   q?: string
   /** false (default) returns active documents, true only archived ones, all both. */
   archived?: "true" | "false" | "all"
@@ -1499,7 +1505,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array reads only q, teamId and archived.
    * Returns the connection form; `getDocumentsLegacy` returns the original response.
    */
   getDocuments(request?: GetDocumentsRequest, options?: RequestOptions): Promise<DocumentConnection> {
@@ -1509,7 +1515,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. The array reads only q, teamId and archived.
    * Returns the original response (no pagination arguments); `getDocuments` returns the connection form.
    */
   getDocumentsLegacy(request?: GetDocumentsLegacyRequest, options?: RequestOptions): Promise<Document[]> {

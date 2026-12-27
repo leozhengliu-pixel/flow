@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document pages now filter by creator ID, icon and title text before pagination and reject cursors issued for different filters.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404.
 - A database outage can now produce HTTP 503 when listing identity providers or checking workspace access during a refresh. Clients previously saw an empty list or a missing workspace.
