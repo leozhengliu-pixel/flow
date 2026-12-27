@@ -96,7 +96,6 @@ export function PulsePage(props: Props) {
   const [draft, setDraft] = useState<PulseViewDraft>(blankDraft)
   const [savingView, setSavingView] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
-  const [unsubscribedSources, setUnsubscribedSources] = useState<Set<string>>(() => new Set())
   const [activeItemId, setActiveItemId] = useState<string>()
   const [replyRequest, setReplyRequest] = useState<{ itemId: string; nonce: number }>()
   const contentRef = useRef<HTMLElement>(null)
@@ -228,7 +227,7 @@ export function PulsePage(props: Props) {
     writeViewOrder(workspaceKey, ids)
   }
 
-  const handlers = usePulseCardHandlers(props, feed, tab, setUnsubscribedSources, navigate)
+  const handlers = usePulseCardHandlers(props, feed, navigate)
   const initiativesEnabled = workspaceFeatureEnabled(data.workspaceSettings.featureFlags, 'initiatives')
   const empty = !feed.loading && !feed.error && feed.items.length === 0
 
@@ -259,7 +258,7 @@ export function PulsePage(props: Props) {
       {showWelcome && !empty && !creating && !editing && <PulseWelcomeBanner cadence={schedule} containerRef={contentRef} onConfirm={dismissWelcome}/>}
       {feed.loading && feed.items.length === 0 ? <PulseFeedSkeleton/> : feed.error && feed.items.length === 0 ? <div className="pulse-empty"><strong>{t('Could not load Pulse')}</strong><p>{feed.error}</p><div><button onClick={() => void feed.reload()} type="button">{t('Retry')}</button></div></div> : empty ? (
         <PulseEmptyState copy={emptyCopy(tab, initiativesEnabled, t, phone)} onCreate={() => setComposerOpen(true)}/>
-      ) : <PulseFeedList activeReply={replyRequest} containerRef={contentRef} data={data} feed={feed} handlers={handlers} onActivate={setActiveItemId} onCaughtUp={markTopReached} onHoverChange={changeHover} tab={tab} unsubscribedSources={unsubscribedSources}/>}
+      ) : <PulseFeedList activeReply={replyRequest} containerRef={contentRef} data={data} feed={feed} handlers={handlers} onActivate={setActiveItemId} onCaughtUp={markTopReached} onHoverChange={changeHover} tab={tab}/>}
     </section>
     <PulseComposer initiatives={initiativesEnabled ? data.initiatives : []} projects={data.projects} users={data.users}
       onCreateInitiative={props.onCreateInitiative} onCreateProject={props.onCreateProject}
@@ -269,7 +268,7 @@ export function PulsePage(props: Props) {
   </main>
 }
 
-function usePulseCardHandlers(props: Props, feed: PulseFeedState, tab: PulseRouteView, setUnsubscribed: (update: (current: Set<string>) => Set<string>) => void, navigate: (path: string) => void): PulseCardHandlers {
+function usePulseCardHandlers(props: Props, feed: PulseFeedState, navigate: (path: string) => void): PulseCardHandlers {
   const { t } = useI18n()
   const projectId = (item: PulseItem) => item.kind === 'project' ? item.update.projectId || item.source.id : item.source.id
   const initiativeId = (item: PulseItem) => item.kind === 'initiative' ? item.update.initiativeId || item.source.id : item.source.id
@@ -292,7 +291,6 @@ function usePulseCardHandlers(props: Props, feed: PulseFeedState, tab: PulseRout
     onToggleSubscription: async (item, subscribe) => {
       const subscribed = await run(() => changePulseSubscription(item.kind, item.source.id, subscribe), 'Could not update subscription')
       feed.setSubscribed(item.source.id, subscribed)
-      if (tab === 'following') setUnsubscribed(current => { const next = new Set(current); if (subscribed) next.delete(item.source.id); else next.add(item.source.id); return next })
       pulseUnread.schedule(props.data.workspace.urlKey)
     },
     onToggleTeam: async (teamId, subscribed) => {
@@ -305,7 +303,7 @@ function usePulseCardHandlers(props: Props, feed: PulseFeedState, tab: PulseRout
   }
 }
 
-function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActivate, onCaughtUp, onHoverChange, tab, unsubscribedSources }: {
+function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActivate, onCaughtUp, onHoverChange, tab }: {
   activeReply?: { itemId: string; nonce: number }
   onCaughtUp: () => void
   onHoverChange: (itemId: string, hovered: boolean) => void
@@ -315,13 +313,11 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   handlers: PulseCardHandlers
   onActivate: (itemId: string) => void
   tab: PulseRouteView
-  unsubscribedSources: Set<string>
 }) {
   const { t } = useI18n()
   const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER)
   const sentinelRef = useRef<HTMLDivElement>(null)
-  const firstId = tab === 'all' ? feed.items[0]?.id : undefined
-  useResetOnChange([tab, firstId], () => setRenderLimit(INITIAL_RENDER))
+  useResetOnChange([tab, feed.newItemsCount > 0], () => { if (!feed.newItemsCount) setRenderLimit(Math.max(INITIAL_RENDER, feed.items.length)) })
   const weekStartsOn = weekStartsOnFromSetting(data.userSettings[data.viewer.id]?.firstDay)
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
   const now = useCurrentTime()
@@ -352,7 +348,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
         {item.id === feed.lastSeenFeedItemId && <PulseLastSeenSeparator containerRef={containerRef} firstOfGroup={Boolean(group)} onReached={onCaughtUp}/>}
         {group && <li className="pulse-group-header" role="presentation"><span>{t(pulseGroupLabels[group])}</span><i/></li>}
         <li className="pulse-feed-item">
-          <PulseUpdateCard {...handlers} data={data} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && unsubscribedSources.has(item.source.id) && !item.subscribed} users={data.users} view={tab} viewer={data.viewer}/>
+          <PulseUpdateCard {...handlers} setHeld={feed.setHeld} data={data} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && item.unsubscribedHere} users={data.users} view={tab} viewer={data.viewer}/>
         </li>
       </Fragment>
     })}

@@ -255,6 +255,7 @@ describe('Pulse page', () => {
     expect(box).toHaveTextContent('Still writing')
     expect(document.querySelectorAll('[data-pulse-item]')[44]?.getAttribute('data-pulse-item')).toBe('61')
     expect(screen.getByText('Body of 60')).toBeInTheDocument()
+    expect(screen.queryByText('New update available')).not.toBeInTheDocument()
   })
 
   it('keeps open and drafted Recent threads across complete refreshes', async () => {
@@ -304,6 +305,13 @@ describe('Pulse page', () => {
     act(() => result.current.setSubscribed(local.source.id, false))
     await probeFeed()
     expect(result.current.items.map(item => item.id)).toEqual([local.id])
+    const later = pulseItem('later', new Date().toISOString(), { subscribed: false })
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([later]))
+    await probeFeed()
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toContainEqual(later)
+    await probeFeed()
+    expect(result.current.items.map(item => item.id)).toEqual([local.id])
     act(() => result.current.setSubscribed(local.source.id, true))
     await probeFeed()
     expect(result.current.items).toEqual([])
@@ -343,7 +351,7 @@ describe('Pulse page', () => {
     expect(screen.queryByText('Retry')).not.toBeInTheDocument()
   })
 
-  it('keeps For me notes and appends newly followed updates after a deletion', async () => {
+  it('keeps For me notes and offers newly followed updates after a deletion', async () => {
     const items = updates(59)
     const older = pulseItem('followed', items[10].update.createdAt)
     const fetch = vi.mocked(fetchPulseFeed)
@@ -356,7 +364,10 @@ describe('Pulse page', () => {
     act(() => result.current.setSubscribed(project.id, false))
     await act(() => result.current.loadMore())
     expect(fetch.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 60, cursor: undefined })
-    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 30), older, items[30], ...items.slice(32)].map(item => item.id))
+    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 31), ...items.slice(32)].map(item => item.id))
+    expect(result.current.newItemsCount).toBe(1)
+    await act(() => result.current.showNewItems())
+    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 10), older, ...items.slice(10, 31), ...items.slice(32)].map(item => item.id))
     expect(result.current.items[0].subscribed).toBe(false)
     expect(result.current.newItemsCount).toBe(0)
     expect(result.current.hasMore).toBe(false)
@@ -387,6 +398,10 @@ describe('Pulse page', () => {
     expect(result.current.items).toEqual([...items, ...arrivals.slice(0, 10)])
     expect(result.current.newItemsCount).toBe(10)
     expect(result.current.hasMore).toBe(false)
+    act(() => result.current.setHeld(new Set([items[89].id])))
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toEqual([...arrivals, ...items.slice(0, 79), items[89]])
+    expect(result.current.newItemsCount).toBe(0)
   })
 
   it('appends unseen entries from the second attempt without repeating the first page', async () => {
@@ -488,14 +503,21 @@ describe('Pulse page', () => {
   it.each(['following', 'popular'] as const)('keeps cards %s added while an older realtime read was running', async view => {
     const items = updates(31)
     const pending = pendingPage()
-    const promoted = pulseItem('promoted', new Date(Date.now() - 1500).toISOString())
+    const promoted = pulseItem('promoted', new Date(Date.parse(items[0].update.createdAt) - 1500).toISOString())
     vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' }))
       .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([promoted, ...items]))
     const { result } = await renderFeed(view)
     await probeFeed()
     await act(() => result.current.loadMore())
     await pending.finish(page(items.slice(0, 30), { nextCursor: 'old' }))
-    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 30), promoted, items[30]].map(item => item.id))
+    if (view === 'following') {
+      expect(result.current.items).toEqual(items)
+      expect(result.current.newItemsCount).toBe(1)
+      await act(() => result.current.showNewItems())
+      expect(result.current.items).toEqual([...items.slice(0, 2), promoted, ...items.slice(2)])
+    } else {
+      expect(result.current.items).toEqual([...items.slice(0, 30), promoted, items[30]])
+    }
     expect(result.current.newItemsCount).toBe(0)
   })
 
