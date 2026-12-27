@@ -206,7 +206,7 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 			issueRecordsErrorFor(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, struct {
+		s.writeIssueRead(w, r, struct {
 			store.IssueRecordPage
 			StatusIntervals map[string][]store.IssueStatusInterval `json:"statusIntervals"`
 		}{page, intervals})

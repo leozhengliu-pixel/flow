@@ -3,12 +3,14 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 func issuePagePeer(t *testing.T, seed func(*domain.Bootstrap)) (syncChangesPair, *http.Client, domain.User) {
@@ -61,4 +63,34 @@ func TestIssueSimilarDuringPeerLag(t *testing.T) {
 		t.Fatalf("hidden target: installed %d, held %d", base.Code, denied.Code)
 	}
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records/{id}/similar", path, p.peer.getIssueRecordSimilar, "page-second")
+}
+
+func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
+	p, client, user := issuePagePeer(t, func(data *domain.Bootstrap) {
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		data.Activities["page-first"] = []domain.ActivityEvent{{
+			ID: "page-change", Type: "issue.updated", Actor: data.Viewer, CreatedAt: time.Now().UTC(),
+			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-previous", "stateId": data.States[0].ID},
+		}}
+	})
+	groupClient, groupUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Group reader", idgen.New("groups-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	const path = "/api/issue-records?projection=list&includeStatusHistory=true&q=Orchard&sort=title&limit=2&includeTotal=true"
+	w := compareIssuePeerPage(t, p, handler, client, path, "page-previous", "page-hidden", "page-second")
+	got := decodeRecorder[struct {
+		store.IssueRecordPage
+		StatusIntervals map[string][]store.IssueStatusInterval
+	}](t, w, http.StatusOK)
+	intervals := got.StatusIntervals["page-first"]
+	if got.Total != 3 || got.NextCursor == "" || len(got.StatusIntervals) != 2 || len(intervals) != 2 || intervals[0].StateID != "page-previous" ||
+		intervals[0].ExitedAt == nil || !intervals[0].ExitedAt.Equal(intervals[1].EnteredAt) {
+		t.Fatal("expected a paged status transition")
+	}
+	compareIssuePeerPage(t, p, handler, client, path+"&cursor="+url.QueryEscape(got.NextCursor), "page-second", "page-first", "page-hidden", "page-third")
+	const groups = "/api/issue-records/groups?includeStatusHistory=true&q=Orchard&groupBy=team"
+	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":3`, p.private)
+	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
+	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-previous")
 }

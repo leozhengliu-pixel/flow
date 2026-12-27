@@ -67,6 +67,12 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		// The account selection already supplies the workspace identity.
 		rule = routeReadRule{mode: snapshotOnly}
 	}
+	if (pattern == "GET /api/issue-records" || pattern == "GET /api/issue-records/groups") &&
+		r.URL.RawPath == "" && r.Header.Get("X-Workspace-Key") == workspace {
+		if q := r.URL.Query(); q.Get("includeStatusHistory") == "true" && q.Get("releaseId") == "" && !connectionRequested(r) {
+			rule = routeReadRule{mode: snapshotOnly, cookie: true, early: true}
+		}
+	}
 	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
 		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
 	}

@@ -820,6 +820,7 @@ dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
+dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
 dialect	./cmd/server	TestIssueTaskDetailDuringPeerLag
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
