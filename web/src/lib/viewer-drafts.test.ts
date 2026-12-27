@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeBootstrap } from '@/test/fixtures'
-import { loadViewerDrafts } from './viewer-drafts'
+import { loadViewerDrafts, pendingViewerDrafts } from './viewer-drafts'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -36,6 +36,7 @@ it('keeps loaded drafts when a later page fails', async () => {
     .mockRejectedValueOnce(new Error('offline'))
   await loadViewerDrafts('workspace')(data)
   expect(data.drafts.map(draft => draft.id)).toEqual(['first'])
+  expect(pendingViewerDrafts.has(data.drafts)).toBe(true)
 })
 
 it('stops a repeated continuation without publishing partial drafts', async () => {

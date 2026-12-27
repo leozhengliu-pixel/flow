@@ -116,7 +116,7 @@ describe('Drafts row on a cold document route', () => {
     const loaded = await loadViewerDrafts(data.workspace.urlKey)(data)
     // The local issue store finds the page's checkpoint by this object, so a copy would lose it.
     expect(loaded).toBe(data)
-    expect(listDrafts).toHaveBeenCalledWith(data.workspace.urlKey, undefined)
+    expect(listDrafts).toHaveBeenCalledWith(data.workspace.urlKey, undefined, expect.any(Function))
     render(sidebarTree(loaded, 'document-detail'))
     expect(screen.getByRole('link', { name: /Drafts/ })).toHaveTextContent(/Drafts\s*1/)
   })

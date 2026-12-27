@@ -2,7 +2,7 @@ import { listDrafts } from '@/lib/api'
 import type { BootstrapData, Draft } from '@/types/flow'
 
 // Local startup loads the viewer’s drafts in the background.
-export const pendingViewerDrafts = new WeakMap<Draft[], { loading?: boolean; deleted: Set<string> }>()
+export const pendingViewerDrafts = new WeakMap<Draft[], { loading?: boolean; deleted: Set<string>; retry?: unknown; attempt?: number }>()
 export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.set(data.drafts ??= [], { deleted: new Set() })
 
 /**
@@ -13,10 +13,12 @@ export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.se
  * loaded workspace by that object, and without it the page stops following later changes.
  */
 export function loadViewerDrafts(workspaceKey: string, signal?: AbortSignal) {
-  const drafts = listDrafts(workspaceKey, signal).catch(() => undefined)
+  let retry: unknown
+  const drafts = listDrafts(workspaceKey, signal, error => { retry = error }).catch(() => undefined)
   return async (data: BootstrapData): Promise<BootstrapData> => {
     const loaded = await drafts
     if (Array.isArray(loaded)) data.drafts = loaded.filter(draft => draft.userId === data.viewer.id)
+    if (retry) pendingViewerDrafts.set(data.drafts, { deleted: new Set(), retry })
     return data
   }
 }

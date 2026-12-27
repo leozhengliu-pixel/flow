@@ -602,14 +602,21 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
   if (start === 'ordinary') vi.spyOn(resume, 'loadLocalWorkspace').mockResolvedValueOnce(data)
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
+  const actualList = api.listDrafts
   const list = vi.spyOn(api, 'listDrafts').mockImplementation(async key => {
     if (key !== 'workspace') return []
     if (start !== 'ordinary') await pending
     if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
     return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, ...rows]
   })
+  if (response === 'paged') list.mockImplementation(actualList)
   if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
   vi.stubGlobal('fetch', async (url: string) => {
+    if (response === 'paged' && url === '/api/drafts') return Response.json([saved], { headers: { 'X-Next-Cursor': 'next' } })
+    if (response === 'paged' && url === '/api/drafts?cursor=next') {
+      if (list.mock.calls.length === 1) return Response.json({}, { status: 429, headers: { 'Retry-After': '3' } })
+      return Response.json([{ ...saved, id: 'later', body: 'Later page' }])
+    }
     if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     if (url === '/api/auth/session') return Response.json(startup.session)
     if (url === '/api/account/bootstrap') return Response.json(startup.account)
@@ -633,6 +640,22 @@ it.each(['prepared', 'resumed', 'ordinary'] as const)('loads viewer drafts once 
   expect(screen.getByRole('main')).toHaveTextContent(saved.body)
   expect(screen.getByRole('main')).not.toHaveTextContent('Other account')
   expect(list).toHaveBeenCalledOnce()
+})
+
+it.each(['prepared', 'ordinary'] as const)('retries incomplete drafts after the server pause on %s startup', async start => {
+  vi.useFakeTimers()
+  const { list } = await openStoredIssues(start, 'paged')
+  await advance(0)
+  expect(list).toHaveBeenCalledOnce()
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent(saved.body)
+  await act(async () => { await receive({ type: 'draft.deleted', aggregateId: saved.id, payload: {} }) })
+  await advance(2999)
+  expect(list).toHaveBeenCalledOnce()
+  await advance(1001)
+  expect(page).toHaveTextContent('Later page')
+  expect(page).not.toHaveTextContent(saved.body)
+  expect(list).toHaveBeenCalledTimes(2)
 })
 
 it('merges startup drafts by revision and remembers single and bulk deletions', async () => {

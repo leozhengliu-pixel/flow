@@ -1247,7 +1247,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!online || !pending || pending.loading || !snapshot || snapshot.workspace.urlKey !== requestedWorkspaceKey || session?.user.id !== snapshot.viewer.id) return;
     pending.loading = true;
     const signal = currentReadSession();
-    void loadViewerDrafts(requestedWorkspaceKey, signal)({ ...snapshot }).then(({ drafts }) => {
+    void (pending.retry ? waitToRetry(signal, pending.attempt ?? 0, pending.retry) : Promise.resolve()).then(() => loadViewerDrafts(requestedWorkspaceKey, signal)({ ...snapshot }), () => snapshot).then(({ drafts }) => {
       if (signal.aborted || drafts === directoryDrafts) { pending.loading = false; return; }
       setData(current => {
         if (!current?.drafts || pendingViewerDrafts.get(current.drafts) !== pending) return current;
@@ -1256,7 +1256,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const held = merged.get(draft.id);
           if (!pending.deleted.has(draft.id) && (!held || isDraftOlder(held.updatedAt, draft.updatedAt))) merged.set(draft.id, draft);
         }
-        return { ...current, drafts: [...merged.values()] };
+        const next = [...merged.values()], partial = pendingViewerDrafts.get(drafts);
+        if (partial) pendingViewerDrafts.set(next, { ...partial, deleted: pending.deleted, attempt: (pending.attempt ?? 0) + 1 });
+        return { ...current, drafts: next };
       });
     });
   }, [online, directoryDrafts, location.key, requestedWorkspaceKey, session?.user.id, setData]);

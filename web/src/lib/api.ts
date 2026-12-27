@@ -2403,7 +2403,7 @@ export function deleteDraft(id: string, workspace?: string, updatedAt?: string):
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
-export async function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
+export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial: (error: unknown) => void = error => { throw error }): Promise<Draft[]> {
   const drafts: Draft[] = [];
   const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
   const seen = new Set<string>();
@@ -2415,6 +2415,7 @@ export async function listDrafts(workspaceKey?: string, signal?: AbortSignal): P
       onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
     }).catch(error => {
       if (!drafts.length || signal?.aborted) throw error;
+      onPartial(error);
       return null;
     });
     if (!page) break;
