@@ -284,7 +284,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (generation !== refreshGeneration.current) return
     for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
     selection.finishBulk(selected.keys())
-    if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', String(selected.size)))
+    if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', () => String(selected.size)))
   }
   useActionGroupsForSelection(['Issues', 'Projects'])
   useEffect(() => {
