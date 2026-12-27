@@ -160,6 +160,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	key := p.data.Workspace.URLKey
 	project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Orchard", "teamIds": []string{p.data.Teams[0].ID}}, key, 201)
 	issue := authRequest[domain.Issue](t, p.admin, "POST", p.host.URL+"/api/issue-records", map[string]string{"title": "Orchard", "teamId": p.data.Teams[0].ID}, key, 201)
+	seedPulseView(t, p, p.data.Viewer)
 	seedInitiativePanel(t, p, p.data.Viewer)
 	seedAdminPanels(t, p)
 	seedDocumentPanels(t, p, p.data.Viewer.ID)
@@ -238,7 +239,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/documents/panel-doc/comments",
 		"/api/documents/panel-doc/permissions",
 		historyList + "?projection=summary&limit=200", historyList + "?limit=200", historyList + "/panel-revision",
-		initiativeActivity, pulseChoice, pulseProjects, pulseDraftPage(),
+		initiativeActivity, pulseChoice, pulseProjects, pulseDraftPage(), pulseSaved,
 		"/api/pulse/feed?view=following&limit=30", "/api/pulse/feed?view=popular&limit=30",
 		"/api/initiatives/panel-initiative",
 		"/api/pulse/feed?view=all&limit=30",

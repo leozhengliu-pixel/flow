@@ -556,6 +556,7 @@ dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentFavoriteWithSelectedTeamKey
+dialect	./cmd/server	TestDocumentHistoryCheckpointDuringPeerLag
 dialect	./cmd/server	TestDocumentHistoryDuringPeerLag
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers

@@ -68,15 +68,20 @@ func checkPanelDelivery(t *testing.T, p syncChangesPair, client *http.Client, pa
 	}
 }
 
-func TestPulseViewsDuringPeerLag(t *testing.T) {
-	p := newBrowserPeer(t)
-	clients, user := peerReaders(t, p)
+func seedPulseView(t *testing.T, p syncChangesPair, user domain.User) {
+	t.Helper()
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.view", "panel-view", nil, func(data *domain.Bootstrap) error {
 		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "panel-view", Name: "Updates", Resource: "pulse", Scope: "personal", OwnerID: user.ID, Filters: []byte(`[{"field":"updateType","operator":"is","values":["initiative"]}]`)})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestPulseViewsDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	seedPulseView(t, p, user)
 	seedForwardInitiative(t, p, user)
 	handler := holdBrowserPeer(t, p)
 	for _, path := range []string{"/api/pulse/feed?view=following&limit=30", "/api/pulse/feed?view=popular&limit=30", pulseSaved, pulseDraftPage()} {
@@ -100,6 +105,9 @@ func TestPulseDeliveryDuringPeerLag(t *testing.T) {
 		handle                func(*server, http.ResponseWriter, *http.Request)
 	}{
 		{"/api/pulse/feed", "/api/pulse/feed?view=following&limit=30", "panel-update-00", (*server).getPulseFeed},
+		{"/api/pulse/feed", "/api/pulse/feed?view=popular&limit=30", "panel-update-00", (*server).getPulseFeed},
+		{"/api/pulse/feed", pulseSaved, "panel-update-00", (*server).getPulseFeed},
+		{"/api/pulse/feed", pulseDraftPage(), "panel-update-00", (*server).getPulseFeed},
 		{"/api/pulse/subscriptions/{type}/{id}", pulseChoice, `"subscribed"`, (*server).getPulseSubscription},
 		{"/api/pulse/subscriptions/initiative/{id}/project-updates", pulseProjects, `"subscribed"`, (*server).getInitiativeProjectUpdatesSubscription},
 	} {
@@ -107,6 +115,9 @@ func TestPulseDeliveryDuringPeerLag(t *testing.T) {
 			t.Run(tc.path+"/"+change, func(t *testing.T) {
 				p := newBrowserPeer(t)
 				client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", p.private)
+				if tc.path == pulseSaved {
+					seedPulseView(t, p, user)
+				}
 				seedForwardInitiative(t, p, user)
 				handler := newHandler(p.peer)
 				if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
@@ -176,41 +187,59 @@ func TestInitiativeHistoryDuringPeerLag(t *testing.T) {
 
 func TestDocumentHistoryDuringPeerLag(t *testing.T) {
 	for _, tail := range []string{"?projection=summary&limit=200", "?limit=200", "/panel-revision"} {
-		t.Run(tail, func(t *testing.T) {
-			p := newBrowserPeer(t)
-			clients, user := peerReaders(t, p)
-			installBrowserPrincipals(t, p)
-			seedDocumentPanels(t, p, user.ID)
-			handler := newHandler(p.peer)
-			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			release := holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
-			path := historyList + tail
-			if strings.HasPrefix(tail, "?projection") {
-				checkBrowserPeerPage(t, p, handler, clients[0], path, "panel-revision", "Earlier content")
-			} else {
-				checkBrowserPeerPage(t, p, handler, clients[0], path, "Earlier content")
-			}
-			comparePeerDetails(t, p, handler, clients, path)
-			release()
-			pattern, handle := "/api/documents/{id}/history", p.peer.documentContentHistory
-			if strings.HasPrefix(tail, "/") {
-				pattern += "/{revisionId}"
-				handle = p.peer.scaleRevision
-			}
-			checkPanelDelivery(t, p, clients[0], pattern, path, handle, func() error {
-				return p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.grant", "panel-doc", nil, func(data *domain.Bootstrap) error {
-					for i := range data.Documents {
-						if data.Documents[i].ID == "panel-doc" {
-							data.Documents[i].Permissions = nil
-							return nil
-						}
+		for _, change := range []string{"share", "role", "team"} {
+			t.Run(tail+"/"+change, func(t *testing.T) {
+				p := newBrowserPeer(t)
+				clients, user := peerReaders(t, p)
+				client := clients[0]
+				if change == "role" {
+					client, user = resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", p.private)
+				} else if change == "team" {
+					client = clients[3]
+				}
+				installBrowserPrincipals(t, p)
+				viewer := user.ID
+				if change != "share" {
+					viewer = p.data.Viewer.ID
+				}
+				seedHistoryDocument(t, p, viewer, change != "team")
+				handler := newHandler(p.peer)
+				if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				release := holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
+				path := historyList + tail
+				if strings.HasPrefix(tail, "?projection") {
+					checkBrowserPeerPage(t, p, handler, client, path, "panel-revision", "Earlier content")
+				} else {
+					checkBrowserPeerPage(t, p, handler, client, path, "Earlier content")
+				}
+				comparePeerDetails(t, p, handler, clients, path)
+				release()
+				pattern, handle := "/api/documents/{id}/history", p.peer.documentContentHistory
+				if strings.HasPrefix(tail, "/") {
+					pattern += "/{revisionId}"
+					handle = p.peer.scaleRevision
+				}
+				checkPanelDelivery(t, p, client, pattern, path, handle, func() error {
+					if change == "role" {
+						return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, user.ID, "member")
 					}
-					return errors.New("missing document")
-				})
-			}, "panel-revision")
-		})
+					if change == "team" {
+						return makePanelTeamPrivate(t, p)
+					}
+					return p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.grant", "panel-doc", nil, func(data *domain.Bootstrap) error {
+						for i := range data.Documents {
+							if data.Documents[i].ID == "panel-doc" {
+								data.Documents[i].Permissions = nil
+								return nil
+							}
+						}
+						return errors.New("missing document")
+					})
+				}, "panel-revision")
+			})
+		}
 	}
 }
 
@@ -233,5 +262,28 @@ func TestHistoryAndPulseRestrictedKeyDuringPeerLag(t *testing.T) {
 		if w.Code != 503 || w.Header().Get("Retry-After") == "" {
 			t.Errorf("%s restricted key: %d", path, w.Code)
 		}
+	}
+}
+
+func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc, _ := f.seed(t, "History checkpoint")
+	var fixture scalePlatformFixture
+	fixture.data.Workspace.ID, fixture.data.Workspace.URLKey = f.db.workspaceID, f.db.key
+	fixture.host = &httptest.Server{URL: f.address}
+	config := f.db.config
+	config.MaxOpenConns = 1
+	p := syncChangesPeer(t, fixture, config, "")
+	mux := http.NewServeMux()
+	installed := false
+	mux.HandleFunc("GET /api/documents/{id}/history", func(w http.ResponseWriter, r *http.Request) {
+		installed = r.Context().Value(issueReadSnapshotKey{}) == nil && r.Context().Value(installedAnchorKey{}) != nil
+		p.peer.documentContentHistory(w, r)
+	})
+	handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+	got := browserInstallGET(t, p, handler, f.owner, "/api/documents/"+doc.ID+"/history?projection=summary&limit=200")
+	head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+	if got.Code != 200 || !installed || err != nil || head.Receipt != "" {
+		t.Fatalf("history status=%d installed=%t pending=%t err=%v", got.Code, installed, head.Receipt != "", err)
 	}
 }

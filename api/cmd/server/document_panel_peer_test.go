@@ -10,13 +10,21 @@ import (
 
 func seedDocumentPanels(t *testing.T, p syncChangesPair, viewer string) {
 	t.Helper()
+	seedHistoryDocument(t, p, viewer, true)
+}
+
+func seedHistoryDocument(t *testing.T, p syncChangesPair, viewer string, restricted bool) {
+	t.Helper()
 	const id = "panel-doc"
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.document", id, nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
-		data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Panel", Creator: data.Viewer, Restricted: true, TeamIDs: []string{p.data.Teams[0].ID}, CreatedAt: now, UpdatedAt: now,
+		data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Panel", Creator: data.Viewer, Restricted: restricted, TeamIDs: []string{p.data.Teams[0].ID}, CreatedAt: now, UpdatedAt: now,
 			Revisions:   []domain.DocumentRevision{{ID: "panel-revision", DocumentID: id, Title: "Earlier", Content: "Earlier content", Author: data.Viewer, CreatedAt: now}},
 			Permissions: []domain.DocumentPermission{{ID: "panel-grant", DocumentID: id, SubjectType: "user", SubjectID: viewer, Role: "viewer", CreatedAt: now, UpdatedAt: now}},
 		})
+		if !restricted {
+			data.Documents[len(data.Documents)-1].Permissions = nil
+		}
 		if data.Comments == nil {
 			data.Comments = map[string][]domain.Comment{}
 		}
