@@ -61,13 +61,27 @@ export class PagedIssueCache {
     starts[page + 1] = starts[page] + value.items.length
     this.starts.set(group, starts)
     const latest = new Map(issuePageHierarchy(value).map(issue => [issue.id, issue]))
-    for (const rows of [details, ...Array.from(this.pages.values(), issuePageHierarchy)]) {
+    for (const rows of [issuePageHierarchy(value), details, ...Array.from(this.pages.values(), issuePageHierarchy)]) {
       for (const cached of rows) {
         const incoming = latest.get(cached.id)
         if (incoming && (cached.version ?? 0) > (incoming.version ?? 0)) latest.set(cached.id, cached)
       }
     }
     const row = (issue: Issue) => listIssue(latest.get(issue.id) ?? issue)
+    const older = (issue: Issue) => (latest.get(issue.id)?.version ?? 0) > (issue.version ?? 0)
+    const refresh = (issue: Issue) => {
+      if (!older(issue)) return issue
+      const next = row(issue)
+      return { ...next, myActivityAt: next.myActivityAt ?? issue.myActivityAt }
+    }
+    for (const [id, block] of this.pages) {
+      if (id === key || !issuePageHierarchy(block).some(older)) continue
+      block.items = block.items.map(refresh)
+      block.related = block.related?.map(refresh)
+      const size = blockBytes(block)
+      this.bytes += size - (this.sizes.get(id) ?? 0)
+      this.sizes.set(id, size)
+    }
     value = { ...value, items: value.items.map(row), related: value.related?.map(row) }
     this.bytes -= this.sizes.get(key) ?? 0
     const size = blockBytes(value)

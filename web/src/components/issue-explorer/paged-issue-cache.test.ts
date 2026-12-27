@@ -50,6 +50,10 @@ describe('bounded issue page cache', () => {
     }
     cache.put('b', 0, { items: [makeIssue({ id: 'child', version: 6 })], hasMore: false })
     expect(cache.peek('b', 0)?.items[0].version).toBe(6)
+    expect(cache.get('a', 0)?.items[0].version).toBe(6)
+    expect(cache.records().find(row => row.id === 'child')?.version).toBe(6)
+    cache.put('c', 0, { items: [makeIssue({ id: 'parent', version: 7 })], hasMore: false })
+    expect(cache.peek('a', 0)?.related?.[0].version).toBe(7)
   })
 
   it('keeps a newer page row and related issue when a bulk reply arrives late', () => {
