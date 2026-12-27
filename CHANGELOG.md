@@ -12,12 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Verification emails for invited accounts return to the pending invitation after sign-in.
 - New accounts can accept a mailed workspace invitation before creating a workspace.
 - Public links to issues and views return the shared content again; the copied address led nowhere.
+- Joining a workspace with an invite link gives the person access right away. Anyone who joined earlier but could not open the workspace can use the link again.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
 - Saving an issue draft from an older tab keeps answers for the same form.
 - Import progress, issue edit errors and chat history now use the selected language. Skipped runs explain when a bulk edit matches more than 25 issues.
-- When an issue joins an open cycle, the list loads only that issue instead of the whole cycle.
 - When an issue joins an open cycle, the list loads only that issue. If changes to more than 2,000 issues are pending, the list refreshes the cycle once.
 - The OpenAPI document and the TypeScript SDK list the `releaseId` filter for issue queries.
 - Coding session and agent task lists can load loops with long instructions.

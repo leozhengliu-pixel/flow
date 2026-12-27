@@ -103,6 +103,8 @@ func TestInviteJoinLargeDirectory(t *testing.T) {
 				return inviteJoinOutcome(t, f.scalePlatformFixture, []domain.User{f.user}, f.link, "empty members", 200, 1, 0, full)
 			}
 			got := join(false)
+			metadataReloadSourceExec(t, f.db, "DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", f.data.Workspace.ID, f.user.ID)
+			repairFixtureJournal(t, f.repository)
 			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.db.key, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
 				d.Users = slices.DeleteFunc(d.Users, func(u domain.User) bool { return u.ID == f.user.ID })
 				d.Members = []domain.WorkspaceMember{}
@@ -228,4 +230,118 @@ func TestInvitationWelcomeLockOrder(t *testing.T) {
 		t.Fatal("expected locking inbox read")
 	}
 	f.checkWelcome(t)
+}
+
+// The membership row decides access; the directory list is only a copy.
+func TestInviteJoinStoresMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name, role string
+		seed       func(*domain.Bootstrap, domain.User)
+	}{
+		{"new", "member", nil},
+		{"empty list", "member", func(d *domain.Bootstrap, _ domain.User) { d.Members = []domain.WorkspaceMember{} }},
+		{"listed without membership", "member", func(d *domain.Bootstrap, user domain.User) {
+			d.Users = append(d.Users, user)
+			d.Members = append(d.Members, domain.WorkspaceMember{User: user, Role: "admin", Status: "active", JoinedAt: d.Workspace.CreatedAt})
+		}},
+		{"managed guest", "guest", func(d *domain.Bootstrap, _ domain.User) { d.WorkspaceSettings.SCIMEnabled = true }},
+		{"managed owner", "member", func(d *domain.Bootstrap, _ domain.User) { d.WorkspaceSettings.SCIMEnabled = true }},
+		{"removed by the directory", "", func(d *domain.Bootstrap, _ domain.User) { d.WorkspaceSettings.SCIMEnabled = true }},
+		{"deleted in the directory", "", func(d *domain.Bootstrap, _ domain.User) { d.WorkspaceSettings.SCIMEnabled = true }},
+		{"invited again", "member", func(d *domain.Bootstrap, _ domain.User) { d.WorkspaceSettings.SCIMEnabled = true }},
+		{"complete writer", "member", func(d *domain.Bootstrap, _ domain.User) {
+			for i := range 8 {
+				d.Users = append(d.Users, domain.User{ID: fmt.Sprintf("directory-%d", i), Name: strings.Repeat("a", 32<<10)})
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInviteJoinFixture(t, func(d *domain.Bootstrap, user domain.User) {
+				d.Notifications = []domain.Notification{}
+				d.WorkspaceSettings.WelcomeMessageEnabled = true
+				d.WorkspaceSettings.WelcomeMessage = "Welcome"
+				if tc.seed != nil {
+					tc.seed(d, user)
+				}
+			})
+			ctx, ws := workspaceFixtureContext(t.Context()), f.data.Workspace.ID
+			if _, _, err := f.repository.WorkspaceRole(ctx, ws, f.user.ID); !errors.Is(err, store.ErrAuthForbidden) {
+				t.Fatalf("membership before joining: %v", err)
+			}
+			managed := map[string]string{"managed guest": "guest", "managed owner": "owner", "removed by the directory": "owner", "deleted in the directory": "guest", "invited again": "admin"}[tc.name]
+			if managed != "" {
+				if _, err := f.repository.CreateSCIMToken(ctx, ws, "Directory"); err != nil {
+					t.Fatal(err)
+				}
+				id, provider := idgen.New("identity_"), "scim"
+				if tc.name == "deleted in the directory" {
+					provider = "scim_deleted"
+				}
+				metadataReloadSourceExec(t, f.db, "INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,'','{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')", id, f.user.ID, provider, ws, id, id)
+				metadataReloadSourceExec(t, f.db, "INSERT INTO scim_user_roles(workspace_id,user_id,role,updated_at) VALUES(?,?,?,'2026-01-01T00:00:00Z')", ws, f.user.ID, managed)
+			}
+			if tc.role == "" || tc.name == "invited again" {
+				metadataReloadSourceExec(t, f.db, "INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) VALUES(?,?,'owner','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z')", ws, f.user.ID)
+			}
+			if tc.name == "invited again" {
+				if _, err := f.repository.Invite(ctx, ws, f.data.Viewer.ID, f.user.Email, "member", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repairFixtureJournal(t, f.repository)
+			if tc.role == "" {
+				w := httptest.NewRecorder()
+				f.service.joinOrganization(w, inviteJoinRequest(f.actor(t.Context()), f.scalePlatformFixture, f.link))
+				_, _, err := f.repository.WorkspaceRole(ctx, ws, f.user.ID)
+				if w.Code != http.StatusForbidden || !errors.Is(err, store.ErrAuthForbidden) {
+					t.Fatalf("join status=%d membership: %v", w.Code, err)
+				}
+				if d, ok, err := f.repository.WorkspaceMetadataFieldsContext(ctx, f.db.key, "users"); err != nil || !ok || userByID(&d, f.user.ID) != nil {
+					t.Fatal("a refused person was listed", err)
+				}
+				return
+			}
+			if tc.name == "complete writer" {
+				store.LowerMetadataOperationWorkForTesting(t, 17<<20)
+			}
+			for try := range 2 {
+				w := httptest.NewRecorder()
+				f.service.joinOrganization(w, inviteJoinRequest(f.actor(t.Context()), f.scalePlatformFixture, f.link))
+				var got domain.WorkspaceMembership
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Role != tc.role {
+					t.Fatalf("join %d status=%d role=%q", try+1, w.Code, got.Role)
+				}
+				role, status, err := f.repository.WorkspaceRole(ctx, ws, f.user.ID)
+				if err != nil || role != tc.role || status != "active" {
+					t.Fatalf("join %d stored role=%q status=%q: %v", try+1, role, status, err)
+				}
+			}
+			d, ok := f.repository.BootstrapForContext(ctx, f.db.key)
+			if !ok {
+				t.Fatal("workspace missing")
+			}
+			welcomes := 0
+			for _, n := range d.Notifications {
+				if n.RecipientID == f.user.ID && n.Type == "welcomeMessage" {
+					welcomes++
+				}
+			}
+			if welcomes != 1 {
+				t.Errorf("welcome notices=%d, want 1", welcomes)
+			}
+		})
+	}
+}
+
+func TestInviteJoinRefusesClosedAccount(t *testing.T) {
+	f := newInviteJoinFixture(t, nil)
+	ctx, ws := workspaceFixtureContext(t.Context()), f.data.Workspace.ID
+	metadataReloadSourceExec(t, f.db, "UPDATE auth_users SET active=0 WHERE id=?", f.user.ID)
+	repairFixtureJournal(t, f.repository)
+	if role, added, err := f.repository.AddInviteLinkMember(ctx, ws, f.user.ID); err == nil || added || role != "" {
+		t.Fatalf("closed account got role=%q added=%t: %v", role, added, err)
+	}
+	if _, _, err := f.repository.WorkspaceRole(ctx, ws, f.user.ID); !errors.Is(err, store.ErrAuthForbidden) {
+		t.Fatalf("closed account has a membership: %v", err)
+	}
 }

@@ -48,7 +48,15 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 		if !d.WorkspaceSettings.InviteLinksEnabled {
 			return errInvalid
 		}
+		empty := len(d.Members) == 0
 		materializeDevelopmentMembers(d)
+		if empty {
+			for i := range d.Members {
+				if d.Members[i].User.ID == user.ID {
+					d.Members[i].Role = "member"
+				}
+			}
+		}
 		answer = domain.WorkspaceMembership{Workspace: d.Workspace, IssueCount: len(d.Issues)}
 		for _, member := range d.Members {
 			if member.User.ID == user.ID || strings.EqualFold(member.User.Email, user.Email) {
@@ -71,6 +79,12 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 		writeError(w, http.StatusBadRequest, "This invite link is invalid or has expired")
 		return
 	}
+	if err == nil {
+		// The stored membership decides access and the answered role.
+		var added bool
+		answer.Role, added, err = repo.AddInviteLinkMember(ctx, ws.ID, user.ID)
+		joined = joined || added
+	}
 	if err == nil && joined {
 		d, ok := repo.WorkspaceMetadata(ws.URLKey)
 		_, _, announce := onboardingAnnouncementContent(&d)
@@ -89,7 +103,8 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 }
 
 func TestInviteJoinDifferential(t *testing.T) {
-	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, owner := f.data.Workspace, f.data.Viewer
 	register := func(name string) domain.User {
@@ -142,8 +157,21 @@ func TestInviteJoinDifferential(t *testing.T) {
 			if tc.name == "same person" {
 				people = append(people, user)
 			}
+			db := &scaleDatabase{config: config, key: ws.URLKey}
+			db.query(t, "SELECT 1 FROM workspace_states WHERE workspace_key=?", ws.URLKey).Close()
+			defer func() { _ = db.reader.Close() }()
+			var newcomers []string
+			for _, user := range people {
+				if _, _, err := repo.WorkspaceRole(ctx, ws.ID, user.ID); errors.Is(err, store.ErrAuthForbidden) {
+					newcomers = append(newcomers, user.ID)
+				}
+			}
 			var want string
 			for _, full := range []bool{true, false} {
+				for _, id := range newcomers {
+					metadataReloadSourceExec(t, db, "DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, id)
+				}
+				repairFixtureJournal(t, repo)
 				err := repo.MutateWorkspace(ctx, ws.URLKey, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
 					d.Users = []domain.User{owner}
 					d.Members = []domain.WorkspaceMember{{User: owner, Role: "owner", Status: "active", JoinedAt: ws.CreatedAt}}
