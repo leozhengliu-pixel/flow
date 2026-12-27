@@ -21,7 +21,7 @@ import (
 	"flow/api/internal/coding"
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
-
+	"flow/api/internal/objectstore"
 	"flow/api/internal/store"
 )
 
@@ -513,6 +513,12 @@ func (harnessReadStore) CodingSession(context.Context, string, string) (domain.C
 	return domain.CodingSession{ID: "session", SandboxID: "sandbox", Phase: domain.CodingPhaseRunning}, nil
 }
 
+type timedOutHarnessStore struct{ objectstore.Store }
+
+func (timedOutHarnessStore) Open(context.Context, string) (io.ReadCloser, string, int64, error) {
+	return nil, "", 0, &objectstore.Error{Op: "open", Err: context.DeadlineExceeded}
+}
+
 func TestCodingHarnessStateReadRecovery(t *testing.T) {
 	s := &server{uploadPath: t.TempDir(), coding: &codingServices{config: appconfig.CodingConfig{Enabled: true}, service: coding.NewService(coding.Options{Store: harnessReadStore{}})}}
 	objects, err := s.storage()
@@ -532,10 +538,37 @@ func TestCodingHarnessStateReadRecovery(t *testing.T) {
 	}
 	s.objectStore = objects
 	read(204)
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{403, "<Error><Code>AccessDenied</Code></Error>"},
+		{403, ""},
+		{404, "<Error><Code>NoSuchKey</Code></Error>"},
+		{404, ""},
+	} {
+		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		t.Cleanup(endpoint.Close)
+		remote, err := objectstore.Open(t.Context(), objectstore.Config{
+			Driver: "s3", Bucket: "state", Region: "us-east-1", Endpoint: endpoint.URL,
+			PathStyle: true, AccessKeyID: "fixture", SecretAccessKey: "fixture",
+		})
+		if err != nil {
+			t.Fatal("could not configure test storage")
+		}
+		s.objectStore = remote
+		read(204)
+	}
 	if _, err := objects.Put(t.Context(), coding.HarnessStateObjectKey("ws", "session"), strings.NewReader("saved"), "application/zstd"); err != nil {
 		t.Fatal(err)
 	}
 	s.objectStore = &failedMCPObjectStore{}
+	read(503)
+	s.objectStore = timedOutHarnessStore{objects}
 	read(503)
 	s.objectStore = objects
 	if read(200) != "saved" {

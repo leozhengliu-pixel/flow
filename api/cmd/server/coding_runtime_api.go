@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/coding"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // Runner-facing API (/internal/coding-runtime/*), authenticated with the
@@ -206,7 +206,11 @@ func (s *server) codingRuntimeGetHarnessState(w http.ResponseWriter, r *http.Req
 		return
 	}
 	reader, _, size, err := s.objectStore.Open(r.Context(), key)
-	if _, missing := errors.AsType[*types.NoSuchKey](err); err != nil && !missing && !errors.Is(err, fs.ErrNotExist) {
+	apiErr, _ := errors.AsType[smithy.APIError](err)
+	var response interface{ HTTPStatusCode() int }
+	missing := apiErr != nil && (apiErr.ErrorCode() == "NoSuchKey" || apiErr.ErrorCode() == "AccessDenied") ||
+		errors.As(err, &response) && (response.HTTPStatusCode() == http.StatusForbidden || response.HTTPStatusCode() == http.StatusNotFound)
+	if err != nil && !missing && !errors.Is(err, fs.ErrNotExist) {
 		writeError(w, http.StatusServiceUnavailable, "Could not load saved harness state")
 		return
 	}
