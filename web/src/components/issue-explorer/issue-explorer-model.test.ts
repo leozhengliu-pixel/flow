@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as api from '@/lib/api'
+import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-types'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
@@ -156,6 +158,43 @@ describe('issue explorer workflow model', () => {
     expect(explorerBoardGroupUpdate(row, 'project', 'project-none', data)).toEqual({ projectId: '' })
     expect(explorerBoardGroupUpdate(row, 'cycle', 'cycle-none', data)).toEqual({ cycleId: '' })
     expect(explorerBoardGroupUpdate(row, 'team', 'team-other', data)).toEqual({})
+  })
+
+  it.each(['copyDescriptionMarkdown', 'copyContentMarkdown', 'copyPrompt'] as const)('loads summary bodies in order for %s with at most six reads at once', async action => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const ids = Array.from({ length: 8 }, (_, i) => String(i))
+    const issuesById = new Map(ids.map(id => [id, makeIssue({ id, description: '', isSummary: true })]))
+    issuesById.set('3', makeIssue({ id: '3', description: 'Body 3' }))
+    let active = 0, peak = 0
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      return makeIssue({ id, description: 'Body ' + id })
+    })
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action, ids, data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(writeText.mock.calls[0][0].match(/Body \d/g)).toEqual(ids.map(id => 'Body ' + id))
+      expect(read).toHaveBeenCalledTimes(7)
+      expect(read).toHaveBeenCalledWith('0', undefined, data.workspace.urlKey)
+      expect(peak).toBeLessThanOrEqual(6)
+    } finally { read.mockRestore() }
+  })
+
+  it('reports a failed summary read without copying a partial selection', async () => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const issuesById = new Map([['one', makeIssue()], ['two', makeIssue({ id: 'two', isSummary: true })]])
+    const read = vi.spyOn(api, 'fetchIssueRecord').mockRejectedValue(new Error('offline'))
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await executeExplorerBulkAction({ action: 'copyPrompt', ids: ['one', 'two'], data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+      expect(writeText).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith('Could not load issue')
+    } finally { read.mockRestore(); error.mockRestore() }
   })
 
   it('executes bulk label, subscriber, batch, and clipboard actions', async () => {
