@@ -517,6 +517,8 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   deleteRows?: MyIssuesRowData[]
   onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
+  // A single issue can appear in several visible label groups.
+  ids = [...new Set(ids)]
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
