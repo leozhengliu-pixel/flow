@@ -434,9 +434,7 @@ it('ends stalled detail reads after thirty seconds and allows another action', a
 })
 
 it.each(['update', 'deletion', 'refresh'])('omits an evicted row after a remote %s in a filtered project', async kind => {
-  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
-    { id: 'high', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' },
-  ]))
+  filterHighPriority()
   const { issues, stream, patches, cache } = await openProject()
   for (const number of [1, 2, 3]) await selectRow(number)
   expect(cache.records().map(issue => issue.id)).toEqual(['row-3'])
@@ -468,4 +466,31 @@ it('checks the selection again after confirming deletion', async () => {
   await flush()
   expect(deletes).toEqual([])
   expect(screen.getByText('1 selected')).toBeVisible()
+})
+
+function filterHighPriority() {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'high', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' },
+  ]))
+}
+
+it.each([
+  ['Subscribe', 'project'],
+  ['Label', 'team'],
+  ['Label', 'priority'],
+])('checks the selected %s row when its %s changes before the detail read', async (action, field) => {
+  filterHighPriority()
+  const { issues, patches, reads } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(1)
+  await selectRow(2)
+  const row = issues[1]
+  const change = field === 'project' ? { project: { ...project, id: 'other' } }
+    : field === 'team' ? { team: { ...row.team, id: 'other' } } : { priority: 4 as const }
+  issues[1] = { ...row, ...change, version: 3 }
+  fireEvent.click(screen.getByText(action))
+  await flush()
+  expect(reads).toEqual(['row-2'])
+  expect(patches.map(patch => patch.id)).toEqual(['row-1'])
+  expect(error).toHaveBeenCalledWith('Issue changed in another session')
 })
