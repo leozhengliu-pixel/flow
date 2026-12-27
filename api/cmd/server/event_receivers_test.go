@@ -1731,28 +1731,59 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 	}
 	viewer := f.s.store.Bootstrap().Viewer
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
-		data.Notifications = append(data.Notifications, domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	pass := &webhookPass{}
-	f.s.sweepAppUserNotifications(context.WithValue(refusedHookRead(t, "ResourceComment"), webhookPassKey{}, pass), f.workspace, now)
-	if !pass.retry[webhookDeliveryID(hook.ID, "notification:note:"+now.Format(time.RFC3339Nano))] {
-		t.Fatal("comment read did not request a retry")
-	}
-	if _, ok := f.delivery(t, hook, "notification:note:"); ok {
-		t.Fatal("queued before the comment read succeeded")
-	}
-	for range 2 {
-		f.s.sweepAppUserNotifications(t.Context(), f.workspace, now)
+	peer := &server{store: f.s.store, allowedOrigin: f.s.allowedOrigin}
+	expected := map[string]string{key: issue.Title}
+	for _, read := range []string{"IssueRecord", "ResourceComment"} {
+		t.Run(read, func(t *testing.T) {
+			note := func(id string, age time.Duration) domain.Notification {
+				at := now.Add(-age)
+				return domain.Notification{ID: read + id, RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: at, UpdatedAt: at}
+			}
+			recent := note("recent", 5*time.Minute-time.Second)
+			older := note("older", 5*time.Minute)
+			expired := note("expired", 16*time.Minute)
+			if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", recent.ID, nil, func(data *domain.Bootstrap) error {
+				data.Notifications = append(data.Notifications, recent, older, expired)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			prefix := func(n domain.Notification) string { return "notification:" + n.ID + ":" }
+			f.s.sweepAppUserNotifications(refusedHookRead(t, read), f.workspace, now)
+			if _, ok := f.delivery(t, hook, prefix(recent)); ok {
+				t.Fatal("recent notification sent before the read succeeded")
+			}
+			reduced, ok := f.delivery(t, hook, prefix(older))
+			var body struct {
+				Notification struct {
+					CommentID      string
+					Issue, Comment json.RawMessage
+				}
+			}
+			if !ok || json.Unmarshal(reduced.Payload, &body) != nil || body.Notification.Comment != nil ||
+				(body.Notification.Issue != nil) != (read == "ResourceComment") || body.Notification.CommentID != comment.ID {
+				t.Fatal("expected a reduced payload with the available fields")
+			}
+			peer.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(time.Minute))
+			if got, ok := f.delivery(t, hook, prefix(recent)); !ok || !bytes.Contains(got.Payload, []byte(comment.Body)) {
+				t.Fatal("next server did not deliver the complete notification")
+			}
+			f.s.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(2*time.Minute))
+			if _, ok := f.delivery(t, hook, prefix(expired)); ok {
+				t.Fatal("sent outside the notification window")
+			}
+			if got, ok := f.delivery(t, hook, prefix(older)); !ok || got.ID != reduced.ID || !bytes.Equal(got.Payload, reduced.Payload) {
+				t.Fatal("a later sweep changed the reduced delivery")
+			}
+			expected[prefix(recent)] = comment.Body
+			expected[prefix(older)] = comment.ID
+		})
 	}
 	page, err := f.s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook.ID, Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for prefix, body := range map[string]string{key: issue.Title, "notification:note:": comment.Body} {
+	for prefix, body := range expected {
 		count := 0
 		for _, item := range page.Items {
 			if strings.HasPrefix(item.EventID, prefix) {
@@ -1760,7 +1791,7 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 			}
 		}
 		if d, ok := f.delivery(t, hook, prefix); count != 1 || !ok || !bytes.Contains(d.Payload, []byte(body)) {
-			t.Fatalf("%s: %d deliveries, expected one complete payload", prefix, count)
+			t.Fatalf("%s: %d deliveries, expected one matching payload", prefix, count)
 		}
 	}
 }
@@ -1769,13 +1800,27 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 	config := metadataPrepareDatabase(t)
 	writer := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, writer)
+	key := "hook-scheduler"
+	now := time.Now().UTC()
+	app := domain.OAuthApplication{ID: "app_shared", ClientID: "flow_client_shared", Name: "Shared", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
+	installed := f.data.Workspace.URLKey
+	local := app
+	local.ID, local.ClientID = "app_local", "flow_client_local"
+	preserved := domain.Webhook{ID: "remote_hook", ManagedBy: "application", ApplicationClientID: app.ClientID, URL: "https://example.test/old", Enabled: true, CreatedAt: now}
+	if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), installed, "test.app", local.ID, nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = append(data.OAuthApplications, local)
+		data.Webhooks = append(data.Webhooks, preserved)
+		for _, client := range []string{local.ClientID, app.ClientID} {
+			data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: "grant_" + client, ClientID: client, UserID: f.data.Viewer.ID, CreatedAt: now})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	peer := openScaleServerTestStore(t, config)
 	peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
 	s := &server{store: peer, uploadPath: t.TempDir(), authDisabled: true}
 	cleanupTestServer(t, s)
-	key := "hook-scheduler"
-	now := time.Now().UTC()
-	app := domain.OAuthApplication{ID: "app_shared", ClientID: "flow_client_shared", Name: "Shared", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
 	writes := 0
 	peer.SetWebhookSink(func(workspace string, event domain.DomainEvent) {
 		if workspace == key && event.Type == "webhook.updated" {
@@ -1797,6 +1842,12 @@ func TestWebhookSchedulerCatalogRetry(t *testing.T) {
 		}
 		if err := s.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), now.Add(time.Duration(i)*time.Minute)); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
+		}
+		if got, err := peer.WebhookForDelivery(t.Context(), installed, managedWebhookID(installed, local.ClientID)); err != nil || got.URL != local.WebhookURL {
+			t.Fatalf("minute %d local hook url=%q err=%v", i, got.URL, err)
+		}
+		if got, err := peer.WebhookForDelivery(t.Context(), installed, preserved.ID); err != nil || i == 0 && got.URL != preserved.URL || i > 0 && got.URL != app.WebhookURL {
+			t.Fatalf("minute %d remote hook url=%q err=%v", i, got.URL, err)
 		}
 		if peer.HasWorkspace(key) != (i > 0) || writes != min(i, 1) {
 			t.Fatalf("minute %d installed=%t writes=%d", i, peer.HasWorkspace(key), writes)

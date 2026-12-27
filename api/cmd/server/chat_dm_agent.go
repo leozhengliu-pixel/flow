@@ -457,7 +457,7 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 			continue
 		}
 		other, err := s.store.ChatIntegrationByID(ctx, item.Provider, item.ConnectionID)
-		if err != nil && !isNoRows(err) {
+		if err != nil && !isNoRows(err) && !errors.Is(err, store.ErrStoredValueInvalid) {
 			return nil, err
 		}
 		if err != nil || !other.Connected || other.TenantKey != record.TenantKey || other.WorkspaceKey != item.WorkspaceKey {
@@ -604,21 +604,19 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 		if err := s.chatDMPutState(ctx, record, identity.UserID, chatDMPreferenceID(record, identity.OpenID), chatDMThread{Kind: "workspace", OpenID: identity.OpenID, WorkspaceKey: target.Workspace}); err != nil {
 			return err
 		}
+		_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
 		if err := s.chatDMUpdate(ctx, record, command.MessageID, chatDMNoticeCard(chatDMText(zh, "Workspace", "工作区"), chatDMText(zh, "Flow uses "+target.Name+" in this chat. Send “switch workspace” to change it.", "这个对话使用 "+target.Name+"。发送“切换工作区”即可更改。"))); err != nil {
 			return err
 		}
 		if action.Pending != nil && action.Pending.OpenID == command.OpenID {
 			switch action.Pending.Kind {
 			case "dm_message":
-				err = s.chatDMMessage(ctx, record, job, *action.Pending)
+				return s.chatDMMessage(ctx, record, job, *action.Pending)
 			case chatGroupAgentKind:
-				err = s.chatGroupAgentMessage(ctx, record, job, *action.Pending)
+				return s.chatGroupAgentMessage(ctx, record, job, *action.Pending)
 			}
 		}
-		if err == nil {
-			_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
-		}
-		return err
+		return nil
 	case "dm_approval":
 		return s.chatDMAnswerApproval(ctx, dm, action)
 	case "dm_create":

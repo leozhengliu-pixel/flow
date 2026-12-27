@@ -444,6 +444,11 @@ func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace str
 }
 
 func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry, periodic bool) {
+	partial := false
+	if periodic && keys == nil {
+		partial = s.store.LoadMissingWorkspaces(ctx) != nil
+		keys = s.store.WorkspaceKeys()
+	}
 	if ctx.Err() != nil || len(keys) == 0 {
 		return
 	}
@@ -462,6 +467,7 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 		return
 	}
 	defer registry.close()
+	registry.partial = registry.partial || partial
 	var failed []string
 	for _, key := range keys {
 		if ctx.Err() != nil {
@@ -852,19 +858,23 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
 				"id": notification.ID, "type": action, "issueId": notification.IssueID, "commentId": notification.CommentID,
 				"actorId": notification.Actor.ID, "createdAt": notification.CreatedAt, "updatedAt": notification.UpdatedAt,
-			}, notification.IssueID, notification.CommentID)
+			}, notification.IssueID, notification.CommentID, now.Sub(notification.UpdatedAt) >= 5*time.Minute)
 		}
 	}
 }
 
-func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string) {
+func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string, allowReduced bool) {
 	teams := []string{}
 	if issueID != "" {
 		// The installation's list also names the public teams it may read. The
 		// managed webhook has the teams of the last reconcile.
 		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+			if replayLookupUnavailable(err) {
+				if !allowReduced {
+					retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+					return
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				return
 			}
 			// Without the issue's content; each attempt looks for its team.
@@ -880,8 +890,12 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
+		} else if replayLookupUnavailable(err) {
+			if !allowReduced {
+				retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+				return
+			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
-			retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
 			return
 		}
 	}
@@ -963,7 +977,7 @@ func (s *server) dispatchAppAssignmentNotifications(ctx context.Context, workspa
 				}
 				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], change.action, event.ID+":"+field+":"+change.action, map[string]any{
 					"id": event.ID + ":" + field, "type": change.action, "issueId": event.AggregateID, "actorId": event.ActorID, "createdAt": event.CreatedAt, "field": field,
-				}, event.AggregateID, "")
+				}, event.AggregateID, "", false)
 			}
 		}
 	}

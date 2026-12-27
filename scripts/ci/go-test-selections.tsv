@@ -297,6 +297,7 @@ dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
+dialect	./cmd/server	TestChatDMPendingWorkspaceCardRetry
 dialect	./cmd/server	TestChatDMReplyChecksWorkspaceAtSessionCreation
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyKeepsDestinationWorkspace
@@ -306,6 +307,7 @@ dialect	./cmd/server	TestChatDMReplyTurnAfterExpiredAttempt
 dialect	./cmd/server	TestChatDMReplyUpdateAttempts
 dialect	./cmd/server	TestChatDMResumedAnswerReadMarker
 dialect	./cmd/server	TestChatDMRetryAfterAnswerEdit
+dialect	./cmd/server	TestChatDMSecondaryIntegrationRead
 dialect	./cmd/server	TestChatDMWorkerAnswerReadLifetime
 dialect	./cmd/server	TestChatDMWorkerRefusalReleasesThread
 dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
@@ -380,6 +382,7 @@ dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
 dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWebhookReadRetry
+dialect	./cmd/server	TestChatWebhookStoredRecordDecode
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
