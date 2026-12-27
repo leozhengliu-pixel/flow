@@ -1179,7 +1179,8 @@ async function pickOption(name: string) {
 async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
   const board = mode === 'drag'
   const durable = mode === 'close' || mode === 'unsupported'
-  const gate = Promise.withResolvers<void>()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
   const pending: OutboxEdit[] = [], writes: { id: string; input: IssueUpdateInput; key: string | null }[] = []
   const rows: Issue[] = []
   let data!: BootstrapData, offline = false
@@ -1199,7 +1200,7 @@ async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
     },
     async edit(id, input, key) {
       writes.push({ id, input, key })
-      if (!durable && writes.length === 1) await gate.promise
+      if (!durable && writes.length === 1) await gate
       if (offline) throw new TypeError('Failed to fetch')
       if (mode === 'unsupported' && input.addedLabelIds) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
       if (mode === 'rollback' && input.stateId) return Response.json({ error: 'Invalid' }, { status: 400 })
@@ -1217,11 +1218,11 @@ async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
       return Response.json(row)
     },
   })
-  return { gate, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
+  return { release, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
 }
 
 it('removes the preceding queued label on a second board drop into No label', async () => {
-  const { gate, writes, rows } = await labelList('drag')
+  const { release, writes, rows } = await labelList('drag')
   const card = (n: number) => document.querySelector<HTMLElement>('[data-board-card][aria-label^="TST-' + n + ' "]')!
   const drag = async (n: number) => {
     const event = { dataTransfer: { setData() {} } }
@@ -1233,7 +1234,7 @@ it('removes the preceding queued label on a second board drop into No label', as
   }
   await drag(2)
   await drag(3)
-  gate.resolve()
+  release()
   await advance(6000)
   expect(writes.filter(w => w.input.removedLabelIds).map(w => w.input)).toEqual([{ removedLabelIds: ['Berry'] }])
   expect(rows[0].labels.map(l => l.id)).toEqual(['Cherry'])
@@ -1241,14 +1242,14 @@ it('removes the preceding queued label on a second board drop into No label', as
 })
 
 it('keeps a confirmed label visible after a status rollback', async () => {
-  const { gate, rows, writes } = await labelList('rollback')
+  const { release, rows, writes } = await labelList('rollback')
   fireEvent.click(issueRow().querySelector('[role="checkbox"]')!)
   fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
   await pickOption('Change or add labels')
   await pickOption('Berry')
   fireEvent.click(issueRow().querySelector('[data-property="status"]')!)
   await pickOption('Todo')
-  gate.resolve()
+  release()
   await advance(8500)
   expect(writes.map(w => w.input.stateId)).toEqual([undefined, 'todo'])
   expect(rows[0].labels.map(l => l.id)).toEqual(['Apricot', 'Berry'])
