@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 57,
+		waitEvents.reason:    7, waitResources.reason: 28, waitSettings.reason: 56,
 		waitAccount.reason: 9, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -60,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
-		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
+		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}
@@ -94,6 +94,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/account/data-exports",
 		"GET /api/coding/environments/{id}/snapshots",
 		"GET /api/coding/snapshots/{id}/logs",
+		"GET /api/coding/environments/{id}",
 		"GET /api/workspace/preferences", "GET /api/resource-windows/members",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
 		"GET /api/agent-tasks/{id}", "GET /api/agent/sessions/{id}", "GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
@@ -279,6 +280,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/coding/environments/env/snapshots?limit=10", installedWait},
 		{"/api/coding/snapshots/build/logs", snapshotOnly},
 		{"/api/coding/snapshots/build/logs?follow=true", installedWait},
+		{"/api/coding/environments/env", snapshotOnly},
+		{"/api/coding/environments/env?archived=true", installedWait},
 		{"/api/workspace/preferences", snapshotOnly},
 		{"/api/workspace/preferences?x=1", installedWait},
 		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=rjg%3A1", snapshotOnly},

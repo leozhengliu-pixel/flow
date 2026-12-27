@@ -474,7 +474,7 @@ func (s *server) getCodingEnvironment(w http.ResponseWriter, r *http.Request) {
 		writeCodingEnvironmentError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, environment)
+	s.writeIssueRead(w, r, environment)
 }
 
 // codingEnvironmentFields are the fields create and PATCH accept.

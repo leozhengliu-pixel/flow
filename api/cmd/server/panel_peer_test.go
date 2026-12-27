@@ -76,3 +76,18 @@ func TestCodingSnapshotLogsDuringPeerLag(t *testing.T) {
 		return err
 	})
 }
+
+func TestCodingEnvironmentDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	snapshot := panelSnapshot(t, p, p.data.Viewer.ID)
+	handler := holdBrowserPeer(t, p)
+	proposal := &domain.CodingEnvironmentProposal{SessionID: idgen.New("proposal-"), Explanation: "Install dependencies"}
+	if _, err := p.repository.SetCodingEnvironmentProposal(t.Context(), p.data.Workspace.URLKey, snapshot.EnvironmentID, proposal); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/coding/environments/" + snapshot.EnvironmentID
+	checkBrowserPeerPage(t, p, handler, clients[0], path, proposal.SessionID)
+	comparePeerDetails(t, p, handler, clients, path)
+	revokeBrowserPeerRead(t, p, clients[0], user, "/api/coding/environments/{id}", path, p.peer.getCodingEnvironment, proposal.SessionID)
+}
