@@ -135,3 +135,26 @@ test('an Idempotency-Key stays within the 160 characters Flow accepts', () => {
   assert.equal(key, idempotencyKey('agent_run_'.padEnd(120, 'x'), 'call_'.padEnd(80, 'y'), 'save_issue', { title: 'Bug' }))
   assert.notEqual(idempotencyKey('r', 'c', 'save_issue', { title: 'A' }), idempotencyKey('r', 'c', 'save_issue', { title: 'B' }))
 })
+
+test('later turns reuse a comment key only for the same call and arguments', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const context = newRunContext('s', 'comment on the document', [])
+  const args = { documentId: 'doc', body: 'Ready' }
+  const call = (callId: string, input = args) => ({ callId, name: 'save_comment', arguments: JSON.stringify(input) })
+  const key = async (input = args) => (await server.toolMetaResolver({
+    runContext: { context }, toolName: 'save_comment', arguments: input,
+  }))?.['flow/idempotency-key']
+
+  context.turns.push([call('a')])
+  const first = await key()
+  assert.equal(first, idempotencyKey('run', 'a', 'save_comment', args))
+  context.turns.push([call('a')])
+  assert.equal(await key(), first)
+  context.turns.push([call('a'), call('b')])
+  assert.equal(await key(), first)
+  assert.equal(await key(), idempotencyKey('run', 'b', 'save_comment', args))
+  assert.equal(await key(), undefined)
+  const changed = { ...args, body: 'Updated' }
+  context.turns.push([call('a', changed)])
+  assert.equal(await key(changed), idempotencyKey('run', 'a', 'save_comment', changed))
+})

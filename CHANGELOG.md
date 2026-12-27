@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.
 - When a worker disconnects after saving a chat answer, the server completes the recovered run.
 - Issue submenus keep focus on the control you choose while the menu opens.

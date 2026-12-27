@@ -84,15 +84,15 @@ export function idempotencyKey(runId: string, callId: string, tool: string, args
  * yet in this process. The SDK hands the meta resolver the tool and arguments, not the call id; the model observer
  * records every turn's calls (context.turns) before the runner runs them.
  */
-const claimedCalls = new WeakMap<FlowRunContext, Set<string>>()
+const claimedCalls = new WeakMap<FlowRunContext, Set<TurnCall>>()
 function turnCall(context: FlowRunContext, tool: string, args: unknown): TurnCall | undefined {
   const wanted = canonicalJson(args ?? {})
   let claimed = claimedCalls.get(context)
   if (!claimed) claimedCalls.set(context, (claimed = new Set()))
   for (const turn of [...(context.turns ?? [])].reverse()) {
-    const call = turn.find(call => call.name === tool && !claimed.has(call.callId) && canonicalJson(parsedArguments(call.arguments)) === wanted)
+    const call = turn.find(call => call.name === tool && !claimed.has(call) && canonicalJson(parsedArguments(call.arguments)) === wanted)
     if (call) {
-      claimed.add(call.callId)
+      claimed.add(call)
       return call
     }
   }
