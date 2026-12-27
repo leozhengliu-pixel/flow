@@ -55,6 +55,8 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
+	DeleteRoot     string
+	ExtraDeletes   []*domain.DomainEvent
 	Revocations    []domain.WebhookDelivery
 	projectDisplay projectDisplayReceipt
 	event          string
@@ -69,6 +71,7 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 }
 
 func (p *PostCommitPlan) Reset() {
+	p.DeleteRoot, p.ExtraDeletes = "", nil
 	p.Revocations = nil
 	p.jobs = p.jobs[:0]
 	p.projectDisplay = projectDisplayReceipt{}
