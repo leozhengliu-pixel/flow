@@ -22,18 +22,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Closing the panel on the cycle detail page stops new graph requests. Changing priority or order alone leaves the graph in place.
 - Creating, editing or deleting a meeting usually avoids loading the full issue list and its discussions.
-- When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues and comments.
+- When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues. For updates, it may still load other visible comments.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
 - Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
-- Workflow runs and retries normally skip unrelated issues. New workflow issues follow the workspace sequence after deletions. If a proposed issue ID or identifier is already in use, the run reads the full workspace before retrying.
+- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, automatic creation uses the first number above the workspace sequence for which the number, issue ID and team identifier are all free, including after imports and deletions.
 - Dashboards count each issue and its estimate once per label.
 - Dashboards with only issue counts can now calculate totals in the database without loading issue descriptions or discussions.
 - Joining a workspace through an invite link usually skips unrelated issues and comments.
 - Team edits skip unrelated issues and comments. Making a team private checks only that team’s issues for nonmember assignees and subscribers.
 - Customer merges within the record limits skip unrelated issues and comments when customer requests cover the project links.
-- Saving SLA rules uses the priority index for priority-only filters and matches issues using current label names and statuses.
-- Coding session starts and availability checks on issues and reviews normally skip unrelated issues and comments.
+- Saving SLA rules can use the priority index for priority-only filters and matches current label names and statuses. An enabled rule without filters can require checking every issue.
+- Coding session starts and availability checks usually skip unrelated issue details. Before filtering by team, Flow can load issues for up to 30 recent sessions.
+- Starting a coding session from a review follows the review page’s lookup order, checking the exact ID before the slug.
+- Looking up an issue by a previous identifier now reads the current record from storage.
 - When you start a coding session with a team-limited API key, Flow can now recognize edit access inherited from a parent issue on another team.
 - Webhook tests and redeliveries report delivery lookup failures. Developer token requests stop on database read errors and can replace an unreadable saved token.
 - Several settings pages, including identity providers and OAuth applications, now load less issue and comment data.
@@ -41,7 +43,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - During a workspace refresh, you can open an individual agent conversation, view activity on an issue task and see suggested actions for issue comments.
 - Workspace preferences and the unfiltered people picker can load during a refresh.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP read tools, including issue lists and issue details, have a one-minute limit. On timeout, Flow asks you to retry.
+- Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
 - During a refresh, browsers can open or resume some live connections for paged issue lists. They can also fetch sync manifests for the projects and initiatives pages.
@@ -58,7 +60,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Syncing a review and reporting a deploy preview skip unrelated issues and comments.
 - Flow skips unrelated issues and comments when you open or submit a review, post a review comment or resolve a thread.
 - Capacity estimates for a visible cycle use its team’s history. Template lists and notification delivery history for signed-in browser users load fewer records.
-- Editing a review no longer loads unrelated issues and comments.
+- Editing a review counts each linked issue once. Large sets of distinct links can still require a full workspace read.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
 - Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.
