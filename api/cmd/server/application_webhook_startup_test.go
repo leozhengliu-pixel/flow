@@ -17,9 +17,7 @@ import (
 func TestApplicationWebhookStartup(t *testing.T) {
 	p := newIssueUpdatePeers(t)
 	ctx, ws := t.Context(), p.workspace
-	if err := p.service.stopDeliveryScheduler(ctx); err != nil {
-		t.Fatal(err)
-	}
+	<-p.service.backgroundWork().stop()
 	p.seed(t, "edit-team", [2]string{"during-startup"})
 	teams, err := p.writer.ApplicationGrantTeams(ctx, ws, []string{p.data.Viewer.ID}, true)
 	if err != nil {
@@ -33,7 +31,7 @@ func TestApplicationWebhookStartup(t *testing.T) {
 			if i < 2 {
 				id := fmt.Sprintf("initiative_startup_%d", i)
 				project.Initiatives = []string{id}
-				b.Initiatives = append(b.Initiatives, domain.Initiative{ID: id, Name: "Startup", Creator: b.Viewer})
+				b.Initiatives = append(b.Initiatives, domain.Initiative{ID: id, Name: "Startup", Creator: b.Viewer, ProjectIDs: []string{}})
 			}
 			b.Projects = append(b.Projects, project)
 		}
@@ -43,6 +41,9 @@ func TestApplicationWebhookStartup(t *testing.T) {
 				WebhookEnabled: true, WebhookURL: "https://example.test/" + id, WebhookResourceTypes: []string{"Issue"}}
 			b.OAuthApplications = append(b.OAuthApplications, app)
 			b.OAuthAuthorizations = append(b.OAuthAuthorizations, domain.OAuthAuthorization{ID: "grant-" + id, ClientID: id, UserID: p.data.Viewer.ID, Scopes: []string{"read"}})
+			if i == changed-1 {
+				continue // The last batch creates a hook.
+			}
 			hook := domain.Webhook{ID: managedWebhookID(ws, id), ApplicationID: app.ID, ApplicationClientID: id, ManagedBy: "application",
 				URL: app.WebhookURL, Enabled: true, Name: id, TeamRestriction: "selected", TeamIDs: teams[p.data.Viewer.ID], ResourceTypes: []string{"issues"}}
 			if i < changed {
@@ -74,8 +75,27 @@ func TestApplicationWebhookStartup(t *testing.T) {
 			break
 		}
 	}
-	var locks, roots, writes, events, rowLocks atomic.Int64
-	observe := store.WithSQLStatementObserver(ctx, func(q string) {
+	linkCount := func(repo *store.SQLiteStore) int {
+		data, ok, err := repo.WorkspaceMetadataFieldsScoped(ctx, ws, store.MetadataRecordScope{Fields: []string{"initiatives"}}, "initiatives")
+		if !ok || err != nil {
+			t.Fatal("read committed initiatives", err)
+		}
+		n := 0
+		for _, item := range data.Initiatives {
+			if strings.HasPrefix(item.ID, "initiative_startup_") && len(item.ProjectIDs) == 1 && item.ProjectIDs[0] == strings.Replace(item.ID, "initiative_", "project_", 1) {
+				n++
+			}
+		}
+		return n
+	}
+	var locks, roots, writes, events, rowLocks, batches atomic.Int64
+	observe := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (") && len(args) > 2 && args[1] == "webhooks" {
+			batches.Add(1)
+			if len(args)-2 > store.MetadataRecordBatchMaxKeys && p.config.Driver != "sqlite" {
+				t.Error("oversized hook batch")
+			}
+		}
 		if strings.Contains(q, "FOR UPDATE") {
 			if strings.Contains(q, "FROM workspace_states ") {
 				roots.Add(1)
@@ -86,11 +106,17 @@ func TestApplicationWebhookStartup(t *testing.T) {
 		}
 		if strings.HasPrefix(q, "INSERT INTO workspace_metadata_records") || strings.HasPrefix(q, "UPDATE workspace_metadata_records ") || strings.HasPrefix(q, "DELETE FROM workspace_metadata_records ") {
 			writes.Add(1)
+			if len(args) > 2 && args[2] == managedWebhookID(ws, client(changed)) {
+				t.Error("wrote unchanged webhook")
+			}
 		}
 	})
 	started, resume := make(chan struct{}), make(chan struct{})
 	done := make(chan struct{}, 2)
 	replicas := []*store.SQLiteStore{openScaleServerTestStore(t, p.config), openScaleServerTestStore(t, p.config)}
+	if linkCount(replicas[0]) != 0 {
+		t.Fatal("expected pending initiative links")
+	}
 	for _, repo := range replicas {
 		if !repo.SmallRecordWritesEnabled() || !repo.RecordJournalReady() {
 			t.Fatal("expected journaled bounded metadata")
@@ -99,6 +125,7 @@ func TestApplicationWebhookStartup(t *testing.T) {
 			locks.Add(1)
 			return run()
 		}))
+		repo.SetWebhookSink(func(string, domain.DomainEvent) {})
 		repo.SetRealtimeSink(func(key string, e domain.RealtimeEvent) {
 			if key == ws && e.Type == "webhook.updated" && e.AggregateID == "application_webhooks" && events.Add(1) == 1 {
 				close(started)
@@ -144,6 +171,9 @@ func TestApplicationWebhookStartup(t *testing.T) {
 		}
 	}
 	t.Logf("process=%d coordinator=%d root=%d record locking statements=%d writes=%d events=%d", process, locks.Load(), roots.Load(), rowLocks.Load(), writes.Load(), events.Load())
+	if batches.Load() < 2 || p.config.Driver != "sqlite" && rowLocks.Load() < 2 {
+		t.Error("expected record locks for both batches")
+	}
 	if process != 0 || locks.Load() != 0 || roots.Load() != 0 || writes.Load() != changed || events.Load() != 2 {
 		t.Error("expected two record batches with no workspace lock")
 	}
@@ -153,17 +183,13 @@ func TestApplicationWebhookStartup(t *testing.T) {
 		}
 	}
 	fresh := openScaleServerTestStore(t, p.config)
-	data, ok, err := fresh.WorkspaceMetadataFieldsScoped(ctx, ws, store.MetadataRecordScope{Fields: []string{"initiatives", "webhooks"}}, "initiatives", "webhooks")
-	if !ok || err != nil {
-		t.Fatal("read committed records", err)
+	linked, current := linkCount(fresh), 0
+	hooks, found, err := fresh.BeginApplicationWebhookReconcileRead(ctx, ws, true)
+	if err != nil || !found {
+		t.Fatal("read committed hooks", err)
 	}
-	var linked, current int
-	for _, item := range data.Initiatives {
-		if strings.HasPrefix(item.ID, "initiative_startup_") && len(item.ProjectIDs) == 1 {
-			linked++
-		}
-	}
-	for _, hook := range data.Webhooks {
+	defer hooks.Close()
+	for _, hook := range hooks.Data.Webhooks {
 		if strings.HasPrefix(hook.Name, "startup-") && hook.Name == hook.ApplicationClientID {
 			current++
 		}
@@ -171,6 +197,10 @@ func TestApplicationWebhookStartup(t *testing.T) {
 	if linked != 2 || current != changed+1 {
 		t.Fatalf("linked=%d current=%d", linked, current)
 	}
+	fresh.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error {
+		t.Error("clean pass took workspace lock")
+		return store.ErrConcurrentWrite
+	}))
 	var mutations int
 	clean := store.WithSQLStatementObserver(ctx, func(q string) {
 		if strings.Contains(q, "FOR UPDATE") || strings.Contains(q, "FOR SHARE") || strings.HasPrefix(q, "INSERT ") || strings.HasPrefix(q, "UPDATE ") || strings.HasPrefix(q, "DELETE ") {
