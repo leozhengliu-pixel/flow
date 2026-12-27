@@ -217,6 +217,16 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
   })
 
+  it('finds the oldest of 60 chats by typing without clicking for more', async () => {
+    const user = userEvent.setup()
+    const chats = Array.from({ length: 60 }, (_, i) => session(String(i), `Discussion ${i}`, (i + 1) * HOUR))
+    api.listAgentSessions.mockResolvedValue(chats)
+    const { onSelect } = renderPopover({ sessions: chats.slice(0, 50) })
+    await user.keyboard('Discussion 59')
+    expect(await screen.findByRole('option')).toHaveTextContent('Discussion 59')
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it('asks the server for chats when the page loaded without them', async () => {
     api.listAgentSessions.mockResolvedValue([session('late', 'Loaded on open', 3 * HOUR)])
     renderPopover({ sessions: [] })
