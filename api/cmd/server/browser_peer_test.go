@@ -77,6 +77,7 @@ func startBrowserInstall(t *testing.T, peer *server, key string) func() {
 			t.Error(load.err)
 		}
 	})
+	return resume
 }
 
 // Release the installer only when the request joins its wait.
