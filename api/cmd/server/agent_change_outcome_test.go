@@ -705,3 +705,63 @@ func TestAgentChangeRequestedSteps(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentUndoInheritedEstimateMove(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	createTeam := func(key string) string {
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{"name": key, "key": key}, ws, http.StatusCreated).ID
+	}
+	source, parent, child := createTeam("ESTA"), createTeam("ESTB"), createTeam("ESTC")
+	settings := func(id string, body map[string]any) {
+		authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, f.host.URL+"/api/teams/"+id+"/settings", body, ws, http.StatusOK)
+	}
+	settings(source, map[string]any{"estimateType": "flow"})
+	settings(parent, map[string]any{"estimateType": "notUsed"})
+	settings(child, map[string]any{"estimateType": "flow"})
+	settings(child, map[string]any{"parentTeamId": parent})
+	path := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, path, map[string]any{"title": "Move", "teamId": source, "estimate": 3}, ws, http.StatusCreated)
+	before, _ := agentSnapshotOf(issue, "")
+	capture := &agentChangeCapture{entity: "issue", action: "updated", before: &before, args: map[string]any{"id": issue.ID, "team": child}}
+	if _, err := f.service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, "save_issue", capture.args); err != nil {
+		t.Fatal(err)
+	}
+	call := domain.AgentToolCall{Name: "save_issue", Change: finishAgentChange(ws, capture, nil)}
+	if !slices.Contains(call.Change.Fields, "team") || !slices.Contains(call.Change.Fields, "estimate") {
+		t.Fatalf("move fields %v", call.Change.Fields)
+	}
+	check := func(team string, estimate *float64) {
+		t.Helper()
+		got, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+		if err != nil || got.Team.ID != team || (estimate == nil) != (got.Estimate == nil) || estimate != nil && *estimate != *got.Estimate {
+			t.Fatalf("team %s estimate %v err %v", got.Team.ID, got.Estimate, err)
+		}
+	}
+	check(child, nil)
+	for _, undo := range []bool{true, false} {
+		change, err := f.service.applyAgentChange(ctx, actor, call, undo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.Change = &change
+		if undo {
+			check(source, new(3.0))
+		} else {
+			check(child, nil)
+		}
+	}
+	for _, later := range []map[string]any{{"estimate": 5}, {"teamId": parent}} {
+		authRequest[domain.Issue](t, f.admin, http.MethodPatch, path+"/"+issue.ID, later, ws, http.StatusOK)
+		if _, err := f.service.applyAgentChange(ctx, actor, call, true); err == nil {
+			t.Fatal("expected move conflict after later edit")
+		}
+		if later["estimate"] != nil {
+			check(child, new(5.0))
+		} else {
+			check(parent, nil)
+		}
+	}
+}

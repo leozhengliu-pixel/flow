@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import * as dialogs from '@/components/ui/action-dialog-service'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
@@ -29,6 +30,7 @@ function Register({ context }: { context?: CommandContext }) {
 }
 
 function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = {}, bootstrap = data, navigate?: (path: string) => void) {
+  const onDeleteIssues = vi.fn().mockResolvedValue(undefined)
   const onAskAgent = vi.fn()
   const onAskAgentQuery = vi.fn()
   const onOpenAgentSession = vi.fn()
@@ -41,7 +43,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     const [open, setOpen] = useState(true)
     return <>
       <Register context={context}/>
-      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues}
+      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues} onDeleteIssues={onDeleteIssues}
         documentHost={navigate ? { reload: async () => undefined, navigate } : undefined}
         onCreateIssue={noop} onCreateIssueTemplate={noop} onCreateProject={noop} onCreateView={noop} onCreateInitiative={noop} onSearchWorkspace={noop}
         onNavigateInbox={noop} onNavigateMyIssues={noop} onNavigateProjects={noop} onNavigateInitiatives={noop} onNavigateViews={noop} onNavigateMembers={noop}
@@ -50,7 +52,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     </>
   }
   render(<MemoryRouter><I18nProvider><Harness/></I18nProvider></MemoryRouter>)
-  return { onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
+  return { onDeleteIssues, onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
 }
 
 const input = () => document.querySelector<HTMLInputElement>('[cmdk-input]')!
@@ -141,6 +143,22 @@ describe('context-aware command menu', () => {
     await user.click(screen.getByRole('option', { name: /Change priority…/ }))
     await user.click(screen.getByRole('option', { name: /Urgent/ }))
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
+  })
+
+  it.each(['cycle', 'list', 'repeated'])('deletes through the global command with one selection confirmation (%s)', async page => {
+    const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+    onTestFinished(() => { confirm.mockRestore() })
+    const rows = [first, second].map((issue, index) => issueToExplorerRow({ ...issue, version: index + 3 }, 'workspace'))
+    const onAction = vi.fn()
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={page === 'repeated' ? [...rows, rows[0]] : rows}
+      destructiveActions={page === 'cycle' ? ['archive'] : ['archive', 'delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
+    expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+    const { user, onDeleteIssues } = setup(getCommandContext())
+    expect(screen.getByRole('option', { name: /^Archive/ })).toBeVisible()
+    await user.click(screen.getByRole('option', { name: /^Delete/ }))
+    expect(onDeleteIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], { 'issue-1': 3, 'issue-2': 4 })
+    expect(onAction).not.toHaveBeenCalled()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('Delete 2 issues?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))
   })
 
   it('keeps the displayed selection versions when the command menu has newer details', async () => {

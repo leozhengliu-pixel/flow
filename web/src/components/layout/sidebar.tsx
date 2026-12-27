@@ -1,3 +1,4 @@
+import { savedViewLink } from '@/lib/search-result-link'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ProjectGlyph } from "@/components/views/project-glyph";
@@ -93,13 +94,13 @@ import {
   myIssuesPath,
   projectsPath,
   projectPath,
-  projectSavedViewPath,
   pulsePath,
   releasePipelinesPath,
   releasePipelinePath,
   releasePath,
   reviewsPath,
   settingsPath,
+  labelPath,
   integrationSettingsPath,
   teamCyclesPath,
   teamHomePath,
@@ -109,8 +110,6 @@ import {
   teamsPath,
   teamViewsPath,
   upcomingCyclePath,
-  workspaceSavedViewPath,
-  savedViewPathId,
   workspaceViewsPath,
   loopsPath,
   teamTriagePath,
@@ -1333,10 +1332,7 @@ export function favoriteDescriptor(
     if (label)
       return {
         favorite,
-        href: settingsPath(
-          workspaceSlug,
-          label.resourceType === "project" ? "project-labels" : "issue-labels",
-        ),
+        href: labelPath(workspaceSlug, label.resourceType ?? "issue", label.name, label, data.labels),
         icon: (
           <span
             className="sidebar-favorite-label-dot"
@@ -1362,18 +1358,9 @@ export function favoriteDescriptor(
       (item) => item.id === favorite.resourceId,
     );
     if (view) {
-      const project = view.projectId
-        ? data.projects.find((item) => item.id === view.projectId)
-        : undefined;
       return {
         favorite,
-        href: project
-          ? projectSavedViewPath(
-              workspaceSlug,
-              project.slugId,
-              savedViewPathId(view),
-            )
-          : workspaceSavedViewPath(workspaceSlug, savedViewPathId(view)),
+        href: savedViewLink(data, view),
         icon: <ViewGlyph color={view.color} icon={view.icon} />,
         title: view.name,
       };

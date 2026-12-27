@@ -84,6 +84,13 @@ describe('forced permission invalidation', () => {
     expect(open('viewer-a')).toBe(state)
   })
 
+  it('discards unmounted lists after selection deletion in that workspace', () => {
+    const state = open('viewer-a'), unrelated = open('viewer-a', 'ws-2', 'other')
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'acme', removedIssueIds: ['parent', 'child'] } }))
+    expect(open('viewer-a')).not.toBe(state)
+    expect(open('viewer-a', 'ws-2', 'other')).toBe(unrelated)
+  })
+
   it('discards unmounted lists after a label deletion', () => {
     const state = open('viewer-a')
     const unrelated = open('viewer-a', 'ws-2', 'other')

@@ -1,3 +1,4 @@
+import { firstWeekday, useUserPreferences } from '@/lib/runtime-preferences'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, isSameDay, isSameMonth, startOfMonth, startOfWeek, subMonths } from 'date-fns'
@@ -60,12 +61,14 @@ function dateValue(date: Date) {
 
 /** Month calendar behind "Custom…". */
 export function ReleaseCalendar({ value, onCancel, onSave }: { value?: string; onCancel: () => void; onSave: (value: string) => void }) {
-  const { t, formatDate } = useI18n()
+  const { t, formatDate, locale } = useI18n()
+  const weekStart = firstWeekday(useUserPreferences().firstDay, locale)
   const today = useCurrentTime()
   const [initial] = useState(() => value ? new Date(`${value}T12:00:00`) : new Date())
   const [month, setMonth] = useState(startOfMonth(initial))
   const [draft, setDraft] = useState(initial)
-  const days = eachDayOfInterval({ start: startOfWeek(startOfMonth(month)), end: endOfWeek(endOfMonth(month)) })
+  const options = { weekStartsOn: weekStart as 0 | 1 | 2 | 3 | 4 | 5 | 6 }
+  const days = eachDayOfInterval({ start: startOfWeek(startOfMonth(month), options), end: endOfWeek(endOfMonth(month), options) })
   const weekdays = days.slice(0, 7)
   return <div className="flow-release-calendar" onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation() }}>
     <header>

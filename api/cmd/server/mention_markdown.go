@@ -657,21 +657,26 @@ func (m *mentionResolver) urlTarget(raw, text string, link bool) (mentionAttrs, 
 			return view(fourth)
 		}
 	case "issue-label", "project-label", "initiative-label":
-		if third == "" || count != 3 {
-			break
-		}
 		resourceType := strings.TrimSuffix(section, "-label")
+		if count == 4 && third == "name" && (fourth == "~." || fourth == "~..") {
+			third, count = fourth[1:], 3
+		}
 		var found *domain.IssueLabel
 		for index := range m.data.Labels {
 			label := &m.data.Labels[index]
-			if !strings.EqualFold(label.Name, third) {
+			if firstNonEmpty(label.ResourceType, "issue") != resourceType {
 				continue
 			}
-			if firstNonEmpty(label.ResourceType, "issue") == resourceType {
-				found = label
-				break
+			if count == 4 && third == "id" && fourth == label.ID {
+				return m.labelAttrs(*label), true
 			}
-			if found == nil {
+			if count != 3 || third == "" || !strings.EqualFold(label.Name, third) {
+				continue
+			}
+			if label.Name == third && labelScopeIsWorkspace(label.Scope) {
+				return m.labelAttrs(*label), true
+			}
+			if found == nil || found.Name != third && (label.Name == third || labelScopeIsWorkspace(label.Scope)) {
 				found = label
 			}
 		}
@@ -727,11 +732,16 @@ func (m *mentionResolver) cycleAttrs(cycle domain.Cycle) mentionAttrs {
 }
 
 func (m *mentionResolver) labelAttrs(label domain.IssueLabel) mentionAttrs {
-	resourceType := "issue"
-	if label.ResourceType == "project" || label.ResourceType == "initiative" {
-		resourceType = label.ResourceType
+	resourceType := labelResourceType(label)
+	ref := encodeURIComponent(label.Name)
+	if slices.ContainsFunc(m.data.Labels, func(other domain.IssueLabel) bool {
+		return other.ID != label.ID && labelResourceType(other) == resourceType && other.Name == label.Name
+	}) {
+		ref = "id/" + encodeURIComponent(label.ID)
+	} else if label.Name == "." || label.Name == ".." {
+		ref = "name/~" + label.Name
 	}
-	return mentionAttrs{Kind: "label", ID: label.ID, Label: label.Name, Href: m.root() + "/" + resourceType + "-label/" + encodeURIComponent(label.Name)}
+	return mentionAttrs{Kind: "label", ID: label.ID, Label: label.Name, Href: m.root() + "/" + resourceType + "-label/" + ref}
 }
 
 func (m *mentionResolver) releaseAttrs(release domain.Release) mentionAttrs {

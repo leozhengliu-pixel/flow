@@ -1,3 +1,4 @@
+import { savedViewLink } from '@/lib/search-result-link'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
@@ -326,10 +327,7 @@ function resourcePath(data: BootstrapData, draft: Draft) {
   if (targetType === 'view') {
     const value = data.savedViews.find(item => item.id === id)
     if (!value) return ''
-    const team = value.scope === 'team' ? data.teams.find(item => item.id === value.teamId) : undefined
-    const root = `/${data.workspace.urlKey}`
-    if ((value.resource ?? 'issues') === 'projects') return team ? `${root}/team/${team.key}/projects/view/${encodeURIComponent(id)}` : `${root}/projects/view/${encodeURIComponent(id)}`
-    return team ? `${root}/team/${team.key}/view/${encodeURIComponent(id)}` : `${root}/view/${encodeURIComponent(id)}`
+    return savedViewLink(data, value)
   }
   if (targetType === 'review') {
     const value = data.reviews.find(item => item.id === id || item.slugId === id)

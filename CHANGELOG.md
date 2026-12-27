@@ -7,14 +7,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
+- The status history of an issue includes the type of each status for members too.
+- After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
+- The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
+- The Inbox loads more notifications when filters leave the list short.
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review.
+- Recents keeps the latest visit when two tabs open the same project.
+- Agents get the milestone and the number of active customer requests with an issue, in lists and details.
+- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. When the move appears in history, it includes the previous value.
+- Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
+- Large reviews open faster and keep unchanged lines in place while you type a comment.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
+- Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.
+- Links to saved views, profiles, reviews, issues, updates and milestones open the selected item. Mail, chat and desktop alerts link to the matching activity or Inbox entry.
+- Dashboard sharing and export downloads use the open workspace. Agent links keep the selected draft and reply.
+- Label favorites, team labels and label groups open the selected items. Profile and label names can end in a file extension.
+- Chat previews keep the selected view or fragment. Inbox links can open a notification beyond the first page.
+- Copying a branch name or prompt uses your chosen formats in lists, bulk actions, the options menu and Inbox. With the start preference on, it also starts the issue if you can edit it and it isn’t archived or in triage.
+- The coding session and agent switches in settings show their real state and take effect right away. Coding sessions show as off until the workspace turns them on.
+- Issue, milestone and release date pickers follow the chosen first day of the week.
 - Numbered cycle links and issue breadcrumbs use the cycle from the team in the URL.
 - Opening a copied issue template link selects the template’s team and workflow.
 - Verification emails for invited accounts return to the pending invitation after sign-in.
 - New accounts can accept a mailed workspace invitation before creating a workspace.
 - Public links to issues and views return the shared content again; the copied address led nowhere.
 - Joining a workspace with an invite link gives the person access right away. Anyone who joined earlier but could not open the workspace can use the link again.
+- The Members page opens faster in workspaces with thousands of people.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
@@ -157,7 +177,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
-- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection. After you confirm a bulk deletion, Flow rechecks the selection and skips issues that no longer match.
+- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.

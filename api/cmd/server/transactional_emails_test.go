@@ -356,6 +356,24 @@ func TestNotificationEmailItemsDescribeTheirSource(t *testing.T) {
 	if err != nil || agent.Title != "Triage agent" || agent.Line != "Loop failed to run" || agent.URL != "https://flow.example.test/acme/inbox" || agent.Icon != "https://flow.example.test/email/flow-mark-128.png" {
 		t.Fatalf("agent item=%#v err=%v", agent, err)
 	}
+	notice := domain.Notification{ID: "pulse-1", Title: "Summary", Text: "News"}
+	s.staticPath = securityStaticDir(t)
+	mail, err := s.notificationEmailItem(data, "acme", notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := chatPersonalSummary("en", "UTC", data, "https://flow.example.test/acme", notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{mail.URL, chat.URL} {
+		page := httptest.NewRequest(http.MethodGet, link, nil)
+		response := httptest.NewRecorder()
+		s.withStaticFiles(http.NotFoundHandler()).ServeHTTP(response, page)
+		if response.Code != http.StatusOK || page.URL.Path != "/acme/inbox" || page.URL.Query().Get("notification") != notice.ID {
+			t.Fatalf("notification page %q returned %d", link, response.Code)
+		}
+	}
 	if _, err := s.notificationEmailItem(data, "acme", domain.Notification{IssueID: "missing"}); err == nil {
 		t.Fatal("missing issue produced an email item")
 	}

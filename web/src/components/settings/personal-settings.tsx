@@ -1,3 +1,4 @@
+import { SettingsRows } from "./settings-rows";
 import { ClientStorage } from '@/lib/client-storage'
 import { clearTitleRecoveries } from '@/lib/issue-title-recovery'
 import { currentWorkspaceKey } from '@/lib/api-client'
@@ -20,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { KnownAppIcon } from "@/components/ui/app-logo";
+import { useInboxDisplayOptions } from '@/components/inbox/inbox-display-options'
 import { PriorityInboxSettings } from '@/components/inbox/hosts'
 import { readPriorityInboxRuleState } from '@/components/inbox/hosts/priority-inbox-settings-metadata'
 import {
@@ -1410,6 +1412,8 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   useResetOnChange([notificationChannel], () => setChannel(notificationChannel ?? null))
   const openChannel = (next: NotificationSettingsView|null) => { setChannel(next); onNavigateNotification?.(next ?? undefined) };
   useResetOnChange([initial], () => setPreferences(initial))
+  const [display, saveDisplay] = useInboxDisplayOptions(values.priorityInbox)
+  const changePriority = (priorityInbox: boolean) => saveDisplay({ ...display, priorityInbox })
   const [priorityTypes, setPriorityTypes] = useState(() => Object.values(readPriorityInboxRuleState()).filter(Boolean).length);
   useEffect(() => {
     void loadPushSubscriptions().catch(() => undefined);
@@ -1440,8 +1444,8 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
     <button className="settings-notification-back" type="button" onClick={()=>openChannel(null)}><ChevronLeft size={14}/>{p('Notifications')}</button>
     <PersonalPageTitle description={p("Choose which notifications are treated as priority")}>{p("Priority notifications")}</PersonalPageTitle>
     <PriorityInboxSettings
-      priorityInboxEnabled={Boolean(values.priorityInbox)}
-      onEnablePriorityInbox={() => setValue("priorityInbox", true)}
+      priorityInboxEnabled={display.priorityInbox}
+      onEnablePriorityInbox={() => changePriority(true)}
       onChange={(rules) => setPriorityTypes(Object.values(rules).filter(Boolean).length)}
     />
   </>;
@@ -1472,18 +1476,18 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
         >
           <SettingsToggle
             label={p("Priority inbox")}
-            checked={Boolean(values.priorityInbox)}
-            onChange={(v) => setValue("priorityInbox", v)}
+            checked={display.priorityInbox}
+            onChange={changePriority}
           />
         </PersonalRow>
         <PersonalRow
-          className={values.priorityInbox ? "personal-row-link" : "personal-row-link is-disabled"}
+          className={display.priorityInbox ? "personal-row-link" : "personal-row-link is-disabled"}
           title={p("Priority notifications")}
           description={p("Choose which notifications are treated as priority")}
           role="button"
-          tabIndex={values.priorityInbox ? 0 : -1}
-          onClick={() => { if (values.priorityInbox) openChannel("priority-filter"); }}
-          onKeyDown={(event) => { if (values.priorityInbox && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openChannel("priority-filter"); } }}
+          tabIndex={display.priorityInbox ? 0 : -1}
+          onClick={() => { if (display.priorityInbox) openChannel("priority-filter"); }}
+          onKeyDown={(event) => { if (display.priorityInbox && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openChannel("priority-filter"); } }}
         >
           <span className="personal-row-link-meta">{phone ? <><span className="personal-priority-count">{priorityTypes} {p("types")}</span><NotificationChevron /></> : <>{priorityTypes} {p("types")}<ChevronRight size={14} /></>}</span>
         </PersonalRow>
@@ -2400,9 +2404,9 @@ function SecurityOverview({
             </Action>
           </span>
         </header>
-        {apiKeys.length > 0 && <ul className="personal-security-api-key-list">
-          {apiKeys.map((item) => (
-            <li
+        {apiKeys.length > 0 && <div role="list" className="personal-security-api-key-list">
+          <SettingsRows items={apiKeys} itemKey={item => item.id} height={66}>{item => (
+            <div
               key={item.id}
               className="personal-security-api-key-row"
               role="button"
@@ -2439,9 +2443,9 @@ function SecurityOverview({
                 onRevoke={() => setRevokeKey(item)}
                 p={p}
               />
-            </li>
-          ))}
-        </ul>}
+            </div>
+          )}</SettingsRows>
+        </div>}
       </PersonalSection>
       <PersonalSection
         id="commit-signing-key"

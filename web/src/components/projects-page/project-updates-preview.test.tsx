@@ -1,3 +1,4 @@
+import { parseAppRoute } from "@/lib/app-routes"
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -71,4 +72,17 @@ describe('ProjectUpdatesPreview mentions', () => {
     await waitFor(() => expect(onComment).toHaveBeenCalledWith(data.projects[0].id, 'update-1', 'Thanks [Roadmap](/workspace/initiative/roadmap/overview)'))
     await waitFor(() => expect(within(comment).queryByText('Roadmap')).toBeNull())
   })
+})
+
+it('opens the copied project preview at the selected update', async () => {
+  const user = userEvent.setup()
+  const data = mentionFixture()
+  const project = data.projects[0]
+  const update: ProjectUpdate = { id: 'project_update_1798400000000000000_0123456789', projectId: project.id, body: 'Notes', health: 'onTrack', createdAt: new Date().toISOString(), user: data.users[0], comments: [], reactions: {}, attachments: [] }
+  render(<Panel data={data} onClose={vi.fn()} updates={[update]}/>)
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Copy link' }))
+  const url = new URL(await navigator.clipboard.readText())
+  expect(parseAppRoute(url.pathname, url.search, '#' + update.id)).toMatchObject({ updateId: update.id })
+  expect(parseAppRoute(url.pathname, url.search, url.hash)).toMatchObject({ kind: 'project', tab: 'activity', projectSlugId: project.slugId, updateId: update.id })
 })

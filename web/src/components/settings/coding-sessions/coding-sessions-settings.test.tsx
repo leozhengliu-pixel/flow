@@ -314,3 +314,11 @@ describe("Coding sessions settings page", () => {
     expect(screen.queryByTestId("signing-key-notice")).toBeNull();
   });
 });
+
+it("enables coding sessions on the first click in a workspace without a flag", async () => {
+  vi.mocked(fetchCodingStatus).mockResolvedValue(makeStatus({ enabled: false }));
+  vi.mocked(fetchCodingSettings).mockResolvedValue(makeSettings({ enabled: false }));
+  const { onToggleEnabled } = renderCodingSettings({ flags: {} });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Enable coding sessions" }));
+  expect(onToggleEnabled).toHaveBeenCalledExactlyOnceWith(true);
+});

@@ -108,6 +108,7 @@ func agentChangeTarget(tool string, args map[string]any) (entity, action string,
 }
 
 type agentEntitySnapshot struct {
+	Version  int64
 	ID       string
 	ParentID string
 	Label    string
@@ -123,6 +124,7 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentMoveVersionKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -263,6 +265,10 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 		if len(change.Fields) == 0 {
 			break
 		}
+		if capture.entity == "issue" && slices.Contains(change.Fields, "team") {
+			// Moving back can clear an estimate even when the original move kept it.
+			before["estimate"], next["estimate"] = capture.before.Fields["estimate"], after.Fields["estimate"]
+		}
 		beforeRaw, _ := json.Marshal(before)
 		afterRaw, _ := json.Marshal(next)
 		if len(beforeRaw)+len(afterRaw) > agentChangeMaxBytes {
@@ -279,7 +285,11 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 func agentChangePath(receipt map[string]any, workspace, entity string) string {
 	if link := receiptString(receipt, "url"); link != "" {
 		if parsed, err := url.Parse(link); err == nil && strings.HasPrefix(parsed.Path, "/") {
-			return parsed.Path
+			path := parsed.RequestURI()
+			if parsed.Fragment != "" {
+				path += "#" + parsed.EscapedFragment()
+			}
+			return path
 		}
 	}
 	if slug := receiptString(receipt, "slugId"); slug != "" && workspace != "" && (entity == "project" || entity == "initiative") {
@@ -412,7 +422,8 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
-		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Fields: map[string]any{
+		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Version: issue.Version, Fields: map[string]any{
+			"team":  issue.Team.ID,
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
@@ -806,6 +817,14 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	args := map[string]any{"id": change.EntityID}
 	if change.EntityType == "milestone" {
 		args["project"] = change.ParentID
+	}
+	if change.EntityType == "issue" && slices.Contains(change.Fields, "team") {
+		for _, field := range []string{"team", "estimate"} {
+			if !agentValuesEqual(current.Fields[field], expected[field]) || slices.Contains(change.Skipped, field) {
+				return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so the move was left alone", agentChangeName(change), field)}
+			}
+		}
+		ctx = context.WithValue(ctx, agentMoveVersionKey{}, current.Version)
 	}
 	written, conflicts := []string{}, slices.Clone(change.Skipped)
 	for _, field := range change.Fields {

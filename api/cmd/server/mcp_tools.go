@@ -772,6 +772,9 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return !visible[r.PipelineID] })
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
+	if name == "list_cycles" {
+		data.ProjectEstimates()
+	}
 	filterBootstrapForAPIKey(&data, request)
 	if err := s.filterPreferenceIssueTeams(request, &data); err != nil {
 		return domain.Bootstrap{}, err
@@ -1094,11 +1097,21 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 	q.Direction = "desc"
 	q.Summary = true
 	fields := stringsArg(args, "fields")
+	if slices.Contains(fields, "customerRequestCount") && customerRequestsFeatureEnabled(&data) {
+		key := actor.APIKey
+		q.CountCustomerRequests = data.ViewerRole != "guest" && (actor.requester == nil || actor.requester.ViewerRole != "guest") &&
+			(key.Actor != "app" || apiKeyHasScope(key, "customer:read") || apiKeyHasScope(key, "customer:write"))
+	}
 	q.IncludeDescription = len(fields) == 0 || slices.Contains(fields, "description")
 	if err := s.applyMCPIssueFilters(ctx, &q, data, args, anchor); err != nil {
 		return nil, err
 	}
-	page, err := s.store.QueryIssueRecords(ctx, q)
+	readCtx := ctx
+	milestones := store.IssueMilestoneNames{}
+	if slices.Contains(fields, "projectMilestone") {
+		readCtx = milestones.Context(ctx)
+	}
+	page, err := s.store.QueryIssueRecords(readCtx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -1126,12 +1139,6 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 		page.Items[index].SubIssueIDs = slices.DeleteFunc(page.Items[index].SubIssueIDs, func(id string) bool { return !visibleChildren[id] })
 	}
 	if len(fields) > 0 {
-		customerRequestCounts := map[string]int{}
-		for _, request := range data.CustomerRequests {
-			if request.IssueID != "" && request.ArchivedAt == nil {
-				customerRequestCounts[request.IssueID]++
-			}
-		}
 		items := make([]map[string]any, 0, len(page.Items))
 		for _, issue := range page.Items {
 			var raw map[string]any
@@ -1146,6 +1153,11 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 			}
 			if issue.Project != nil {
 				raw["projectId"] = issue.Project.ID
+				if id := issue.ProjectMilestoneID; id != nil {
+					if name := milestones[[2]string{issue.Project.ID, *id}]; name != "" {
+						raw["projectMilestone"] = map[string]any{"id": *id, "name": name}
+					}
+				}
 			}
 			if slices.Contains(fields, "triageIntel") {
 				raw["triageIntel"] = activeIssueSuggestions(&data, issue.ID)
@@ -1154,7 +1166,7 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 				raw["attachmentCount"] = len(issue.Attachments)
 			}
 			if slices.Contains(fields, "customerRequestCount") {
-				raw["customerRequestCount"] = customerRequestCounts[issue.ID]
+				raw["customerRequestCount"] = page.CustomerRequestCounts[issue.ID]
 			}
 			if slices.Contains(fields, "subIssueCount") {
 				raw["subIssueCount"] = len(issue.SubIssueIDs)
@@ -1196,6 +1208,7 @@ func (s *server) visibleActiveMCPSubIssueIDs(ctx context.Context, query store.Is
 		end := min(start+500, len(all))
 		childQuery := query
 		childQuery.Filter = store.IssueFilter{}
+		childQuery.CountCustomerRequests = false
 		childQuery.TeamIDs, childQuery.ProjectIDs, childQuery.StateIDs, childQuery.ReleaseIDs = nil, nil, nil, nil
 		childQuery.IssueIDs = all[start:end]
 		childQuery.RestrictToIssueIDs = true
@@ -1782,10 +1795,10 @@ func extractMarkdownImages(markdown string) map[string]any {
 
 func searchFlowDocumentation(query string, page int) map[string]any {
 	docs := []map[string]string{
-		{"title": "Flow MCP", "url": "/docs/mcp", "content": "Connect MCP clients to /mcp for read-write access or /mcp/readonly for read-only access. Flow supports OAuth 2.1 with PKCE and scoped API keys."},
-		{"title": "Issues", "url": "/docs/issues", "content": "Issues belong to a team and can have status, priority, assignee, project, cycle, labels, due date, parent, relations, comments, and attachments."},
-		{"title": "Projects and initiatives", "url": "/docs/projects", "content": "Projects group issues, milestones, resources, updates, members, teams, and initiatives. Initiatives group projects for workspace-level planning."},
-		{"title": "Pulse", "url": "/docs/pulse", "content": "Pulse collects project and initiative updates into one feed (For me, Popular, Recent and custom feeds), explains why an update is shown, records what changed since the previous update, and sends daily or weekly summary notifications at 06:00 local time."},
+		{"title": "Flow MCP", "content": "Connect MCP clients to /mcp for read-write access or /mcp/readonly for read-only access. Flow supports OAuth 2.1 with PKCE and scoped API keys."},
+		{"title": "Issues", "content": "Issues belong to a team and can have status, priority, assignee, project, cycle, labels, due date, parent, relations, comments, and attachments."},
+		{"title": "Projects and initiatives", "content": "Projects group issues, milestones, resources, updates, members, teams, and initiatives. Initiatives group projects for workspace-level planning."},
+		{"title": "Pulse", "content": "Pulse collects project and initiative updates into one feed (For me, Popular, Recent and custom feeds), explains why an update is shown, records what changed since the previous update, and sends daily or weekly summary notifications at 06:00 local time."},
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
 	results := slices.DeleteFunc(docs, func(item map[string]string) bool {

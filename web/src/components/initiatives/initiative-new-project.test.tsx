@@ -4,10 +4,12 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import * as dialog from '@/components/projects-page/new-project-dialog'
+import { parseAppRoute } from '@/lib/app-routes'
+import { savedViewLink } from '@/lib/search-result-link'
 import { createProject } from '@/lib/api'
 import { makeBootstrap, project, viewer } from '@/test/fixtures'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { Initiative, ProjectTemplate } from '@/types/flow'
+import type { Initiative, ProjectTemplate, SavedView } from '@/types/flow'
 import { InitiativeDetailPage } from './initiative-detail-page'
 
 const initiative = {
@@ -19,11 +21,11 @@ const initiative = {
 const other = { ...initiative, id: 'initiative-2', name: 'Platform' }
 const template = { id: 'template-1', name: 'Launch', description: '', summary: '', priority: 0, initiativeIds: ['initiative-2', 'initiative-gone'] } as unknown as ProjectTemplate
 
-function mount(users = makeBootstrap().users, projects: typeof project[] = [], current = initiative) {
+function mount(users = makeBootstrap().users, projects: typeof project[] = [], current = initiative, savedViews: SavedView[] = []) {
   const data = makeBootstrap({ users, initiatives: [current, other] })
   const onUpdate = vi.fn()
   const props = {
-    ...data, data, initiative: current, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews: [], tab: 'projects', onCreateProject: createProject, onUpdate,
+    ...data, data, initiative: current, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews, tab: 'projects', onCreateProject: createProject, onUpdate,
   } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   render(<MemoryRouter><I18nProvider><InitiativeDetailPage {...props}/></I18nProvider></MemoryRouter>)
   return onUpdate
@@ -48,6 +50,31 @@ describe('a new project of an initiative', () => {
     expect(reads).toBeLessThanOrEqual(projects.length * 2)
   })
 
+  it('applies the query and health of the linked initiative view', () => {
+    const projects = ['Launch', 'Other', 'Launch late'].map((name, i) => ({
+      ...project, id: String(i), name, health: i === 2 ? 'offTrack' as const : 'onTrack' as const,
+    }))
+    const owner = { ...initiative, projectIds: projects.map(item => item.id) }
+    const view: SavedView = {
+      id: 'view_123', slugId: 'launch-server', name: 'Launch', description: '', scope: 'workspace',
+      resource: 'initiativeProjects', view: 'all', createdAt: '', updatedAt: '',
+      filters: [{ field: 'initiative', operator: 'is', values: [owner.id] }],
+      display: { slugId: 'launch-display', query: 'Launch', health: 'onTrack' },
+    }
+    const data = makeBootstrap({ initiatives: [owner], projects, savedViews: [view] })
+    const route = parseAppRoute(savedViewLink(data, view))
+    if (route.kind !== 'initiative') throw Error('Expected initiative')
+    const props = { ...data, data, initiative: owner, projectTemplates: [], initiativeUpdates: [], ...route } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    render(<MemoryRouter><I18nProvider><InitiativeDetailPage {...props}/></I18nProvider></MemoryRouter>)
+    expect(screen.getByRole('button', { name: 'Open Launch' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Other' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open Launch late' })).toBeNull()
+  })
+
+  it('opens the projects tab alongside views without filter lists', () => {
+    mount([], [], initiative, ['null', '{}'].map(filters => ({ resource: 'initiativeProjects', filters: JSON.parse(filters) } as SavedView)))
+    expect(screen.getAllByRole('button', { name: 'Add project' })[0]).toBeInTheDocument()
+  })
   it('indexes initiative preview members once', () => {
     const users = [viewer], scans = vi.spyOn(users, 'find')
     mount(users, [{ ...project, memberIds: [viewer.id] }])

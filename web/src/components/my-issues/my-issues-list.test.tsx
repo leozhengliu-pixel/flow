@@ -5,7 +5,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n/i18n'
+import { I18nProvider, useAccountLanguage } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
@@ -39,6 +39,34 @@ it('renders only the changed row while using the latest list actions', async () 
   await user.click(screen.getAllByRole('checkbox')[0])
   expect(select).toHaveBeenCalledWith(first.id, true, false)
   expect(initial).not.toHaveBeenCalled()
+})
+
+it('redraws a stable row for language and estimate settings', async () => {
+  await loadChineseDictionary()
+  const data = makeBootstrap()
+  let reads = 0
+  const issue = { ...issueToExplorerRow(makeIssue({ estimate: 3 }), 'flow'), get title() { reads++; return 'Estimate test' } }
+  function Language({ locale }: { locale: string }) {
+    useAccountLanguage(locale)
+    return null
+  }
+  const list = (locale: string, enabled: boolean) =>
+    <I18nProvider><Language locale={locale}/><IssueRowActionsProvider value={{ onUpdateIssue: vi.fn(),
+      data: enabled ? { ...data, teamSettings: { 'team-1': { estimateType: 'fibonacci' } } as never } : data }}>
+      <MyIssuesRow issue={issue}/>
+    </IssueRowActionsProvider></I18nProvider>
+  const view = render(list('en-US', false))
+  expect(screen.queryByLabelText('Estimate 3')).toBeNull()
+  reads = 0
+  view.rerender(list('en-US', true))
+  expect(reads).toBeGreaterThan(0)
+  expect(screen.getByLabelText('Estimate 3')).toBeVisible()
+  view.rerender(list('en-US', false))
+  reads = 0
+  view.rerender(list('zh-CN', false))
+  await waitFor(() => expect(document.documentElement.lang).toBe('zh-CN'))
+  expect(reads).toBeGreaterThan(0)
+  view.rerender(list('en-US', false))
 })
 
 it('builds no project options for 30 closed issue badges', async () => {

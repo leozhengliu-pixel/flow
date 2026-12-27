@@ -49,7 +49,7 @@ import { requestIssueCustomerRequest } from '@/components/customer/customer-requ
 import { isMacPlatform } from '@/components/project-detail/project-detail-shortcuts'
 import { RecurrenceDialog } from './recurrence-picker'
 import { MentionBody } from '@/components/editor/mentions/mention-body'
-import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
+import { configuredIssueBranch, copyIssueForWork, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { teamHierarchy } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { deleteRelation, refreshIssueSuggestions } from '@/lib/api'
@@ -308,7 +308,6 @@ export function IssueOptionsMenu({
 
   const url = issueUrl ?? `${window.location.origin}/${data?.workspace.urlKey ?? ''}/issue/${issue.identifier}`
   const titleLink = `[${issue.title}](${url})`
-  const issuePrompt = `# ${issue.identifier}: ${issue.title}\n\n${issue.description || 'No description provided.'}\n\nIssue URL: ${url}`
   const rootFilter = <Command.Input ref={parentFilterRef} className={rootQuery ? 'issue-options-submenu-search' : 'issue-options-filter'} aria-label={t('Filter…')} placeholder={t('Filter…')} value={rootQuery} onValueChange={value => { setRootQuery(value); setHighlight(true); setSubmenu(null); setDatePickerOpen(false) }}/>
 
   return <>
@@ -438,7 +437,7 @@ export function IssueOptionsMenu({
             <Option icon={<Copy/>} label="Copy issue as Markdown" onSelect={() => void copy(issueMarkdown(issue), 'Copied to clipboard')}/>
             <Option icon={<Copy/>} label="Copy everything as Markdown" shortcut="Command Option C" onSelect={() => void copy(issueEverythingMarkdown(issue, url, data), 'Copied to clipboard')}/>
             <Option icon={<Copy/>} label="Copy git branch name" shortcut="Command Shift ." onSelect={() => void copy(configuredIssueBranch(issue,data), 'Branch name copied to clipboard','branch')}/>
-            <Option icon={<Copy/>} label="Copy as prompt" shortcut="Command Option P" onSelect={() => void copy(issuePrompt, 'Prompt copied to clipboard','prompt')}/>
+            <Option icon={<Copy/>} label="Copy as prompt" shortcut="Command Option P" onSelect={() => void copy(issueWorkPrompt(issue,data,url), 'Prompt copied to clipboard','prompt')}/>
           </SubmenuSurface>}
           {submenu === 'convert' && <SubmenuSurface label="Convert to" anchor={anchors.convert} autoFocus={focusNested} onReturn={returnToParent} onCloseAll={closeMenu}>
             <Option icon={<RefreshCw/>} label="Project..." onSelect={() => {

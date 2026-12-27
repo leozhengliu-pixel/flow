@@ -88,7 +88,7 @@ import { IssueRelationSections } from '@/components/issue/issue-relation-section
 import { useRegisterCommandContext } from '@/components/command/command-context'
 import { useFlowHotkeys } from '@/components/ui/menu-shortcuts'
 import { issuePath } from '@/lib/app-routes'
-import { configuredIssueBranch } from '@/lib/issue-work-actions'
+import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
 import { issueEverythingMarkdown } from '@/components/issue/issue-options-model'
 
 // An open issue can fall back to the read-only preview while offline.
@@ -114,7 +114,10 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const viewRef=useRef<HTMLElement>(null)
   const canEditIssue=viewerCanEditIssue(issue,data)
   const openProperty=(property:string)=>{const trigger=[...viewRef.current?.querySelectorAll<HTMLButtonElement>(`button[data-property="${property}"]`)??[]].find(button=>button.getClientRects().length>0);trigger?.click()}
-  const copyShortcut=(value:string)=>{void navigator.clipboard.writeText(value).then(()=>toast.success(t('Copied to clipboard'))).catch(()=>toast.error(t('Could not write to clipboard')))}
+  const copyShortcut=(value:string,branch=false)=>{
+    const onCopied=()=>toast.success(t('Copied to clipboard'))
+    const copied=branch?copyIssueForWork(value,'branch',issue,data,onUpdate,{onCopied}):navigator.clipboard.writeText(value).then(onCopied)
+    void copied.catch(()=>toast.error(t('Could not write to clipboard')))}
   useFlowHotkeys({
     A:()=>openProperty('assignee'), S:()=>openProperty('status'), P:()=>openProperty('priority'), L:()=>openProperty('labels'),
     I:()=>{if(!issue.archivedAt)void onUpdate({assigneeId:issue.assignee?.id===data.viewer.id?'':data.viewer.id}).catch(error=>toast.error(error instanceof Error?error.message:t('Could not update issue')))},
@@ -125,7 +128,7 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
     'M then B':()=>setRelationType('blocked_by'), 'M then X':()=>setRelationType('blocks'), 'M then R':()=>setRelationType('related'),
     ...(!inTriage?{'M then M':()=>setRelationType('duplicate')}:{}),
     '⌘ .':()=>copyShortcut(issue.identifier), '⌘ ⇧ ,':()=>copyShortcut(new URL(issuePath(data.workspace.urlKey,issue),location.origin).href),
-    '⌘ ⇧ .':()=>copyShortcut(configuredIssueBranch(issue,data)), '⌘ ⇧ \x27':()=>copyShortcut(issue.title), '⌘ ⌥ C':()=>copyShortcut(issueEverythingMarkdown(issue,new URL(issuePath(data.workspace.urlKey,issue),location.origin).href,data)),
+    '⌘ ⇧ .':()=>copyShortcut(configuredIssueBranch(issue,data),true), '⌘ ⇧ \x27':()=>copyShortcut(issue.title), '⌘ ⌥ C':()=>copyShortcut(issueEverythingMarkdown(issue,new URL(issuePath(data.workspace.urlKey,issue),location.origin).href,data)),
   },desktopLayout&&!embedded,undefined,true)
   useRegisterCommandContext({kind:'issues',source:'detail',issues:[issue],onUpdate,onDelete,onRelation})
   const fileRef=useRef<HTMLInputElement>(null)

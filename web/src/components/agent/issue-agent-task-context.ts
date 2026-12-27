@@ -3,6 +3,8 @@ import { getApplicationTask, type ApplicationActivity, type ApplicationTask } fr
 import { agentThreadMessageCount } from './agent-thread-items'
 
 export type Directory = { key: string; workspace?: string; tasks: ApplicationTask[]; error: string; refresh: () => void; onUpload?: (file: File) => Promise<string> }
+export const ActivityPage = createContext('')
+export function useActivityPage() { return useContext(ActivityPage) }
 export const TaskDirectory = createContext<Directory | null>(null)
 export const CommentThreads = createContext<ReadonlySet<string>>(new Set())
 export function useAgentCommentThreadIds() { return useContext(CommentThreads) }

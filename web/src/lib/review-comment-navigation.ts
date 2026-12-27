@@ -52,9 +52,8 @@ export function getAnchoredCommentRedirectPath({
   search,
 }: AnchoredCommentRedirectInput): string {
   const filePath = getAnchoredCommentFilePath(events, hash);
-  const base = filePath
-    ? reviewPath.replace(/\/(overview|review|changes)?\/?$/, "/changes")
-    : reviewPath.replace(/\/(overview|review|changes)?\/?$/, "/overview");
+  const root = reviewPath.split("/").slice(0, 4).join("/");
+  const base = filePath ? `${root}/changes` : root;
   const withSearch = search ? `${base}${search.startsWith("?") ? search : `?${search}`}` : base;
   return `${withSearch}#${hash.startsWith("#") ? hash.slice(1) : hash}`;
 }

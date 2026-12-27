@@ -2,7 +2,9 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap } from '@/test/fixtures'
+import { parseAppRoute } from '@/lib/app-routes'
+import { WorkspaceSecondaryPage } from '@/components/workspace/workspace-secondary-page'
+import { makeBootstrap, project } from '@/test/fixtures'
 import { mergeLabels, updateWorkspaceLabel } from '@/lib/api'
 import type { BootstrapData, LabelResourceType } from '@/types/flow'
 import { DomainLabelsSettings } from './domain-settings'
@@ -193,4 +195,20 @@ describe('label settings model', () => {
     expect(canMergeLabels([workspace, { ...team, groupId: 'g' }])).toBe(false)
     expect(canMergeLabels([workspace])).toBe(false)
   })
+})
+
+it('opens the selected project label group with all its labels', async () => {
+  const group = { id: 'g', createdAt: '', resourceType: 'project' as const, name: 'Phase', color: '#123456' }
+  const labels = ['Alpha', 'Beta'].map(name => ({ ...group, id: name, name, groupId: group.id, issueCount: 1 }))
+  const projects = labels.map(({ id }) => ({ ...project, id, name: id + ' project', labelIds: [id] }))
+  const overrides = { labelGroups: [group], labels, projects }
+  const settings = page('project', overrides)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Open Phase menu' }))
+  const link = await screen.findByRole('menuitem', { name: 'View labeled projects' })
+  const route = parseAppRoute(new URL((link as HTMLAnchorElement).href).pathname)
+  settings.unmount()
+  expect(route).toMatchObject({ kind: 'label', resourceType: 'project', groupId: group.id })
+  if (route.kind !== 'label') throw Error(route.kind)
+  render(<I18nProvider><WorkspaceSecondaryPage {...route} data={makeBootstrap(overrides)} onNavigate={vi.fn()} onReload={vi.fn()} /></I18nProvider>)
+  for (const item of projects) expect(screen.getByText(item.name)).toBeInTheDocument()
 })

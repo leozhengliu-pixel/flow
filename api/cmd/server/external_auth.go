@@ -442,6 +442,7 @@ func (s *server) startSAML(w http.ResponseWriter, r *http.Request) {
 	}
 	redirect := r.Clone(r.Context())
 	redirect.URL.Path = "/api/auth/saml/complete"
+	redirect.RequestURI = redirect.URL.RequestURI()
 	s.externalAuth.saml.HandleStartAuthFlow(w, redirect)
 }
 
@@ -494,7 +495,11 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 	}
 	setSessionCookie(w, r, token, flowSession.ExpiresAt)
 	s.afterSignIn(w, r, flowSession)
-	http.Redirect(w, r, s.externalAuth.appURL, http.StatusFound)
+	target := s.externalAuth.appURL
+	if key := r.URL.Query().Get("client_key"); key != "" {
+		target = strings.TrimRight(target, "/") + "/auth/oidc/callback?client_key=" + url.QueryEscape(key)
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func firstAttribute(attributes samlsp.Attributes, names ...string) string {

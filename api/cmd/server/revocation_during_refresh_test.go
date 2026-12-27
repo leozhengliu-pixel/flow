@@ -95,7 +95,7 @@ func newRevocationPeers(t *testing.T, mode string, listening bool) *revocationPe
 			// The reader learns of changes only from its requests, so the
 			// request under test runs the refresh.
 			deafen()
-			time.Sleep(50 * time.Millisecond)
+			waitBulkDispatch(t, services[i])
 		}
 	}
 	p.scalePlatformFixture = scaleCreateFixture(t, services[0].store, services[0], hosts[0])

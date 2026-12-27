@@ -840,6 +840,13 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// Account deletion may already have left the browser's workspace.
 		return true
 	}
+	if r.URL.Path == linkPreviewPath && r.Context().Value(apiKeyContextKey{}) == nil {
+		workspace, _, _, _ := previewAddress(w, r)
+		if workspace == "" {
+			return false
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
+	}
 	key := workspaceKey(r)
 	if key == "" && s.authDisabled && r.URL.Path == "/api/workspace/preferences" {
 		if metadata, ok := s.store.WorkspaceSettingsMetadata(""); ok {
@@ -1390,6 +1397,10 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if !writeResourceAuthorizationFailure(w, r, sourceErr...) {
+		if r.URL.Path == "/api/issue-records/batch/delete" {
+			writeError(w, http.StatusNotFound, "Issue not found")
+			return false
+		}
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 	}
 	return false
@@ -2280,7 +2291,12 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		}
 		if parts[2] == "batch" {
 			var input domain.BatchIssueUpdateInput
-			if !peekStrictRequestJSON(r, &input) || slices.ContainsFunc(input.IssueIDs, func(id string) bool { return !issueAllowed(id) }) {
+			if len(parts) == 4 && parts[3] == "delete" {
+				input.IssueIDs, _ = issueAuthorizationReferences(r, parts)
+			} else if !peekStrictRequestJSON(r, &input) {
+				return false
+			}
+			if slices.ContainsFunc(input.IssueIDs, func(id string) bool { return !issueAllowed(id) }) {
 				return false
 			}
 			if isIssueRecordsRequest(r) && slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool {

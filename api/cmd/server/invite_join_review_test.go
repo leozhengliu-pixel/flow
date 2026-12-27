@@ -280,7 +280,7 @@ func TestInviteJoinStoresMembership(t *testing.T) {
 				metadataReloadSourceExec(t, f.db, "INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,'','{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')", id, f.user.ID, provider, ws, id, id)
 				metadataReloadSourceExec(t, f.db, "INSERT INTO scim_user_roles(workspace_id,user_id,role,updated_at) VALUES(?,?,?,'2026-01-01T00:00:00Z')", ws, f.user.ID, managed)
 			}
-			if tc.role == "" || tc.name == "invited again" {
+			if tc.name == "removed by the directory" || tc.name == "invited again" {
 				metadataReloadSourceExec(t, f.db, "INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) VALUES(?,?,'owner','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z')", ws, f.user.ID)
 			}
 			if tc.name == "invited again" {

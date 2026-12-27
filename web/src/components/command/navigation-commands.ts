@@ -2,7 +2,7 @@ import { Box, Circle, Layers3, Lightbulb, Users, UserRound } from 'lucide-react'
 import { createElement, type ReactNode } from 'react'
 import type { BootstrapData, Issue, SearchResult } from '@/types/flow'
 import { cyclePath, initiativePath, memberProfileHandle, memberProfilePath, projectPath, teamHomePath } from '@/lib/app-routes'
-import { searchResultLink } from '@/lib/search-result-link'
+import { savedViewLink, searchResultLink } from '@/lib/search-result-link'
 import { favoriteDescriptor } from '@/components/layout/sidebar'
 import type { CommandPage, PageOption } from './context-commands'
 
@@ -33,7 +33,7 @@ export function navigationOptions(data: BootstrapData | undefined, page: Command
     })
     case 'teamOpen': return data.teams.filter(team => !team.archivedAt && !team.retiredAt).map(team => option(team.id, team.name, teamHomePath(workspace, team.key), createElement(Users), team.key))
     case 'userOpen': return data.users.filter(user => user.active !== false).map(user => option(user.id, user.displayName || user.name, memberProfilePath(workspace, memberProfileHandle(user)), createElement(UserRound), user.email))
-    case 'viewOpen': return data.savedViews.map(view => option(view.id, view.name, searchResultLink(data, { type: 'view', id: view.id, title: view.name, score: 0 }), createElement(Layers3)))
+    case 'viewOpen': return data.savedViews.map(view => option(view.id, view.name, savedViewLink(data, view), createElement(Layers3)))
     case 'initiativeOpen': return data.initiatives.map(initiative => option(initiative.id, initiative.name, initiativePath(workspace, initiative), createElement(Lightbulb)))
     case 'favoriteOpen': return data.favorites.filter(favorite => favorite.userId === data.viewer.id).flatMap(favorite => {
       const target = favoriteDescriptor(data, favorite, workspace, favoriteIssues?.get(favorite.resourceId))

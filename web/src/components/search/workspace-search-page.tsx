@@ -1,5 +1,6 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { EntityStoreContext } from '@/store/application-store-contexts'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Building2, Search, UserRound, X } from 'lucide-react'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -12,7 +13,7 @@ import { DocumentGlyph } from '@/components/documents/document-icon'
 import { ReleasesIcon } from '@/components/releases/release-icons'
 
 import { clearSearchHistory, searchWorkspace, semanticSearch } from '@/lib/api'
-import type { SearchHistoryEntry, SearchResourceType, SearchResponse, SearchResult, Team, User, WorkflowState } from '@/types/flow'
+import type { SearchHistoryEntry, SearchResourceType, SearchResponse, SearchResult, SavedView, Team, User, WorkflowState } from '@/types/flow'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { normalizeProjectIcon } from '@/components/views/project-icon'
@@ -36,8 +37,8 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
   /** The workspace's fiscal-year start month from the loaded settings; the shared runtime preferences only follow in an effect after the first render, so the first request would use January. */
   fiscalMonthName?: string
   onOpenSidebar?: () => void
-  onOpenResult: (result: SearchResult) => void
-  getResultHref: (result: SearchResult) => string
+  onOpenResult: (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => void
+  getResultHref: (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => string
   users?: User[]
   teams?: Team[]
 }) {
@@ -104,7 +105,8 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
     updateState({...state,query:next})
   }
   const resultsReady = currentResults && !inputPending && !loading
-  const choose = (result: SearchResult) => onOpenResult(result)
+  const views = useContext(EntityStoreContext)?.entities.savedView
+  const choose = (result: SearchResult) => result.type === 'view' ? onOpenResult(result, views) : onOpenResult(result)
   const loadMore=async()=>{
     if(!currentResults||!nextCursor||loadingMore||!normalizedQuery)return
     const request=requestRef.current
@@ -173,7 +175,7 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
         {results.map((result, index) => {
           const context = resultContext(result)
           return <a
-            href={getResultHref(result)}
+            href={getResultHref(result, views)}
             data-result-index={index}
             key={`${result.type}-${result.id}`}
             className={activeIndex === index ? 'active' : ''}

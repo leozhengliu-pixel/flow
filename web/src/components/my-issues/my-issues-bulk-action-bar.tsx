@@ -105,6 +105,7 @@ const CommandPage = memo(function CommandPage({ children }: { open: boolean; chi
 }, (_, next) => !next.open)
 
 export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, actionOptions, onAction, onAskFlow, onClear, destructiveActions = [] }: MyIssuesBulkActionBarProps) {
+  selectedIssues = [...new Map(selectedIssues.map(row => [row.id, row])).values()]
   const directory = usePeopleDirectory()
   const { t } = useI18n()
   const [open, setOpen] = useState(false)

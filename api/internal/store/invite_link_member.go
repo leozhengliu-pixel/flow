@@ -9,7 +9,7 @@ import (
 
 // InviteLinkRole returns the role an invite link gives a person without a
 // membership. A guest in the company directory stays a guest. A directory
-// member who left needs a new invitation from the directory first.
+// member who left or was deleted there needs a new invitation from the directory first.
 func (s *SQLiteStore) InviteLinkRole(ctx context.Context, workspaceID, userID string) (string, error) {
 	return s.inviteLinkRole(ctx, s.db, workspaceID, userID)
 }
@@ -23,11 +23,11 @@ func (s *SQLiteStore) inviteLinkRole(ctx context.Context, q rowReader, workspace
 	var direct sql.NullString
 	var departed, invited bool
 	err := q.QueryRowContext(ctx, `SELECT (SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=i.issuer AND m.user_id=i.user_id),
-		EXISTS(SELECT 1 FROM workspace_departures d WHERE d.workspace_id=i.issuer AND d.user_id=i.user_id),
+		CASE WHEN i.provider=? OR EXISTS(SELECT 1 FROM workspace_departures d WHERE d.workspace_id=i.issuer AND d.user_id=i.user_id) THEN 1 ELSE 0 END,
 		EXISTS(SELECT 1 FROM workspace_invitations v JOIN auth_users u ON lower(u.email)=lower(v.email) WHERE v.workspace_id=i.issuer AND u.id=i.user_id AND v.status='pending' AND v.expires_at>?)
 		FROM auth_identities i WHERE i.user_id=? AND i.issuer=? AND i.provider IN ('scim',?)
 		AND EXISTS(SELECT 1 FROM scim_tokens t WHERE t.workspace_id=i.issuer AND t.revoked_at IS NULL) ORDER BY i.provider LIMIT 1`,
-		formatStoredTime(time.Now()), userID, workspaceID, scimDeletedProvider).Scan(&direct, &departed, &invited)
+		scimDeletedProvider, formatStoredTime(time.Now()), userID, workspaceID, scimDeletedProvider).Scan(&direct, &departed, &invited)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "member", nil
 	}

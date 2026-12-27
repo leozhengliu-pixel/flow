@@ -54,7 +54,7 @@ import { PersonHover } from '@/components/property/person-info'
 import { isPeopleProperty } from '@/lib/people'
 import { usePropertyCommand } from '@/components/property/use-property-command'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
-import { nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
+import { EMPTY_LINES, nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
 import { CODING_STATE_LABELS } from '@/components/coding-sessions/coding-session-model'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
@@ -538,7 +538,6 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
   </ContextMenu.Root>
 })
 
-const EMPTY_LINES:readonly boolean[]=[]
 const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()
 function NestedIssueGuide({lines}:{lines:readonly boolean[]}){return <span aria-hidden="true" className={styles.nestingGuide}>{lines.map((last,level)=>{const current=level===lines.length-1;if(!current&&last)return null;return <span className={`${styles.nestingSegment}${current?` ${styles.nestingCurrent}`:''}${current&&last?` ${styles.nestingLast}`:''}`} key={level} style={{'--nest-level':level} as CSSProperties}>{current&&<svg className={styles.nestingBranch} viewBox="0 0 10 9"><path d="M0 0h1v1c0 2.5 2.212 3.546 2.212 3.546L9.737 8.06c.568.306.094 1.186-.474.88l-6.48-3.488S0 4 0 1V0Z"/></svg>}</span>})}</span>}
 

@@ -116,8 +116,12 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 	for _, mode := range []string{"healthy", "slow sweep", "failed sweep", "late tick"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newStreamCredentialFixture(t)
-			streams := &f.peers.servers[0].realtime.credentials
+			service := f.peers.servers[0]
+			streams := f.manualCredentialReads()
 			streams.sweepEvery = 500 * time.Millisecond
+			// Measure one idle tick, including any extra reads it causes.
+			ticks, stop := context.WithCancel(t.Context())
+			defer stop()
 			var failing, opened atomic.Bool
 			var extra, sweeps, reads atomic.Int64
 			count := func(string) {
@@ -138,6 +142,7 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 				}
 				streams.mu.Unlock()
 				if sweep && sweeps.Add(1) == 1 {
+					stop()
 					first <- read
 				}
 				if failing.Load() {
@@ -156,6 +161,7 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 				w = endAtFirstFlush{w, &sync.Once{}, func() {
 					opened.Store(true)
 					failing.Store(mode == "failed sweep")
+					service.goWorker(func(context.Context) { service.sweepStreamCredentials(ticks) })
 					if mode == "late tick" {
 						<-release
 					}
@@ -209,7 +215,7 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 func TestWorkspaceStreamHeartbeatDuringMemberChanges(t *testing.T) {
 	f := newStreamCredentialFixture(t)
 	server := f.peers.servers[0]
-	streams := &server.realtime.credentials
+	streams := f.manualCredentialReads()
 	streams.sweepEvery = 100 * time.Millisecond
 	var changing atomic.Bool
 	resume := make(chan struct{})
@@ -229,6 +235,7 @@ func TestWorkspaceStreamHeartbeatDuringMemberChanges(t *testing.T) {
 		server.queueStreamCredentialCheck(f.workspace, domain.RealtimeEvent{Type: "workspace_member.updated"})
 	}
 	change()
+	server.goWorker(server.sweepStreamCredentials)
 	for i := 1; i <= 3; i++ {
 		streamWait(t, "the sweep to join a membership check", func() bool {
 			streams.mu.Lock()
@@ -262,7 +269,7 @@ func TestRealtimeRejectedSubscriptionKeepsNoWorkspaceID(t *testing.T) {
 func TestWorkspaceStreamIdleSQL(t *testing.T) {
 	f := newStreamCredentialFixture(t)
 	server := f.peers.servers[0]
-	credentials := &server.realtime.credentials
+	credentials := f.manualCredentialReads()
 	var count atomic.Int64
 	credentials.readContext = func(ctx context.Context) context.Context {
 		return store.WithSQLStatementObserver(ctx, func(string) { count.Add(1) })

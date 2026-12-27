@@ -49,7 +49,7 @@ func notificationSummary(data *domain.Bootstrap, root string, notification domai
 		if err != nil || issue == nil {
 			return item, fmt.Errorf("notification source is unavailable")
 		}
-		item.Title, item.URL = issue.Identifier+" "+issue.Title, root+"/issue/"+url.PathEscape(issue.Identifier)
+		item.Title, item.URL = issue.Identifier+" "+issue.Title, notificationIssueURL(root, issue.Identifier, notification)
 		switch notification.Type {
 		case "assignment":
 			item.Line = actor + " assigned the issue to you"
@@ -64,10 +64,27 @@ func notificationSummary(data *domain.Bootstrap, root string, notification domai
 	return item, nil
 }
 
+func notificationIssueURL(root, identifier string, notice domain.Notification) string {
+	page := root + "/issue/" + url.PathEscape(identifier)
+	if notice.CommentID != "" {
+		return page + "#comment-" + url.PathEscape(notice.CommentID)
+	}
+	if notice.Type == agentReplyNotificationType && notice.SourceType == "agentSession" && notice.SourceID != "" {
+		return page + "#comment-" + url.PathEscape(notice.SourceID)
+	}
+	if notice.ActivityID != "" {
+		return page + "#activity-" + url.PathEscape(notice.ActivityID)
+	}
+	return page
+}
+
 // notificationOwnPage is where a notification with its own title leads.
 func notificationOwnPage(root string, notification domain.Notification) string {
 	if projectUpdateReminder(notification) {
 		return root + "/project/" + url.PathEscape(notification.ProjectID) + "/overview"
+	}
+	if notification.ID != "" {
+		return root + "/inbox?notification=" + url.QueryEscape(notification.ID)
 	}
 	return root + "/inbox"
 }

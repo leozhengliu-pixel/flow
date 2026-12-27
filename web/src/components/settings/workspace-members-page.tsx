@@ -1,5 +1,6 @@
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { SettingsRows } from "./settings-rows";
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
@@ -108,13 +109,6 @@ function download(filename: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-function formatDate(value: string, options: Intl.DateTimeFormatOptions) {
-  return new Intl.DateTimeFormat(document.documentElement.lang || "en-US", options).format(new Date(value));
-}
-const shortDate = (value: string) => formatDate(value, { month: "short", day: "numeric" });
-const fullDateTime = (value: string) => formatDate(value, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
-const fullDate = (value: string) => formatDate(value, { month: "short", day: "numeric", year: "numeric" });
-
 /** The installation id of an app user ("app_<hash>" is installed as "installation_<hash>"). */
 function installationIdOf(userId: string) {
   return `installation_${userId.replace(/^app_/, "")}`;
@@ -128,7 +122,19 @@ function installationIdOf(userId: string) {
 export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; onReload: () => Promise<void> }) {
   const desktop = useDesktopSettings();
   const phone = usePhoneLayout();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { shortDate, fullDateTime, fullDate } = useMemo(() => {
+    const date = (options: Intl.DateTimeFormatOptions) => {
+      const formatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", ...options, timeZone });
+      return (value: string) => formatter.format(new Date(value));
+    };
+    return {
+      shortDate: date({}),
+      fullDateTime: date({ hour: "numeric", minute: "2-digit", second: "2-digit" }),
+      fullDate: date({ year: "numeric" }),
+    };
+  }, [locale, timeZone]);
   const navigate = useNavigate();
   const workspace = data.workspace.urlKey;
   const membershipScope = JSON.stringify([data.workspace.id, data.viewer.id, data.viewerRole]);
@@ -512,6 +518,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     );
   };
 
+  const renderRow = (entry: MemberEntry) => entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key);
+
   const confirmMembers = confirmTarget?.members ?? [];
   const confirmSubject = confirmMembers.length === 1 ? confirmMembers[0].user.displayName : `${confirmMembers.length} ${t("members")}`;
   const confirmCopy: Record<ConfirmKind, { title: string; description: string; confirm: string; success: string }> = {
@@ -635,7 +643,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
                   <strong>{groupLabel(group)}</strong>
                   <span>{items.length}</span>
                 </div>
-                {items.map((entry) => (entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key)))}
+                <SettingsRows items={items} itemKey={entry => entry.key} height={50}>{renderRow}</SettingsRows>
               </Fragment>
             ))}
           </>

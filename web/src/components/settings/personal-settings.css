@@ -98,8 +98,8 @@
 .personal-security-api-key-header .personal-action{color:var(--security-api-key-action-fg);font-family:var(--font);font-size:13px;font-weight:500;line-height:normal}
 .personal-security-api-key-list{margin:0;padding:0;box-shadow:inset 0 .5px var(--security-border);list-style:none}
 .personal-security-api-key-row{position:relative;box-sizing:border-box;height:66px;display:grid;grid-template-columns:32px minmax(0,1fr) 32px;align-items:center;gap:12px;padding:16px;color:var(--security-text);outline:0}
-.personal-security-api-key-row:not(:last-child){border-bottom:.5px solid var(--security-border)}
-.personal-security-api-key-row:last-child{border-radius:0 0 10px 10px}
+.personal-security-api-key-row:not(:last-child),.personal-security-api-key-list [data-index]:not(:last-child) > .personal-security-api-key-row{border-bottom:.5px solid var(--security-border)}
+.personal-security-api-key-list > .personal-security-api-key-row:last-child,.personal-security-api-key-list [data-index]:last-child > .personal-security-api-key-row{border-radius:0 0 10px 10px}
 .personal-security-api-key-row:hover,.personal-security-api-key-row:focus-visible{background:var(--security-api-key-row-hover)}
 .personal-security-api-key-icon{width:32px;height:32px;display:grid;place-items:center;border-radius:6px;background:var(--security-api-key-icon-bg);color:var(--security-api-key-icon-fg)!important}
 .personal-security-api-key-icon svg{width:16px;height:16px;fill:currentColor}

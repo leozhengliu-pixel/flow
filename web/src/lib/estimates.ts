@@ -82,13 +82,11 @@ export function teamUsesEstimates(settings: Pick<TeamSettings, "estimateType"> |
 }
 
 /**
- * Points an issue contributes to sums, scope and capacity. Unestimated issues
- * count as 1 point unless "Count unestimated issues" is off; a 0 estimate only
- * counts as 0 when the team allows zero estimates (otherwise it is treated as
- * unestimated, matching the server's cycle graph).
+ * Missing estimates count as one point unless turned off. A saved zero
+ * remains zero even if the team stops offering it in the picker.
  */
 export function estimatePoints(estimate: number | null | undefined, settings: EstimatePointSettings | undefined): number {
-  if (estimate === undefined || estimate === null || estimate < 0 || (estimate === 0 && !settings?.estimateAllowZero)) return unestimatedValue(settings);
+  if (estimate === undefined || estimate === null || estimate < 0) return unestimatedValue(settings);
   return estimate;
 }
 

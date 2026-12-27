@@ -484,7 +484,7 @@ func TestWebhookAutoDisablesAfterSustainedFailuresAndNotifies(t *testing.T) {
 	// Disabled webhooks receive nothing; re-enabling clears the failure state.
 	before := receiver.count()
 	requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Ignored", "teamId": seed.Teams[0].ID}, http.StatusCreated)
-	time.Sleep(100 * time.Millisecond)
+	waitBulkDispatch(t, s)
 	if receiver.count() != before {
 		t.Fatal("disabled webhook received a delivery")
 	}

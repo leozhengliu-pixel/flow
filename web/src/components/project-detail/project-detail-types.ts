@@ -63,6 +63,7 @@ export type ProjectDetailProps = {
   favorite?: Favorite;
   subscription?: Subscription;
   tab: ProjectDetailTab;
+  targetedUpdateId?: string;
   savedView?: SavedView;
   editingSavedView?: boolean;
   onTabChange: (tab: ProjectDetailTab) => void;
@@ -176,7 +177,7 @@ export type ProjectDetailProps = {
   /** `sequence`: the list's issue ids in display order (the issue page's position and J / K). */
   onOpenIssue: (issue: Issue, sequence?: string[]) => void;
   onUpdateIssue: (issueId: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>;
-  onDeleteIssues: (issueIds: string[]) => Promise<void>;
+  onDeleteIssues: (issueIds: string[], versions?: Record<string, number>) => Promise<void>;
   onCreateIssue: (projectId: string, projectMilestoneId?: string, context?: MyIssuesCreateContext) => void;
   onOpenSidebar?: () => void;
   /** Projects list the project was opened from; the "Projects ›" crumb only renders when set. */

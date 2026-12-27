@@ -1,3 +1,4 @@
+import { savedViewLink } from '@/lib/search-result-link'
 import {
   customerPath,
   cyclePath,
@@ -5,14 +6,13 @@ import {
   initiativePath,
   issuePath,
   labelPath,
+  linkedLabel,
   memberProfilePath,
   parseAppRoute,
   projectPath,
   releasePath,
   reviewPath,
-  savedViewPathId,
   teamHomePath,
-  workspaceSavedViewPath,
 } from '@/lib/app-routes'
 import { findBySlugRef } from '@/lib/resource-slug'
 import type {
@@ -195,11 +195,11 @@ export function agentEntityPath(data: BootstrapData, entity: AgentEntity): strin
     case 'user': return memberProfilePath(workspace, entity.user.username || entity.user.id)
     case 'team': return teamHomePath(workspace, entity.team.key)
     case 'cycle': return cyclePath(workspace, entity.team?.key ?? '', entity.cycle)
-    case 'label': return labelPath(workspace, entity.label.resourceType === 'project' ? 'project' : entity.label.resourceType === 'initiative' ? 'initiative' : 'issue', entity.label.name)
+    case 'label': return labelPath(workspace, entity.label.resourceType === 'project' ? 'project' : entity.label.resourceType === 'initiative' ? 'initiative' : 'issue', entity.label.name, entity.label, data.labels)
     case 'milestone': return `${projectPath(workspace, entity.project)}#milestone-${entity.milestone.id}`
     case 'customer': return customerPath(workspace, entity.customer)
     case 'release': return releasePath(workspace, entity.pipeline?.slugId ?? entity.release.pipelineId ?? '', entity.release.slugId)
-    case 'view': return workspaceSavedViewPath(workspace, savedViewPathId(entity.view))
+    case 'view': return savedViewLink(data, entity.view)
     case 'review': return reviewPath(workspace, entity.review)
     case 'link': return entity.href
   }
@@ -317,9 +317,8 @@ export function parseAgentEntityUrl(url: string, data: BootstrapData, linkText?:
       return entityTarget(cycle ? { kind: 'cycle', cycle, team } : undefined)
     }
     case 'label': {
-      const name = lower(route.resourceName)
-      const label = (data.labels ?? []).find(item => lower(item.name) === name && (item.resourceType ?? 'issue') === route.resourceType)
-        ?? (data.labels ?? []).find(item => lower(item.name) === name)
+      if (route.groupId) return undefined
+      const label = linkedLabel(data.labels ?? [], route.resourceType, route.resourceName, route.resourceId)
       return entityTarget(label ? { kind: 'label', label } : undefined)
     }
     case 'customer': {

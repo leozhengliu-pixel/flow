@@ -1,11 +1,17 @@
 import { migrateLocalDrafts } from './composer-drafts'
 import type { AccountBootstrap, AuthSession } from '@/types/flow'
 import { announceSessionChange } from './local-store-db'
-import { request } from './api-client'
+import { ApiError, request } from './api-client'
 import { rememberChatPlatform } from './chat-platform-cache'
 
 export function fetchAccountBootstrap(init?: RequestInit): Promise<AccountBootstrap> {
-  return request<AccountBootstrap>('/api/account/bootstrap', init).then(rememberChatPlatform)
+  return request<AccountBootstrap>('/api/account/bootstrap', init).catch(error => {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error
+    // A former workspace key can be absent from the current catalog.
+    const headers = new Headers(init?.headers)
+    headers.set('X-Workspace-Key', '')
+    return request<AccountBootstrap>('/api/account/bootstrap', { ...init, headers })
+  }).then(rememberChatPlatform)
 }
 
 export let signedOut = false

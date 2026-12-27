@@ -21,9 +21,9 @@ import {
   ProjectUpdatesInboxView,
   classifyInboxHost,
   notificationTypeMatchesPriorityRules,
-  readPriorityInboxRuleState,
 } from './hosts'
 
+import { defaultPriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, readPriorityInboxOverrides, type PriorityInboxRuleId } from './hosts/priority-inbox-settings-metadata'
 import { type InboxFilterCondition, type InboxFilterOptions } from './inbox-filter-builder'
 import { INBOX_NOTIFICATION_TYPE_OPTIONS, INBOX_REVIEW_STATUS_OPTIONS, normalizeInboxFilters } from './inbox-filter-types'
 import { inboxActorOptions, inboxNotificationCategory, matchesInboxFilter as notificationMatchesFilter } from './inbox-filter-model'
@@ -34,6 +34,8 @@ import { resolveSnoozeDate } from './snooze-presets'
 import { effectivePulseFrequency, isPulseSummaryNotification, pulseSummaryText, pulseSummaryTitle, type PulseFrequency } from './pulse-summary-model'
 import { agentReplyLine, finishedSessionTarget, pointsAtSessionCard } from './agent-reply-notification'
 import { PulseSummaryView } from './pulse-summary-view'
+import { useStoredState } from '@/hooks/use-stored-state'
+import { useInboxDisplayOptions } from './inbox-display-options'
 import { usePagedInbox } from './use-paged-inbox'
 import { EmbeddedReview } from '@/components/reviews/embedded-review'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
@@ -43,13 +45,12 @@ import { WorkspaceWelcomeInboxView } from './hosts/workspace-welcome-inbox-view'
 import { issuePath } from '@/lib/app-routes'
 import { documentNotificationKind, documentNotificationLine, isDocumentNotification, notificationDocument } from './hosts/document-inbox-model'
 
-const initialDisplayOptions: InboxDisplayOptions = {
-  ordering: 'newest',
-  showSnoozed: false,
-  showRead: true,
-  showUnreadFirst: false,
-  priorityInbox: false,
-  unreadGrouping: 'none',
+const priorityRule: Record<string, PriorityInboxRuleId> = {
+  assignment: 'assigned-to-you', triage: 'triage-responsibility', activity: 'subscribed-issue-activity', codeReview: 'reviews',
+  mention: 'mentions', documentMention: 'mentions', documentCommentMention: 'mentions', codingApproval: 'mentions',
+  comment: 'replies', agentReply: 'replies', documentNewComment: 'replies', documentThreadResolved: 'resolved-threads',
+  projectUpdateReminder: 'update-reminders', projectUpdateDueReminder: 'update-reminders', documents: 'document-activity',
+  updateComment: 'project-updates', updateReaction: 'project-updates', project: 'project-updates', subscriptions: 'subscribed-project-activity',
 }
 
 interface InboxProjection extends InboxNotificationRowData {
@@ -57,6 +58,7 @@ interface InboxProjection extends InboxNotificationRowData {
   sourceType: 'comment' | 'activity'
   sourceId: string
   notificationType: string
+  priorityOverride?: boolean
   actorId: string
   snoozedUntil?: string
   projectId?: string
@@ -122,10 +124,12 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
   // Desktop/email notifications link to `/inbox?notification=<id>`.
-  const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
-  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId })
+  const [linkedId, setLinkedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
+  const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
-  const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
+  const [changes] = useStoredState(PRIORITY_INBOX_RULES_STORAGE_KEY, {}, 'local', readPriorityInboxOverrides)
+  const source = useMemo(() => projectInbox(inboxData, t, changes), [inboxData, t, changes])
   const savedPulseFrequency = effectivePulseFrequency(data)
   const [pulseFrequency, setPulseFrequency] = useState<PulseFrequency>(savedPulseFrequency)
   const [seenPulseFrequency, setSeenPulseFrequency] = useState(savedPulseFrequency)
@@ -151,7 +155,14 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   useRequestEntityUpdates('project', [selectedProjection?.projectId])
   useRequestEntityUpdates('initiative', [selectedProjection?.initiativeId ?? (selectedProjection?.hostKind?.startsWith('initiative') ? selectedProjection.sourceId : undefined)])
   // …and the opened issue's full record and history (the list only holds summaries).
-  const selectedIssueId = selectedProjection?.issueId || undefined
+  const [opening, setOpening] = useState<{ id: string; issueId: string }>()
+  const openingIssue = opening && opening.id === selectedId && !issueById.has(opening.issueId) ? opening.issueId : undefined
+  const { waitForSummary } = pagedInbox
+  useEffect(() => {
+    if (openingIssue) waitForSummary(openingIssue, () => setOpening(undefined))
+  }, [openingIssue, pagedInbox.notifications, waitForSummary])
+  if (opening && !openingIssue) setOpening(undefined)
+  const selectedIssueId = selectedProjection?.issueId || openingIssue
   const selectedIssue = selectedIssueId ? data.issues.find(issue => issue.id === selectedIssueId) : undefined
   const selectedIssueSummary = !selectedIssue || selectedIssue.isSummary
   const version = selectedIssue?.version ?? 0
@@ -176,7 +187,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       setContextReads(count => count + 1)
     }).catch(() => requests.delete(selectedIssueId))
   }, [contextReads, contextScope, onLoadIssueContext, paged, selectedIssueId, selectedIssueSummary, version])
-  const [displayOptions, setDisplayOptions] = useState(readInboxDisplayOptions)
+  const [displayOptions, setDisplayOptions] = useInboxDisplayOptions()
   const [filters, setFilters] = useState<InboxFilterCondition[]>(readInboxFilters)
   // Opening a notification marks it read. With "unreads only" on it must not vanish from under the open
   // detail (or break J/K navigation from it):, anything opened stays listed until the Inbox is
@@ -199,14 +210,6 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     window.history.replaceState(window.history.state, '', url)
   }, [filters])
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('flow.inbox.display-options', JSON.stringify(displayOptions))
-    } catch {
-      // Storage can be unavailable in private contexts; the in-memory value remains valid.
-    }
-  }, [displayOptions])
-
   // Until the first paged load lands, keep a `?notification=` selection from a desktop/email link.
   // Paged workspaces fetch notifications directly via GET /api/notifications, so once that authorized
   // read settles (rows, empty, or error), render it even while a cached workspace bootstrap is still pending.
@@ -219,6 +222,13 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     setSyncedSource({ listPending, source })
     setNotifications(source)
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
+  }
+
+  if (paged && linkedId && !pagedInbox.selecting) {
+    setLinkedId(null)
+    if (source.some(item => item.id === linkedId)) setSelectedId(linkedId)
+    const issueId = pagedInbox.notifications.find(item => item.id === linkedId)?.issueId
+    if (issueId && !issueById.has(issueId)) setOpening({ id: linkedId, issueId })
   }
 
   const { replace: replacePaged, reload: reloadPaged } = pagedInbox
@@ -326,7 +336,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
-    onSelectedIdChange={setSelectedId}
+    onSelectedIdChange={id => { setLinkedId(null); setSelectedId(id) }}
     adapter={adapter}
     displayOptions={displayOptions}
     onDisplayOptionsChange={setDisplayOptions}
@@ -338,13 +348,15 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     onOpenSettings={onOpenSettings}
     onRetryLoad={() => void (paged ? reloadPaged() : onReload())}
     loading={listPending}
-    loadError={paged && pagedInbox.error && !pagedInbox.notifications.length}
-    hasMore={paged && pagedInbox.hasMore}
+    loadError={paged && pagedInbox.refreshFailed && !pagedInbox.notifications.length}
+    hasMore={paged && (pagedInbox.hasMore || pagedInbox.refreshFailed)}
+    fill={{ scope: JSON.stringify([contextScope, activeTab, displayOptions.priorityInbox, displayOptions.showRead, displayOptions.showSnoozed, filters, changes, visibleNotifications.map(row => row.id)]),
+      pages: pagedInbox.pages, failed: pagedInbox.error }}
     loadingMore={paged && pagedInbox.loadingMore}
-    onLoadMore={paged ? () => void pagedInbox.loadMore() : undefined}
+    onLoadMore={!paged ? undefined : pagedInbox.refreshFailed ? reloadPaged : pagedInbox.loadMore}
     onShowAllNotifications={() => {
       setFilters([])
-      setDisplayOptions(current => ({ ...current, priorityInbox: false, showRead: true, showSnoozed: true, showUnreadFirst: false, unreadGrouping: 'none' }))
+      setDisplayOptions({ ...displayOptions, priorityInbox: false, showRead: true, showSnoozed: true, showUnreadFirst: false, unreadGrouping: 'none' })
     }}
     onOpenIssue={notification => {
       const projection = notifications.find(item => item.id === notification.id)
@@ -383,6 +395,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       await onSubscriberChange(issue, subscribed)
     } : undefined}
     renderDetail={notification => {
+      if (openingIssue) return { loading: true, content: null }
       const projection = notifications.find(item => item.id === notification.id)
       const issue = projection ? issueById.get(projection.issueId) : undefined
       const project = projection?.projectId ? data.projects.find(item => item.id === projection.projectId) : undefined
@@ -579,20 +592,7 @@ function decodeInboxFilters(value: string): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-function readInboxDisplayOptions(): InboxDisplayOptions {
-  if (typeof window === 'undefined') return initialDisplayOptions
-  try {
-    const value = JSON.parse(window.localStorage.getItem('flow.inbox.display-options') ?? '') as Partial<InboxDisplayOptions>
-    if ((value.ordering === 'newest' || value.ordering === 'oldest' || value.ordering === 'priority') && typeof value.showSnoozed === 'boolean' && typeof value.showRead === 'boolean' && typeof value.showUnreadFirst === 'boolean') {
-      return { ...initialDisplayOptions, ...value, priorityInbox: value.priorityInbox === true, unreadGrouping: value.unreadGrouping === 'focus' ? 'focus' : 'none' }
-    }
-  } catch {
-    // Keep the known-good defaults when an older or malformed preference exists.
-  }
-  return initialDisplayOptions
-}
-
-function projectInbox(data: BootstrapData, t: (source: string) => string): InboxProjection[] {
+function projectInbox(data: BootstrapData, t: (source: string) => string, changes: ReturnType<typeof readPriorityInboxOverrides>): InboxProjection[] {
   const pulseFrequency = effectivePulseFrequency(data)
   const issues = new Map(data.issues.map(issue => [issue.id, issue]))
   // Bootstrap may contain workspace-wide notification history in development
@@ -843,7 +843,9 @@ function projectInbox(data: BootstrapData, t: (source: string) => string): Inbox
       ...finishedSessionTarget(data, notification),
     }]
   })
-  return rows.map(row => ({ ...row, teamIds: inboxRowTeamIds(row, data) }))
+  const overrides = new Map(data.notifications.map(({ id, type, category, sourceType }) =>
+    [id, changes[priorityRule[category === 'documents' || (sourceType === 'project' && category === 'subscriptions') ? category : type]]]))
+  return rows.map(row => ({ ...row, priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
 }
 
 /** Team membership for the Team filter: the issue's team, the project's teams, or the initiative's teams. */
@@ -969,7 +971,8 @@ function notificationVisibleForDisplay(notification: InboxProjection, display: I
 /** Priority membership follows LS-0715 rule groups when Priority inbox is on. */
 function matchesInboxTab(notification: InboxProjection, tab: InboxTab) {
   if (tab === 'all') return true
-  const rules = readPriorityInboxRuleState()
+  if (notification.priorityOverride !== undefined) return notification.priorityOverride === (tab === 'priority')
+  const rules = defaultPriorityInboxRuleState()
   const otherTypes = ['reaction', 'reactions', 'subscription', 'subscriptions', 'pulse', 'apps', 'integration', 'customerRequest', 'customerRequests', 'document', 'documents', 'loop', 'loops', 'system']
   const priority = notificationTypeMatchesPriorityRules(notification.notificationType, notification.kind, rules)
     || (!otherTypes.includes(notification.notificationType)

@@ -7,7 +7,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from "@radix-ui/react-popover";
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree, MessageSquare, MoreHorizontal, Rows2, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
 import { Toggle } from "@/components/ui/toggle";
@@ -15,7 +15,8 @@ import { DisplayIcon } from "@/components/ui/view-action-icons";
 import { useDiffFilesQuery } from "@/hooks/use-diff-files-query";
 import { useI18n } from "@/i18n/i18n";
 import { commentOnReview } from "@/lib/api";
-import { pairDiffLines } from "@/lib/diff-computer";
+import { getAnchoredCommentEvent, scrollToAnchoredComment, targetCommentHash } from "@/lib/review-comment-navigation";
+import { pairDiffLines, type DiffLine } from "@/lib/diff-computer";
 import { toast } from "@/lib/toast";
 import type { CodeReview, User } from "@/types/flow";
 
@@ -93,18 +94,31 @@ export function DiffView({
   const [displayOpen, setDisplayOpen] = useState(false);
   const [reviewed, setReviewed] = useState(() => readReviewed(review.id));
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(readReviewed(review.id)));
+  const linked = getAnchoredCommentEvent(review.events, window.location.hash);
+  const [opened, setOpened] = useState<string>();
+  const [pending, setPending] = useState<string>();
+  if (opened !== linked?.id) {
+    setOpened(linked?.id);
+    setPending(linked?.id);
+    if (linked?.path && collapsed.has(linked.path)) {
+      const next = new Set(collapsed);
+      next.delete(linked.path);
+      setCollapsed(next);
+    }
+  }
   const [hovered, setHovered] = useState<string | null>(null);
   const [commentLine, setCommentLine] = useState<DiffCommentTarget | null>(null);
   const [commentBody, setCommentBody] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
   const filterInput = useRef<HTMLInputElement>(null);
+  const largeReview = useMemo(() => review.files.reduce((sum, file) => sum + file.additions + file.deletions, 0) >= 1000, [review.files]);
   const { files, ready } = useDiffFilesQuery(review, { variant: "basic", enableAgentContext: true });
   const threads = useMemo(() => reviewCodeThreads(review), [review]);
   const [onlyCommented, setOnlyCommented] = useState(false);
   const sourceFile = (path: string) => review.files.find((file) => file.path === path);
   const commentCount = (path: string) => [...threads.entries()].filter(([key]) => key.startsWith(`${path}:`)).reduce((sum, [, list]) => sum + list.filter((thread) => !thread.resolved).length, 0);
   const openThreads = files.reduce((sum, file) => sum + commentCount(file.path), 0);
-  const visibleFiles = files.filter((file) => !(preferences.hideReviewed && reviewed.has(file.path)) && (!onlyCommented || commentCount(file.path) > 0));
+  const visibleFiles = files.filter((file) => file.path === linked?.path || (!(preferences.hideReviewed && reviewed.has(file.path)) && (!onlyCommented || commentCount(file.path) > 0)));
   const treeFiles = visibleFiles.filter((file) => file.path.toLowerCase().includes(filter.trim().toLowerCase()));
 
   const persistReviewed = (next: Set<string>) => {
@@ -165,6 +179,14 @@ export function DiffView({
       },
     });
   });
+
+  const startComment = useCallback((target: DiffCommentTarget) => {
+    setCommentLine(target);
+    setCommentBody("");
+  }, []);
+  const editLine = useCallback(({ path, line, content }: { path: string; line: DiffLine; content: string }) => {
+    onEditLine?.({ path, lineNumber: line.newNumber ?? line.oldNumber ?? 0, content });
+  }, [onEditLine]);
 
   const submitInlineComment = async () => {
     if (!commentLine || !commentBody.trim()) return;
@@ -343,30 +365,26 @@ export function DiffView({
                     <DiffContentRows
                       path={file.path}
                       mode={mode}
+                      layoutBlocks={largeReview && !preferences.wrap && !editable}
                       lines={lines}
                       splitRows={splitRows}
                       hunks={computed?.hunks}
-                      onComment={(target) => {
-                        setCommentLine(target);
-                        setCommentBody("");
-                      }}
+                      onComment={startComment}
                       editable={editable}
                       dirtyLines={dirtyLines}
-                      onEdit={(value) =>
-                        onEditLine?.({
-                          path: value.path,
-                          lineNumber: value.line.newNumber ?? value.line.oldNumber ?? 0,
-                          content: value.content,
-                        })
-                      }
-                      renderAfterLine={(line, side) => {
+                      onEdit={editLine}
+                      renderAfterLine={!threads.size && commentLine?.path !== file.path ? undefined : (line, side) => {
                         const lineThreads = threads.get(reviewThreadKey(file.path, side, line)) ?? [];
                         const composing = commentLine?.path === file.path && commentLine.line === line && commentLine.side === side;
                         if (!lineThreads.length && !composing) return null;
                         return (
                           <>
                             {lineThreads.map((thread) => (
-                              <ReviewThread key={thread.root.id} review={review} thread={thread} originalLine={lineContent(line, side)} viewer={viewer} onReload={onReload} />
+                              <ReviewThread key={thread.root.id} review={review} thread={thread} originalLine={lineContent(line, side)} viewer={viewer} onReload={onReload}
+                                reveal={pending && (thread.root.id === pending || thread.replies.some(reply => reply.id === pending)) ? () => {
+                                  if (scrollToAnchoredComment(targetCommentHash(pending))) setPending(undefined);
+                                } : undefined}
+                              />
                             ))}
                             {composing && (
                               <DiffInlineComposer

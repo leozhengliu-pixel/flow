@@ -139,3 +139,13 @@ it('shows the renamed owner on opening', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Owner' }))
   expect(await screen.findByText('Renamed')).toBeVisible()
 })
+
+it('shows the assigned owner profile before opening the initiative menu', async () => {
+  const person = { ...viewer, userId: 'EMP-1001' }
+  const users = [person]
+  const scans = vi.spyOn(users, 'map')
+  render(<I18nProvider><InitiativeProperties only="owner" initiative={{ ...initiative, status: 'active', owner: person }} users={users} onUpdate={vi.fn()}/></I18nProvider>)
+  await userEvent.hover(screen.getByRole('button', { name: person.displayName }))
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('EMP-1001')
+  expect(scans).not.toHaveBeenCalled()
+})

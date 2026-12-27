@@ -47,7 +47,7 @@ import { getMostRecent, reconcileSelection, selectionFromRoute } from '@/compone
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 
-export function ProjectActivity({ activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
+export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
   const workspaceId = issueData?.workspace.id
   const [linked] = useState(() => linkedDraft(drafts, project.id, workspaceId, 'comment', 'project_update'))
   const parentDrafts = useMemo(() => ({
@@ -246,7 +246,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     setEditorKey(key => key + 1)
   }
 
-  const targetedUpdateId = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('updateId') ?? undefined : undefined
+  const targetedUpdateId = linkedUpdate ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('updateId') ?? undefined : undefined)
   const updateRefs = projectUpdates.map(update => ({ id: update.id, createdAt: update.createdAt }))
   const selectionState = reconcileSelection(
     selectionFromRoute(targetedUpdateId, `project:${project.id}`),

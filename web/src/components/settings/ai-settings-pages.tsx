@@ -4,6 +4,7 @@ import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, ArrowUpRight, Box, ChevronRight, Copy, Eye, EyeOff, Check, Link2, MessageSquare, SquareUser, Tag, TrendingUp, Users } from "lucide-react";
 
+import { workspaceFeatureEnabled } from "@/components/layout/sidebar-customization-state";
 import { ApplicationMembers } from "@/components/agent/application-members";
 import { AgentCursorGlyph, CodeIntelligenceGlyph } from "@/components/ui/agent-glyph";
 import { FlowGlyph } from "@/components/ui/menu-glyphs";
@@ -94,8 +95,8 @@ export function AiSettingsHub({ data, settings, busy, setEnabled, onNavigateSett
       </div>
       <FeatureSection title="Flow Agent" description={<>{t("Create issues and answer questions about your workspace.")} <DocsLink href={DOCS_AGENT} /></>}>
         <FeatureCard>
-          <FeatureLinkRow icon={AgentCursorGlyph} title="Flow Agent" description="Configure for your workspace" detail={status(flag("ai-agent", true))} onClick={go("ai-agent")} />
-          <CodingSessionsAIRow enabled={flag("coding-sessions", true)} onOpen={go("coding-sessions")} />
+          <FeatureLinkRow icon={AgentCursorGlyph} title="Flow Agent" description="Configure for your workspace" detail={status(workspaceFeatureEnabled(settings.featureFlags, "ai"))} onClick={go("ai-agent")} />
+          <CodingSessionsAIRow enabled={flag("coding-sessions", false)} onOpen={go("coding-sessions")} />
           <FeatureLinkRow icon={CodeIntelligenceGlyph} title="Code Intelligence" description="Allow Flow Agent and Loops to analyze and answer questions about your code" detail={status(flag("code-intelligence", false))} onClick={go("code-intelligence")} />
           <FeatureLinkRow icon={TriageGlyph} title="Triage Intelligence" description="Find related issues and infer properties like team, project, labels, and assignee" detail={status(flag("triage-intelligence", false))} onClick={go("triage-intelligence")} />
         </FeatureCard>
@@ -206,7 +207,7 @@ export function AiAgentSettings({ data, settings, busy, setEnabled, save, onRelo
     <FeatureShell className="feature-ai-settings feature-ai-compact" title="Flow Agent" description="Create issues and answer questions about your workspace" back={{ ...AI_BACK, onClick: () => onNavigateSettings?.("ai") }}>
       <FeatureCard>
         <FeatureRow title="Enable Flow Agent" description="Allow conversations with Flow Agent inside your workspace">
-          <Toggle checked={settings.featureFlags["ai-agent"] ?? true} disabled={busy} label="Enable Flow Agent" onChange={(value) => setEnabled("ai-agent", value)} />
+          <Toggle checked={workspaceFeatureEnabled(settings.featureFlags, "ai")} disabled={busy} label="Enable Flow Agent" onChange={(value) => setEnabled("ai-agent", value)} />
         </FeatureRow>
         <FeatureRow title="Enable web access" description="Allow this agent to access the public web for current information (workspace content may be sent to external services)">
           <Toggle checked={webAccess} disabled={busy} label="Enable web access" onChange={(value) => void save({ agentWebAccess: value, agentWebSearch: value, agentWebSearchDisabled: !value })} />

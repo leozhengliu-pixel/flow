@@ -866,12 +866,6 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 			}
 			settings.Timezone = strings.TrimSpace(*input.Timezone)
 		}
-		if input.EstimateType != nil {
-			if !slices.Contains([]string{"notUsed", "exponential", "fibonacci", "flow", "tShirt"}, *input.EstimateType) {
-				return errInvalid
-			}
-			settings.EstimateType = *input.EstimateType
-		}
 		for _, pick := range []struct {
 			value   *string
 			target  *string
@@ -901,16 +895,6 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				}
 			}
 			*pick.target = id
-		}
-		if input.EstimateAllowZero != nil {
-			settings.EstimateAllowZero = *input.EstimateAllowZero
-		}
-		if input.EstimateExtended != nil {
-			settings.EstimateExtended = *input.EstimateExtended
-		}
-		if input.EstimateCountUnestimated != nil {
-			value := *input.EstimateCountUnestimated
-			settings.EstimateCountUnestimated = &value
 		}
 		if input.DefaultStateID != nil {
 			requestedID := *input.DefaultStateID
@@ -1256,6 +1240,25 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				}
 			}
 		}
+		// Inherited responses contain the parent's options. Only save local options after opting out.
+		if !settings.InheritIssueEstimation {
+			if input.EstimateType != nil {
+				if !slices.Contains([]string{"notUsed", "exponential", "fibonacci", "flow", "tShirt"}, *input.EstimateType) {
+					return errInvalid
+				}
+				settings.EstimateType = *input.EstimateType
+			}
+			if input.EstimateAllowZero != nil {
+				settings.EstimateAllowZero = *input.EstimateAllowZero
+			}
+			if input.EstimateExtended != nil {
+				settings.EstimateExtended = *input.EstimateExtended
+			}
+			if input.EstimateCountUnestimated != nil {
+				value := *input.EstimateCountUnestimated
+				settings.EstimateCountUnestimated = &value
+			}
+		}
 		if input.Identifier != nil {
 			identifier := strings.ToUpper(strings.TrimSpace(*input.Identifier))
 			if !teamIdentifierPattern.MatchString(identifier) {
@@ -1301,7 +1304,7 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				data.Issues[index].SubscriberIDs = slices.DeleteFunc(data.Issues[index].SubscriberIDs, func(id string) bool { return !memberIDs[id] })
 			}
 		}
-		updated = settings
+		updated = access.ProjectSettings(*data, teamID)
 		return nil
 	})
 	respondWorkflowMutation(w, err, http.StatusOK, updated)
@@ -1888,10 +1891,6 @@ func teamSettings(data *domain.Bootstrap, teamID string) domain.TeamSettings {
 	if settings.AgentConnectors == nil {
 		settings.AgentConnectors = []domain.TeamAgentConnector{}
 	}
-	if settings.InheritIssueEstimation && settings.ParentTeamID != "" {
-		parent := teamSettings(data, settings.ParentTeamID)
-		settings.EstimateType = parent.EstimateType
-	}
 	return settings
 }
 
@@ -1964,11 +1963,9 @@ func inheritParentTeamConfiguration(data *domain.Bootstrap, teamID, parentID str
 	parentSettings := teamSettings(data, parentID)
 	settings := data.TeamSettings[teamID]
 	settings.ParentTeamID = parentID
-	settings.InheritIssueEstimation = true
 	settings.InheritWorkflowStatuses = true
 	settings.InheritProjectStatuses = true
 	settings.InheritCycles = true
-	settings.EstimateType = parentSettings.EstimateType
 	settings.DefaultStateID = parentSettings.DefaultStateID
 	settings.DefaultPriority = parentSettings.DefaultPriority
 	data.TeamSettings[teamID] = settings

@@ -159,6 +159,18 @@ func checkWorkspaceRename(t *testing.T, move string) {
 				t.Error("settings did not follow workspace")
 			}
 			checkProject(base, key, project)
+			previous, want := a, before.WorkspaceID
+			if move == "back" {
+				previous = b
+			} else if move == "reuse" {
+				want = ""
+			}
+			link := authRequest[struct {
+				RenamedWorkspaceID string `json:"renamedWorkspaceId"`
+			}](t, member, "GET", base+"/api/account/bootstrap?previousKey="+previous, nil, "", 200)
+			if link.RenamedWorkspaceID != want {
+				t.Errorf("previous workspace link resolved to %q, want %q", link.RenamedWorkspaceID, want)
+			}
 			authRequest[any](t, member, "GET", base+audit, nil, key, 403)
 			if current := state(key); !current.Current || current.WorkspaceID != before.WorkspaceID {
 				t.Error("reader did not install current workspace")
