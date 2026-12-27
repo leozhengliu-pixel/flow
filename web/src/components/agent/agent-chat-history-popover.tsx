@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -94,24 +95,18 @@ function ChatHistoryDialog({
   // Some pages load the workspace without the viewer's chats (project and issue pages), so ask for them on open.
   const [listed, setListed] = useState<AgentSession[]>();
   const [status, setStatus] = useState<"loading" | "more" | "done" | "failed">("loading");
-  const scrollAnchor = useRef<{ row: Element; top: number } | undefined>(undefined);
   const progress = useRef({ cursor: "", seen: new Set<string>() });
-  if (status === "more" && query.trim()) setStatus("loading");
+  const emptyPage = useRef(false);
+  const pause = useEffectEvent(() => !related && !query.trim());
+  if (status === "more" && (related || query.trim())) setStatus("loading");
   useEffect(() => {
     if (status !== "loading") return;
     let active = true;
     void readAgentHistory(items => {
-      if (!active) return false;
-      // Related chats from an older page can land above the visible rows.
-      const viewport = viewportRef.current;
-      if (viewport?.scrollTop && !inputRef.current?.value.trim()) {
-        const rect = viewport.getBoundingClientRect();
-        const row = document.elementFromPoint?.(rect.left + 20, rect.top + 32);
-        if (row && row !== viewport && viewport.contains(row)) scrollAnchor.current = { row, top: row.getBoundingClientRect().top };
-      }
-      setListed(previous => (previous ?? []).concat(items));
-      return true;
-    }, progress.current, () => !inputRef.current?.value.trim())
+      if (active) setListed(previous => (previous ?? []).concat(items));
+      if (active) emptyPage.current = !items.length;
+      return active;
+    }, progress.current, pause)
       .then(() => active && setStatus(progress.current.cursor ? "more" : "done"))
       .catch(() => active && setStatus("failed"));
     return () => { active = false; };
@@ -165,26 +160,16 @@ function ChatHistoryDialog({
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [anchorRef, onClose]);
 
-  const updateFade = useCallback(() => {
+  const updateViewport = useCallback((manual = false) => {
     const viewport = viewportRef.current;
     if (!viewport) return;
     const top = viewport.scrollTop > 0;
     const bottom = viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1;
     setFade((current) => (current.top === top && current.bottom === bottom ? current : { top, bottom }));
-  }, []);
-  useLayoutEffect(() => {
-    const anchor = scrollAnchor.current;
-    scrollAnchor.current = undefined;
-    if (anchor && !query.trim() && viewportRef.current?.contains(anchor.row)) {
-      viewportRef.current.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top;
-    }
-    updateFade();
-  }, [updateFade, history, position, query]);
-
-  const loadOlder = () => {
-    const view = viewportRef.current;
-    if (status === "more" && view && view.scrollTop + view.clientHeight >= view.scrollHeight - 128) setStatus("loading");
-  };
+    if (status === "more" && (manual || viewport.clientHeight > 0 && !emptyPage.current) &&
+      viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 128) setStatus("loading");
+  }, [status]);
+  useLayoutEffect(updateViewport, [updateViewport, history, position]);
 
   const focusRow = useCallback((id: string | undefined, scroll: boolean) => {
     setPickedId(id);
@@ -196,7 +181,7 @@ function ChatHistoryDialog({
   const rows = history.rows;
   const focusedId = pickedId ?? (query.trim() ? rows[0]?.id : undefined);
   const move = (step: 1 | -1) => {
-    if (step === 1) loadOlder();
+    if (step === 1) updateViewport(true);
     if (!rows.length) return;
     const index = rows.findIndex((session) => session.id === focusedId);
     const next = index < 0 ? (step === 1 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
@@ -325,8 +310,8 @@ function ChatHistoryDialog({
         </form>
       </div>
       <div className={styles.body}>
-        <div className={styles.viewport} onScroll={() => { updateFade(); loadOlder(); }}
-          onWheel={event => { if (event.deltaY > 0) loadOlder(); }} onTouchMove={loadOlder} ref={viewportRef}>
+        <div className={styles.viewport} onScroll={() => updateViewport(true)}
+          onWheel={event => { if (event.deltaY > 0) updateViewport(true); }} onTouchMove={() => updateViewport(true)} ref={viewportRef}>
           <div aria-hidden="true" className={styles.fadeTop} data-visible={fade.top} />
           <div aria-label={t("Chat history")} className={styles.list} id={listId} role="listbox">
             {rows.length === 0 && status === "done" ? (

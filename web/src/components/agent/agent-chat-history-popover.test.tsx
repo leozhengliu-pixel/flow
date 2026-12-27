@@ -218,6 +218,19 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
   })
 
+  it.each([true, false])('fills short history pages and finds older related chats (related %s)', async related => {
+    const older = session('old', 'Older notes', 20 * DAY, { documentIds: ['doc-1'] })
+    api.listAgentSessions.mockResolvedValueOnce({ items: sessions.slice(0, 3), nextCursor: 'two' })
+      .mockResolvedValueOnce({ items: [], nextCursor: 'three' }).mockResolvedValueOnce([older])
+    renderPopover({ sessions: [], related: related ? { type: 'document', id: 'doc-1' } : undefined })
+    const view = screen.getByRole('listbox').parentElement!
+    Object.defineProperties(view, { clientHeight: { value: 300 }, scrollHeight: { value: related ? 600 : 300 } })
+    await act(async () => {})
+    expect(api.listAgentSessions.mock.calls).toEqual(related ? [[''], ['two'], ['three']] : [[''], ['two']])
+    if (!related) await act(async () => { fireEvent.wheel(view, { deltaY: 1 }) })
+    expect(screen.getAllByRole('option')[related ? 0 : 3]).toHaveTextContent(older.title)
+  })
+
   it('bounds history opening to 200 rows, scrolls one page and searches through 1,000 chats', async () => {
     const chats = Array.from({ length: 1000 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
     let rows = 0
@@ -228,6 +241,7 @@ describe('AgentChatHistoryPopover', () => {
       return { items, nextCursor: end < chats.length ? String(end) : '' }
     })
     const { onSelect } = renderPopover({ sessions: [sessions[5]], toolbarSessionIds: [sessions[5].id] })
+    Object.defineProperties(screen.getByRole('listbox').parentElement!, { clientHeight: { value: 200 }, scrollHeight: { get: () => 328 + rows * 2 } })
     await act(async () => {})
     const cost = { requests: api.listAgentSessions.mock.calls.length, rows }
     console.info('history open', cost)
