@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"syscall"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+// Like webhookInsertRefusal, fail at database/sql connection checkout.
+// Consume the error once so subsequent reads and writes remain available.
+type settingsReadFault struct {
+	context.Context
+	method string
+	cause  error
+	done   chan struct{}
+	fired  atomic.Bool
+}
+
+func failSettingsRead(ctx context.Context, method string, cause error) *settingsReadFault {
+	c := &settingsReadFault{Context: ctx, method: method, cause: cause, done: make(chan struct{})}
+	close(c.done)
+	return c
+}
+
+func (c *settingsReadFault) Done() <-chan struct{} {
+	if !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) {
+		return c.done
+	}
+	return c.Context.Done()
+}
+
+func (c *settingsReadFault) Err() error {
+	if !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && c.fired.CompareAndSwap(false, true) {
+		return c.cause
+	}
+	return c.Context.Err()
+}
+
+func checkSettingsFailure(t *testing.T, w *httptest.ResponseRecorder, status int, message string) {
+	t.Helper()
+	var body struct{ Error string }
+	if w.Code != status || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != message {
+		t.Fatalf("got HTTP %d, want HTTP %d with %q", w.Code, status, message)
+	}
+}
+
+func settingsDeliveryFixture(t *testing.T) (*server, *webhookReceiver, domain.WebhookDelivery) {
+	t.Helper()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	receiver := newWebhookReceiver(t, http.StatusOK)
+	ws := f.data.Workspace.URLKey
+	hook := domain.Webhook{ID: idgen.New("settings-hook-"), Enabled: true, URL: receiver.server.URL, CreatorID: f.data.Viewer.ID}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.settings_delivery", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, hook)
+		return nil
+	}); err != nil {
+		t.Fatal("could not store webhook fixture")
+	}
+	return &server{store: repo, authDisabled: true}, receiver, domain.WebhookDelivery{
+		ID: idgen.New("settings-delivery-"), WorkspaceKey: ws, WebhookID: hook.ID, URL: hook.URL,
+		SecretRef: webhookSecretRef(hook), Kind: domain.WebhookDeliveryKindTest, EventID: idgen.New("evt-"), EventType: "WebhookTest",
+		MaxAttempts: 1, Payload: json.RawMessage(`{"action":"test"}`),
+	}
+}
+
+func TestSettingsRedeliveryReadFailure(t *testing.T) {
+	s, receiver, delivery := settingsDeliveryFixture(t)
+	delivery.Status = domain.WebhookDeliverySucceeded
+	if ok, err := s.store.EnqueueWebhookDelivery(t.Context(), delivery); err != nil || !ok {
+		t.Fatal("could not store original delivery")
+	}
+	request := func(ctx context.Context, id string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/webhooks/"+delivery.WebhookID+"/deliveries/"+id+"/redeliver", nil)
+		r.Header.Set("X-Workspace-Key", delivery.WorkspaceKey)
+		r.SetPathValue("id", delivery.WebhookID)
+		r.SetPathValue("deliveryId", id)
+		w := httptest.NewRecorder()
+		s.redeliverWebhookDelivery(w, r)
+		return w
+	}
+	checkSettingsFailure(t, request(t.Context(), "missing"), 404, "delivery not found")
+	other := delivery
+	other.ID, other.WebhookID = idgen.New("other-"), idgen.New("other-hook-")
+	if ok, err := s.store.EnqueueWebhookDelivery(t.Context(), other); err != nil || !ok {
+		t.Fatal("could not store other delivery")
+	}
+	checkSettingsFailure(t, request(t.Context(), other.ID), 404, "delivery not found")
+	for _, test := range []struct {
+		name    string
+		err     error
+		status  int
+		message string
+	}{
+		{"outage", syscall.ECONNRESET, 503, databaseUnavailableMessage},
+		{"cancel", context.Canceled, 408, "Request canceled"},
+		{"deadline", context.DeadlineExceeded, 503, databaseUnavailableMessage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fault := failSettingsRead(t.Context(), ".WebhookDelivery", test.err)
+			w := request(fault, delivery.ID)
+			if !fault.fired.Load() {
+				t.Fatal("delivery read was not exercised")
+			}
+			checkSettingsFailure(t, w, test.status, test.message)
+			if (w.Header().Get("Retry-After") != "") != (test.status == 503) {
+				t.Error("unexpected retry policy")
+			}
+		})
+	}
+	page, err := s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: delivery.WorkspaceKey, WebhookID: delivery.WebhookID, Limit: 2})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != delivery.ID || len(receiver.notify) != 0 {
+		t.Error("expected only the original delivery and no send")
+	}
+}

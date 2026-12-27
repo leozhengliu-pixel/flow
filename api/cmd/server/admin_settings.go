@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -644,6 +646,13 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 	webhook := store.CloneHydratedReadSnapshot(r.Context(), read.Data).Webhooks[0]
 	read.Close()
 	original, err := s.store.WebhookDelivery(r.Context(), workspaceKey(r), r.PathValue("deliveryId"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		markCreateReceiptRefused(w)
+		if !writeRequestCanceled(w, err) && !writeStoreReadUnavailable(w, err) {
+			writeStoreFailure(w, err, internalErrorMessage)
+		}
+		return
+	}
 	if err != nil || original.WebhookID != webhook.ID {
 		writeError(w, http.StatusNotFound, "delivery not found")
 		return

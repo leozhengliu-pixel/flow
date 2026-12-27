@@ -1659,6 +1659,7 @@ dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
+dialect	./cmd/server	TestSettingsRedeliveryReadFailure
 dialect	./cmd/server	TestSettingsReplicaMatchesInstalled
 dialect	./cmd/server	TestSettingsRouteAccess
 dialect	./cmd/server	TestSettingsScopeDifferential
