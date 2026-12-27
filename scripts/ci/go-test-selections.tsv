@@ -1794,6 +1794,7 @@ dialect	./cmd/server	TestSyncStreamUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
+dialect	./cmd/server	TestSyncWindowChangesDeliveryRetry
 dialect	./cmd/server	TestSyncWindowChangesDuringPeerLag
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamCreateMembershipRace

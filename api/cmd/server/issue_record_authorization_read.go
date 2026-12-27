@@ -28,6 +28,7 @@ type installedReadKey struct{}
 
 type authorizationRetry struct {
 	read              issueReadRetry
+	finalWindow       func(*http.Request, *error) bool
 	pageDeadline      time.Time
 	requested         bool
 	workspace         string
@@ -91,6 +92,9 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		var createWorkspaceID string
 		for attempt := range attempts {
 			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
+			if window && attempt+1 == attempts {
+				retry.finalWindow = func(req *http.Request, err *error) bool { return s.writePolicyMoved(w, req, err) }
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, &retry)))
 			if !retry.requested {
 				return
@@ -167,6 +171,10 @@ func deferAuthorizationRetry(r *http.Request, err error) bool {
 		hold.mu.Lock()
 		hold.authorizationErr = nil
 		hold.mu.Unlock()
+	}
+	// Recheck access before the authenticated request releases its read scope.
+	if retry.finalWindow != nil && retry.finalWindow(r, &err) {
+		return true
 	}
 	retry.requested, retry.workspace = true, workspaceKey(r)
 	if r.URL.Path == "/api/sync/manifest" && r.URL.RawQuery == "surface=projects-page" {

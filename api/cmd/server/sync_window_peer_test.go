@@ -160,3 +160,67 @@ func TestSyncLocalIssueChangesDuringPeerLag(t *testing.T) {
 	}
 	p.assertBehind(t)
 }
+
+func TestSyncWindowChangesDeliveryRetry(t *testing.T) {
+	for _, mode := range []string{"installed", "snapshot"} {
+		t.Run(mode, func(t *testing.T) {
+			scaleOptions(t)
+			f := newInitiativeLinkFixture(t)
+			client, reader := f.join(t, "Reader", "member", f.public)
+			_, other := f.join(t, "Other", "member", f.public)
+			s, writer := f.service, f.repository
+			if mode == "snapshot" {
+				holdRouteRefresh(t, s, f.key)
+				writer = f.peers.stores[1]
+			}
+			role := "admin"
+			for _, want := range []int{http.StatusServiceUnavailable, http.StatusForbidden} {
+				calls, changes := 0, 0
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /api/sync/changes", func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if pinnedSyncChanges(r.Context()) != (mode == "snapshot") {
+						t.Fatalf("wrong read mode on attempt %d", calls)
+					}
+					change := func() {
+						changes++
+						if changes == 3 && want == http.StatusForbidden {
+							if err := writer.RemoveMember(t.Context(), f.data.Workspace.ID, reader.ID); err != nil {
+								t.Fatal(err)
+							}
+						} else {
+							if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, role); err != nil {
+								t.Fatal(err)
+							}
+							if role == "admin" {
+								role = "member"
+							} else {
+								role = "admin"
+							}
+						}
+					}
+					if mode == "snapshot" {
+						change()
+					} else {
+						// The installed path resolves access in the handler, just before reading the head.
+						r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(q string) {
+							if changes < calls && strings.Contains(q, "SELECT head FROM workspace_event_seq") {
+								change()
+							}
+						}))
+					}
+					s.syncChanges(w, r)
+				})
+				req := httptest.NewRequestWithContext(t.Context(), "GET", f.host.URL+"/api/sync/changes?surface=resource-window&after=0&settings=1", nil)
+				req.Header.Set("X-Workspace-Key", f.key)
+				for _, cookie := range client.Jar.Cookies(req.URL) {
+					req.AddCookie(cookie)
+				}
+				w := serveWorkspaceReadRetry(s, mux, req)
+				if calls != 3 || changes != 3 || w.Code != want || want == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "authzEpoch") {
+					t.Fatalf("got %d after %d attempts and %d changes, want %d", w.Code, calls, changes, want)
+				}
+			}
+		})
+	}
+}
