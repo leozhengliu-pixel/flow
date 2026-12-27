@@ -165,3 +165,32 @@ func TestZeroEstimateNoopUsesInheritedOption(t *testing.T) {
 		}
 	}
 }
+
+func TestBulkClearImportedNegativeEstimate(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records", map[string]any{"title": "Imported estimate", "teamId": f.teamA.ID}, http.StatusCreated)
+	issue.Estimate = new(-1.0)
+	issue.Version++
+	if err := f.store.ImportIssues(t.Context(), f.bootstrap.Workspace.URLKey, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() domain.Issue {
+		t.Helper()
+		got, err := f.store.IssueRecord(t.Context(), f.bootstrap.Workspace.URLKey, issue.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := read()
+	if before.Estimate == nil || *before.Estimate != -1 {
+		t.Fatal("expected the imported -1")
+	}
+	clear := map[string]any{"issueIds": []string{issue.ID}, "update": map[string]any{"estimate": -1}}
+	for range 2 {
+		requestJSON[[]domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records/batch", clear, http.StatusOK)
+		if got := read(); got.Estimate != nil || got.Version != before.Version+1 {
+			t.Fatalf("estimate=%v version=%d, expected empty at %d", got.Estimate, got.Version, before.Version+1)
+		}
+	}
+}

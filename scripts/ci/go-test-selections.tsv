@@ -327,6 +327,7 @@ dialect	./cmd/server	TestBulkChannelsOutputRetry
 dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
+dialect	./cmd/server	TestBulkClearImportedNegativeEstimate
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
