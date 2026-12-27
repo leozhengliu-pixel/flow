@@ -518,6 +518,7 @@ dialect	./cmd/server	TestDatabaseOutageAfterCommittedStep
 dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
+dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
 dialect	./cmd/server	TestDeliveryAuditOutcomes
@@ -1997,7 +1998,9 @@ dialect	./cmd/server	TestTrashKeepsDirectIssueShare
 dialect	./cmd/server	TestTrashRestoreAfterConcurrentKeyUse
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels
+dialect	./cmd/server	TestTrashRestoreCustomerRequestTargets
 dialect	./cmd/server	TestTrashRestoreFamilyLinks
+dialect	./cmd/server	TestTrashRestoreParentRelations
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageCandidatesForLongTitles

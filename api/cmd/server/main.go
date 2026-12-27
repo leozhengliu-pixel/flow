@@ -6017,14 +6017,16 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
-				child := issue
+				child, parent := issue, target
 				if removed.Type == "parent_of" {
-					child = target
+					child, parent = target, issue
 				}
 				if !editors.allow(s, *child, data.Issues, "editor") {
 					return issueParentForbidden
 				}
-				setParent(data, child, "")
+				if optionalID(child.ParentID) == parent.ID {
+					setParent(data, child, "")
+				}
 			}
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")
