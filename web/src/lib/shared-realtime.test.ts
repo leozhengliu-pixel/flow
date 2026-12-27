@@ -252,6 +252,8 @@ describe('shared realtime stream', () => {
         FakeStream.live()[0].emit('evt_a', { type: 'issue.updated', seq: 11 })
         FakeStream.live()[0].emit('evt_b', { type: 'issue.unshared', seq: '12' })
         expect(journal.mock.calls).toEqual([['viewer', 'acme', false, '11'], ['viewer', 'acme', true, '12']])
+        FakeStream.live()[0].emit('evt_c', { type: 'project.updated', aggregateId: 'project-1', seq: 13, payload: { progressHistory: true } })
+        expect(journal).toHaveBeenLastCalledWith('viewer', 'acme', false, '13', true)
       } finally { view.unmount() }
     })
 
