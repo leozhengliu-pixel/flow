@@ -319,8 +319,15 @@ func TestPulseLightRoom(t *testing.T) {
 					svc.getPulseFeed(w, r.WithContext(ctx))
 					restore()
 					cancel()
-					if w.Code == 200 && w.Body.Len() > 0 || f.probe.MetadataWorkUsedForTesting() != 0 {
-						t.Fatal("expected failure and released work", cancelled, w.Code)
+					if cancelled {
+						if w.Body.Len() != 0 {
+							t.Fatalf("canceled feed wrote a response, status %d", w.Code)
+						}
+					} else if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+						t.Fatalf("expected a retryable work refusal, got %d", w.Code)
+					}
+					if f.probe.MetadataWorkUsedForTesting() != 0 {
+						t.Fatal("feed retained work", cancelled, w.Code)
 					}
 				}
 			}
@@ -481,7 +488,7 @@ func TestPulseLightLargeBody(t *testing.T) {
 			t.Fatal(status)
 		}
 		peak := f.probe.MetadataWorkPeakForTesting()
-		if page(peak) != 200 || page(peak-1) == 200 {
+		if page(peak) != http.StatusOK || page(peak-1) != http.StatusServiceUnavailable {
 			t.Fatal("single-text room", peak)
 		}
 	}
