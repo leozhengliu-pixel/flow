@@ -495,3 +495,151 @@ func TestIssueBatchInboxLockBorders(t *testing.T) {
 		t.Fatal("expected only the updated notification")
 	}
 }
+
+func TestIssueBatchInboxLockBudget(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0]
+	at := time.Now().UTC().Add(-time.Hour)
+	priority := 2
+	input := domain.BatchIssueUpdateInput{Update: domain.IssueUpdateInput{Priority: &priority}}
+	issues := make([]domain.Issue, 100)
+	var seed []contentRecordRow
+	for i := range issues {
+		id := fmt.Sprintf("issue-%03d", i)
+		input.IssueIDs = append(input.IssueIDs, id)
+		issues[i] = domain.Issue{ID: id, Identifier: fmt.Sprintf("%s-%d", team.Key, i+1), Number: i + 1, Version: 1,
+			Title: "Update", Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+		for j := range 2 {
+			n := domain.Notification{ID: fmt.Sprintf("notice-%s-%d", id, j), IssueID: id, RecipientID: f.data.Viewer.ID,
+				OccurrenceCount: 1, CreatedAt: at, UpdatedAt: at, Text: "x"}
+			raw, err := marshalMetadataJSON(n)
+			if err != nil || len(raw) > 1024 {
+				t.Fatalf("notification bytes=%d err=%v", len(raw), err)
+			}
+			n.Text += strings.Repeat("x", 1024-len(raw))
+			row, err := contentRecordRowFor(ws, "notification", id, n)
+			if err != nil || len(row.raw) != 1024 {
+				t.Fatalf("stored bytes=%d err=%v", len(row.raw), err)
+			}
+			seed = append(seed, row)
+		}
+	}
+	if err := f.ImportIssues(t.Context(), ws, issues); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	for rows := range slices.Chunk(seed, 90) {
+		if err := writeContentRecordRows(t.Context(), tx, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := scaleIssuePersistenceView(t, f, true, false)
+	ctx, write := WithInteractiveWrite(scaleResourceOutputContext(t), time.Time{}, view)
+	ctx = ContextWithIssueBatchUpdate(WithIssueRecordMutations(ctx, input.IssueIDs...), input.Update)
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	var resources []string
+	var callbacks, groups, updates int
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if len(args) < 2 || args[1] != "notification" {
+			return
+		}
+		switch {
+		case strings.HasPrefix(q, "SELECT id,data,record_version,resource_id"):
+			groups++
+			if groups != 1 || len(args) != 402 {
+				t.Fatalf("lock groups=%d binds=%d", groups, len(args))
+			}
+			// Of the 768 KiB available to the reader, 64 KiB is already held.
+			var err error
+			release, err = view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting() - view.MetadataWorkUsedForTesting() - (768-64)<<10)
+			if err != nil {
+				t.Fatal(err)
+			}
+		case strings.HasPrefix(q, "SELECT id,data,record_version"):
+			if len(args) != 5 || view.MetadataWorkLimitForTesting()-view.MetadataWorkUsedForTesting() != (768-64)<<10 {
+				t.Fatal("expected two keys with the previous lock reader released")
+			}
+			resources = append(resources, args[2].(string))
+		case strings.HasPrefix(q, contentRecordUpsertPrefix):
+			updates += len(args) / 10
+			if updates == len(seed) && release != nil {
+				release()
+				release = nil
+			}
+		}
+	})
+	err := view.MutateWorkspace(ctx, ws, "issue.batch_updated", "batch-lock-budget", input, func(data *domain.Bootstrap) error {
+		callbacks++
+		if len(data.Issues) != 100 || len(data.Notifications) != 200 {
+			return fmt.Errorf("issues=%d notifications=%d", len(data.Issues), len(data.Notifications))
+		}
+		for i := range data.Issues {
+			data.Issues[i].Priority = priority
+			data.Issues[i].Version++
+		}
+		for i := range data.Notifications {
+			data.Notifications[i].OccurrenceCount++
+		}
+		return nil
+	})
+	stage, cause := write.Refusal()
+	_, waits := write.WorkWait()
+	if err != nil || callbacks != 1 || groups != 1 || !slices.Equal(resources, input.IssueIDs) || updates != 200 || cause != "" || waits != 0 {
+		t.Fatalf("callbacks=%d groups=%d resources=%v updates=%d refusal=%s/%s waits=%d err=%v", callbacks, groups, resources, updates, stage, cause, waits, err)
+	}
+}
+
+func TestIssueBatchInboxPartialPage(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	at := time.Now().UTC()
+	var data domain.Bootstrap
+	for _, id := range []string{"a", "b", "c", "d"} {
+		n := domain.Notification{ID: id, IssueID: "issue", RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at}
+		if id == "c" {
+			n.Text = strings.Repeat("x", 64<<10)
+		}
+		data.Notifications = append(data.Notifications, n)
+	}
+	run := func(tight bool) ([][]string, []notificationSignal) {
+		used := f.MetadataWorkUsedForTesting()
+		want := []int{4}
+		if tight {
+			// Leave 256 KiB after the reader and page. Only the third row needs more.
+			defer f.SetMetadataWorkLimitForTesting(used + (64+5520+256)<<10)()
+			want = []int{2, 1, 1}
+		}
+		tx := beginFenceTx(t, f.SQLiteStore)
+		defer tx.Rollback()
+		tx.beginIssueInbox()
+		tx.batchIssueJournal = true
+		ctx := withIssueRecordWriteAdmission(t.Context(), f.SQLiteStore)
+		ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, f.SQLiteStore)
+		var writes []int
+		ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, contentRecordUpsertPrefix) && args[1] == "notification" {
+				writes = append(writes, len(args)/10)
+			}
+		})
+		if err := tx.writeIssueInbox(ctx, ws, data); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(writes, want) || f.MetadataWorkUsedForTesting() != used || len(tx.signals) != 4 {
+			t.Fatalf("writes=%v want=%v signals=%d retained=%d", writes, want, len(tx.signals), f.MetadataWorkUsedForTesting()-used)
+		}
+		return noticeResultRows(t, tx, ws, "SELECT id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' ORDER BY id"), tx.signals
+	}
+	want, signals := run(false)
+	got, flushed := run(true)
+	if len(want) != 4 || !reflect.DeepEqual(got, want) || !slices.Equal(flushed, signals) {
+		t.Fatal("partial page changed stored notifications or signals")
+	}
+}

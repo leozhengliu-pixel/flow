@@ -2702,7 +2702,9 @@ dialect	./internal/store	TestIssueBatchEncodingOwnership
 dialect	./internal/store	TestIssueBatchInboxBudget
 dialect	./internal/store	TestIssueBatchInboxBudgetDemand
 dialect	./internal/store	TestIssueBatchInboxLockBorders
+dialect	./internal/store	TestIssueBatchInboxLockBudget
 dialect	./internal/store	TestIssueBatchInboxPages
+dialect	./internal/store	TestIssueBatchInboxPartialPage
 dialect	./internal/store	TestIssueBatchNotificationRetry
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
