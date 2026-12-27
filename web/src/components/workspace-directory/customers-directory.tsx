@@ -1,3 +1,4 @@
+import { useExitPresence } from '@/components/ui/motion'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { Plus, X } from 'lucide-react'
@@ -298,12 +299,13 @@ function CustomerStatusPicker({ customer, statuses, onUpdate }: { customer: Cust
 
 function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: Customer; owner?: User; users: User[]; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const { t } = useI18n()
-  const people = users.filter(user => !user.app)
+  const [open, setOpen] = useState(false)
+  const people = useExitPresence(open) ? users.filter(user => !user.app) : []
   const options: FlowMenuOption[] = [
     { id: '', label: 'No owner', icon: <NoAssigneeIcon size={16}/>, shortcut: '0' },
     ...people.map((user, index) => ({ id: user.id, label: user.displayName || user.name, translate: false, keywords: `${user.name} ${user.email ?? ''}`, icon: <UserAvatar avatarUrl={user.avatarUrl} className="flow-menu__avatar" userId={user.id} name={user.displayName}/>, shortcut: index < 9 ? String(index + 1) : undefined })),
   ]
-  return <DropdownMenu.Root>
+  return <DropdownMenu.Root onOpenChange={setOpen}>
     <DropdownMenu.Trigger asChild>
       <button aria-label={owner ? `${t('Owner')}: ${owner.displayName}` : t('Change customer owner')} className="customers-picker is-icon" title={owner?.displayName} type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
