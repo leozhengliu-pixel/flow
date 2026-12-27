@@ -139,7 +139,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             const force = forcedInvalidation.test(event.type)
             if (force || event.type === 'issue.deleted') {
               // A resync names the last event folded into it, so the event announced on arrival is named instead.
-              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id }
+              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id, appliedEventId: event.type === 'resync' ? event.id : undefined }
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }

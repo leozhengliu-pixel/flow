@@ -67,8 +67,9 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspace) return
-      if (detail.force && detail.eventId && detail.eventId === lastForce) return
-      if (detail.force) lastForce = detail.eventId
+      const eventId = detail.appliedEventId ?? detail.eventId
+      if (detail.force && eventId && eventId === lastForce) return
+      if (detail.force) lastForce = eventId
       cache.expire(key)
       setRefresh(value => value + 1)
     }

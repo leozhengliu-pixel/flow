@@ -339,3 +339,16 @@ it.each([
   expect(counts[history]).toBe(1)
   expect(screen.getByTestId('scope')).toHaveTextContent('2000')
 })
+
+it('rereads inline progress when an issue edit joins a pending resync', async () => {
+  const { server, history, counts, stream, issueEvent } = await openPage('overview')
+  const send = (event: RealtimeEvent) => act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  send({ type: 'resync', id: '40', createdAt: issueEvent.createdAt })
+  await advance(20)
+  expect(counts[history]).toBe(1)
+  server.extraPoints = 4
+  send({ ...issueEvent, payload: { entity: { ...issueEvent.payload.entity, state: started, estimate: 5 } } })
+  await advance(100)
+  expect(counts[history]).toBe(2)
+  expect(screen.getByTestId('scope')).toHaveTextContent('2004')
+})
