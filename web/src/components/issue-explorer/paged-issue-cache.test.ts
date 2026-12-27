@@ -35,6 +35,16 @@ describe('bounded issue page cache', () => {
     expect(cache.get('started', 9999)?.items.length).toBe(100)
   }, 20000)
 
+  it('keeps a newer page row and related issue when a bulk reply arrives late', () => {
+    const cache = new PagedIssueCache()
+    const newer = makeIssue({ version: 5 })
+    cache.put('a', 0, { items: [newer], hasMore: false })
+    cache.put('b', 0, { items: [], related: [newer], hasMore: false })
+    cache.update(makeIssue({ version: 4 }))
+    expect(cache.get('a', 0)?.items[0].version).toBe(5)
+    expect(cache.get('b', 0)?.related?.[0].version).toBe(5)
+  })
+
   it('updates only cached entities and retains bookmarks when evicting old pages', () => {
     const cache = new PagedIssueCache(2)
     cache.put('a', 0, { items: [makeIssue({ id: 'one' })], hasMore: true, nextCursor: 'next' })

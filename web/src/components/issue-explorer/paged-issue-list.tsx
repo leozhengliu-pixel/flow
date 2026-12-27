@@ -341,6 +341,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       oldRecords.delete(issue.id)
       if (oldRecord === issue) continue
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
+      if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       const previous = cache.update(issue)
       if (previous) updated = true
       if (((previous ?? oldRecord)?.estimate !== issue.estimate || (previous?.pendingEstimate || oldRecord?.pendingEstimate) && !issue.pendingEstimate) && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
@@ -353,7 +354,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now())))
     } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh() }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
-    else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged) setEstimateRevision(value => value + 1) }
+    if ((!refresh || !foreign) && (updated || estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (!refresh && estimatesChanged) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, requestRefresh])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)

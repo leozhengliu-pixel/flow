@@ -103,11 +103,11 @@ export class PagedIssueCache {
       const index = page.items.findIndex(item => item.id === issue.id)
       const relativeIndex = page.related?.findIndex(item => item.id === issue.id) ?? -1
       if (index < 0 && relativeIndex < 0) continue
-      if (index >= 0) {
+      if (index >= 0 && (page.items[index].version ?? 0) <= (issue.version ?? 0)) {
         previous = page.items[index]
         page.items = page.items.map((item, i) => i === index ? { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt } : item)
       }
-      if (relativeIndex >= 0 && page.related) {
+      if (relativeIndex >= 0 && page.related && (page.related[relativeIndex].version ?? 0) <= (issue.version ?? 0)) {
         previous ??= page.related[relativeIndex]
         page.related = page.related.map((item, i) => i === relativeIndex ? issue : item)
       }
