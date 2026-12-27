@@ -5,7 +5,7 @@
     "updatePortfolioProject": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The flag-on route uses scoped project metadata or the closed portfolio image. TestProjectChildMemberCounts covers retry through the portfolio writer on a precommit page refusal for selected members. The original handler is called only with the flag off. Archive suggestion cleanup runs as its own bounded write after the project commit.",
+      "reason": "The flag-on route uses scoped project metadata or the closed portfolio image. The original handler is called only with the flag off. Archive suggestion cleanup runs as its own bounded write after the project commit.",
       "accessors": ["MutateWorkspaceScoped", "UpdatePortfolioProject"],
       "temperature": "hot",
       "temperatureReason": "Project edits use selected callback inputs and retain legacy aggregate precedence.",
