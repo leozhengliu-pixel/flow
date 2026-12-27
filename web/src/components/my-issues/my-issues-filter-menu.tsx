@@ -171,6 +171,9 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (!next) { setActiveField(undefined); setQuery('') }
     onOpenChange(next)
   }
+  // Inactive root rows only need availability. Keep their source arrays
+  // intact until a submenu or a search result actually displays counts.
+  const availableOptions = (field: MyIssuesFilterKey) => (field === activeField ? options : sourceOptions)?.(field)
   const visibleGroups = (!open ? [] : layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
     const field = item.id as MyIssuesFilterKey
     if (field === 'advanced' && (variant === 'advanced' || !onAdvanced)) return false
@@ -180,8 +183,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (desktop && layout === 'issues' && variant === 'root' && options) {
       // "No cycle" / "No external source" are not values to pick: without a real cycle or source the field is not offered.
       const probe = field === 'addedToCycle' ? 'cycle' : field
-      if (['cycle', 'externalSource'].includes(probe) && !options(probe)?.some(option => option.id)) return false
-      if (field === 'customers' && !options(field)?.length) return false
+      if (['cycle', 'externalSource'].includes(probe) && !availableOptions(probe)?.some(option => option.id)) return false
+      if (field === 'customers' && !availableOptions(field)?.length) return false
     }
     return (!availableFields || availableFields.includes(field)) && !hiddenFields.includes(field)
   })).filter(group => group.length)
@@ -257,7 +260,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
               return <Fragment key={groupIndex}>{groupIndex > 0 && (phoneRoot ? <div className={styles.phoneSeparatorSlot}><Command.Separator className={styles.rootSeparator}/></div> : <Command.Separator className={styles.rootSeparator}/>)}<Command.Group className={styles.rootGroup}>
               {visibleItems.map(item => {
                 const field = item.id as MyIssuesFilterKey
-                const fieldOptions = options?.(field) ?? []
+                const fieldOptions = availableOptions(field) ?? []
                 const hasValues = field === 'advanced' ? Boolean(onAdvanced) : fieldOptions.length > 0
                 const hasSubmenu = 'submenu' in item && item.submenu
                 const directApply = field === 'autoClosed' || field === 'advanced'
@@ -279,7 +282,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
                           close(false)
                           onAdvanced?.()
                         } else if (directApply) {
-                          if (fieldOptions[0]) { onToggle(field, fieldOptions[0]); close(false) }
+                          const first = options?.(field)?.[0]
+                          if (first) { onToggle(field, first); close(false) }
                         } else if (hasValues) setActiveField(field)
                       }}
                     >
@@ -287,7 +291,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
                     </Command.Item>
                   </Popover.Anchor>
                   </div>
-                  {hasValues && !directApply && <Popover.Portal><ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={fieldOptions} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/></Popover.Portal>}
+                  {hasValues && !directApply && <Popover.Portal><ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={field === activeField ? fieldOptions : undefined} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/></Popover.Portal>}
                 </Popover.Root>
               })}
             </Command.Group></Fragment>})}
@@ -354,7 +358,7 @@ function useFilterMenuHeight(element: HTMLDivElement | null, enabled: boolean, q
   return enabled ? height : undefined
 }
 
-function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, onToggle, onToggleAny, options, optionsFor }: { field: MyIssuesFilterKey; filters: MyIssuesAppliedFilter[]; label: string; layer: number; minSearchOptions?: number; onClose: () => void; onToggle: MyIssuesFilterMenuProps['onToggle']; onToggleAny: MyIssuesFilterMenuProps['onToggle']; options: MyIssuesFilterOption[]; optionsFor: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined }) {
+function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, onToggle, onToggleAny, optionsFor, options = optionsFor(field) ?? [] }: { field: MyIssuesFilterKey; filters: MyIssuesAppliedFilter[]; label: string; layer: number; minSearchOptions?: number; onClose: () => void; onToggle: MyIssuesFilterMenuProps['onToggle']; onToggleAny: MyIssuesFilterMenuProps['onToggle']; options?: MyIssuesFilterOption[]; optionsFor: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined }) {
   const { t } = useI18n()
   const selectedIds = useMemo(() => {
     const stored = filters.filter(filter => filter.field === field).flatMap(filter => filter.values?.map(value => value.value) ?? [filter.value])

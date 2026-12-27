@@ -89,11 +89,11 @@ export function InboxPage(props: InboxPageProps) {
   const [pendingDetail, setPendingDetail] = useState<{ from: string; to: string; pane: ReactNode }>()
   const moving = pendingDetail && pendingDetail.to === selected?.id && selected.issueState &&
     props.notifications.some(row => row.id === pendingDetail.from && row.issueState)
+  if (pendingDetail && !moving) setPendingDetail(undefined)
   const recent = useRef(false)
   useLayoutEffect(() => {
     // Measure the pause after the selection paints. Mounting the first
     // issue can itself take longer than the interval between key presses.
-    if (pendingDetail && !moving) { setPendingDetail(undefined); return }
     if (!props.selectedId) return
     recent.current = true
     let timer = 0
