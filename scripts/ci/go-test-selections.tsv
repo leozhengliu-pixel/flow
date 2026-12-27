@@ -170,6 +170,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixMarker
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixSweep
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
+dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry

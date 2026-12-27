@@ -125,6 +125,19 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 						}
 						label = fmt.Sprintf("after creation (%d chats)", n+1)
 					}
+					headers := 0
+					ctx := context.WithValue(t.Context(), sessionHeaderObserverKey{}, func(metadataLogicalNode) { headers++ })
+					read, found, err := a.BeginAgentSessionRead(ctx, ws)
+					if err != nil || !found {
+						t.Fatalf("read %t %v", found, err)
+					}
+					message, found, err := read.FirstMessage(ctx, id, f.data.Viewer.ID, "reply")
+					message.Close()
+					read.Close()
+					t.Logf("%s exact message headers=%d", label, headers)
+					if err != nil || !found || headers == 0 || indexed && headers > 2 {
+						t.Fatalf("message %t headers=%d err=%v", found, headers, err)
+					}
 					var saves, reloads []replyCostSample
 					for i := range 9 {
 						text := fmt.Sprintf("%s %d", label, i)

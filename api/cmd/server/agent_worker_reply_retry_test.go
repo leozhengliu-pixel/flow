@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
@@ -95,5 +96,63 @@ func TestWorkerChatReplyReadRetries(t *testing.T) {
 				checkWorkerChatAnswer(t, repo, run, owner, "Ready.")
 			})
 		}
+	}
+}
+
+// Measure both reads with their independent output scopes. Run the deferred
+// update explicitly so the timer cannot race the header counters.
+func TestAgentSessionReplyCosts(t *testing.T) {
+	var baseline [3]int64
+	for _, n := range []int{30, 3000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			h, data := workerRunFixture(t, repo)
+			key, owner := data.Workspace.URLKey, data.Viewer.ID
+			ctx := t.Context()
+			if err := repo.MutateWorkspace(store.WithColdWork(ctx, "reply fixture"), key, "test.seed", "", nil, func(d *domain.Bootstrap) error {
+				d.AgentSessions = make([]domain.AgentSession, n-1)
+				for i := range d.AgentSessions {
+					d.AgentSessions[i] = domain.AgentSession{ID: fmt.Sprintf("agent_session_%04d", i), SlugID: fmt.Sprintf("chat-%d", i), UserID: owner}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s, run, info := boundedWorkerReply(t, h, key, owner)
+			<-s.backgroundWork().stop()
+			reply, err := s.workerChatReplyFor(ctx, run, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var counts [3]int64
+			start := store.AgentSessionHeaderReadsForTesting.Load()
+			post := func(activity workerChatActivity) {
+				t.Helper()
+				code, body, _ := runtimeDo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					s.postWorkerChatActivity(w, r, run, info)
+				}), runtimeCall{method: http.MethodPost, path: "/activities", body: activity})
+				if code != 200 {
+					t.Fatalf("post %d: %s", code, body)
+				}
+			}
+			post(workerChatActivity{Seq: 1, Type: "text.delta", Body: " part"})
+			counts[0] = store.AgentSessionHeaderReadsForTesting.Load() - start
+			start += counts[0]
+			if settled, err := reply.update(ctx, false, nil); err != nil || settled {
+				t.Fatalf("save: settled=%t err=%v", settled, err)
+			}
+			counts[1] = store.AgentSessionHeaderReadsForTesting.Load() - start
+			start += counts[1]
+			post(workerChatActivity{Seq: 2, Type: "response", ActivityID: "end", Body: "Ready."})
+			counts[2] = store.AgentSessionHeaderReadsForTesting.Load() - start
+			checkWorkerChatAnswer(t, repo, run, owner, "Ready.")
+			t.Logf("session headers: delta=%d update=%d response=%d", counts[0], counts[1], counts[2])
+			if n == 30 {
+				baseline = counts
+			}
+			if counts[0] == 0 || counts[1] == 0 || counts[2] == 0 || counts != baseline {
+				t.Fatalf("headers %v, want %v", counts, baseline)
+			}
+		})
 	}
 }

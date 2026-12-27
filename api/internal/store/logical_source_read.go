@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,8 +419,11 @@ func (n metadataLogicalNode) Children(ctx context.Context, visit func(reflect.Va
 
 type sessionHeaderObserverKey struct{}
 
+var AgentSessionHeaderReadsForTesting atomic.Int64
+
 func (n metadataLogicalNode) children(ctx context.Context, index bool, visit func(reflect.Value, metadataLogicalNode) error) error {
 	if testing.Testing() && n.typ == reflect.TypeFor[domain.AgentSession]() {
+		AgentSessionHeaderReadsForTesting.Add(1)
 		if observe, _ := ctx.Value(sessionHeaderObserverKey{}).(func(metadataLogicalNode)); observe != nil {
 			observe(n)
 		}
