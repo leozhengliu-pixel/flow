@@ -139,6 +139,24 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it.for([false, true])('opens the server card after leaving a local mirror (linked: %s)', async (linked, { onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'Server')
+    writeComposerDraft({ ...draft, userId: localViewer!, type: 'comment', resourceId: issueId, body: 'Mirror', updatedAt: '2026-10-01' }, workspaceData.workspace.id)
+    if (linked) history.replaceState(null, '', '?draftId=' + draft.id)
+    const page = await mount(issueProps())
+    expect(editor().getText()).toBe('Mirror')
+    page.unmount()
+    expect(requests('update').map(request => request.input?.body)).toEqual([])
+    history.replaceState(null, '', '?draftId=' + draft.id)
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: [draft] }))
+    expect(editor().getText()).toBe('Server')
+    await tick(350)
+    expect(requests('update')).toHaveLength(0)
+  })
+
   it.for([false, true])('ignores a future local clock when reopening a saved comment (linked: %s)', async (linked, { onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))

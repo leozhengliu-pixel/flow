@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from '@/lib/api-client'
 import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
-import { composerDraftAutosave, draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { composerDraftAutosave, draftAutosaveFor, DraftAutosave, linkedDraft, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { clearComposerDraft, readComposerDraft, writeComposerDraft } from './composer-drafts'
+import { announceSessionChange } from './local-store-db'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
 const api = vi.hoisted(() => {
@@ -22,6 +24,64 @@ const kinds = () => api.calls.map(call => call.kind)
 
 beforeEach(() => { api.calls.length = 0; resetDraftAutosaves(); vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
+
+describe.each([
+  ['issue', 'comment'],
+  ['project', 'comment'],
+  ['project', 'project_update'],
+  ['initiative', 'comment'],
+  ['initiative', 'initiative_update'],
+] as const)('%s %s local mirror', (resourceType, type) => {
+  const resourceId = resourceType + '-1'
+  const mode = resourceType === 'initiative' ? 'select' : 'open'
+  const server = { ...saved('mirror'), type, resourceId, metadata: { resourceType }, body: 'Server', updatedAt: '2026-10-02' }
+  const original = location.href
+  beforeEach(() => {
+    announceSessionChange('viewer')
+    writeComposerDraft({ ...server, body: 'Mirror', updatedAt: '2099-01-01' }, 'workspace')
+    history.replaceState(null, '', '?draftId=mirror')
+  })
+  afterEach(() => {
+    history.replaceState(null, '', original)
+    clearComposerDraft(type, resourceId, 'viewer', 'workspace')
+    announceSessionChange()
+  })
+  const openMirror = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', readComposerDraft(type, resourceId, 'workspace'), mode)
+  const reopen = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', linkedDraft([server], resourceId, 'workspace', type), mode)
+
+  it('adopts the server card after leaving an unchanged mirror', () => {
+    const draft = openMirror()
+    expect(draft.latest?.body).toBe('Mirror')
+    draft.schedule(draft.latest!)
+    draft.flush()
+    expect(reopen().latest?.body).toBe('Server')
+    expect(draft.dirty).toBe(false)
+    expect(kinds()).toEqual([])
+  })
+
+  it.each(['pending', 'running', 'retrying', 'refused'])('keeps typed text while a save is %s', async state => {
+    const draft = openMirror()
+    draft.schedule({ ...draft.latest!, body: 'Typed' })
+    if (state !== 'pending') draft.flush()
+    if (state === 'retrying' || state === 'refused') {
+      api.calls[0].reject(new ApiError('Save failed', state === 'retrying' ? 503 : 400))
+      await flush()
+    }
+    expect(kinds()).toEqual(state === 'pending' ? [] : ['update'])
+    expect(reopen().latest?.body).toBe('Typed')
+    expect(draft.dirty).toBe(true)
+  })
+
+  it('keeps typed text when a save returned no revision', async () => {
+    const draft = openMirror()
+    draft.schedule({ ...draft.latest!, body: 'Typed' })
+    draft.flush()
+    api.calls[0].resolve({ ...server, body: 'Typed', updatedAt: undefined })
+    await flush()
+    expect(draft.idle).toBe(true)
+    expect(reopen().latest?.body).toBe('Typed')
+  })
+})
 
 describe('draft autosave', () => {
   it('keeps unsaved text and waits for an outstanding save even after undo', async () => {

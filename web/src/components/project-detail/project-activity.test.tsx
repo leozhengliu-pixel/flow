@@ -11,6 +11,8 @@ import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { writeComposerDraft } from '@/lib/composer-drafts'
+import { announceSessionChange } from '@/lib/local-store-db'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
 
 // Every case renders the same project; each starts from a fresh page, with no draft (autosave or local copy) left from the
@@ -301,6 +303,27 @@ describe('ProjectActivity', () => {
     expect(screen.getByLabelText('Project update')).toHaveTextContent('Chosen')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
+  })
+
+  it.each(['comment', 'project_update'] as const)('opens the server card after leaving a local %s mirror', async type => {
+    const original = location.href
+    const data = makeBootstrap()
+    const draft = { id: 'mirror-' + type, userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Server', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '2026-09-01', updatedAt: '2026-09-02' }
+    const open = (drafts: typeof draft[]) => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data} drafts={drafts}/></I18nProvider>)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Project comment' : 'Project update')
+    announceSessionChange(viewer.id)
+    try {
+      writeComposerDraft({ ...draft, body: 'Mirror', updatedAt: draft.createdAt }, data.workspace.id)
+      const page = open([])
+      expect(field()).toHaveTextContent('Mirror')
+      page.unmount()
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      vi.useFakeTimers()
+      open([draft])
+      expect(field()).toHaveTextContent('Server')
+      await act(() => vi.advanceTimersByTimeAsync(350))
+      expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
+    } finally { vi.useRealTimers(); history.replaceState(null, '', original); announceSessionChange() }
   })
 
   it('opens a newer project update without saving it again', async ({ onTestFinished }) => {

@@ -80,6 +80,23 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it.each(['comment', 'initiative_update'] as const)('opens the server card after leaving a local %s mirror', type => {
+    const original = location.href
+    announceSessionChange(viewer.id)
+    try {
+      const draft = { ...first, type }
+      const field = () => screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update')
+      writeComposerDraft({ ...draft, userId: viewer.id, body: 'Mirror', updatedAt: '2026-08-01' }, data.workspace.id)
+      const page = render(activity([]))
+      expect(field()).toHaveTextContent('Mirror')
+      page.unmount()
+      history.replaceState(null, '', '?draftId=' + draft.id)
+      render(activity([draft]))
+      expect(field()).toHaveTextContent(draft.body)
+      expect(api.updateDraft).not.toHaveBeenCalled()
+    } finally { history.replaceState(null, '', original); announceSessionChange() }
+  })
+
   it.each(['saved', undefined])('opens the linked local comment alongside an update (server ID %s)', async (id) => {
     const original = location.href
     announceSessionChange(viewer.id)
