@@ -54,21 +54,6 @@ it('retains a browser selection across the preview until it is cleared', () => {
   expect(container.querySelector('button')).toHaveTextContent('First note')
 })
 
-it('does not replace the next pointer target as the previous field loses focus', () => {
-  const show = editorViewport()
-  const field = { className: 'entry', plain: true, eager: false, keep: false, onFocus: vi.fn() }
-  const { container } = render(<>
-    <NearEditor preview={null} field={{ ...field, eager: true }}><input/></NearEditor>
-    <NearEditor preview={<p>Next entry</p>} field={field}><input/></NearEditor>
-  </>)
-  const first = container.querySelector('input')!
-  const target = container.querySelector('p')!
-  act(() => first.focus())
-  show([container])
-  act(() => first.blur())
-  expect(target).toBeInTheDocument()
-})
-
 it('releases editors opened only for printing, even below the idle limit', () => {
   const show = editorViewport()
   const { container } = render(<>{[0, 1].map(i => <article key={i}>

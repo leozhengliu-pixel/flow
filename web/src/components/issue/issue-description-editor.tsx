@@ -75,7 +75,6 @@ interface DescriptionEditorProps {
   value: string
   loading?: boolean
   loadingFallback?: ReactNode
-  immediatelyRender?: boolean
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
   onBlur?: () => void
@@ -133,7 +132,7 @@ export function IssueDescriptionEditor(props: DescriptionEditorProps) {
   return <DescriptionEditorSession key={sessionKey} {...props}/>
 }
 
-function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, editorRef, extensions = [], className, collaboration, selectionActions, placeholder = 'Add description...', ariaLabel, users = [], onInsertImage, onPersistReady, outline = false, readOnly = false, compactInsertMenu = false, loadingFallback, immediatelyRender = false }: DescriptionEditorProps) {
+function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, editorRef, extensions = [], className, collaboration, selectionActions, placeholder = 'Add description...', ariaLabel, users = [], onInsertImage, onPersistReady, outline = false, readOnly = false, compactInsertMenu = false, loadingFallback }: DescriptionEditorProps) {
   const { t } = useI18n()
   const getPlaceholder = useStableCallback(() => t(placeholder))
   const getDocumentId = useStableCallback(() => collaboration?.issueId ?? collaboration?.documentId)
@@ -238,7 +237,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   const mentionOptionsRef = useLatestRef(mentionOptionList)
   const ySyncOptions: SyncPluginOptions = {}
   const editor = useEditor({
-    immediatelyRender,
+    immediatelyRender: false,
     editable: !readOnly,
     onBeforeCreate: ({ editor: current }) => {
       if ((!outboxScope && !collaboration?.snapshotOnSave) || !collaborationSession) return

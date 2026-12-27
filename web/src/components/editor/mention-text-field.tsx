@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { Editor } from '@tiptap/react'
 import { Selection } from '@tiptap/pm/state'
 import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
@@ -21,8 +21,6 @@ export type MentionTextFieldProps = {
   /** People the "@" menu offers; defaults to the workspace directory. */
   users?: User[]
   autoFocus?: boolean
-  loadingFallback?: ReactNode
-  immediatelyRender?: boolean
   /** Cmd/Ctrl+Enter. */
   onSubmit?: () => void
   onBlur?: () => void
@@ -37,7 +35,7 @@ export type MentionTextFieldProps = {
  * field. It replaces a `<textarea>` that holds markdown: `value` / `onChange` carry the same markdown string, so records
  * and the API stay as they are. Clearing `value` (after a submit) empties the editor even while it has focus.
  */
-export function MentionTextField({ value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, loadingFallback, immediatelyRender, onSubmit, onBlur, editorRef, selectionActions }: MentionTextFieldProps) {
+export function MentionTextField({ value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, onSubmit, onBlur, editorRef, selectionActions }: MentionTextFieldProps) {
   const directory = usePeopleDirectory()
   const people = useMemo(() => users ?? [...directory.users.values()], [directory.users, users])
   const editor = useRef<Editor | null>(null)
@@ -66,8 +64,6 @@ export function MentionTextField({ value, onChange, state, ariaLabel, placeholde
     <IssueDescriptionEditor
       ariaLabel={ariaLabel}
       editorRef={attach}
-      immediatelyRender={immediatelyRender}
-      loadingFallback={loadingFallback}
       onBlur={onBlur}
       onChange={snapshot => onChange(snapshot.markdown, snapshot)}
       onSubmit={onSubmit}

@@ -7,11 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Diary entries accept clicks and text selection as they come into view. Conflicting edits remain available when returning to the workspace during the same session.
-- Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
-
-- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
-- Long diaries open faster and keep unsaved entries available while scrolling.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
@@ -38,6 +33,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While the filter menu is open, list updates reuse choices for inactive fields.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
+- Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
+- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long review threads open faster while keeping comments searchable.
 - The floating initiative updates panel opens faster with long lists.
 - Opening updates from the initiative list keeps distant text available without starting every editor.

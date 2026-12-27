@@ -300,7 +300,6 @@
 }
 
 @media print {
-  .secondary-page:has(> .diary-page):not(:is(dialog, [role="dialog"]) *),
   .project-detail-page:has(.project-detail-page__main .project-activity):not(:is(dialog, [role="dialog"]) *) {
     position: absolute;
     width: 100%;
