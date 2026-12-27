@@ -238,6 +238,22 @@ describe('the @ menu', () => {
 })
 
 describe('loading content with references', () => {
+  it.each([
+    ['/workspace/issue-label/Stage', ['one', 'two']],
+    ['/workspace/issue-label/id/one', ['one']],
+  ] as const)('keeps the bare address %s when saving another paragraph', async (address, scopes) => {
+    const data = mentionFixture({ labels: scopes.map(scope => ({ scope, name: 'Stage', id: scope, color: '#123456' })) })
+    const value = 'See ' + address + ' today.\n\nNext'
+    const onChange = vi.fn()
+    let editor: Editor | null = null
+    render(<Shell data={data}><IssueDescriptionEditor value={value} onChange={onChange} editorRef={value => { editor = value }}/></Shell>)
+    await waitFor(() => expect(editor?.getText()).toContain('Next'))
+    act(() => { editor!.chain().focus('end').insertContent(' paragraph').run() })
+    expect(onChange.mock.lastCall?.[0].markdown).toBe(value + ' paragraph')
+    paste(editor!, address)
+    await waitFor(() => expect(mentions(editor!).at(-1)).toMatchObject({ mentionType: 'label', id: 'one' }))
+  })
+
   it('saves the original link text and addresses when another paragraph changes', async () => {
     const data = mentionFixture({ labels: ['one', 'two'].map(scope => ({ scope, name: 'Stage', id: scope, color: '#123456' })) })
     const links = '[Stage](/workspace/issue-label/Stage) [the plan](' + location.origin + '/workspace/document/plan-abc?mode=read#intro)'
