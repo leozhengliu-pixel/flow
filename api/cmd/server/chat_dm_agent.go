@@ -1187,7 +1187,7 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 			}
 			if shown && r.dm.group != nil {
 				// The thread's transcript keeps the answer for later turns.
-				r.s.chatGroupRecordAnswer(persist, r.dm, r.cardID, view)
+				r.deliveryErr = errors.Join(r.deliveryErr, r.s.chatGroupRecordAnswer(persist, r.dm, r.cardID, view))
 			}
 			return
 		}

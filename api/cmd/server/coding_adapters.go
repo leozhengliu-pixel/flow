@@ -54,17 +54,10 @@ func (d codingDirectory) CodingUser(ctx context.Context, workspaceKey, userID st
 	return info, nil
 }
 
-// codingAnchorTask reports whether an AgentTask anchors a coding session.
-// The application worker skips those: the coding session drives the anchor,
-// so the in-process agent must never run (or interrupt) it.
-func (s *server) codingAnchorTask(ctx context.Context, task domain.AgentTask) bool {
-	return s.store != nil && s.store.IsCodingAnchor(ctx, task.WorkspaceKey, task.ID)
-}
-
 // codingAnchorActivity routes a person's activity on a coding anchor to the
 // session: a stop signal (or cancel) stops it, a reply is a follow-up turn.
 func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) {
-	if s.coding == nil || s.coding.service == nil || task.Trigger != coding.AnchorTrigger && !s.codingAnchorTask(ctx, task) {
+	if s.coding == nil || s.coding.service == nil {
 		return
 	}
 	session, err := s.coding.service.GetByAnchor(ctx, task.WorkspaceKey, task.ID)

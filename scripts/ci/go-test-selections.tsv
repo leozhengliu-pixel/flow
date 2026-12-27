@@ -315,6 +315,7 @@ dialect	./cmd/server	TestChatDMReplyStreamRefusal
 dialect	./cmd/server	TestChatDMReplyTurnAfterExpiredAttempt
 dialect	./cmd/server	TestChatDMReplyUpdateAttempts
 dialect	./cmd/server	TestChatDMResumedAnswerReadMarker
+dialect	./cmd/server	TestChatDMRetriesSavedAnswerRead
 dialect	./cmd/server	TestChatDMRetryAfterAnswerEdit
 dialect	./cmd/server	TestChatDMSecondaryIntegrationRead
 dialect	./cmd/server	TestChatDMWorkerAnswerReadLifetime
@@ -326,6 +327,7 @@ dialect	./cmd/server	TestChatDeliveryPointWrite
 dialect	./cmd/server	TestChatEditRetryAfterGroupRebind
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatGroupConversationReadRetry
+dialect	./cmd/server	TestChatGroupRetriesTranscriptRead
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
 dialect	./cmd/server	TestChatInboxReadsChangedAccessAgain
@@ -398,6 +400,8 @@ dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodeHostLinkReadRecovery
 dialect	./cmd/server	TestCodingAnchorDeliveryChecksExistence
 dialect	./cmd/server	TestCodingAnchorRetriesDeliveryRead
+dialect	./cmd/server	TestCodingAnchorRetriesPhaseRead
+dialect	./cmd/server	TestCodingAnchorRetriesStopRead
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
 dialect	./cmd/server	TestCodingArtifactSigningRecovery
@@ -2123,6 +2127,7 @@ dialect	./cmd/server	TestWorkerChatRetriesAnswerReads
 dialect	./cmd/server	TestWorkerChatRetriesChangeRead
 dialect	./cmd/server	TestWorkerChatRetriesOffloadedDraft
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
+dialect	./cmd/server	TestWorkerChatRetriesResumeBudget
 dialect	./cmd/server	TestWorkerChatRetriesUndispatchedClaim
 dialect	./cmd/server	TestWorkerChatRetryAfterResetReadFailure
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
@@ -2158,6 +2163,8 @@ dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopReplyRestartBeforeClaim
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
 dialect	./cmd/server	TestWorkerLoopRestartChecksQueuedAttempt
+dialect	./cmd/server	TestWorkerLoopRetriesConcurrencyRead
+dialect	./cmd/server	TestWorkerLoopRetriesPromptIssue
 dialect	./cmd/server	TestWorkerLoopRetriesRunLookup
 dialect	./cmd/server	TestWorkerLoopRetriesStateRead
 dialect	./cmd/server	TestWorkerLoopRetriesUnreadableFinish

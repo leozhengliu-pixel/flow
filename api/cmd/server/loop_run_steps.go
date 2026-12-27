@@ -151,9 +151,17 @@ func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop doma
 }
 
 // systemPrompt is the run's system prompt.
-func (lc *loopRunContext) systemPrompt(ctx context.Context) string {
-	entity := lc.s.loopEntityContext(ctx, lc.workspace, lc.data, lc.trigger)
-	return loopSystemPrompt(lc.data, lc.loop, lc.trigger, entity, lc.scope, lc.s.webSearchAvailable(), lc.s.loopInstructionReferences(ctx, lc.workspace, lc.data, lc.loop), lc.plan) + loopReplySkillsPrompt(lc.rec.skills) + lc.rec.contextPrompt
+func (lc *loopRunContext) systemPrompt(ctx context.Context) (string, error) {
+	var entity string
+	_, err := loopRetry(ctx, lc.limits, func() error {
+		var err error
+		entity, err = lc.s.loopEntityContext(ctx, lc.workspace, lc.data, lc.trigger)
+		return err
+	})
+	if loopTransientError(err) {
+		return "", &loopRunError{reason: "unavailable", message: "Could not load the triggering issue.", err: err}
+	}
+	return loopSystemPrompt(lc.data, lc.loop, lc.trigger, entity, lc.scope, lc.s.webSearchAvailable(), lc.s.loopInstructionReferences(ctx, lc.workspace, lc.data, lc.loop), lc.plan) + loopReplySkillsPrompt(lc.rec.skills) + lc.rec.contextPrompt, nil
 }
 
 // runToolCall runs one tool call of the run's model (not report_progress or finish_run, which the run handles itself)

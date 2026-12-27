@@ -91,11 +91,11 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	}
 	var budgetErr error
 	if onWorker {
-		if s.workerLoopRunInFlight(writeCtx, workspace, loopID, trigger.EntityID) {
-			loopGuards.release(guardKey)
-			return domain.LoopRun{}, errConflict
+		budgetErr = s.reserveWorkerLoopRun(writeCtx, workspace, limits, &run)
+		if errors.Is(budgetErr, errConflict) || errors.Is(budgetErr, store.ErrEventReceiversUnavailable) {
+			loopGuards.abandon(guardKey, budgetErr)
+			return domain.LoopRun{}, budgetErr
 		}
-		budgetErr = s.reserveWorkerLoopRun(writeCtx, workspace, limits)
 	} else {
 		budgetErr = registry.reserve(workspace, limits)
 	}

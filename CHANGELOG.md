@@ -25,6 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The sidebar loads every page of your drafts, including lists over 1,000 drafts or 4 MiB.
 - The Initiatives page uses the workspace bootstrap when its summaries exceed the manifest budget.
 - Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
+- Agent chats, coding sessions and loops retry temporary read failures before continuing.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures. Scheduled loops first recheck the schedule.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.

@@ -1853,7 +1853,13 @@ func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, inf
 	next := info
 	next.Resume = &workerChatResume{Decisions: decisions}
 	next.PartsBefore = len(message.Parts)
-	if _, budget := s.workerChatBudgetState(ctx, current); budget.Turns > next.TurnsBefore {
+	raw, _, found, err := s.agentRunStateOf(ctx, current.ID, workerChatBudgetKey)
+	temporary := storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err)
+	if ctx.Err() != nil || temporary && message.UpdatedAt != nil && time.Since(*message.UpdatedAt) < agentLiveStaleAfter {
+		return // The reply sweep retries the suspended run.
+	}
+	var budget workerChatBudgetState
+	if err == nil && found && json.Unmarshal(raw, &budget) == nil && budget.Calls >= 0 && budget.Turns > next.TurnsBefore {
 		next.TurnsBefore = budget.Turns
 	}
 	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {

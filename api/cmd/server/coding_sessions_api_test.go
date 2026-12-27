@@ -126,7 +126,7 @@ func TestCodingSessionsAPI(t *testing.T) {
 	// The application worker never delivers a coding anchor.
 	metadata, _ := s.store.WorkspaceSettingsMetadata("")
 	task, err := s.store.AgentTask(context.Background(), metadata.Workspace.URLKey, got.AgentSessionID)
-	if err != nil || !s.codingAnchorTask(context.Background(), task) {
+	if err != nil || !s.store.IsCodingAnchor(context.Background(), task.WorkspaceKey, task.ID) {
 		t.Fatalf("anchor: %v", err)
 	}
 

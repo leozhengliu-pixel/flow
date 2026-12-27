@@ -118,7 +118,7 @@ func (g *loopRunGuard) releaseRun(key, id string) {
 
 // A start retried for work room or a changed loop keeps no cooldown.
 func (g *loopRunGuard) abandon(key string, err error) {
-	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) {
+	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) && !errors.Is(err, store.ErrEventReceiversUnavailable) {
 		g.release(key)
 		return
 	}
@@ -741,8 +741,12 @@ func (s *server) executeLoopRun(ctx context.Context, workspace string, loop doma
 		return err
 	}
 	request := lc.request
+	prompt, err := lc.systemPrompt(ctx)
+	if err != nil {
+		return err
+	}
 	messages := []agentProviderMessage{
-		{Role: "system", Content: lc.systemPrompt(ctx)},
+		{Role: "system", Content: prompt},
 		{Role: "user", Content: "Run this loop now and follow its instructions."},
 	}
 	messages = append(messages, history...)
@@ -1297,21 +1301,21 @@ func (s *server) issueByIdentifier(ctx context.Context, workspace, identifier st
 	return issue, err
 }
 
-func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) string {
+func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) (string, error) {
 	if trigger.EntityID == "" {
-		return ""
+		return "", nil
 	}
 	var value any
 	switch trigger.EntityType {
 	case "issue":
 		issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID)
 		if err != nil {
-			return ""
+			return "", store.PreWriteDatabaseError(err)
 		}
 		// The model reads what the run's owner may read: an issue of a team
 		// the owner cannot see is not put into the prompt.
 		if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) && !store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole) {
-			return ""
+			return "", nil
 		}
 		labels := []string{}
 		for _, label := range issue.Labels {
@@ -1354,10 +1358,10 @@ func (s *server) loopEntityContext(ctx context.Context, workspace string, data d
 		}
 	}
 	if value == nil {
-		return ""
+		return "", nil
 	}
 	raw, _ := json.MarshalIndent(value, "", "  ")
-	return string(raw)
+	return string(raw), nil
 }
 
 // loopRunPlan is what the system prompt tells the model about how the run

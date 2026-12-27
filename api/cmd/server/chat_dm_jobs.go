@@ -283,15 +283,12 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 			}
 			return s.chatDMResumeWorkerReply(l, dm, p)
 		}
-		if data, ok := s.store.WorkspaceMetadataFields(p.Workspace, "agentSessions"); ok {
-			for _, session := range data.AgentSessions {
-				if session.ID != p.SessionID || session.UserID != p.UserID {
-					continue
-				}
-				loaded, err := s.store.LoadAgentSessionBodies(l.ctx, p.Workspace, session)
-				if err != nil {
-					return err
-				}
+		read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, true)
+		if err != nil && !isNoRows(err) {
+			return err
+		} else if read != nil {
+			defer read.Close()
+			if loaded := read.Session; loaded.ID == p.SessionID {
 				for _, message := range loaded.Messages {
 					if message.ID != p.MessageID || message.Status == agentMessageStreaming {
 						continue
@@ -472,7 +469,7 @@ func (s *server) chatDMDeliverReplyFinal(l *chatDMReplyLease, dm chatDMRequest, 
 	if err := s.chatDMEnsureReplyCard(l, dm, view); err != nil {
 		return err
 	}
-	return l.update(func(p *chatDMReplyJob) { p.Final = &view }, "", func(ctx context.Context) error {
+	if err := l.update(func(p *chatDMReplyJob) { p.Final = &view }, "", func(ctx context.Context) error {
 		if l.payload.SessionID != "" && view.Status != "stopped" && dm.identity.UserID == l.payload.UserID {
 			reply := dm
 			reply.target.Workspace = l.payload.Workspace
@@ -489,7 +486,10 @@ func (s *server) chatDMDeliverReplyFinal(l *chatDMReplyLease, dm chatDMRequest, 
 			}
 		}
 		return s.chatDMUpdate(ctx, dm.record, l.payload.CardID, chatDMReplyCardFor(dm, view))
-	})
+	}); err != nil {
+		return err
+	}
+	return s.chatGroupRecordAnswer(l.ctx, dm, l.payload.CardID, view)
 }
 
 func (s *server) chatDMInterruptSavedReply(l *chatDMReplyLease, dm chatDMRequest) error {

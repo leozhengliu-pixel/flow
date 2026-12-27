@@ -162,13 +162,16 @@ func (s *server) chatGroupThreadFor(ctx context.Context, record domain.ChatInteg
 
 // chatGroupUpdateThread changes the thread's state, creating it when create
 // is set.
-func (s *server) chatGroupUpdateThread(ctx context.Context, record domain.ChatIntegrationRecord, root string, create bool, change func(*chatGroupThread)) {
+func (s *server) chatGroupUpdateThread(ctx context.Context, record domain.ChatIntegrationRecord, root string, create bool, change func(*chatGroupThread)) error {
 	id := chatGroupThreadID(record, root)
 	stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, id)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
 	var thread chatGroupThread
 	exists := err == nil && stored.UserID == "" && json.Unmarshal(stored.Payload, &thread) == nil && thread.Kind == chatGroupThreadKind
 	if !exists && !create {
-		return
+		return nil
 	}
 	if !exists {
 		thread = chatGroupThread{Kind: chatGroupThreadKind, Root: root}
@@ -188,6 +191,7 @@ func (s *server) chatGroupUpdateThread(ctx context.Context, record domain.ChatIn
 	if err != nil {
 		log.Printf("Chat group thread workspace=%s: %v", record.WorkspaceKey, err)
 	}
+	return nil
 }
 
 func (thread *chatGroupThread) add(line chatGroupLine) {
@@ -227,12 +231,12 @@ func (s *server) chatGroupRememberSession(ctx context.Context, dm chatDMRequest,
 
 // chatGroupRecordAnswer adds the answer, as the group saw it, to the
 // thread's transcript.
-func (s *server) chatGroupRecordAnswer(ctx context.Context, dm chatDMRequest, cardID string, view chatDMReplyView) {
+func (s *server) chatGroupRecordAnswer(ctx context.Context, dm chatDMRequest, cardID string, view chatDMReplyView) error {
 	if dm.group == nil || dm.group.Root == "" || view.Status != "done" {
-		return
+		return nil
 	}
 	answer, _ := chatDMSplitSuggestions(view.Text)
-	s.chatGroupUpdateThread(ctx, dm.record, dm.group.Root, false, func(thread *chatGroupThread) {
+	return s.chatGroupUpdateThread(ctx, dm.record, dm.group.Root, false, func(thread *chatGroupThread) {
 		thread.add(chatGroupLine{MessageID: cardID, Name: "Flow", Text: chatDMRedact(answer, dm.zh), Bot: true})
 	})
 }
@@ -388,7 +392,7 @@ func (s *server) chatGroupAgentMessage(ctx context.Context, record domain.ChatIn
 	// The thread is the bot's when the mention starts it; the message joins
 	// its transcript.
 	speaker := firstNonEmpty(s.chatGroupMemberName(ctx, identity.UserID), identity.OpenID)
-	s.chatGroupUpdateThread(ctx, record, root, true, func(thread *chatGroupThread) {
+	if err := s.chatGroupUpdateThread(ctx, record, root, true, func(thread *chatGroupThread) {
 		if thread.ChatID == "" {
 			thread.ChatID, thread.Started = command.ChatID, root == command.MessageID
 		}
@@ -396,7 +400,9 @@ func (s *server) chatGroupAgentMessage(ctx context.Context, record domain.ChatIn
 			thread.ThreadID = id
 		}
 		thread.add(chatGroupLine{MessageID: command.MessageID, Name: speaker, Text: command.Text})
-	})
+	}); err != nil {
+		return err
+	}
 	sessionID := ""
 	if conversation != nil {
 		sessionID = conversation.SessionID
@@ -412,12 +418,12 @@ func (s *server) chatGroupFirstPrompt(ctx context.Context, record domain.ChatInt
 	if err != nil || thread.Kind == "" || slices.Contains(thread.Prompted, openID) {
 		return false, err
 	}
-	s.chatGroupUpdateThread(ctx, record, root, false, func(thread *chatGroupThread) {
+	err = s.chatGroupUpdateThread(ctx, record, root, false, func(thread *chatGroupThread) {
 		if len(thread.Prompted) < 200 && !slices.Contains(thread.Prompted, openID) {
 			thread.Prompted = append(thread.Prompted, openID)
 		}
 	})
-	return true, nil
+	return err == nil, err
 }
 
 // chatGroupActionRefusal tells another member who clicks a card in a group
