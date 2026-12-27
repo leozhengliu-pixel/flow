@@ -42,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you reopen the same comment or update draft with no unsaved edits, you can see a newer version saved on another device.
 - During a workspace refresh, you can open an individual agent conversation, view activity on an issue task and see suggested actions for issue comments.
 - Workspace preferences and the unfiltered people picker can load during a refresh.
+- When project progress changes during issue creation, Flow can refresh the workspace again before checking access and saving the issue.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
 - Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.

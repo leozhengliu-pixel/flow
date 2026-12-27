@@ -296,6 +296,12 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 		}
 		v.mu.Unlock()
 		if err := load.wait(ctx); err != nil {
+			// A local commit can supersede every snapshot of the first load.
+			// Spend the remaining load on a fresh SQL and access check.
+			if loads == 0 && load.progress != nil && errors.Is(err, store.ErrWorkspaceReloadRace) && s.store.WorkspaceNeedsRefresh(workspace) {
+				loads++
+				continue
+			}
 			return err
 		}
 		if load.reader == nil { // Joining an optional save can cancel it before it reads.
