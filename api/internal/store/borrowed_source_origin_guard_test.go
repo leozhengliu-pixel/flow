@@ -117,6 +117,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The integration list redacts owned connections from the bound snapshot.
 	// The trash window decodes only the selected generation's headers and
 	// grant payloads. The viewer policy stays with the request until delivery.
+	// Window budget classification receives only the projection error.
 	// The integration callback reads owned connection values and workspace
 	// identity before the provider call. No reader reaches the mutation.
 	// The personal key filter checks only fields on each selected row.
@@ -284,7 +285,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
-		"resource_reads.go":           "985e40173bb97755c3a5576b8c14a0572ac82c6b24f4e3fb74f7abc133c21f27",
+		"resource_reads.go":           "d7732302f695489d8fca5f3474da3609a9799a7ecd79bb01510367b0613ce73a",
 		"issue_authorization_read.go": "73548d17dbae944e4f22449bc06dcd95a9142709c6d73ed2fc80a0fdcee8395a",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.

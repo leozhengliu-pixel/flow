@@ -30,8 +30,8 @@ func (r *IssueReadSnapshot) TrashWindow(ctx context.Context, workspace string, a
 		return domain.Bootstrap{}, "", ErrPeerSnapshotRequired
 	}
 	window := ResourceWindowRead{owner: r.work}
-	if err := window.readWindowFields(ctx, p.principal, []string{"trash"}, []string{"trash"}, nil); err != nil {
-		return domain.Bootstrap{}, "", err
+	if err := window.readWindowFields(trackMetadataWorkDemand(ctx), p.principal, []string{"trash"}, []string{"trash"}, nil); err != nil {
+		return domain.Bootstrap{}, "", resourceWindowBudgetError(err)
 	}
 	data := domain.Bootstrap{Workspace: p.metadata.Workspace, Viewer: p.metadata.Viewer, ViewerRole: p.metadata.ViewerRole}
 	data.Trash = slices.DeleteFunc(window.Data.Trash, p.teams.trashHidden(data, true, nil))

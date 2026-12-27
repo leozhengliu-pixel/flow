@@ -97,13 +97,7 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		stamp, epoch, err = r.canonical(trackMetadataWorkDemand(ctx), workspace, kind, userID)
 	}
 	if err != nil {
-		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
-			// The window does not fit, however idle the server is: a page
-			// budget refusal sends the client to the compatibility reads, a
-			// work budget one would ask it to try again.
-			err = errors.Join(ErrMetadataPageBudget, err)
-		}
-		return nil, err
+		return nil, resourceWindowBudgetError(err)
 	}
 	output := r.owner.metadataOutputContext(ctx)
 	r.Data, r.Revision, err = s.resourceWindowProjectAt(output, workspace, userID, key, r.Data, stamp, epoch)
@@ -117,6 +111,15 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		return nil, err
 	}
 	return r, nil
+}
+
+// A window that cannot fit even on an idle server needs compatibility reads.
+// Temporary contention still asks the client to retry.
+func resourceWindowBudgetError(err error) error {
+	if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
+		return errors.Join(ErrMetadataPageBudget, err)
+	}
+	return err
 }
 
 func resourceWindowCollections(kind string) ([]string, error) {
