@@ -29,7 +29,7 @@ it('opens the copied initiative update from a page with a fragment', async () =>
   const user = userEvent.setup()
   const viewer = { id: 'viewer', name: 'Reviewer', displayName: 'Reviewer' } as User
   const initiative = { id: 'i1', slugId: 'plan' } as Initiative
-  const update: InitiativeUpdate = { id: 'initiative_update_1', initiativeId: initiative.id, body: 'Notes', health: 'onTrack', user: viewer, createdAt: new Date().toISOString(), comments: [], reactions: {}, attachments: [] }
+  const update: InitiativeUpdate = { id: 'initiative_update_1798400000000000000_0123456789', initiativeId: initiative.id, body: 'Notes', health: 'onTrack', user: viewer, createdAt: new Date().toISOString(), comments: [], reactions: {}, attachments: [] }
   const before = location.href
   history.replaceState(null, '', initiativePath('workspace', initiative) + '#heading')
   try {

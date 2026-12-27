@@ -1,5 +1,7 @@
 import { isWorkspaceLabel, labelResourceType } from "./labels";
+import { findBySlugRef } from "./resource-slug";
 import type {
+  BootstrapData,
   CodeReview,
   Cycle,
   Initiative,
@@ -491,7 +493,28 @@ export function isProjectListRoute(route: AppRoute) {
     || route.kind === 'team-projects-saved-view'
 }
 
-export function parseAppRoute(pathname: string, search = "", hash = ""): AppRoute {
+export function parseAppRoute(pathname: string, search = "", hash = "", data?: BootstrapData): AppRoute {
+  return withUpdateFragment(parsePath(pathname, search), hash, data);
+}
+
+export function withUpdateFragment(route: AppRoute, hash: string, data?: BootstrapData | null): AppRoute {
+  if (!hash || (route.kind !== "project" && route.kind !== "initiative") ||
+      (route.tab !== "overview" && route.tab !== "activity")) return route;
+  const prefix = route.kind + "_update_";
+  const updateId = hash.startsWith("#update-") ? safeDecode(hash.slice(8)) : hash.startsWith("#" + prefix) ? hash.slice(1) : "";
+  if (!updateId) return route;
+  const generated = updateId.startsWith(prefix) && /^\d{19}(?:_[0-9a-hjkmnp-tv-z]{10})?$/.test(updateId.slice(prefix.length));
+  if (!generated) {
+    if (!data || data.workspace.urlKey !== route.workspaceSlug) return route;
+    const updates = route.kind === "project"
+      ? data.projectUpdates[findBySlugRef(data.projects, route.projectSlugId)?.id ?? ""]
+      : data.initiativeUpdates[findBySlugRef(data.initiatives, route.initiativeSlugId)?.id ?? ""];
+    if (!updates?.some(item => item.id === updateId)) return route;
+  }
+  return { ...route, tab: "activity", updateId };
+}
+
+function parsePath(pathname: string, search: string): AppRoute {
   const segments = pathname
     .split("/")
     .filter(Boolean)
@@ -1507,14 +1530,6 @@ export function parseAppRoute(pathname: string, search = "", hash = ""): AppRout
     segments.length === 3
   )
     return { kind: "initiatives", workspaceSlug, view: third };
-  if ((section === "project" || section === "initiative") && third && segments.length <= 4 &&
-      (!fourth || fourth === "overview" || fourth === "activity" || fourth === "updates")) {
-    const updateId = /^#update-(.+)$/.exec(hash)?.[1]
-      ?? (hash.startsWith(`#${section}_update_`) ? hash.slice(1) : undefined);
-    if (updateId) return section === "project"
-      ? { kind: "project", workspaceSlug, projectSlugId: third, tab: "activity", updateId: safeDecode(updateId) }
-      : { kind: "initiative", workspaceSlug, initiativeSlugId: third, tab: "activity", updateId: safeDecode(updateId) };
-  }
   if (section === "initiative" && third && !fourth)
     return {
       kind: "initiative",

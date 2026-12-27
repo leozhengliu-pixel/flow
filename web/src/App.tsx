@@ -282,6 +282,7 @@ import {
   newProjectTemplatePath,
   newTeamPath,
   parseAppRoute,
+  withUpdateFragment,
   isProjectListRoute,
   projectPath,
   projectSavedViewPath,
@@ -482,14 +483,14 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
-    route = useMemo(
-      () => parseAppRoute(location.pathname, location.search, location.hash),
-      [location.pathname, location.search, location.hash],
+    pathRoute = useMemo(
+      () => parseAppRoute(location.pathname, location.search),
+      [location.pathname, location.search],
     );
   const openIssueIdentifier = useRef<string | undefined>(undefined);
-  openIssueIdentifier.current = route.kind === 'issue' ? route.identifier : undefined;
+  openIssueIdentifier.current = pathRoute.kind === 'issue' ? pathRoute.identifier : undefined;
   const candidate = prepared?.current;
-  const localStartup = candidate?.valid() && localStoreRoute(route) && 'workspaceSlug' in route && route.workspaceSlug === candidate.checkpoint.workspaceKey ? candidate : undefined;
+  const localStartup = candidate?.valid() && localStoreRoute(pathRoute) && 'workspaceSlug' in pathRoute && pathRoute.workspaceSlug === candidate.checkpoint.workspaceKey ? candidate : undefined;
   const startedFromStore = useRef(Boolean(localStartup));
   const [renderedStartup, setRenderedStartup] = useState(!localStartup);
   useEffect(() => {
@@ -521,6 +522,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     return byIssue.size ? deriveResourceCounts({ ...baseData, issues: baseData.issues.map(issue => byIssue.get(issue.id) ?? issue) }) : baseData;
   }, [baseData, visibleEdits]);
+  const updateHash = pathRoute.kind === "project" || pathRoute.kind === "initiative" ? location.hash : "";
+  const route = useMemo(() => withUpdateFragment(pathRoute, updateHash, data), [pathRoute, updateHash, data]);
   // Label pickers read each group's type (single- or multi-select) from the workspace's label groups.
   useLayoutEffect(() => { registerLabelGroups(data?.labelGroups) }, [data?.labelGroups]);
   const [syncFallback, setSyncFallback] = useState<{ workspaceKey: string; viewerId: string; surface?: SyncSurface }>();

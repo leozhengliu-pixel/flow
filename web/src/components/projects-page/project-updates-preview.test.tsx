@@ -78,7 +78,7 @@ it('opens the copied project preview at the selected update', async () => {
   const user = userEvent.setup()
   const data = mentionFixture()
   const project = data.projects[0]
-  const update: ProjectUpdate = { id: 'project_update_1', projectId: project.id, body: 'Notes', health: 'onTrack', createdAt: new Date().toISOString(), user: data.users[0], comments: [], reactions: {}, attachments: [] }
+  const update: ProjectUpdate = { id: 'project_update_1798400000000000000_0123456789', projectId: project.id, body: 'Notes', health: 'onTrack', createdAt: new Date().toISOString(), user: data.users[0], comments: [], reactions: {}, attachments: [] }
   render(<Panel data={data} onClose={vi.fn()} updates={[update]}/>)
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Copy link' }))

@@ -982,6 +982,7 @@ describe('Pulse page', () => {
 
 it.each(['project', 'initiative'] as const)('opens the copied %s update on its activity tab', kind => {
   const item = pulseItem('older', '2026-01-01', { kind })
+  item.update.id = kind + '_update_1798400000000000000_0123456789'
   item.source.url = kind === 'project' ? '/workspace/project/plan/overview' : '/workspace/initiative/plan'
   const url = new URL(pulseUpdateLink(item))
   const route = parseAppRoute(url.pathname, url.search, url.hash)
