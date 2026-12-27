@@ -5605,7 +5605,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			metadata, query, readErr = s.issueRecordsQuery(r)
 		}
 		if readErr == nil {
-			if visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs); err != nil || len(visible) != len(conflict.StaleIDs) {
+			if visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs); err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return
+			} else if len(visible) != len(conflict.StaleIDs) {
 				writeError(w, http.StatusForbidden, "Cannot read the selected issues")
 				return
 			}

@@ -2,7 +2,10 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
+
+	strictjson "sigs.k8s.io/json"
 )
 
 type User struct {
@@ -3657,7 +3660,17 @@ type BatchIssueUpdateInput struct {
 	IssueIDs []string         `json:"issueIds"`
 	Update   IssueUpdateInput `json:"update"`
 
-	ExpectedVersions map[string]int64 `json:"expectedVersions,omitempty"`
+	ExpectedVersions IssueVersions `json:"expectedVersions,omitempty"`
+}
+
+type IssueVersions map[string]int64
+
+func (v *IssueVersions) UnmarshalJSON(raw []byte) error {
+	if *v != nil || string(raw) == "null" {
+		return errors.New("expectedVersions must be a single object")
+	}
+	problems, err := strictjson.UnmarshalStrict(raw, (*map[string]int64)(v))
+	return errors.Join(append(problems, err)...)
 }
 
 // NotificationMutationInput supports one lifecycle transition at a time, or

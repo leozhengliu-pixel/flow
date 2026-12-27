@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -76,9 +78,6 @@ func TestBatchVersionsAtomic(t *testing.T) {
 			delete(seen, last)
 			if w := send(title, seen); w.Code != 400 {
 				t.Fatalf("missing version: %d", w.Code)
-			}
-			if w := f.batchRequest(t.Context(), s, viewer, nil, []string{"unknown"}, title, map[string]int64{"unknown": 1}, false); w.Code != 400 {
-				t.Fatalf("unknown issue: %d", w.Code)
 			}
 			seen[last] = 0
 			if w := send(title, seen); w.Code != 400 {
@@ -259,5 +258,109 @@ func TestBatchVersionsRevoked(t *testing.T) {
 	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), id) || strings.Contains(w.Body.String(), title) ||
 		strings.Contains(w.Body.String(), "staleIds") || strings.Contains(w.Body.String(), "current") {
 		t.Fatalf("expected a refusal without issue data, status=%d", w.Code)
+	}
+}
+
+func TestBatchVersionsRouter(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	client := f.principalClients[f.principals[2].user.ID]
+	url := f.host.URL + "/api/issue-records/batch"
+	id := f.visible.ID
+	for _, test := range []struct {
+		name, selected, versions string
+		want                     int
+	}{
+		{"unknown map key", id, `,"expectedVersions":{"unknown":1}`, 400},
+		{"inaccessible issue", f.hidden.ID, fmt.Sprintf(`,"expectedVersions":{%q:1}`, f.hidden.ID), 403},
+		{"unknown issue", "unknown", `,"expectedVersions":{"unknown":1}`, 403},
+		{"null", id, `,"expectedVersions":null`, 400},
+		{"duplicate key", id, fmt.Sprintf(`,"expectedVersions":{%q:1,%q:2}`, id, id), 400},
+		{"duplicate map", id, fmt.Sprintf(`,"expectedVersions":{%q:1},"expectedVersions":{%q:1}`, id, id), 400},
+		{"valid map", id, fmt.Sprintf(`,"expectedVersions":{%q:99}`, id), 409},
+		{"omitted", id, "", 200},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"issueIds":[%q],"update":{"title":"Edited"}%s}`, test.selected, test.versions)
+			if got := authRequestStatus(t, client, http.MethodPost, url, json.RawMessage(body), f.data.Workspace.URLKey); got != test.want {
+				t.Fatalf("status=%d want=%d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestBatchVersionsVisibilityFailure(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	s := f.reset(t, "warm")
+	id := f.visible.ID
+	fault := &failingDatabase{Context: t.Context(), done: make(chan struct{})}
+	fired := false
+	ctx := store.WithSQLStatementObserver(fault, func(string) {
+		if !fired && calledFrom(".visibleIssueRecordIDsFrom") {
+			fired = true
+			close(fault.done)
+		}
+	})
+	w := f.batchRequest(ctx, s, f.data.Viewer, nil, []string{id}, map[string]any{"title": "Edit"}, map[string]int64{id: 99}, false)
+	if !fired || w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), id) {
+		t.Fatalf("visibility fault=%t status=%d", fired, w.Code)
+	}
+}
+
+func TestBatchVersionsRetryPatch(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	f.editBaseline = func(data *domain.Bootstrap) {
+		for i := range data.Issues {
+			data.Issues[i].SubscriberIDs = nil
+		}
+	}
+	for _, field := range []string{"title", "priority"} {
+		t.Run(field, func(t *testing.T) {
+			s := f.reset(t, "reopened")
+			peer := &server{store: f.repository}
+			var rolledBack atomic.Bool
+			s.store.SetWriteCommitForTesting(t, false, func() error {
+				if calledFrom(".mutateBoundedIssueBatch") && rolledBack.CompareAndSwap(false, true) {
+					return store.ErrConcurrentWrite
+				}
+				return nil
+			}, nil, false)
+			// The retry checks the actor before opening its new transaction.
+			patched := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(string) {
+				if !rolledBack.Load() || patched || !calledFrom(".mutationWorkspaceRole") {
+					return
+				}
+				patched = true
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					done <- f.patch(peer, f.data.Viewer, nil, ids[1], map[string]any{"title": "Peer title"}, false)
+				}()
+				if w := <-done; w.Code != 200 {
+					t.Fatalf("peer edit status=%d", w.Code)
+				}
+			})
+			update := map[string]any{"title": "Batch title"}
+			if field == "priority" {
+				update = map[string]any{"priority": 2}
+			}
+			w := f.batchRequest(ctx, s, f.data.Viewer, nil, ids, update, map[string]int64{ids[0]: 1, ids[1]: 1}, false)
+			if !patched {
+				t.Fatalf("missed retry, status=%d", w.Code)
+			}
+			if field == "title" {
+				row := batchConflictRows(t, w, ids[1])[0]
+				first, err := s.store.IssueRecord(t.Context(), f.data.Workspace.URLKey, ids[0])
+				if err != nil || first.Version != 1 || row.Version != 2 || row.Title != "Peer title" {
+					t.Fatalf("unexpected rows: first=%d stale=%d err=%v", first.Version, row.Version, err)
+				}
+				return
+			}
+			var rows []domain.Issue
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 2 ||
+				rows[0].Priority != 2 || rows[0].Version != 2 || rows[1].Priority != 2 || rows[1].Version != 3 || rows[1].Title != "Peer title" {
+				t.Fatalf("expected merged priority after retry, status=%d", w.Code)
+			}
+		})
 	}
 }
