@@ -24,10 +24,6 @@ type CommentProps = { body: string; data?: Record<string, unknown>; version?: nu
 const words = /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u
 const simpleBold = /^(?:[\p{L}\p{N}]+ )*\*\*[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*\*\*(?: [\p{L}\p{N}]+)*$/u
 
-function needsRichView(body: string, data?: Record<string, unknown>) {
-  return validDocument(data) || /[[\]`|@$<>\\]|::|~~~|https?:|www\.|\b[A-Z][A-Z0-9]*-\d+|^(?: {4}|\t)/im.test(body)
-}
-
 export function ActivityComment(props: CommentProps) {
   const t = useOptionalTranslate()
   const { body, data } = props
@@ -57,7 +53,7 @@ export function NearTextField({ label, value, field, children }: {
   children: (focus: boolean, preview: ReactNode) => ReactNode
 }) {
   const preview = <FieldPreview label={label} value={value}/>
-  return <NearEditor field={field} full={needsRichView(value)} preview={<div className="mention-text-field">{preview}</div>}>
+  return <NearEditor field={field} preview={<div className="mention-text-field">{preview}</div>}>
     {focus => children(focus, preview)}
   </NearEditor>
 }

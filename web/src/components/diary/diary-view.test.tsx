@@ -531,3 +531,51 @@ describe('DiaryView', () => {
     await waitFor(() => expect(document.querySelector('a[data-agent-entity="document"]')).toHaveTextContent('Launch plan'))
   })
 })
+
+describe('Diary field preparation', () => {
+  it.each(['plain', 'address'])('measures %s fields once per layout and resumes when shown', async kind => {
+    editorViewport()
+    stubEditorEnvironment()
+    let visible = true
+    let resize!: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: () => void) {}
+      observe(node: HTMLElement) { if (node.classList.contains('diary-page')) resize = this.callback }
+      unobserve() {}
+      disconnect() {}
+    })
+    const docs = Array.from({ length: 24 }, (_, i) => ({ ...entry(`Note ${i}${kind === 'address' ? ' https://example.org' : ''}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    let reads = 0
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('diary-entry__editor')) reads++
+      const index = Number(this.textContent?.match(/^Note (\d+)/)?.[1] ?? 0)
+      return new DOMRect(0, index * 1000, 500, visible ? 100 : 0)
+    })
+    vi.useFakeTimers()
+    try {
+      const { container } = render(view(...docs))
+      await act(async () => {})
+      const count = () => container.querySelectorAll('[contenteditable=true]').length
+      expect(count()).toBe(1)
+      act(() => vi.advanceTimersToNextFrame())
+      reads = 0
+      act(() => vi.advanceTimersByTime(80))
+      expect(reads).toBe(0)
+      visible = false
+      act(() => resize())
+      const paused = count()
+      act(() => vi.advanceTimersByTime(80))
+      expect(count()).toBe(paused)
+      visible = true
+      act(() => resize())
+      act(() => vi.advanceTimersByTime(500))
+      expect(count()).toBe(docs.length)
+    } finally {
+      bounds.mockRestore()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      clearSessionCaches()
+    }
+  })
+})

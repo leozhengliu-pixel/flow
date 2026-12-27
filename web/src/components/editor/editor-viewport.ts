@@ -19,29 +19,34 @@ function activate(slot: Slot) {
 export function prepareDiaryFields(page: HTMLElement) {
   const fields = Array.from(page.querySelectorAll('.diary-entry__editor'), el => slots.get(el))
     .filter((slot): slot is Slot => !!slot)
-  const host = page.parentElement ?? page
   let frame = 0
   const prepare = () => {
     cancelAnimationFrame(frame)
     const pending = fields.filter(slot => !slot.live).map(slot => {
       const rect = slot.element.getBoundingClientRect()
+      if (rect.height) slot.direct = true
       return { slot, height: rect.height, distance: Math.max(-rect.bottom, rect.top - window.innerHeight) }
-    }).filter(item => item.height && !selected(item.slot.element)).sort((a, b) => a.distance - b.distance)
-    if (!pending.length) return
-    flushSync(() => {
-      for (const item of pending) {
-        if (item !== pending[0] && item.distance > 0) break
-        activate(item.slot)
-      }
-    })
-    if (pending.some(({ slot }) => !slot.live)) frame = requestAnimationFrame(prepare)
+    }).filter(item => item.height).sort((a, b) => a.distance - b.distance)
+    let index = 0
+    const advance = () => {
+      while (index < pending.length && pending[index].slot.live) index++
+      if (index === pending.length) return
+      flushSync(() => {
+        do activate(pending[index++].slot)
+        while (index < pending.length && pending[index].distance <= 0)
+      })
+      if (index < pending.length) frame = requestAnimationFrame(advance)
+    }
+    advance()
   }
-  for (const slot of fields) slot.direct = !!slot.element.getBoundingClientRect().height
+  const resize = new ResizeObserver(prepare)
+  resize.observe(page)
   frame = requestAnimationFrame(prepare)
-  host.addEventListener('scroll', prepare, true)
+  page.addEventListener('scroll', prepare)
   return () => {
     cancelAnimationFrame(frame)
-    host.removeEventListener('scroll', prepare, true)
+    resize.disconnect()
+    page.removeEventListener('scroll', prepare)
   }
 }
 
@@ -155,6 +160,7 @@ export function observe(element: HTMLElement, setLive: Slot['setLive'], live: bo
   observer.observe(element)
   // The observer runs after paint. Fill the first screen before then.
   const rect = element.getBoundingClientRect()
+  if (rect.height && element.classList.contains('diary-entry__editor')) slot.direct = true
   if (rect.height && rect.bottom >= 0 && rect.top <= window.innerHeight) activate(slot)
   return () => {
     clearTimeout(slot.timer)

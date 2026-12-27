@@ -51,10 +51,13 @@ export function isoDate(date = new Date()): string {
   return `${y}-${m}-${d}`
 }
 
+const headingOptions = { weekday: 'long', month: 'long', day: 'numeric' } as const
+const defaultHeading = new Intl.DateTimeFormat(undefined, headingOptions)
+
 export function formatDiaryHeading(iso: string, locale?: string): string {
   const [y, m, d] = iso.split('-').map(Number)
   const date = new Date(y, (m ?? 1) - 1, d ?? 1)
-  return date.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })
+  return locale || Number.isNaN(date.getTime()) ? date.toLocaleDateString(locale, headingOptions) : defaultHeading.format(date)
 }
 
 /** ISO week key YYYY-Www for grouping (UTC-safe via local date parts). */
