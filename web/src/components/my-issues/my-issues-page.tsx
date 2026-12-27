@@ -312,6 +312,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onCreateIssue={group => onCreateIssue?.(group.createContext)}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
+        onPruneIssue={controller.pruneIssue}
         onSelectIssue={controller.selectIssue}
         onSelectIssues={controller.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}

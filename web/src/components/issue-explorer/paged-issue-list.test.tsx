@@ -1,6 +1,6 @@
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -10,6 +10,7 @@ import { backlog, completed, label, makeBootstrap, makeIssue, project, started, 
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { BootstrapData, Issue } from '@/types/flow'
 import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
+import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -393,6 +394,26 @@ describe('server-backed issue groups', () => {
     expect(select).toHaveBeenCalledWith('issue-100', true, false)
     expect(records).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: 'issue-100' })]))
   })
+  it('keeps the bulk selection owner when a page update prunes one issue', async () => {
+    const items = ['a', 'b', 'c'].map(id => makeIssue({ id, title: id, version: 1, state: backlog }))
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 3 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items, hasMore: false, total: 3 })
+    const groups: Parameters<typeof useMyIssuesSelection>[0] = []
+    const { result } = renderHook(() => useMyIssuesSelection(groups, false))
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }}
+      selectedIds={result.current.selectedIds} onSelectIssue={result.current.selectIssue} onPruneIssue={result.current.pruneIssue}
+      onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const page = render(view([]))
+    await screen.findByText('a')
+    act(() => result.current.selectIssues(['a', 'b', 'c']))
+    const { finishBulk } = result.current
+    page.rerender(view([{ ...items[0], version: 2, archivedAt: '2026-08-01T01:00:00Z' }]))
+    expect([...result.current.selectedIds]).toEqual(['b', 'c'])
+    act(() => finishBulk())
+    expect(result.current.selectedIds.size).toBe(0)
+  })
+
   it.each([false, true])('checks a selected group row after cache eviction (filtered %s)', async filtered => {
     const row = makeIssue({ version: 1, state: backlog })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })

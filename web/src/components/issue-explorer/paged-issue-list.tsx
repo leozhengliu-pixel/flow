@@ -55,6 +55,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   query: IssueQueryInput
   onOpenIssueRecord: (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor) => void
   onTotalChange?: (count: number) => void
+  onPruneIssue?: (id: string) => void
   onLoadedIssuesChange?: (issues: Issue[]) => void
   onGroupSummariesChange?: (groups: IssueGroupSummary[]) => void
   layout?: 'list' | 'board'
@@ -141,6 +142,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const queryRef = useRef(query)
   const totalRef = useRef(onTotalChange)
   const loadedIssues = cache.records()
+  const pruneIssue = rowProps.onPruneIssue ?? ((id: string) => rowProps.onSelectIssue?.(id, false, false))
   const recordsRef = useRef<(records: Issue[], refreshed?: boolean) => void>(onLoadedIssuesChange)
   const groupSelection = useRef({ signature, records: new Map<string, Issue>() })
   const stateOrderRef = useRef(data.states)
@@ -153,7 +155,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     totalRef.current = onTotalChange
     if (groupSelection.current.signature !== signature) groupSelection.current = { signature, records: new Map() }
     recordsRef.current = (records, refreshed) => {
-      if (refreshed && rowProps.selectedIds?.size) for (const { id } of loadedIssues) if (rowProps.selectedIds.has(id) && !records.some(row => row.id === id)) rowProps.onSelectIssue?.(id, false, false)
+      if (refreshed && rowProps.selectedIds?.size) for (const { id } of loadedIssues) if (rowProps.selectedIds.has(id) && !records.some(row => row.id === id)) pruneIssue(id)
       const retained = groupSelection.current.records
       for (const id of retained.keys()) if (!rowProps.selectedIds?.has(id)) retained.delete(id)
       records.forEach(issue => { if (retained.has(issue.id)) retained.set(issue.id, issue) })
@@ -301,11 +303,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const unchanged = () => !issueQueryChanged(previous, target, query, 'filter')
         if ((!query.q || previous.title === target.title && previous.description === target.description) && issueMayMatchQuery(target, query, data, unchanged)) return
       }
-      return onSelectIssue(id, false, false)
+      return pruneIssue(id)
     }
     // A general invalidation cannot revalidate selections held only outside the page cache.
     const known = new Set([...cache.records(), ...data.issues.filter(issue => !issue.needsDetailRefresh)].map(issue => issue.id))
-    for (const id of selectedIds) if (!known.has(id)) onSelectIssue(id, false, false)
+    for (const id of selectedIds) if (!known.has(id)) pruneIssue(id)
   })
   const forcedEventId = useRef<string>(undefined)
   const collectionRevision = useRef(data.issueCollectionRevision)

@@ -156,6 +156,42 @@ describe('complete issue grouping', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['unchanged', 'selected', 'reselected'] as const)('finishes a bulk edit after one selected row leaves the list (%s)', async choice => {
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => bar.mockRestore())
+    const data = { ...dataWithGroups(0, 4), teamSettings: {} }
+    let finish!: () => void
+    const onUpdateIssues = vi.fn(() => new Promise<typeof data.issues>(resolve => {
+      finish = () => resolve(data.issues.slice(0, 3))
+    }))
+    const view = render(page(data, { onUpdateIssues }))
+    const boxes = () => screen.getAllByRole('checkbox', { name: 'Select issue' })
+    for (const box of boxes().slice(0, 3)) fireEvent.click(box)
+    const props = () => bar.mock.lastCall![0]
+    expect(props().selectedIssues).toHaveLength(3)
+    act(() => props().onAction('priority', props().selectedIssues, '1'))
+    if (choice === 'selected') fireEvent.click(boxes()[3])
+    view.rerender(page({ ...data, issues: data.issues.slice(1) }, { onUpdateIssues }))
+    if (choice === 'reselected') {
+      fireEvent.click(boxes()[0])
+      fireEvent.click(boxes()[0])
+    }
+    const ids = () => props().selectedIssues.map(row => row.id)
+    const remaining = choice === 'selected' ? ['issue-1', 'issue-2', 'issue-3'] : ['issue-1', 'issue-2']
+    expect(ids()).toEqual(remaining)
+    await act(async () => finish())
+    expect(ids()).toEqual(choice === 'unchanged' ? [] : remaining)
+  })
+
+  it.each(['Escape', 'button'])('clears the current issue selection with %s', control => {
+    render(page({ ...dataWithGroups(0, 2), teamSettings: {} }))
+    for (const box of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(box)
+    const clear = screen.getByRole('button', { name: 'Clear selected' })
+    if (control === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' })
+    else fireEvent.click(clear)
+    expect(clear).not.toBeInTheDocument()
+  })
+
   it.each(['priority', 'estimate'] as const)('keeps the second selection while two bulk %s edits overlap', async action => {
     const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')

@@ -2,6 +2,7 @@ import { Suspense, useState, type ReactNode } from 'react'
 import { NoAssigneeIcon } from '@/components/issue/issue-icons'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { UserAvatar } from '@/components/ui/user-avatar'
+import { useFlowHotkeys } from '@/components/ui/menu-shortcuts'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { assigneeShortcut } from '@/lib/agent-members'
 import { openMemberInvite, viewerCanInvite } from '@/lib/invite-navigation'
@@ -73,6 +74,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     setSeenOpen(open)
     if (!open) { setPendingAction(undefined); setLabelGroup(undefined); setLabelQuery('') }
   }
+  useFlowHotkeys({ Escape: onClear }, selectedIssues.length > 0 && !loading)
   if (!selectedIssues.length) return null
   const count = selectedIssues.length
   const options = pendingAction ? actionOptions?.(pendingAction) ?? [] : []

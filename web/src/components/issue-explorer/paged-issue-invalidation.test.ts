@@ -12,3 +12,10 @@ it('recognizes workflow type filters as well as concrete status IDs',()=>{
 it('treats empty top-level ID arrays as unrestricted like the records API',()=>{
   expect(issueMayMatchQuery(makeIssue(),{teamId:[],projectId:[],stateId:[]},{teamSettings:{}})).toBe(true)
 })
+
+it('keeps selected open issues eligible when priority changes in a Focus group', () => {
+  const query = { filter: { field: 'statusType', operator: 'notIn', values: ['completed', 'canceled'] } }
+  const issue = makeIssue({ priority: 4 })
+  expect(issueMayMatchQuery(issue, query, { teamSettings: {} }, () => false)).toBe(true)
+  expect(issueMayMatchQuery({ ...issue, state: { ...issue.state, type: 'completed' } }, query, { teamSettings: {} }, () => false)).toBe(false)
+})

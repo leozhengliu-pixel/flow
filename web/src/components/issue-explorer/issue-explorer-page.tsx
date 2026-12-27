@@ -283,7 +283,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     const results = await Promise.allSettled(changes.map(({ ids, estimate }) => onUpdateIssues(ids, { estimate }, bulkRows)))
     if (generation !== refreshGeneration.current) return
     for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
-    selection.setSelectedIds(selected.keys())
+    selection.finishBulk(selected.keys())
     if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', String(selected.size)))
   }
   useActionGroupsForSelection(['Issues', 'Projects'])
@@ -792,6 +792,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onCreateIssue={group => onCreateIssue?.(scope.kind === 'team' ? { ...group.createContext, teamId: scope.team.id } : group.createContext)}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
+        onPruneIssue={selection.pruneIssue}
         onSelectIssue={selection.selectIssue}
         onSelectIssues={selection.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
@@ -923,7 +924,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     </IssueExplorerSurface>
     {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => {
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
-      void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {})
+      void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(() => selection.finishBulk(), () => {})
     }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }

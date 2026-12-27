@@ -124,7 +124,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     try {
       const saved = await adapter.executeBulk(action, issues.map(issue => issue.id), value)
       if (saved) setGroups(current => replaceIssues(current, saved))
-      visibleSelection.clearSelection()
+      visibleSelection.finishBulk()
     } catch (error) {
       if (error instanceof ApiError && error.code === 'VERSION_CONFLICT' && Array.isArray(error.current)) return
       setGroups(snapshot)
@@ -145,7 +145,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     setFilterTree: (id: string, tree: NonNullable<MyIssuesAppliedFilter['tree']>) => { setFilters(current => { const next = current.map(filter => filter.id === id ? { ...filter, tree } : filter); writeFilters(workspaceSlug, view, next); return next }); setFilterSaveState('idle') },
     removeFilter: (id: string) => { setFilters(current => { const next = current.filter(filter => filter.id !== id); writeFilters(workspaceSlug, view, next); return next }); setFilterSaveState('idle') },
     clearFilters: () => { setFilters([]); writeFilters(workspaceSlug, view, []); setFilterSaveState('idle') }, saveFilters,
-    selectIssue: visibleSelection.selectIssue, selectIssues: visibleSelection.selectIssues, clearSelection: visibleSelection.clearSelection,
+    pruneIssue: visibleSelection.pruneIssue, selectIssue: visibleSelection.selectIssue, selectIssues: visibleSelection.selectIssues, clearSelection: visibleSelection.clearSelection,
     openPreview: visibleSelection.openPreview, closePreview: visibleSelection.closePreview,
     executeBulk, clearBulkError: () => setBulkError(undefined),
   }

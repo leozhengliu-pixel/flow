@@ -35,3 +35,26 @@ it('adds a group to the latest selection and uses its last ID for the next range
   act(() => result.current.selectIssue('d', true, true))
   expect([...result.current.selectedIds]).toEqual(['earlier-page', 'a', 'c', 'd'])
 })
+
+it('clears and then selects exactly the failed rows in the same tick', () => {
+  const issues = ['a', 'b', 'c'].map(id => issueToExplorerRow(makeIssue({ id }), 'flow'))
+  const groups = [{ id: 'all', label: 'All', issues }]
+  const { result } = renderHook(() => useMyIssuesSelection(groups))
+  act(() => result.current.selectIssues(['a', 'b', 'c']))
+  act(() => {
+    result.current.clearSelection()
+    result.current.setSelectedIds(['b', 'c'])
+  })
+  expect([...result.current.selectedIds]).toEqual(['b', 'c'])
+})
+
+it('retains only failed rows still selected after pruning', () => {
+  const issues = ['a', 'b', 'c'].map(id => issueToExplorerRow(makeIssue({ id }), 'flow'))
+  const groups = [{ id: 'all', label: 'All', issues }]
+  const { result, rerender } = renderHook(rows => useMyIssuesSelection(rows), { initialProps: groups })
+  act(() => result.current.selectIssues(['a', 'b', 'c']))
+  const { finishBulk } = result.current
+  rerender([{ ...groups[0], issues: issues.slice(1) }])
+  act(() => finishBulk(['a', 'c']))
+  expect([...result.current.selectedIds]).toEqual(['c'])
+})
