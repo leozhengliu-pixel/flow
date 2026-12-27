@@ -277,6 +277,9 @@ func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string, loc
 			pending = append(pending, id)
 		}
 	}
+	if lock && len(pending) > 1000 {
+		slices.Sort(pending)
+	}
 	records := map[string]storedIssueRecord{}
 	for start := 0; start < len(pending); start += 1000 {
 		batch, err := r.rows.load(ctx, pending[start:min(start+1000, len(pending))], lock)

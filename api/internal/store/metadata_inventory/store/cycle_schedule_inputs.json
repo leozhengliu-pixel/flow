@@ -14,7 +14,7 @@
     "mutateBoundedCycleSchedule": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "After a size refusal the cycle profile filters settings by the selected team IDs for scope resolution, admission and advancement. All team and cycle headers retain their source order. The overlay preserves settings for every team. The scoped and full writers use the same overlay and transaction boundaries.",
+      "reason": "The callback projection reserves and reads StartsOn for the first cycle. After a size refusal the cycle profile filters settings by the selected team IDs for scope resolution, admission and advancement. All team and cycle headers retain their source order. The overlay preserves settings for every team. The scoped and full writers use the same overlay and transaction boundaries.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "Cycle maintenance commits due transitions before ordinary bootstrap output.",
