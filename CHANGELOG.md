@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Pulse adds offscreen posts across successive frames while scrolling.
 - Long review threads open faster while keeping comments searchable.
 - The floating initiative updates panel opens faster with long lists.
 - Opening updates from the initiative list keeps distant text available without starting every editor.

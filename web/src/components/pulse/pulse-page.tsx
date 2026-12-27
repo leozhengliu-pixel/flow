@@ -316,9 +316,13 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
 }) {
   const { t } = useI18n()
   const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER)
+  const [pendingEnd, setPendingEnd] = useState(0)
   const sentinelRef = useRef<HTMLDivElement>(null)
   useResetOnChange([feed.items, feed.held], () => setRenderLimit(limit => Math.max(limit, feed.items.findLastIndex(item => feed.held.has(item.id)) + 1)))
-  useResetOnChange([tab, feed.newItemsCount > 0], () => { if (!feed.newItemsCount) setRenderLimit(Math.max(INITIAL_RENDER, feed.items.length)) })
+  useResetOnChange([tab, feed.newItemsCount > 0], () => {
+    setPendingEnd(0)
+    if (!feed.newItemsCount) setRenderLimit(Math.max(INITIAL_RENDER, feed.items.length))
+  })
   const weekStartsOn = weekStartsOnFromSetting(data.userSettings[data.viewer.id]?.firstDay)
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
   const now = useCurrentTime()
@@ -330,17 +334,27 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   useEffect(() => {
     const sentinel = sentinelRef.current
     if (!sentinel || !canGrow) return
+    // Finish the current batch before observing the sentinel for the next page.
+    if (renderLimit < Math.min(pendingEnd, itemCount)) {
+      const frame = requestAnimationFrame(() => setRenderLimit(limit => limit + 1))
+      return () => cancelAnimationFrame(frame)
+    }
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return
-      setRenderLimit(limit => {
-        const next = limit + RENDER_STEP
-        if (next >= itemCount && hasMore && !loadingMore) void loadMore()
-        return Math.min(next, Math.max(itemCount, INITIAL_RENDER))
-      })
+      const next = renderLimit + RENDER_STEP
+      if (next >= itemCount && hasMore && !loadingMore) void loadMore()
+      const end = Math.min(next, Math.max(itemCount, INITIAL_RENDER))
+      const root = containerRef.current
+      if (root?.scrollTop && end > renderLimit + 1) {
+        // At the bottom, fill the gap and one more card so the scroll position
+        // is not clamped when earlier cards shrink from their intrinsic size.
+        if (sentinel.getBoundingClientRect().top < root.getBoundingClientRect().bottom) setRenderLimit(limit => Math.max(limit, renderLimit + 2))
+        setPendingEnd(end)
+      } else setRenderLimit(end)
     }, { root: containerRef.current, rootMargin: '900px 0px' })
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [canGrow, containerRef, hasMore, itemCount, loadMore, loadingMore])
+  }, [canGrow, containerRef, hasMore, itemCount, loadMore, loadingMore, pendingEnd, renderLimit])
 
   return <ol aria-label={t('Pulse feed')} className="pulse-feed">
     {visible.map((item, index) => {

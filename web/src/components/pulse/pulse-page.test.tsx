@@ -118,6 +118,33 @@ afterEach(() => {
 })
 
 describe('Pulse page', () => {
+  it.each([
+    { top: 850, initial: 16 },
+    { top: 600, initial: 18 },
+  ])('fills a visible gap and adds offscreen ranked posts one per frame at sentinel top $top', async ({ top, initial }) => {
+    const scroll = observePaging()
+    const items = updates(20)
+    vi.mocked(fetchPulseFeed).mockResolvedValue(page(items))
+    const { container } = renderPage({ view: 'popular' })
+    await screen.findByText('Body of 1')
+    await scroll()
+    const cards = () => [...container.querySelectorAll<HTMLElement>('[data-pulse-item]')].map(card => card.dataset.pulseItem)
+    expect(cards()).toHaveLength(16)
+    const feed = container.querySelector<HTMLElement>('.pulse-content')!
+    feed.scrollTop = 2000
+    vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 700))
+    const sentinel = container.querySelector('.pulse-feed-sentinel > div')!
+    vi.spyOn(sentinel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 1, 1))
+    vi.useFakeTimers()
+    await scroll()
+    expect(cards()).toHaveLength(initial)
+    for (let count = initial + 1; count <= items.length; count++) {
+      act(() => { vi.advanceTimersToNextFrame() })
+      expect(cards()).toEqual(items.slice(0, count).map(item => item.id))
+    }
+    expect(fetchPulseFeed).toHaveBeenCalledOnce()
+  })
+
   it('keeps distant posts and replies searchable without opening their editors', async () => {
     const show = editorViewport()
     const items = updates(20)
