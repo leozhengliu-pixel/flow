@@ -59,7 +59,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic"} {
+	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
+		"account/settings", "workspace/preferences", "resource-windows/members"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}

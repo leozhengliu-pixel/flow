@@ -78,6 +78,9 @@ func TestPickerIdentitiesDuringPeerLag(t *testing.T) {
 	const route = "/api/resource-windows/members"
 	const prefix = route + "?collection="
 	const members = prefix + "members&limit=50"
+	for _, collection := range []string{"users", "teamMembers", "invitations", "departedMembers"} {
+		checkBrowserPeerPage(t, p, handler, p.admin, prefix+collection+"&limit=50", `"items":`)
+	}
 	first := decodeRecorder[store.RecordPage](t, checkBrowserPeerPage(t, p, handler, p.admin, members, `"hasMore":true`), 200)
 	if len(first.Items) != 50 || first.Next == "" {
 		t.Fatal("expected a full page and a continuation")
@@ -95,6 +98,9 @@ func TestPickerIdentitiesDuringPeerLag(t *testing.T) {
 				}
 				want := decodeRecorder[store.RecordPage](t, browserPeerGET(t, p, p.host.Config.Handler, client, path), 200)
 				got := decodeRecorder[store.RecordPage](t, browserPeerGET(t, p, handler, client, path), 200)
+				if client == guest && (collection == "members" || collection == "users") && (got.HasMore || got.Next != "" || len(got.Items) >= 50) {
+					t.Fatal("guest page includes accounts outside the shared team")
+				}
 				cursor := got.Next
 				if (cursor != "") != got.HasMore || (want.Next != "") != want.HasMore {
 					t.Fatal("cursor and visible rows disagree")

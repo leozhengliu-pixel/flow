@@ -96,6 +96,9 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 		{"detached", "GET", "/api/notifications"},
 		{"badge", "GET", "/api/notifications/state"},
 		{"manifest", "GET", "/api/sync/manifest"},
+		{"account", "GET", "/api/account/settings"},
+		{"preferences", "GET", "/api/workspace/preferences"},
+		{"picker", "GET", "/api/resource-windows/members"},
 		{"access status", "GET", "/api/workspaces/{workspaceKey}/access-status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,7 +116,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 					return
 				}
 				read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-				if !ok || (read.detached != nil) != (tc.name == "detached" || tc.name == "badge" || tc.name == "manifest") {
+				if !ok || (read.detached != nil) != (tc.name == "detached" || tc.name == "badge" || tc.name == "manifest" || tc.name == "picker") {
 					t.Fatal("unexpected initial snapshot")
 				}
 				if tc.name == "anchor" {
@@ -136,6 +139,9 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 				}
 			})
 			path := strings.ReplaceAll(tc.path, "{workspaceKey}", f.key)
+			if tc.name == "picker" {
+				path += "?collection=members&limit=50"
+			}
 			var body io.Reader
 			if tc.method == http.MethodPost {
 				body = strings.NewReader(`{"ids":["first"]}`)
