@@ -2621,7 +2621,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             const pending = pendingViewerDrafts.get(current.drafts), next = apply(current);
             if (pending && action.plan.op === 'remove-user-draft') pending.deleted.add(action.plan.id);
             if (pending && action.plan.op === 'remove-user-drafts') for (const id of action.plan.ids) pending.deleted.add(id);
-            if (pending && next.drafts !== current.drafts) pendingViewerDrafts.set(next.drafts, pending);
+            if (pending && action.plan.op !== 'fetch-user-drafts' && next.drafts !== current.drafts) pendingViewerDrafts.set(next.drafts, pending);
             return next;
           }),
           snapshot: () => { const current = dataRef.current; return current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? current : undefined; },

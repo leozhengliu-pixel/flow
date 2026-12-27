@@ -658,6 +658,18 @@ it.each(['prepared', 'ordinary'] as const)('retries incomplete drafts after the 
   expect(list).toHaveBeenCalledTimes(2)
 })
 
+it('keeps a full draft replacement when an earlier startup list arrives', async () => {
+  const { list, finish } = await openStoredIssues('prepared')
+  list.mockResolvedValueOnce([{ ...saved, id: 'new', body: 'Replacement' }])
+  await act(async () => { await receive({ type: 'drafts.deleted', payload: {} }) })
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent('Replacement')
+  await finish()
+  expect(page).toHaveTextContent('Replacement')
+  expect(page).not.toHaveTextContent(saved.body)
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
 it('merges startup drafts by revision and remembers single and bulk deletions', async () => {
   const row = (id: string, body: string, revision: number) => ({ ...saved, id, body, updatedAt: `2026-01-01T00:00:00.00000000${revision}Z` })
   const { list, finish } = await openStoredIssues('prepared', 'saved', [
