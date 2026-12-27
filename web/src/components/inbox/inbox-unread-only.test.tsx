@@ -533,3 +533,14 @@ it('keeps interrupted automatic paging paused during a hidden reconnect', async 
     expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
   } finally { visibility.mockRestore() }
 })
+
+it('normalizes the latest ordering before saving a read toggle', async () => {
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  localStorage.setItem(displayKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), ordering: 'invalid', priorityInbox: true }))
+  fireEvent.click(screen.getByLabelText('Show read'))
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ ordering: 'newest', priorityInbox: true, showRead: true })
+  view.unmount()
+  renderInbox()
+  expect(await screen.findByLabelText('Show unreads only')).toBeVisible()
+})
