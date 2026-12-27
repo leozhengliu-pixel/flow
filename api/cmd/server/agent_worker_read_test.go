@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,16 +20,21 @@ import (
 type workerReplyObjects struct {
 	flatObjects
 	refused atomic.Bool
+	missing atomic.Bool
 }
 
 func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
+	if o.missing.Load() {
+		return nil, "", 0, fs.ErrNotExist
+	}
 	if o.refused.Load() {
 		return nil, "", 0, store.ErrDatabaseUnavailable
 	}
 	return o.flatObjects.Open(ctx, key)
 }
 
-func TestWorkerChatRetriesOffloadedDraft(t *testing.T) {
+func workerReplyBodyStore(t *testing.T) (*store.SQLiteStore, *workerReplyObjects) {
+	t.Helper()
 	ctx := t.Context()
 	local, err := objectstore.Open(ctx, objectstore.Config{Driver: "local", LocalPath: t.TempDir()})
 	if err != nil {
@@ -37,7 +43,12 @@ func TestWorkerChatRetriesOffloadedDraft(t *testing.T) {
 	objects := &workerReplyObjects{flatObjects: flatObjects{local}}
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.ContentStore, config.ContentCacheBytes, config.AgentOffloadBytes = objects, 1, 4
-	repo := openScaleServerTestStore(t, config)
+	return openScaleServerTestStore(t, config), objects
+}
+
+func TestWorkerChatRetriesOffloadedDraft(t *testing.T) {
+	ctx := t.Context()
+	repo, objects := workerReplyBodyStore(t)
 	h, data := workerRunFixture(t, repo)
 	key, owner := data.Workspace.URLKey, data.Viewer.ID
 	s, run, info := boundedWorkerReply(t, h, key, owner)
@@ -350,5 +361,149 @@ func TestCodingAnchorRetriesDeliveryRead(t *testing.T) {
 		if checked != 2 || deferred != 1 || err != nil || current.Status != "active" || current.Version != task.Version {
 			t.Fatalf("checked=%d deferred=%d status=%s err=%v", checked, deferred, current.Status, err)
 		}
+	}
+}
+
+func TestWorkerChatResumeReplaysToolResult(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		key := "mcp:" + run.ID + ":comment:1234567890abcdef"
+		if err := repo.SaveAgentRunKey(ctx, run, key, []byte("saved")); err != nil {
+			t.Fatal(err)
+		}
+		waiting, info := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+		if !h.s.resumeWorkerChat(ctx, waiting, info) {
+			t.Fatal("expected resume")
+		}
+		claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+		if err != nil || len(claims) != 1 {
+			t.Fatal("claim resume", err)
+		}
+		child := claims[0]
+		if child.ID == run.ID || child.SessionID != run.SessionID {
+			t.Fatal("missing continuation")
+		}
+		if fresh, err := repo.ClaimAgentRunKey(ctx, child, key); err != nil || fresh {
+			t.Fatal("already saved call claimed again", err)
+		}
+		if raw, found, err := repo.AgentRunKey(ctx, child.ID, key); err != nil || !found || string(raw) != "saved" {
+			t.Fatalf("replay %q, %v", raw, err)
+		}
+		if fresh, err := repo.ClaimAgentRunKey(ctx, child, key+"2"); err != nil || !fresh {
+			t.Fatal("different call unavailable", err)
+		}
+	}
+}
+
+func TestWorkerChatRetriesUndispatchedClaim(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		second := reclaimWorkerLoop(t, repo, first)
+		refused := refuseWorkerRead(t, "FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions'", "")
+		if got := h.s.aiPolicyClaimedRuns(refused, second.LeaseOwner, []store.AgentRun{second}); len(got) != 0 {
+			t.Fatal("handed out an unchecked reply")
+		}
+		current, err := repo.AgentRun(ctx, first.ID)
+		if err != nil || current.Status != store.AgentRunQueued || current.Attempts != 1 || current.LeaseOwner != "" || current.NextAttemptAt < second.LeaseUntil {
+			t.Fatalf("after refusal: %s attempt %d next %d err=%v", current.Status, current.Attempts, current.NextAttemptAt, err)
+		}
+		retry := claimWorkerRetry(t, repo, first, time.UnixMilli(second.LeaseUntil+1))
+		if got := h.s.aiPolicyClaimedRuns(ctx, retry.LeaseOwner, []store.AgentRun{retry}); len(got) != 1 {
+			t.Fatal("expected the recovered second attempt")
+		}
+		h.call(t, retry, "/activities", map[string]any{"seq": 1, "type": "response", "body": "Ready."}, 200)
+		h.call(t, retry, "/complete", map[string]string{"status": "done"}, 200)
+		checkWorkerChatAnswer(t, repo, retry, data.Viewer.ID, "Ready.")
+	}
+}
+
+func TestWorkerChatExpiryKeepsSavedAnswer(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, wrote := range []bool{true, false} {
+			run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			if wrote {
+				if err := h.s.markAgentRunWrite(ctx, run); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				run = reclaimWorkerLoop(t, repo, run)
+			}
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "response", "body": "Ready."}, 200)
+			expiry := time.UnixMilli(run.LeaseUntil + 1)
+			for range 2 {
+				queued, interrupted, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
+				if err != nil || len(queued) != 0 || len(interrupted) != 0 {
+					t.Fatalf("queued=%d interrupted=%d err=%v", len(queued), len(interrupted), err)
+				}
+			}
+			current, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunDone || current.Error != "" || current.LeaseOwner != "" {
+				t.Fatalf("expiry: %s %s err=%v", current.Status, current.Error, err)
+			}
+			checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Ready.")
+		}
+	}
+}
+
+func TestWorkerChatStopBeforeSelection(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
+			t.Fatal("stop", err)
+		}
+		for range 2 {
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]string{
+				"kind": "select", "callId": "ask1", "arguments": `{"question":"Which team?","options":[{"label":"Dev"},{"label":"Ops"}]}`,
+			}}, 200)
+		}
+		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunCanceled {
+			t.Errorf("run %s err=%v", current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := lastAgentMessage(read.Session)
+		if msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || toolPart(msg.Parts, "ask1") != nil {
+			t.Fatalf("stopped reply: %+v", msg.Outcome)
+		}
+		read.Close()
+	}
+}
+
+func TestWorkerChatMissingBodyEndsOnce(t *testing.T) {
+	ctx := t.Context()
+	repo, objects := workerReplyBodyStore(t)
+	h, data := workerRunFixture(t, repo)
+	key, owner := data.Workspace.URLKey, data.Viewer.ID
+	s, run, _ := boundedWorkerReply(t, h, key, owner)
+	if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunDone}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	objects.missing.Store(true)
+	for _, want := range []int{1, 0} {
+		if got := s.sweepWorkerChatWorkspace(ctx, key, time.Now().Add(2*time.Minute)); got != want {
+			t.Fatalf("swept %d, want %d", got, want)
+		}
+	}
+	objects.missing.Store(false)
+	read, err := repo.ReadAgentConversation(ctx, key, owner, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	msg := lastAgentMessage(read.Session)
+	if msg.Outcome == nil || msg.Outcome.Status != agentOutcomeFailed || msg.Status != "" || len(msg.Parts) == 0 || !strings.Contains(msg.Parts[len(msg.Parts)-1].Text, "missing") {
+		t.Fatalf("missing reply outcome=%+v parts=%+v", msg.Outcome, msg.Parts)
 	}
 }

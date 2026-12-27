@@ -111,6 +111,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
   const session = t.mock.method(FlowAgentWorker.prototype, 'session', (options: SessionOptions) => ({
+    resumeWith: async () => ({ status: 'response' }),
     send: (prompt: string, sink: ActivitySink) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
@@ -461,6 +462,27 @@ for (const refusals of [1, 3, 4]) {
 }
 
 const chatDetails = { chat: { messageId: 'message' }, context: { messages: [{ role: 'user', content: 'Hi' }] } }
+
+test('a resumed chat uses the first run for tool keys', async t => {
+  const chat = { messageId: 'agent_message_run_first', resume: { decisions: { c1: 'approved' } } }
+  const result = await startup(t, { kind: 'chat', details: { chat } })
+  assert.equal(result.optionsUsed?.runId, 'run_first')
+  assert.deepEqual(result.completions, ['done'])
+})
+
+for (const legacy of [true, false]) {
+  test(`a final settlement is confirmed only on older servers (legacy=${legacy})`, async t => {
+    const posted: unknown[] = []
+    t.mock.method(FlowRuntimeClient.prototype, 'activity', async (_: string, activity: unknown) => {
+      posted.push(activity)
+      return { settled: true }
+    })
+    const details = legacy ? chatDetails : { ...chatDetails, settled: false }
+    const result = await startup(t, { kind: 'chat', details, stalledActivity: true })
+    assert.deepEqual(posted, Array(legacy ? 2 : 1).fill({ seq: 1, type: 'response', activityId: 'end', body: 'Ready.' }))
+    assert.deepEqual(result.completions, ['done'])
+  })
+}
 
 test('chat completes after a refused delta and a saved response', async t => {
   const result = await startup(t, { kind: 'chat', details: chatDetails, earlyDelta: true, responseErrors: Array(4).fill(503) })
