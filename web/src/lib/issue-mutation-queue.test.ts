@@ -206,6 +206,40 @@ describe('issue writes from one tab', () => {
     expect(server.log[0].body.expectedVersions).toEqual({ one: 1 })
   })
 
+  it.each(['patch', 'batch'])('checks the displayed priority after an unchanged bulk assignment before a %s', async kind => {
+    server.seed('one', { assigneeId: 'viewer', priority: 1 })
+    server.foreign('one', { priority: 4 })
+    server.fetch.mockImplementationOnce(async (_url, init) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ expectedVersions: { one: 1 }, update: { assigneeId: 'viewer' } })
+      return Response.json([{ id: 'one', version: 2, priority: 4, assigneeId: 'viewer' }])
+    })
+    const assignment = batchUpdateIssues(['one'], { assigneeId: 'viewer' }, 'workspace', { one: 1 })
+    const priority = kind === 'patch' ? updateIssue('one', { expectedVersion: 1, priority: 2 })
+      : batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
+    await assignment
+    await expect(priority).rejects.toMatchObject({ status: 409 })
+    expect(server.issues.get('one')?.fields.priority).toBe(4)
+  })
+
+  it('keeps the last confirmed priority version across an unrelated bulk reply', async () => {
+    server.seed('one', { assigneeId: 'viewer', priority: 1 })
+    const bulk = (update: IssueUpdateInput) => batchUpdateIssues(['one'], update, 'workspace', { one: 1 })
+    await bulk({ priority: 2 })
+    server.foreign('one', { priority: 4 })
+    server.fetch.mockImplementationOnce(async () => Response.json([{ id: 'one', version: 3, priority: 4, assigneeId: 'viewer' }]))
+    await bulk({ assigneeId: 'viewer' })
+    await expect(bulk({ priority: 3 })).rejects.toMatchObject({ status: 409 })
+    expect(server.log.at(-1)?.body.expectedVersions).toEqual({ one: 2 })
+  })
+
+  it('chains a checked priority edit through a reaction after a versioned batch', async () => {
+    server.seed('one', { priority: 1 })
+    await batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
+    await toggleIssueReaction('one', '👍')
+    await expect(updateIssue('one', { priority: 3, expectedVersion: 1 })).resolves.toMatchObject({ version: 4 })
+    expect(server.patches('one')[0].body.expectedVersion).toBe(3)
+  })
+
   it('keeps the confirmed version of a selected issue outside staleIds', async () => {
     server.seed('one')
     server.seed('two')
