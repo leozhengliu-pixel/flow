@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -18,8 +19,17 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
+		waitEvents.reason:    7, waitResources.reason: 30, waitSettings.reason: 59,
 		waitAccount.reason: 10, waitPublic.reason: 36,
+	}
+	extra := map[string]string{
+		"POST /api/issue-records/visibility":               "hot",
+		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
+	}
+	for pattern, want := range extra {
+		if scaleRouteTemperature[pattern] != want || routeReadModes[pattern].mode != snapshotOnly {
+			t.Errorf("expected a registered %s snapshot read for %s", want, pattern)
+		}
 	}
 	for pattern, temperature := range scaleRouteTemperature {
 		if temperature == "hot" && strings.HasPrefix(pattern, "GET ") {
@@ -30,7 +40,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	}
 	waits := map[string]int{}
 	for pattern, rule := range routeReadModes {
-		if scaleRouteTemperature[pattern] != "hot" || !strings.HasPrefix(pattern, "GET ") {
+		if _, ok := extra[pattern]; !ok && (scaleRouteTemperature[pattern] != "hot" || !strings.HasPrefix(pattern, "GET ")) {
 			t.Errorf("unexpected read registration %s", pattern)
 		}
 		switch rule.mode {
@@ -49,9 +59,16 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	// The inbox checks visibility against installed workspace policy.
-	if rule := routeReadModes["GET /api/notifications"]; rule.mode != installedWait || rule.reason != waitSettings.reason {
-		t.Error("review the inbox wait when its access check changes")
+	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
+		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
+		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
+			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
+		}
+	}
+	for _, path := range []string{"notifications", "notifications/state", "sync/manifest", "drafts", "pulse/unread", "pulse/capabilities"} {
+		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
+			t.Errorf("%s needs browser snapshot admission", path)
+		}
 	}
 	if !maps.Equal(waits, expected) {
 		t.Errorf("installed wait registrations %v, reviewed %v", waits, expected)
@@ -66,14 +83,23 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	defer repo.Close()
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
+	release := holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
+		"GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
+		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
+		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
+		"GET /api/workspace/preferences", "GET /api/resource-windows/members",
+		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
+		"GET /api/agent-tasks/{id}", "GET /api/agent/sessions/{id}", "GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
+		"GET /api/coding/sessions", "GET /api/coding/sessions/{id}", "GET /api/workspaces/{workspaceKey}/access-status",
 		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
 		"GET /api/initiatives", "GET /api/teams", "GET /api/users", "GET /api/workflow-states", "GET /api/issue-labels",
-		"GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
+		"GET /api/sync/manifest", "GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
 	} {
 		mux.Handle(pattern, http.NotFoundHandler())
 	}
@@ -95,6 +121,18 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}{
 		{"/api/notifications", nil, installedWait},
 		{"/api/notifications", &selected, installedWait},
+		{"/api/agent-tasks?issueId=i", nil, snapshotOnly},
+		{"/api/agent-tasks?resourceType=project&resourceId=p", nil, installedWait},
+		{"/api/agent-tasks?resourceType=document&resourceId=d", nil, installedWait},
+		{"/api/agent-tasks", &app, installedWait},
+		{"/api/agent/status", nil, snapshotOnly},
+		{"/api/api-keys", nil, snapshotOnly},
+		{"/api/coding/sessions", nil, snapshotOnly},
+		{"/api/coding/sessions/id", nil, snapshotOnly},
+		{"/api/issue-records/project-summary?projectId=p", &selected, snapshotOnly},
+		{"/api/issue-records/project-summary?projectId=p&releaseId=r", nil, installedWait},
+		{"/api/viewer", nil, snapshotOnly},
+		{"/api/workspaces/workspace/access-status", nil, snapshotOnly},
 		{"/api/projects", nil, snapshotOnly},
 		{"/api/projects?limit=2&cursor=page&includeTotal=true", &domain.APIKey{}, snapshotOnly},
 		{"/api/projects?connection=false", nil, snapshotOnly},
@@ -108,7 +146,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/projects", &selected, installedWait},
 		{"/api/projects", &legacySelected, installedWait},
 		{"/api/projects", &app, installedWait},
-		{"/api/projects/id", nil, installedWait},
+		{"/api/projects/id", nil, snapshotOnly},
+		{"/api/projects/id", &selected, snapshotOnly},
+		{"/api/projects/id", &app, installedWait},
+		{"/api/projects/a%2Fb", nil, installedWait},
 		{"/api/projects/id/progress-history", nil, snapshotOnly},
 		{"/api/projects/id/progress-history?limit=2", &selected, snapshotOnly},
 		{"/api/projects/id/progress-history", &app, installedWait},
@@ -127,6 +168,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/issue-records/bootstrap", nil, installedWait},
 		{"/api/issue-records/custom", nil, installedWait},
 		{"/api/missing", nil, installedWait},
+		{"/api/sync/manifest", &app, installedWait},
+		{"/api/sync/manifest", &selected, installedWait},
 		{"/api/sync/changes", nil, snapshotOnly},
 		{"/api/sync/changes", &selected, snapshotOnly},
 		{"/api/sync/changes", &app, installedWait},
@@ -161,6 +204,13 @@ func TestRouteReadModeVariants(t *testing.T) {
 		}
 		check(r, "workspace", test.want)
 	}
+	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records/visibility", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", nil), "workspace", installedWait)
+	run := withAgentRun(ctx, store.AgentRun{WorkspaceKey: "workspace"})
+	check(httptest.NewRequestWithContext(run, http.MethodGet, "/api/projects/id", nil), "workspace", installedWait)
+	check(httptest.NewRequestWithContext(run, http.MethodGet, "/api/agent-tasks?issueId=i", nil), "workspace", installedWait)
+	anchor := context.WithValue(ctx, issueReadRetryKey{}, issueReadRetry{workspaceID: "ws", anchorRetry: true})
+	check(httptest.NewRequestWithContext(anchor, http.MethodGet, "/api/coding/sessions/id", nil), "workspace", installedWait)
 	for _, user := range []domain.User{{App: true}, {ID: "app_sync"}} {
 		appCtx := context.WithValue(ctx, authUserContextKey{}, user)
 		check(httptest.NewRequestWithContext(appCtx, http.MethodGet, "/api/sync/changes", nil), "workspace", installedWait)
@@ -180,22 +230,193 @@ func TestRouteReadModeVariants(t *testing.T) {
 	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
 	check(inbox, "workspace", installedWait)
 	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
-	check(inbox, "workspace", installedWait)
+	check(inbox, "workspace", snapshotOnly)
 	check(inbox.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "other", Active: true})), "workspace", installedWait)
+	for _, path := range []string{"/api/drafts", "/api/pulse/capabilities", "/api/pulse/unread"} {
+		req := inbox.Clone(session)
+		req.URL.Path = path
+		check(req, "workspace", snapshotOnly)
+		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+	}
+	for _, path := range []string{"/api/recent", "/api/realtime/presence"} {
+		req := httptest.NewRequestWithContext(session, http.MethodPost, path, nil)
+		req.Header.Set("X-Workspace-Key", "workspace")
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+		if rule := svc.routeWriteRule(req); rule == nil || rule.keys || rule.grant == nil {
+			t.Errorf("%s needs browser write admission", path)
+		}
+		req.URL.RawQuery = "other=1"
+		if svc.routeWriteRule(req) != nil {
+			t.Errorf("%s admitted outside the point route", path)
+		}
+	}
+	const search = "/api/search/semantic?q=some+words&sort=relevance&includeArchived=true"
+	const filtered = search + "&filter=%7B%22and%22%3A%5B%7B%22field%22%3A%22team%22%2C%22operator%22%3A%22is%22%2C%22values%22%3A%5B%22t%22%5D%7D%5D%7D&limit=40"
+	date := url.QueryEscape(`{"or":[{"and":[{"field":"createdAt","operator":"gte","values":["2026-01-01T00:00:00.000Z"]},{"field":"createdAt","operator":"before","values":["2026-01-02T00:00:00.000Z"]}]}]}`)
+	for _, tc := range []struct {
+		path string
+		mode routeReadMode
+	}{
+		{"/api/account/settings", snapshotOnly},
+		{"/api/account/settings?", installedWait},
+		{"/api/account/settings?workspace=workspace", installedWait},
+		{"/api/account/%73ettings", installedWait},
+		{"/api/workspace/preferences", snapshotOnly},
+		{"/api/workspace/preferences?x=1", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=members&limit=50&cursor=ABC-123_", snapshotOnly},
+		{"/api/resource-windows/members?collection=teamMembers&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=invitations&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=departedMembers&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=trash&limit=50", installedWait},
+		{"/api/resource-windows/members?limit=50&collection=users", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=100", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&cursor=", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&cursor=%41", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&q=alice", installedWait},
+		{"/api/resource-windows/members?collection=members&limit=50&limit=50", installedWait},
+		{"/api/agent-tasks/task?after=", snapshotOnly},
+		{"/api/agent-tasks/task?after=00000000000000000012", snapshotOnly},
+		{"/api/agent-tasks/task", installedWait},
+		{"/api/agent-tasks/task?after=12", installedWait},
+		{"/api/agent-tasks/task?after=&after=", installedWait},
+		{"/api/agent-tasks/x%2Fy?after=", installedWait},
+		{"/api/agent/sessions/chat", snapshotOnly},
+		{"/api/agent/sessions/%63hat", installedWait},
+		{"/api/agent/sessions/chat?after=", installedWait},
+		{"/api/issue-records/i/comment-actions", snapshotOnly},
+		{"/api/issue-records/i/comment-actions?", installedWait},
+		{"/api/issue-records/i/comment-actions?limit=50", installedWait},
+		{"/api/issue-records/x%2Fy/comment-actions", installedWait},
+		{"/api/coding/status", snapshotOnly},
+		{"/api/coding/status?", installedWait},
+		{"/api/coding/%73tatus", installedWait},
+		{"/api/projects/%70/history?limit=200", installedWait},
+		{"/api/projects/%E9%A1%B9%E7%9B%AE-abcdef012345/history?limit=200", installedWait},
+		{"/api/projects/p/updates?window=1&update=%41", installedWait},
+		{"/api/projects/p/updates?window=1&limit=20&cursor=%41", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=%41&activitiesCursor=-", installedWait},
+		{"/api/coding/status?workspace=workspace", installedWait},
+		{"/api/projects/p/history?limit=200", snapshotOnly},
+		{"/api/projects/p/history", installedWait},
+		{"/api/projects/p/history?limit=20", installedWait},
+		{"/api/projects/p/history?limit=200&cursor=x", installedWait},
+		{"/api/projects/p/updates", snapshotOnly},
+		{"/api/projects/p/updates?window=1&limit=20", snapshotOnly},
+		{"/api/projects/p/updates?window=1&limit=20&cursor=c", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=u", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=u&cursor=c", snapshotOnly},
+		{"/api/projects/p/updates?window=1&update=", installedWait},
+		{"/api/projects/p/updates?window=1&update=u&cursor=", installedWait},
+		{"/api/projects/p/updates?window=1&limit=20&update=u", installedWait},
+		{"/api/projects/p/updates?window=1&limit=21", installedWait},
+		{"/api/projects/p/updates?limit=20&window=1", installedWait},
+		{"/api/projects/p/updates?window=1&cursor=c&update=u", installedWait},
+		{"/api/projects/a%2Fb/updates", installedWait},
+		{"/api/issue-records/i/context", snapshotOnly},
+		{"/api/issue-records/i/context?commentsCursor=-&activitiesCursor=abc", snapshotOnly},
+		{"/api/issue-records/i/related", snapshotOnly},
+		{"/api/issue-records/i/related?limit=1", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=-", installedWait},
+		{"/api/issue-records/i/context?activitiesCursor=-&commentsCursor=-", installedWait},
+		{"/api/issue-records/i/context?commentsCursor=&activitiesCursor=-", installedWait},
+		{"/api/issue-records/x%2Fy/context", installedWait},
+		{"/api/issue-records/%E9%A1%B9/context", installedWait},
+		{search + "&limit=40", snapshotOnly},
+		{search + "&filter=" + date + "&limit=40&types=issue", installedWait},
+		{strings.Replace(search, "some+words", "%E6%90%9C+*%7E", 1) + "&limit=40", snapshotOnly},
+		{strings.Replace(search, "some+words", "%41", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "%09words", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "word%C2%A0", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "some%20words", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "team", "unknown", 1), installedWait},
+		{strings.Replace(filtered, "team", "project", 1), installedWait},
+		{strings.Replace(filtered, "team", "statusType", 1), installedWait},
+		{strings.ReplaceAll(search+"&filter="+date+"&limit=40", "createdAt", "updatedAt"), installedWait},
+		{strings.Replace(search+"&filter="+date+"&limit=40", "gte", "after", 1), installedWait},
+		{strings.Replace(search, "some+words", "%FF", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "%EF%BB%BFwords", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "%22is%22", "%22invalid%22", 1), installedWait},
+		{strings.Replace(filtered, "%22values%22", "%22other%22", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "%22%74%22", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "false", 1), installedWait},
+		{strings.Replace(filtered, "%22t%22", "", 1), installedWait},
+		{strings.Replace(search, "some+words", "+words", 1) + "&limit=40", installedWait},
+		{strings.Replace(search, "some+words", "word+", 1) + "&limit=40", installedWait},
+		{strings.Replace(filtered, "%22field%22", "%22other%22", 1), installedWait},
+		{filtered + "&types=document", installedWait},
+		{filtered + "&cursor=NDA&types=issue", installedWait},
+		{search + "&limit=40&cursor=NDA", snapshotOnly},
+		{search + "&limit=40&types=document", snapshotOnly},
+		{search + "&limit=40&cursor=NDA&types=issue", snapshotOnly},
+		{search + "&filter=&limit=40", installedWait},
+		{filtered, installedWait},
+		{search + "&limit=40&types=issue&cursor=NDA", installedWait},
+		{search + "&limit=40&cursor=", installedWait},
+		{search + "&limit=40&filter=x", installedWait},
+		{search + "&limit=40&types=issue,project", installedWait},
+		{search + "&limit=40&limit=40", installedWait},
+		{search + "&limit=20", installedWait},
+		{search + "&limit=40&releaseId=r", installedWait},
+		{"/api/search/semantic?q=term&limit=40", installedWait},
+	} {
+		req := httptest.NewRequestWithContext(session, http.MethodGet, tc.path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+		check(req, "workspace", installedWait)
+		req.Header.Set("X-Workspace-Key", "workspace")
+		check(req, "workspace", tc.mode)
+		release()
+		check(req, "workspace", installedWait)
+		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
+		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
+		release = holdRouteRefresh(t, svc, "workspace")
+		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+	}
+	stream := inbox.Clone(session)
+	stream.URL.Path = "/api/realtime/events"
+	const paged = "workspace=workspace&issues=paged"
+	const confirmed = paged + "&workspaceId=first"
+	for _, query := range []string{
+		paged, confirmed, confirmed + "&since=0", confirmed + "&since=8",
+		"workspace=workspace", "workspace=other&issues=paged", paged + "&since=1", paged + "&sync=2", paged + "&issues=paged",
+		paged + "&workspaceId=", paged + "&since=7&workspaceId=first", paged + "&sync=2&workspaceId=first",
+		confirmed + "&workspaceId=first", confirmed + "&since=7&since=7", confirmed + "&since=", confirmed + "&since=-1",
+		confirmed + "&since=evt_7%7Enode", confirmed + "&since=9223372036854775808", confirmed + "&since=7&other=1",
+		confirmed + "&surface=projects-page", confirmed + "&authzEpoch=1", confirmed + "&",
+	} {
+		stream.URL.RawQuery = query
+		want := query == paged || query == confirmed || query == confirmed+"&since=0" || query == confirmed+"&since=8"
+		if svc.realtimeSessionRead(stream, "workspace") != want {
+			t.Errorf("unexpected stream admission for %q", query)
+		}
+	}
 	state := inbox.Clone(session)
 	state.URL.Path = "/api/notifications/state"
 	check(state, "workspace", installedWait)
+	state.URL.RawQuery = ""
+	state.Header.Set("X-Workspace-Key", "workspace")
+	check(state, "workspace", snapshotOnly)
+	check(state.WithContext(withAgentRun(session, store.AgentRun{WorkspaceKey: "workspace"})), "workspace", installedWait)
+	check(state.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
 	project := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects", nil)
 	check(project, "", installedWait)
 	check(httptest.NewRequest(http.MethodGet, "/api/projects", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodHead, "/api/projects", nil), "workspace", installedWait)
+	release()
+	check(project, "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/issue-records", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id/progress-history", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id", nil), "workspace", installedWait)
+	check(state, "workspace", installedWait)
+	holdRouteRefresh(t, svc, "workspace")
 	svc.authDisabled = true
 	check(inbox, "workspace", installedWait)
 	for _, name := range []string{"teams", "users", "workflow-states", "issue-labels", "labels", "initiatives"} {
 		check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/"+name, nil), "workspace", installedWait)
 	}
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id/progress-history", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/search", nil), "workspace", installedWait)
 	check(project, "workspace", installedWait)

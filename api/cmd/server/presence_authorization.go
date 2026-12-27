@@ -31,7 +31,7 @@ func (s *server) presencePointAuthority(r *http.Request, issueID, documentID str
 			}
 			point.Close()
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 5 {
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 5 || writeAdmissionFrom(r.Context()) != nil {
 			return nil, err
 		}
 		// Discard the old decision before trying again under live policy.
@@ -52,6 +52,9 @@ func (s *server) presencePointAuthority(r *http.Request, issueID, documentID str
 }
 
 func (s *server) authorizePresenceTargets(r *http.Request, point *store.PointAuthorization, issueID, documentID string) error {
+	if a := writeAdmissionFrom(r.Context()); a != nil && (a.workspaceID != point.Workspace.ID || a.epoch != point.AccessEpoch()) {
+		return store.ErrResourceAccessChanged
+	}
 	if issueID != "" {
 		visible, err := point.VisibleIssues(r.Context(), store.IssueRecordQuery{}, []string{issueID})
 		if err != nil {

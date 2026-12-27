@@ -522,7 +522,7 @@
     "listNotifications": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The selected-key bounded branch resolves live access and uses NotificationVisibilityRead, holding its dynamic output admission through writeJSON; nonselected credentials retain QueryNotifications and the flag-off selected branch remains literal. Shared TestScaleHotNotificationsDifferential covers permission, reference precedence, hidden actors/counts and cursor semantics; TestScaleHotNotificationHandler compares actual endpoint JSON for selected-empty/public/private and unrestricted keys and checks zero full decodes, retained response admission and release.",
+      "reason": "Coordinated browser reads use the admitted workspace identity, release the policy transaction before opening the inbox reader and recheck the session and policy at delivery. The selected-key bounded branch resolves live access and uses NotificationVisibilityRead, holding its dynamic output admission through writeJSON; nonselected credentials retain QueryNotifications and the flag-off selected branch remains literal. Shared TestScaleHotNotificationsDifferential covers permission, reference precedence, hidden actors/counts and cursor semantics; TestScaleHotNotificationHandler compares actual endpoint JSON for selected-empty/public/private and unrestricted keys and checks zero full decodes, retained response admission and release.",
       "accessors": [
         "publicMetadata"
       ],

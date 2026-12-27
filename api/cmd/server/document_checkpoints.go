@@ -502,16 +502,25 @@ func (s *server) writeDocumentCheckpoint(ctx context.Context, checkpoint store.D
 	if !s.store.DocumentCheckpointRecoveryEnabled() {
 		return store.ErrBoundedMetadataCoverage
 	}
+	original, search := ctx.Value(searchCheckpointAttemptKey{}).(string)
 	fromDetail := base != nil
 	if base == nil {
-		if err := s.ensureCurrentWorkspace(ctx, checkpoint.Workspace); err != nil {
-			return err
+		// Snapshot search released its transaction before folding. The document
+		// reader can recover the current header from SQL during installation.
+		if !search {
+			if err := s.ensureCurrentWorkspace(ctx, checkpoint.Workspace); err != nil {
+				return err
+			}
 		}
 		read, err := s.store.BeginDocumentRead(ctx, checkpoint.Workspace, "", nil, store.DocumentReadRequest{
 			Ref: checkpoint.DocumentID, SkipProjects: true, AuthorizationOnly: true,
 		})
 		if err != nil {
 			return err
+		}
+		if search && read.Data.Workspace.ID != original {
+			read.Close()
+			return store.ErrAuthForbidden
 		}
 		document, err := documentByID(&read.Data, checkpoint.DocumentID)
 		if err != nil {
@@ -526,7 +535,7 @@ func (s *server) writeDocumentCheckpoint(ctx context.Context, checkpoint store.D
 	load = time.Since(start)
 	phase := time.Now()
 	body, edits, release, err := s.checkpointSnapshot(ctx, key, checkpoint, stream)
-	if fromDetail && stream && errors.Is(err, store.ErrDocumentCheckpointConflict) {
+	if (fromDetail || search) && stream && errors.Is(err, store.ErrDocumentCheckpointConflict) {
 		// Streaming large inline bodies needs the exact installed generation.
 		// If only the replica is behind, read the versioned SQL body once.
 		// A changed receipt or base still invalidates the entire attempt.

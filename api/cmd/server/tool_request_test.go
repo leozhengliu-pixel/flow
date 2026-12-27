@@ -67,7 +67,12 @@ func TestToolRequestViewWait(t *testing.T) {
 			release := sync.OnceFunc(view.HoldLegacyViewLaneForTesting())
 			defer release()
 			done := make(chan error, 1)
-			go func() { _, err := s.callFlowTool(ctx, actor, tc.tool, map[string]any{}); done <- err }()
+			args := map[string]any{}
+			if tc.tool == "list_issues" {
+				// Exercise the catalog lane with a filter that needs it.
+				args["assignee"] = "Alex"
+			}
+			go func() { _, err := s.callFlowTool(ctx, actor, tc.tool, args); done <- err }()
 			if tc.name == "cancel" {
 				scaleWait(t, func() bool { return view.LegacyViewWaitingForTesting() == 1 })
 				cancel()
@@ -367,7 +372,7 @@ func TestToolRequestCreateAfterCommit(t *testing.T) {
 			release := sync.OnceFunc(s.store.HoldLegacyViewLaneForTesting())
 			defer release()
 			defer time.AfterFunc(2*time.Second, release).Stop()
-			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{})
+			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{"assignee": "Alex"})
 			if !errors.Is(err, store.ErrColdMetadataBusy) {
 				t.Fatalf("nested read: %v", err)
 			}
@@ -455,17 +460,33 @@ func TestToolRequestHTTP(t *testing.T) {
 	}
 	s := &server{store: view, uploadPath: t.TempDir(), toolCallLimiter: newToolCallLimiter(1)}
 	handler := newTestHandler(t, s)
-	call := func(t *testing.T) string {
+	call := func(t *testing.T, ran bool) string {
 		t.Helper()
-		response := callMCPReceipt(t, t.Context(), handler, token, "", "list_issues", map[string]any{})
-		return mcpToolErrorText(t, response)
+		output := captureServerLogs(t)
+		log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
+		var message string
+		log.request(t.Context(), "/mcp", http.MethodPost, func(ctx context.Context) {
+			message = mcpToolErrorText(t, callMCPReceipt(t, ctx, handler, token, "", "list_issues", map[string]any{"assignee": "Alex"}))
+		})
+		values := mcpSlowValues(t, log)
+		if !strings.Contains(output.String(), "flow tool failed") || strings.Contains(output.String(), "mcp request failed") {
+			t.Error("the tool refusal must be reported without a second request warning")
+		}
+		if values["flow.kind"].GetStringValue() != "list_issues" || values["flow.mcp.error"].GetStringValue() != "busy" {
+			t.Error("missing busy tool attribution")
+		}
+		if values["flow.stage.mcp.slot_wait_us"] == nil || (values["flow.stage.mcp.run_us"] != nil) != ran ||
+			(values["flow.stage.cold.view_wait_us"] != nil) != ran {
+			t.Error("slot wait, workspace view wait and execution must be distinct")
+		}
+		return message
 	}
 	t.Run("view", func(t *testing.T) {
 		view.SetLegacyViewQueueForTesting(0, time.Minute)
 		release := sync.OnceFunc(view.HoldLegacyViewLaneForTesting())
 		defer release()
 		defer time.AfterFunc(2*time.Second, release).Stop()
-		if message := call(t); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
+		if message := call(t, true); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
 			t.Fatal(message)
 		}
 	})
@@ -478,7 +499,7 @@ func TestToolRequestHTTP(t *testing.T) {
 		drop := sync.OnceFunc(release)
 		defer drop()
 		defer time.AfterFunc(2*time.Second, drop).Stop()
-		if message := call(t); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
+		if message := call(t, false); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
 			t.Fatal(message)
 		}
 	})
@@ -534,6 +555,27 @@ func TestSQLiteToolSlotBudget(t *testing.T) {
 	})
 }
 
+func mcpSlowValues(t *testing.T, log *slowRequestLog) map[string]*common.AnyValue {
+	t.Helper()
+	log.rec.Close(t.Context())
+	var batch logs.ExportLogsServiceRequest
+	if err := proto.Unmarshal(log.body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.ResourceLogs) != 1 || len(batch.ResourceLogs[0].ScopeLogs) != 1 {
+		t.Fatal("expected one batch of slow events")
+	}
+	records := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
+	if len(records) != 1 || records[0].EventName != "flow.request.slow" {
+		t.Fatal("expected one slow event")
+	}
+	values := map[string]*common.AnyValue{}
+	for _, attr := range records[0].Attributes {
+		values[attr.Key] = attr.Value
+	}
+	return values
+}
+
 func TestToolRequestSlowEvent(t *testing.T) {
 	f := admissionScaleFixture(t)
 	handler := f.host.Config.Handler
@@ -561,22 +603,7 @@ func TestToolRequestSlowEvent(t *testing.T) {
 					mcpToolErrorText(t, response)
 				}
 			})
-			log.rec.Close(t.Context())
-			var batch logs.ExportLogsServiceRequest
-			if err := proto.Unmarshal(log.body.Bytes(), &batch); err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.ResourceLogs) != 1 || len(batch.ResourceLogs[0].ScopeLogs) != 1 {
-				t.Fatal("expected one batch of slow events")
-			}
-			records := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
-			if len(records) != 1 || records[0].EventName != "flow.request.slow" {
-				t.Fatal("expected one slow event")
-			}
-			values := map[string]*common.AnyValue{}
-			for _, attr := range records[0].Attributes {
-				values[attr.Key] = attr.Value
-			}
+			values := mcpSlowValues(t, log)
 			if values["flow.kind"].GetStringValue() != tc.kind || values["flow.mcp.error"].GetStringValue() != tc.category ||
 				values["flow.mcp.calls"].GetIntValue() != 1 {
 				t.Error("incorrect tool name, error or call count")
@@ -585,5 +612,101 @@ func TestToolRequestSlowEvent(t *testing.T) {
 				t.Fatal("expected one slow event without request, person or workspace data")
 			}
 		})
+	}
+}
+
+func TestToolRequestEarlyAttribution(t *testing.T) {
+	f := admissionScaleFixture(t)
+	const missingID = `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_issues","arguments":{"query":"private_query"}}}`
+	for _, tc := range []struct {
+		name, body, kind, category string
+		status                     int
+		calls                      int64
+	}{
+		{"unauthenticated", missingID, "other", "denied", 401, 0},
+		{"parse", "{", "other", "invalid", 400, 0},
+		{"missing ID", missingID, "list_issues", "invalid", 200, 1},
+		{"unknown", `{"jsonrpc":"2.0","id":"private_id","method":"tools/call","params":{"name":"private_tool"}}`, "other", "invalid", 200, 1},
+		{"ping", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "other", "none", 200, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := captureServerLogs(t)
+			log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
+			ctx := log.rec.BeginRequest(t.Context(), "/mcp", http.MethodPost)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			if tc.status != 401 {
+				r.Header.Set("Authorization", "Bearer "+f.secret)
+			}
+			w := httptest.NewRecorder()
+			f.service.mcpHTTP(false).ServeHTTP(w, r)
+			log.rec.EndRequest(ctx, w.Code, false, 0)
+			values := mcpSlowValues(t, log)
+			if w.Code != tc.status || values["flow.kind"].GetStringValue() != tc.kind ||
+				values["flow.mcp.error"].GetStringValue() != tc.category || values["flow.mcp.calls"] == nil ||
+				values["flow.mcp.calls"].GetIntValue() != tc.calls {
+				t.Errorf("incorrect attribution for status %d", w.Code)
+			}
+			if strings.Contains(output.String(), "mcp request failed") {
+				t.Error("unexpected request warning for a protocol response")
+			}
+			if strings.Contains(output.String(), "private_") || log.has(t, "private_") {
+				t.Error("request data in logs")
+			}
+		})
+	}
+}
+
+func TestToolRequestLoopHandlerFailure(t *testing.T) {
+	output := captureServerLogs(t)
+	ctx := context.WithValue(t.Context(), loopRunRequestKey{}, true)
+	_, err := invokeJSONHandler(ctx, http.MethodPost, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusInternalServerError, "private_detail")
+	})
+	if err == nil {
+		t.Fatal("expected a handler failure")
+	}
+	logToolFailure(ctx, "list_issues", time.Now(), err)
+	publicToolError(ctx, "list_issues", err)
+	if strings.Count(output.String(), "tool=list_issues") != 2 || strings.Count(output.String(), "cause=internal_handler") != 2 || strings.Contains(output.String(), "private_detail") {
+		t.Error("both loop failure logs must identify the tool and the handler category")
+	}
+}
+
+func TestToolRequestUnauthorizedBurst(t *testing.T) {
+	output := captureServerLogs(t)
+	handler := (&server{}).mcpHTTP(false)
+	for range 32 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d", w.Code)
+		}
+	}
+	if strings.Contains(output.String(), "level=WARN") {
+		t.Fatal("unexpected warning for unauthenticated requests")
+	}
+}
+
+func TestToolRequestStatusFallback(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		err    error
+		want   string
+	}{
+		{503, context.DeadlineExceeded, "deadline"},
+		{503, context.Canceled, "canceled"},
+		{503, nil, "busy"},
+		{504, nil, "deadline"},
+		{502, nil, "internal"},
+		{599, nil, "internal"},
+		{403, nil, "denied"},
+		{429, nil, "busy"},
+	} {
+		call := &mcpCallWriter{category: "none"}
+		noteMCPResult(call, nil, tc.err)
+		if got := telemetry.MCPError(tc.status, call.category); got != tc.want {
+			t.Errorf("HTTP %d with %v: got %s, want %s", tc.status, tc.err, got, tc.want)
+		}
 	}
 }

@@ -35,7 +35,7 @@ func (s *SQLiteStore) BeginAPIKeySettingsRead(ctx context.Context, workspace, wo
 		}
 		return &ResourceRead{Data: cloneBootstrap(domain.Bootstrap{APIKeys: keys})}, nil
 	}
-	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID)
+	source, err := s.beginSettingsReadSource(ctx, workspace, workspaceID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,21 @@ func (s *SQLiteStore) BeginApplicationWebhookSettingsRead(ctx context.Context, w
 	return &ResourceRead{Data: selection.Data, release: []func(){source.Close}}, nil
 }
 
-func (s *SQLiteStore) beginSettingsReadSource(ctx context.Context, workspace, workspaceID string) (*InstalledMetadataRead, error) {
+func (s *SQLiteStore) beginSettingsReadSource(ctx context.Context, workspace, workspaceID string, keyViewer ...string) (*InstalledMetadataRead, error) {
+	if len(keyViewer) != 0 && issueRecordSQLSnapshot(ctx) {
+		binding, _, err := s.directorySnapshot(ctx, workspace, keyViewer[0])
+		if err != nil || binding.stamp.workspaceID != workspaceID {
+			return nil, ErrPeerSnapshotRequired
+		}
+		owner := &ResourceRead{store: s}
+		if err := owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, []string{"workspace", "apiKeys"}); err != nil {
+			owner.Close()
+			return nil, err
+		}
+		read := &InstalledMetadataRead{store: s, workspace: workspace, source: owner.source, release: owner.Close, pinned: true}
+		owner.source = nil
+		return read, nil
+	}
 	read, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil {
 		return nil, err
@@ -268,4 +282,30 @@ func (s *SQLiteStore) WebhookVisibleTeams(ctx context.Context, workspace, worksp
 		}
 	}
 	return visible, nil
+}
+
+func (r *IssueReadSnapshot) WorkspaceAccessStatus(ctx context.Context, workspace, userID string) (bool, bool, string, domain.Bootstrap, bool) {
+	binding, _, err := r.store.directorySnapshot(ctx, workspace, userID)
+	data, ok := r.store.IssueAccessMetadata(ctx, workspace)
+	if err != nil || binding.reader != r.tx || !ok || r.work.recoverSnapshotSource(ctx, r.tx, workspace, binding.stamp, []string{"workspace", "identityProviders"}) != nil ||
+		portfolioReadFields(ctx, r.work, r.work.source, &data, "identityProviders") != nil {
+		return false, false, "", domain.Bootstrap{}, false
+	}
+	role, status, err := r.store.WorkspaceRole(ctx, data.Workspace.ID, userID)
+	return true, err == nil && status == "active", role, data, true
+}
+
+// As on installed reads, an unavailable connection reports disconnected.
+func (r *IssueReadSnapshot) CodingConnectionActive(ctx context.Context, workspace string) bool {
+	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
+	if !ok || r.tx == nil || r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "integrationConnections"}) != nil {
+		return false
+	}
+	active := false
+	err := visitDirectoryHeaders(ctx, r.work, "integrationConnections", []string{"Provider", "Status", "OAuthAuthorized", "Config"}, func(_ metadataLogicalNode, value reflect.Value) error {
+		item := value.Interface().(domain.IntegrationConnection)
+		active = active || item.Provider == domain.CodeHostGitLab && (item.Status == "connected" || item.Status == "configured") && (item.OAuthAuthorized || item.Config["mode"] != "oauth")
+		return nil
+	})
+	return err == nil && active
 }

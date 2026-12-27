@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -23,8 +24,11 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 }
 
 type authorizationRetryKey struct{}
+type installedReadKey struct{}
 
 type authorizationRetry struct {
+	read              issueReadRetry
+	pageDeadline      time.Time
 	requested         bool
 	workspace         string
 	createWorkspaceID string
@@ -35,7 +39,7 @@ type authorizationRetry struct {
 func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	installed := s.retryInstalledAuthorization(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rule := s.routeWriteRule(r); rule != nil && rule.restarts > 0 && (rule.keys || r.Header.Get("Authorization") == "") {
+		if rule := s.writeRetryRule(r); rule != nil && rule.restarts > 0 && (rule.keys || r.Header.Get("Authorization") == "") {
 			retryWriteAdmission(w, r, installed)
 			return
 		}
@@ -52,12 +56,15 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		patch := boundedIssuePointPatchRequest(r)
 		create := r.Method == http.MethodPost && r.URL.Path == "/api/issue-records" && r.Header.Get("Authorization") == ""
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
+		detail := r.Method == http.MethodGet && s.coordinator != nil && projectDetailRequest(r)
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
-		window := get &&
+		pageManifest := r.Method == http.MethodGet && r.URL.Path == "/api/sync/manifest" &&
+			(r.URL.RawQuery == "surface=projects-page" || r.URL.RawQuery == "surface=initiatives-page")
+		window := pageManifest || get &&
 			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
 		issueBootstrap := get && r.URL.Path == "/api/issue-records/bootstrap"
 		bootstrapRoute := issueBootstrap || get && r.URL.Path == "/api/bootstrap"
-		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(create || patch || window || directory || bootstrapRoute) {
+		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(create || patch || window || directory || detail || bootstrapRoute) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -68,10 +75,18 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		attempts := 3
 		if patch {
 			attempts = 6
+		} else if detail || pageManifest {
+			attempts = 2
 		}
 		// Share the limiter decision for this subject across create attempts.
 		if create && writeRestartFrom(r) == nil {
 			r = r.WithContext(context.WithValue(r.Context(), writeRestartKey{}, &writeRestart{}))
+		}
+		// The installed project handler can retry in place, while a bootstrap
+		// restarts here. Neither needs a snapshot until a refresh starts.
+		var installed issueReadRetry
+		if detail || issueBootstrap && s.coordinator != nil || window && (r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/resource-windows/members") {
+			r = r.WithContext(context.WithValue(r.Context(), installedReadKey{}, &installed))
 		}
 		var createWorkspaceID string
 		for attempt := range attempts {
@@ -83,6 +98,9 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			createWorkspaceID = retry.createWorkspaceID
 			clear(w.Header())
 			maps.Copy(w.Header(), header)
+			if rate := cmp.Or(retry.read.rate, installed.rate); rate != nil {
+				rate.write(w)
+			}
 			if err := r.Context().Err(); err != nil {
 				writeAuthorizationReadFailure(w, r, err)
 				return
@@ -90,7 +108,14 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			if attempt+1 == attempts {
 				break
 			}
+			if !retry.pageDeadline.IsZero() {
+				ctx, cancel := context.WithDeadline(r.Context(), retry.pageDeadline)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
 			switch {
+			case retry.read.workspaceID != "":
+				r = r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, retry.read))
 			case patch && retry.workspace != "":
 				// Credential activity can advance SQL metadata without a Redis
 				// version bump. Refresh after the failed attempt releases its reads.
@@ -120,7 +145,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			}
 		}
 		// The policy moved in every attempt, and none of them refused the caller.
-		if !create && !patch && !issueBootstrap && !directory {
+		if !create && !patch && !issueBootstrap && !directory && !detail {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}
@@ -144,6 +169,10 @@ func deferAuthorizationRetry(r *http.Request, err error) bool {
 		hold.mu.Unlock()
 	}
 	retry.requested, retry.workspace = true, workspaceKey(r)
+	if r.URL.Path == "/api/sync/manifest" && r.URL.RawQuery == "surface=projects-page" {
+		// The second attempt shares the original page timeout.
+		retry.pageDeadline, _ = r.Context().Deadline()
+	}
 	return true
 }
 

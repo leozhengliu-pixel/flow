@@ -15,8 +15,8 @@ import (
 // session's issue query after its standalone policy snapshot became stale.
 var ErrIssueAuthorizationPolicyChanged = errors.New("issue authorization policy changed during read")
 
-// CurrentCommentActionSettings preserves AccountCollections' current installed
-// source and contextless timing. Its selected output belongs to this read.
+// CurrentCommentActionSettings uses the pinned preference for snapshot lists.
+// Installed reads refresh the preference independently of authorization.
 func (r *IssueWriteAuthorizationRead) CurrentCommentActionSettings(ctx context.Context, userID string) (domain.UserSettings, bool, error) {
 	if r == nil || r.owner == nil {
 		return domain.UserSettings{}, false, errMetadataLogicalClosed
@@ -26,6 +26,10 @@ func (r *IssueWriteAuthorizationRead) CurrentCommentActionSettings(ctx context.C
 	r.owner.mu.Unlock()
 	if closed {
 		return domain.UserSettings{}, false, errMetadataLogicalClosed
+	}
+	if r.snapshot && r.commentActionValidation {
+		settings, saved := r.Data.UserSettings[userID]
+		return settings, saved, nil
 	}
 	ctx = metadataLogicalUnpinnedContext(context.WithoutCancel(ctx))
 	current, found, err := r.owner.store.BeginInstalledMetadataRead(ctx, r.query.Workspace)
@@ -355,7 +359,7 @@ func (r *IssueWriteAuthorizationRead) issueAuthorizationPolicy(ctx context.Conte
 func (r *IssueWriteAuthorizationRead) loadCommentActionPolicy(ctx context.Context, data *domain.Bootstrap, caller domain.Bootstrap, borrowed bool) error {
 	var settings domain.UserSettings
 	var saved bool
-	if borrowed {
+	if borrowed && !(r.snapshot && r.commentActionValidation) {
 		data.WorkspaceSettings.HIPAACompliance = caller.WorkspaceSettings.HIPAACompliance
 		data.WorkspaceSettings.PreventGuestAgents = caller.WorkspaceSettings.PreventGuestAgents
 		for _, flag := range []string{"ai-agent", "ai"} {

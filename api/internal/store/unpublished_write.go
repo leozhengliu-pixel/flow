@@ -98,7 +98,7 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, unkn
 	s.recordMiss(workspace, keyWorkspaceID, false, unknown)
 }
 
-func (s *SQLiteStore) recordMiss(workspace, keyWorkspaceID string, behind, open bool) {
+func (s *SQLiteStore) recordMiss(workspace, workspaceID string, behind, open bool) {
 	for s.coldParent != nil {
 		s = s.coldParent
 	}
@@ -107,18 +107,20 @@ func (s *SQLiteStore) recordMiss(workspace, keyWorkspaceID string, behind, open 
 		return
 	}
 	sink := r.saveCatchUp.Load()
-	if keyWorkspaceID != "" && !open && sink != nil && sink.followsPeers != nil && sink.followsPeers() {
+	// Only key activity can defer repair to peer refresh.
+	keyOnly := workspaceID != "" && !behind && !open
+	if keyOnly && sink != nil && sink.followsPeers != nil && sink.followsPeers() {
 		return
 	}
 	r.mu.Lock()
 	source := r.logical[workspace]
 	m := unpublishedWrite{open: open}
-	if keyWorkspaceID != "" {
-		if source == nil || source.Stamp().workspaceID != keyWorkspaceID {
+	if workspaceID != "" {
+		if source == nil || source.Stamp().workspaceID != workspaceID {
 			r.mu.Unlock()
 			return
 		}
-		if !open && !source.lacksOwnCommit() {
+		if keyOnly && !source.lacksOwnCommit() {
 			m.priority = keyActivity
 		}
 	}

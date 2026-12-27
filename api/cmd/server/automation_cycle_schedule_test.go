@@ -68,6 +68,11 @@ func automationCycleScheduleSetup(t *testing.T) automationCycleScheduleFixture {
 	t.Cleanup(func() { _ = repo.Close() })
 	platform := resourceAccessScaleFixture(t, repo)
 	_, actor := resourceAccessScaleJoin(t, platform, "SW182 inherited actor", idgen.New("sw182-actor-")+"@example.test", "member")
+	// Joining can schedule a delayed webhook reconcile on the same metadata
+	// budget. Join the setup server's workers before measuring the ticker.
+	if err := platform.service.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	reader := &scaleDatabase{config: config}
 	t.Cleanup(func() {
 		if reader.reader != nil {

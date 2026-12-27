@@ -64,7 +64,7 @@
     "writeChatConnection": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "MutateWorkspaceAppending declares integrationConnections/ConnectionID Write plus AppendKinds integrationConnections. TestChatHealthMutationOutcomes checks persisted status, config, OAuth clearing, test status mapping and append order before and after reload. It also checks the earlier nested Document.ContentData aggregate, unrelated canonical bytes, publication and work release without full hydration.",
+      "reason": "MutateWorkspaceAppending declares one connection and its append permission. TestIssueLockHold343Settings checks the record writer for current IDs. Inline, duplicate and oversized targets, historical IDs, shared account selection and exhausted stale-copy retries use the scoped transaction. TestChatHealthMutationOutcomes checks persisted status, config, OAuth clearing, test status mapping and append order before and after reload. It also checks the earlier nested Document.ContentData aggregate, unrelated canonical bytes, publication and work release without full hydration.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"

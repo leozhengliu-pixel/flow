@@ -1700,7 +1700,7 @@ func (s *server) semanticSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	terms := semanticTerms(query)
 	if query == "" || len(terms) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"results": []semanticResult{}, "facets": map[string][]domain.SemanticSearchFacet{}, "nextCursor": "", "hasMore": false, "total": 0})
+		s.writeIssueRead(w, r, map[string]any{"results": []semanticResult{}, "facets": map[string][]domain.SemanticSearchFacet{}, "nextCursor": "", "hasMore": false, "total": 0})
 		return
 	}
 	if len(terms) > 32 {
@@ -1713,7 +1713,7 @@ func (s *server) semanticSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	candidateLimit := min(max(limit*4, 40), 200)
 	types := searchTypes(r.URL.Query().Get("types"))
-	if types["document"] && !s.reconcileSearchDocuments(w, r, scope.Workspace) {
+	if types["document"] && !s.authorizeAfterSearchCheckpoints(w, r, scope.Workspace) {
 		return
 	}
 	data, err := s.store.SearchMetadata(ctx, policy, searchMetadataQueryForRequest(r, scope, types, terms, nil, candidateLimit))
@@ -1850,7 +1850,7 @@ func (s *server) semanticSearch(w http.ResponseWriter, r *http.Request) {
 	for i := start; i < end; i++ {
 		results[i].SearchResult = page[i-start]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results[start:end], "facets": facets, "nextCursor": next, "hasMore": end < len(results), "total": len(results)})
+	s.writeIssueRead(w, r, map[string]any{"results": results[start:end], "facets": facets, "nextCursor": next, "hasMore": end < len(results), "total": len(results)})
 }
 
 func semanticFacets(data domain.Bootstrap, results []semanticResult) map[string][]domain.SemanticSearchFacet {

@@ -50,6 +50,10 @@ func TestPointAuthorizationRecoversSQLSnapshot(t *testing.T) {
 		t.Fatal("point authorization refused a revision-only change", err)
 	}
 	defer point.Close()
+	projects, _, _ := metadataLogicalField("projects")
+	if point.owner.source.fields[projects].documentProjectIndex() != nil {
+		t.Fatal("point authorization indexed every project of a request's private source")
+	}
 	if allowed, err := point.ProjectAllowed(ctx, id+"-current"); err != nil || !allowed {
 		t.Fatal("point authorization did not find the current alias", allowed, err)
 	}

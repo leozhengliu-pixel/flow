@@ -86,6 +86,7 @@ type apiKeyContextKey struct{}
 type workspaceKeyContextKey struct{}
 type inferredAccountWorkspaceKey struct{}
 type authenticatedCredentialKey struct{}
+type credentialInPolicyKey struct{}
 
 // An internal tool request can have a different actor and headers. Keep the
 // credential that admitted the HTTP request for later revocation checks.
@@ -945,8 +946,34 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	streamRead := s.realtimeSessionRead(r, key)
 	rule := s.readMode(r, key)
+	probed := rule.probe && !streamRead && !bootstrapSQL && admittedWrite == nil
+	if probed {
+		// Only leave the original freshness wait for an eligible snapshot.
+		choose := sync.OnceValue(func() bool {
+			probe := r.WithContext(context.WithValue(r.Context(), peerReadProbe{}, true))
+			rule = s.readMode(probe, key)
+			streamRead = s.realtimeSessionRead(probe, key)
+			bootstrapSQL = s.sessionBootstrapUsesSQL(probe, key)
+			admittedWrite = s.writeAdmissionFor(probe, key)
+			return rule.mode == snapshotOnly || streamRead || bootstrapSQL || admittedWrite != nil
+		})
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, choose)
+		started, timing := workspaceCheckStart(), telemetry.Begin(ctx, telemetry.WorkspaceFreshness)
+		err := s.ensureCurrentWorkspace(ctx, key)
+		timing.End()
+		if err == nil && s.peerSnapshot(r, key) {
+			choose()
+		}
+		if err != errPeerReadAdmitted && !s.workspaceCheckResult(w, r, key, started, err) {
+			return false
+		}
+	}
+	installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry)
 	snapshot := rule.mode == snapshotOnly
 	if bootstrapSQL || snapshot || streamRead || admittedWrite != nil {
+		if installed != nil && installed.workspaceID != "" {
+			*r = *r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, *installed))
+		}
 		// Reserve the directory projection before taking the SQL connection.
 		// A delivery retry shares this request's slot until holdProjections
 		// releases it, including on cancellation or failed authorization.
@@ -957,15 +984,50 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
+		if _, tool := w.(*toolRecorder); (rule.early || streamRead || bootstrapSQL) && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+			limiter := s.apiRateLimits()
+			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) {
+				retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
+				if !retry.charge(w, r, limiter, subject) {
+					return false
+				}
+				if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil {
+					outer.read.rate = retry.rate
+				}
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records/visibility" && bufferedAuthorizationJSON(r) == nil {
+			body := prepareAuthorizationBody(r)
+			body.afterAccess = true
+			body.err = json.NewDecoder(&jsonNULReader{source: http.MaxBytesReader(w, r.Body, jsonRequestLimit())}).Decode((*json.RawMessage)(&body.raw))
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
 	} else if !editorSave {
+		if projectDetailRequest(r) {
+			*r = *r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+		}
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
 		// empty and selects the default workspace.
-		if !s.requireCurrentWorkspace(w, r, key) {
+		if !probed && !s.requireCurrentWorkspace(w, r, key) {
 			return false
+		}
+		if anchor, ok := r.Context().Value(installedAnchorKey{}).(*store.IssueReadSnapshot); ok {
+			attempt, err := anchor.InstalledAttempt(r.Context())
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return false
+			}
+			// The first check can wait for a refresh, so read the epoch after
+			// it. Check again, or access removed in between would be decided
+			// on the older image and still match this epoch at delivery.
+			if !s.requireCurrentWorkspace(w, r, key) {
+				return false
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), installedAnchorKey{}, attempt))
 		}
 	}
 	// Authorization and handlers share the visible issue's canonical ID.
@@ -1025,6 +1087,23 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			if repository != nil {
 				data.Trash = repository.TrashSnapshot(key)
 			}
+		}
+	}
+	if installed != nil && !snapshot && !bootstrapSQL && ok {
+		if installed.workspaceID != "" && installed.workspaceID != data.Workspace.ID {
+			writeError(w, http.StatusForbidden, "Workspace access required")
+			return false
+		}
+		installed.workspaceID = data.Workspace.ID
+	}
+	if retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); again && !snapshot && !bootstrapSQL {
+		id, err := s.store.WorkspaceIDForKey(r.Context(), key)
+		if writeAuthorizationReadFailure(w, r, err) {
+			return false
+		}
+		if !retry.anchorRetry || r.Context().Value(installedAnchorKey{}) == nil || id == "" || id != retry.workspaceID || data.Workspace.ID != id {
+			writeError(w, http.StatusForbidden, "Workspace access required")
+			return false
 		}
 	}
 	// The membership selection precedes both the settings snapshot and
@@ -1198,7 +1277,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
-	if streamRead {
+	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" ||
+		r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
@@ -1625,7 +1705,10 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
-	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) {
+	if r.URL.Path == "/api/workspace/preferences" && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		return true // The snapshot already checked active membership for these settings.
+	}
+	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.
 	}
 	if _, matched := scaleEscapedRouteParts(r, "/api/teams/{id}/default-favorites"); matched {

@@ -2,6 +2,9 @@ package main
 
 import (
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -19,6 +22,9 @@ const (
 )
 
 type routeReadRule struct {
+	probe  bool // Try installed freshness, then recheck snapshot eligibility before waiting.
+	cookie bool
+	early  bool // Charge the HTTP rate limit before opening the snapshot.
 	mode   routeReadMode
 	reason string
 	waitIf func(*server, *http.Request) string
@@ -28,9 +34,20 @@ func waitForInstall(reason string) routeReadRule {
 	return routeReadRule{mode: installedWait, reason: reason}
 }
 
+type peerReadProbe struct{}
+
+func (s *server) peerSnapshot(r *http.Request, workspace string) bool {
+	ctx, v := r.Context(), &s.workspaceVersions
+	restart := writeRestartFrom(r)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.loading[workspace] != nil || ctx.Value(peerReadProbe{}) != nil || ctx.Value(issueReadRetryKey{}) != nil ||
+		ctx.Value(searchCheckpointAttemptKey{}) != nil || ctx.Value(realtimeSessionKey{}) != nil || restart != nil && restart.count > 0
+}
+
 func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
-	if r.Method != http.MethodGet || workspace == "" || s.coordinator == nil ||
-		!s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
+	post := r.Method == http.MethodPost && slices.Contains([]string{"/api/issue-records/visibility", "/api/recent", "/api/realtime/presence"}, r.URL.Path)
+	if r.Method != http.MethodGet && !post || workspace == "" || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
 		return waitForInstall("outside coordinated workspace reads with a ready journal")
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
@@ -38,18 +55,48 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		return waitForInstall("no matched workspace route")
 	}
 	_, pattern := mux.Handler(r)
+	switch pattern {
+	case "GET /api/realtime/events", "GET /api/issue-records/bootstrap", "POST /api/recent", "POST /api/realtime/presence":
+		return routeReadRule{mode: installedWait, probe: true, reason: "check session admission before waiting"}
+	}
 	rule, registered := routeReadModes[pattern]
 	if !registered {
 		return waitForInstall("cold or unknown route without a snapshot contract")
+	}
+	if pattern == "GET /api/account/settings" && inferredAccountWorkspace(r) {
+		// The account selection already supplies the workspace identity.
+		rule = routeReadRule{mode: snapshotOnly}
+	}
+	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
+		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
 	}
 	// Application grants still consult the installed team directory. Do
 	// not mix those grants with a newer SQL policy on a lagging replica.
 	if rule.mode != installedWait {
 		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 		user := authUser(r)
-		if key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
-			return waitForInstall("application grants require current team and registration directories")
+		if _, run := agentRunFrom(r.Context()); rule.early && run || key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
+			return waitForInstall("run and application grants require installed workspace authorization")
 		}
+	}
+	if pattern == "GET /api/agent-tasks" || pattern == "GET /api/agent-tasks/{id}" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}" {
+		retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
+		if q := r.URL.Query(); retry.anchorRetry || q.Get("releaseId") != "" || q.Get("resourceType") == "project" || q.Get("resourceType") == "document" {
+			return waitForInstall("additional anchor metadata requires installation")
+		}
+	}
+	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r)) {
+		return waitForInstall("personal snapshots require a browser session")
+	}
+	if pattern == "GET /api/sync/manifest" {
+		issues := "surface=local-store&mode=issues&workspaceId=" + r.URL.Query().Get("workspaceId")
+		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1"}
+		if r.Header.Get("X-Workspace-Key") != workspace || !slices.Contains(forms, r.URL.RawQuery) || !s.store.HasWorkspace(workspace) {
+			return waitEvents
+		}
+	}
+	if pattern == "GET /api/account/settings" && !s.store.SmallRecordWritesEnabled() {
+		return waitAccount
 	}
 	if rule.waitIf != nil {
 		if reason := rule.waitIf(s, r); reason != "" {
@@ -57,6 +104,48 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		}
 	}
 	return rule
+}
+
+var browserResourceID = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// URLSearchParams leaves * literal and encodes ~.
+var browserQueryEscapes = strings.NewReplacer("%2A", "*", "~", "%7E")
+
+func browserPeerSnapshot(query string) routeReadRule {
+	form := regexp.MustCompile(query)
+	return routeReadRule{mode: snapshotOnly, cookie: true, early: true, waitIf: func(_ *server, r *http.Request) string {
+		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
+		if key := r.Header.Get("X-Workspace-Key"); key == "" || workspaceKey(r) != key || !browserPeerQuery(r, pattern, form) {
+			return waitResources.reason
+		}
+		return ""
+	}}
+}
+
+func browserPeerQuery(r *http.Request, pattern string, form *regexp.Regexp) bool {
+	parts, ok := scaleEscapedRouteParts(r, strings.TrimPrefix(pattern, "GET "))
+	if !ok || r.URL.RawPath != "" || r.URL.ForceQuery {
+		return false
+	}
+	for i, segment := range strings.Split(strings.TrimPrefix(pattern, "GET /"), "/") {
+		if segment == "{id}" && (i >= len(parts) || !browserResourceID.MatchString(parts[i])) {
+			return false
+		}
+	}
+	if pattern != "GET /api/search/semantic" {
+		return form.MatchString(r.URL.RawQuery)
+	}
+	first, rest, _ := strings.Cut(r.URL.RawQuery, "&")
+	text, err := url.QueryUnescape(strings.TrimPrefix(first, "q="))
+	return err == nil && text != "" && strings.Trim(strings.TrimSpace(strings.ToValidUTF8(text, "")), "\ufeff") == text &&
+		first == "q="+browserQueryEscapes.Replace(url.QueryEscape(text)) && form.MatchString(rest)
+}
+
+func notificationStateWaitReason(_ *server, r *http.Request) string {
+	if r.URL.RawQuery != "" || r.Header.Get("X-Workspace-Key") != workspaceKey(r) {
+		return waitSettings.reason
+	}
+	return ""
 }
 
 func issueReadWaitReason(_ *server, r *http.Request) string {
@@ -77,9 +166,9 @@ func directoryWaitReason(s *server, _ *http.Request) string {
 	return ""
 }
 
-func accountSettingsWaitReason(s *server, r *http.Request) string {
-	if !s.store.SmallRecordWritesEnabled() || !inferredAccountWorkspace(r) {
-		return waitAccount.reason
+func projectDetailWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || !projectDetailRequest(r) {
+		return "only authenticated project details share the authorization snapshot"
 	}
 	return ""
 }
@@ -113,6 +202,8 @@ func projectListWaitReason(s *server, r *http.Request) string {
 }
 
 var (
+	earlyIssue      = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason, early: true}
+	earlyDirectory  = routeReadRule{mode: snapshotOnly, waitIf: directoryWaitReason, early: true}
 	issueSnapshot   = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason}
 	projectSnapshot = routeReadRule{mode: snapshotOnly, waitIf: projectListWaitReason}
 
@@ -159,7 +250,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/realtime/events":   waitEvents,
 	"GET /api/realtime/presence": waitEvents,
 	"GET /api/realtime/socket":   waitEvents,
-	"GET /api/sync/manifest":     waitEvents,
+	"GET /api/sync/manifest":     {mode: snapshotOnly, cookie: true, early: true},
 	"GET /api/sync/records":      waitEvents,
 
 	"GET /api/attachments":                           waitResources,
@@ -174,19 +265,20 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/documents/{id}/history/{revisionId}":   waitResources,
 	"GET /api/documents/{id}/permissions":            waitResources,
 	"GET /api/documents/{id}/subscribers":            waitResources,
-	"GET /api/drafts":                                waitResources,
+	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},
 	"GET /api/initiatives/{id}":                      waitResources,
 	"GET /api/initiatives/{id}/history":              waitResources,
 	"GET /api/initiatives/{id}/relations":            waitResources,
 	"GET /api/initiatives/{id}/updates":              waitResources,
 	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
 	"GET /api/issue-labels/{id}":                     waitResources,
-	"GET /api/issue-records/project-summary":         waitResources,
+	"POST /api/issue-records/visibility":             earlyIssue,
+	"GET /api/issue-records/project-summary":         earlyIssue,
 	"GET /api/issue-records/search-ids":              waitResources,
-	"GET /api/issue-records/{id}/comment-actions":    waitResources,
-	"GET /api/issue-records/{id}/context":            waitResources,
+	"GET /api/issue-records/{id}/comment-actions":    browserPeerSnapshot(`^$`),
+	"GET /api/issue-records/{id}/context":            browserPeerSnapshot(`^(commentsCursor=[A-Za-z0-9_-]+&activitiesCursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/issue-records/{id}/permissions":        waitResources,
-	"GET /api/issue-records/{id}/related":            waitResources,
+	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),
 	"GET /api/issue-records/{id}/similar":            waitResources,
 	"GET /api/issue-records/{id}/suggestions":        waitResources,
 	"GET /api/issue-suggestions":                     waitResources,
@@ -196,19 +288,19 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issues/{id}/suggestions":               waitResources,
 	"GET /api/project-milestones":                    waitResources,
 	"GET /api/project-templates":                     waitResources,
-	"GET /api/projects/{id}":                         waitResources,
-	"GET /api/projects/{id}/history":                 waitResources,
+	"GET /api/projects/{id}":                         {mode: snapshotOnly, early: true, waitIf: projectDetailWaitReason},
+	"GET /api/projects/{id}/history":                 browserPeerSnapshot(`^limit=200$`),
 	"GET /api/projects/{id}/progress-history":        {mode: snapshotOnly, waitIf: projectProgressWaitReason},
 	"GET /api/projects/{id}/relations":               waitResources,
-	"GET /api/projects/{id}/updates":                 waitResources,
+	"GET /api/projects/{id}/updates":                 browserPeerSnapshot(`^(window=1&(limit=20|update=[A-Za-z0-9_.-]+)(&cursor=[A-Za-z0-9_-]+)?)?$`),
 	"GET /api/projects/{id}/updates/diff-preview":    waitResources,
 
-	"GET /api/agent-tasks":                                             waitSettings,
-	"GET /api/agent-tasks/{id}":                                        waitSettings,
+	"GET /api/agent-tasks":                                             earlyDirectory,
+	"GET /api/agent-tasks/{id}":                                        browserPeerSnapshot(`^after=([0-9]{20})?$`),
 	"GET /api/agent/sessions":                                          waitSettings,
-	"GET /api/agent/sessions/{id}":                                     waitSettings,
-	"GET /api/agent/status":                                            waitSettings,
-	"GET /api/api-keys":                                                waitSettings,
+	"GET /api/agent/sessions/{id}":                                     browserPeerSnapshot(`^$`),
+	"GET /api/agent/status":                                            earlyDirectory,
+	"GET /api/api-keys":                                                earlyDirectory,
 	"GET /api/application-installations":                               waitSettings,
 	"GET /api/application-policies":                                    waitSettings,
 	"GET /api/application-policies/{id}/authorization":                 waitSettings,
@@ -217,15 +309,15 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/environments/{id}/snapshots":                      waitSettings,
 	"GET /api/coding/models":                                           waitSettings,
 	"GET /api/coding/repositories":                                     waitSettings,
-	"GET /api/coding/sessions":                                         waitSettings,
-	"GET /api/coding/sessions/{id}":                                    waitSettings,
+	"GET /api/coding/sessions":                                         earlyDirectory,
+	"GET /api/coding/sessions/{id}":                                    earlyDirectory,
 	"GET /api/coding/sessions/{id}/artifacts":                          waitSettings,
 	"GET /api/coding/sessions/{id}/artifacts/{artifactId}/content":     waitSettings,
 	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
 	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,
 	"GET /api/coding/settings":                                         waitSettings,
 	"GET /api/coding/snapshots/{id}/logs":                              waitSettings,
-	"GET /api/coding/status":                                           waitSettings,
+	"GET /api/coding/status":                                           browserPeerSnapshot(`^$`),
 	"GET /api/coding/usage":                                            waitSettings,
 	"GET /api/files/sign":                                              waitSettings,
 	"GET /api/integrations/github-app":                                 waitSettings,
@@ -237,27 +329,27 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/loop-config":                                             waitSettings,
 	"GET /api/loop-templates":                                          waitSettings,
 	"GET /api/notification-preferences":                                waitSettings,
-	"GET /api/notifications":                                           waitSettings,
-	"GET /api/notifications/state":                                     waitSettings,
+	"GET /api/notifications":                                           {mode: snapshotOnly, cookie: true},
+	"GET /api/notifications/state":                                     {mode: snapshotOnly, cookie: true, early: true, waitIf: notificationStateWaitReason},
 	"GET /api/oauth-applications":                                      waitSettings,
 	"GET /api/oauth-applications/{id}":                                 waitSettings,
 	"GET /api/oauth-applications/{id}/webhook":                         waitSettings,
 	"GET /api/oauth/installation":                                      waitSettings,
 	"GET /api/oauth/installation-teams":                                waitSettings,
-	"GET /api/pulse/capabilities":                                      waitSettings,
+	"GET /api/pulse/capabilities":                                      {mode: snapshotOnly, cookie: true, early: true},
 	"GET /api/pulse/feed":                                              waitSettings,
 	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     waitSettings,
 	"GET /api/pulse/subscriptions/{type}/{id}":                         waitSettings,
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,
 	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
-	"GET /api/pulse/unread":                                            waitSettings,
-	"GET /api/resource-windows/members":                                waitSettings,
+	"GET /api/pulse/unread":                                            {mode: snapshotOnly, cookie: true, early: true},
+	"GET /api/resource-windows/members":                                browserPeerSnapshot(`^collection=(users|members|teamMembers|invitations|departedMembers)&limit=50(&cursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/resource-windows/trash":                                  waitSettings,
 	"GET /api/reviews":                                                 waitSettings,
 	"GET /api/reviews/import":                                          waitSettings,
 	"GET /api/scim/tokens":                                             waitSettings,
 	"GET /api/search/filter-suggestions":                               waitSettings,
-	"GET /api/search/semantic":                                         waitSettings,
+	"GET /api/search/semantic":                                         browserPeerSnapshot(`^sort=(relevance|createdAt|updatedAt|title)&includeArchived=(true|false)&limit=40(&cursor=[A-Za-z0-9_-]+)?(&types=(issue|project|initiative|document|customer|release|view|member))?$`),
 	"GET /api/teams/{id}":                                              waitSettings,
 	"GET /api/teams/{id}/default-favorites":                            waitSettings,
 	"GET /api/teams/{id}/labels":                                       waitSettings,
@@ -265,7 +357,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/teams/{id}/recurring-issues":                             waitSettings,
 	"GET /api/teams/{id}/resources":                                    waitSettings,
 	"GET /api/teams/{id}/settings":                                     waitSettings,
-	"GET /api/viewer":                                                  waitSettings,
+	"GET /api/viewer":                                                  earlyDirectory,
 	"GET /api/webhooks":                                                waitSettings,
 	"GET /api/webhooks/{id}":                                           waitSettings,
 	"GET /api/webhooks/{id}/deliveries":                                waitSettings,
@@ -277,7 +369,8 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/workspace/audit-log/types":                               waitSettings,
 	"GET /api/workspace/audit-log/verify":                              waitSettings,
 	"GET /api/workspace/loop-settings":                                 waitSettings,
-	"GET /api/workspace/preferences":                                   waitSettings,
+	"GET /api/workspace/preferences":                                   browserPeerSnapshot(`^$`),
+	"GET /api/workspaces/{workspaceKey}/access-status":                 earlyDirectory,
 	"GET /api/workspaces/{workspaceKey}/invite-link":                   waitSettings,
 	"GET /uploads/{name}":                                              waitSettings,
 
@@ -290,7 +383,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/account/identities/link/{provider}/start":      waitAccount,
 	"GET /api/account/passkeys":                              waitAccount,
 	"GET /api/account/sessions":                              waitAccount,
-	"GET /api/account/settings":                              {mode: snapshotOnly, waitIf: accountSettingsWaitReason},
+	"GET /api/account/settings":                              browserPeerSnapshot(`^$`),
 	"GET /api/account/signing-key":                           waitAccount,
 
 	"GET /.well-known/oauth-app-manifest.schema.json":               waitPublic,

@@ -126,7 +126,7 @@ func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, 
 		return json.Marshal(state)
 	})
 	if err != nil {
-		log.Printf("agent run %s: loop state not saved: %v", run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run loop state not saved", "run_id", run.ID, "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 	return result, err
 }
@@ -370,7 +370,7 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 	}
 	if limits.MaxToolCalls > 0 && state.ToolCalls > limits.MaxToolCalls {
 		if err := s.store.CancelAgentRunAttempt(context.WithoutCancel(ctx), grant.run); err != nil {
-			log.Printf("agent run %s: budget cancellation failed: %v", grant.run.ID, err)
+			requestLoggerFrom(ctx).WarnContext(ctx, "agent run budget cancellation failed", "run_id", grant.run.ID, "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 		}
 		result(state.FailMessage, true)
 		return

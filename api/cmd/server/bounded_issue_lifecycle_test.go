@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -232,6 +233,33 @@ func issueDeleteDifferenceFields(kind, a, b string) string {
 		}
 	}
 	return fmt.Sprintf(" (project fields %v)", changed)
+}
+
+// Compare the coordinated install with the standalone writer on the same
+// eleven link collections, including a branch the caller cannot delete.
+func TestIssueDeleteCoordinatedFamily(t *testing.T) {
+	x := routeSweepSetup(t)
+	x.requestContext = t.Context()
+	seedIssueDelete(t, x)
+	attempts := 0
+	x.reloaded.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		attempts++
+		return apply()
+	}))
+	defer x.reloaded.store.SetWorkspaceCoordinator(nil)
+	for _, tc := range []struct {
+		principal *routeSweepPrincipal
+		children  []string
+	}{
+		{x.principals[0], []string{issueDeleteGrandchild, issueDeleteSibling, issueDeleteChild}},
+		{x.principals[4], []string{issueDeleteGrandchild, issueDeleteChild}},
+	} {
+		before := attempts
+		checkIssueDelete(t, x, issueDeleteRequest("issue-records", issueDeleteRoot, "", "", tc.principal, false), http.StatusNoContent, tc.children...)
+		if attempts == before {
+			t.Fatal("missing coordinated deletion")
+		}
+	}
 }
 
 func TestIssueLifecycleOutcomes(t *testing.T) {

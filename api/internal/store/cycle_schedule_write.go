@@ -331,10 +331,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	deleteMutation := deleting || eventType == "document.deleted"
 	sessionDelete := deleting && deletion.session != nil
 	simpleDelete := sessionDelete && deletion.session.rowTrashAt.workspaceID != ""
-	// Older metadata writers can add links without locking the issue. Keep
-	// their workspace coordinator. Without one the process lock is still
-	// required. Never dispatch a complex delete after its callback ran.
-	optimisticDelete := simpleDelete && s.coordinator != nil
+	// The coordinator serializes link writers for both deletion paths.
+	// Without it, keep the process lock through the transaction.
+	optimisticDelete := deleting && s.coordinator != nil
 	portfolioDocument, pointDocument := profile.(*portfolioDocumentImage)
 	pointDocument = pointDocument && s.SmallRecordWritesEnabled()
 	if pointDocument {
@@ -516,6 +515,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			// Reserve SQLite's writer before reading the snapshot. Activity writes
 			// can otherwise prevent a read-to-write upgrade without changing the
 			// metadata stamp, forcing the trash selection and callback to rerun.
+			if sessionDelete && ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err := tx.beginRecordJournal(ctx); err != nil {
 				return err
 			}
@@ -943,6 +945,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
+		// Locking the policy can initialize a missing epoch row.
+		if deleting && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// The inline patch advances the root version. Hold it before policy,
 		// in the same order as document creation.
 		if deleting && !simpleDelete && deletion.inlineRoot && tx.database.journalReady.Load() {
@@ -1345,9 +1351,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			}, refresh)
 		}
 		if simpleDelete && !written && errors.Is(err, errIssueDeleteComplex) {
-			// The preliminary transaction has rolled back. The full writer
-			// now reselects all records and associations under both locks.
-			simpleDelete, optimisticDelete = false, false
+			// The preliminary transaction rolled back before the callback.
+			// Reselect the family and its links with the same install policy.
+			simpleDelete = false
 			continue
 		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {

@@ -175,7 +175,7 @@ func (s *server) finishCreateReceipt(ctx context.Context, key string, claim int6
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := s.store.FinishCreateReceipt(ctx, key, claim, body); err != nil {
-		requestLoggerFrom(ctx).WarnContext(ctx, "could not finalize create receipt")
+		requestLoggerFrom(ctx).WarnContext(ctx, "could not finalize create receipt", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 }
 
@@ -618,6 +618,8 @@ func (s *server) checkMCPCreateReplay(ctx context.Context, actor mcpActor, tool 
 }
 
 func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id any, ctx context.Context, actor mcpActor, tool flowMCPTool, args map[string]any) {
+	ctx, cancel := publicMCPToolContext(ctx, actor.Run, tool)
+	defer cancel()
 	ctx = store.WithToolWriteOutcome(ctx)
 	var key string
 	argumentsHash := ""

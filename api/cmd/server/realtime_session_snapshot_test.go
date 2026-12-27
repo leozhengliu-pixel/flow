@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -86,6 +87,58 @@ func TestRealtimePersonalStreamReconnect(t *testing.T) {
 	awaitPersonalStreamRefresh(t, p.peer, key)
 	if body := connect("next-batch"); strings.Contains(body, "retry:") || strings.Count(body, `"id":"next-batch"`) != 1 {
 		t.Fatal("expected the next stream to deliver the personal event without a retry")
+	}
+}
+
+func TestRealtimeSessionPreferenceReplay(t *testing.T) {
+	p := newSyncChangesPair(t)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ws := p.data.Workspace
+	since, err := p.repository.RealtimeSubscriptionHead(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kind = "workspace_preferences.updated"
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, kind, "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.DisableAdminBypass = !data.WorkspaceSettings.DisableAdminBypass
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.assertBehind(t)
+	release := holdRouteRefresh(t, p.peer, ws.URLKey)
+	target := p.host.URL + "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&workspaceId=" + ws.ID + "&since=" + strconv.FormatInt(since, 10)
+	connect := func() string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			release()
+			if strings.Contains(rec.Body.String(), kind) {
+				cancel()
+			}
+		}}, req)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, "workspace.resync_required") {
+			t.Fatalf("preference replay status=%d err=%v", rec.Code, ctx.Err())
+		}
+		return body
+	}
+	if body := connect(); strings.Count(body, "retry:") != 1 || strings.Contains(body, kind) {
+		t.Fatal("expected one retry while the peer refreshes")
+	}
+	awaitPersonalStreamRefresh(t, p.peer, ws.URLKey)
+	if body := connect(); strings.Contains(body, "retry:") || strings.Count(body, kind) != 1 || !strings.Contains(body, `"settingsChanged":true`) {
+		t.Fatal("expected one preference update from the same cursor after refresh")
 	}
 }
 
@@ -184,6 +237,8 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	var showPrivate bool
 	var live *domain.RealtimeEvent
 	var roster, documents bool
+	var browserQuery string
+	var browserDone func(*httptest.ResponseRecorder) bool
 	connect := func(t *testing.T, want int, preceding ...domain.RealtimeEvent) string {
 		t.Helper()
 		before := reloads.Load()
@@ -191,7 +246,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		defer cancel()
 		var heads, validations atomic.Int32
 		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-			if strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
+			if strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") || strings.Contains(q, "COALESCE(e.pruned,0)") {
 				heads.Add(1)
 			}
 			if strings.Contains(q, "FROM auth_sessions s") && strings.Contains(q, "JOIN workspace_memberships m") && strings.Contains(q, "workspace_authz_epochs") {
@@ -212,8 +267,13 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 				op()
 			}
 		})
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/realtime/events", nil)
-		req.Header.Set("X-Workspace-Key", ws)
+		target := f.host.URL + "/api/realtime/events" + browserQuery
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if browserQuery != "" {
+			req.Header.Set("Accept", "text/event-stream")
+		} else {
+			req.Header.Set("X-Workspace-Key", ws)
+		}
 		for _, cookie := range member.Jar.Cookies(req.URL) {
 			req.AddCookie(cookie)
 		}
@@ -221,6 +281,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		sent := false
 		var handshakeChecks int32
 		w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if browserDone != nil && !browserDone(rec) {
+				return
+			}
 			if queued != "" && !sent {
 				sent = true
 				return
@@ -237,6 +300,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 			cancel()
 		}}
 		handler.ServeHTTP(w, req)
+		if browserDone != nil && (heads.Load() != 1 || ctx.Err() == context.DeadlineExceeded) {
+			t.Fatalf("browser replay head reads=%d, context=%v", heads.Load(), ctx.Err())
+		}
 		if stopAtValidation {
 			if validations.Load() != 1 || heads.Load() != 1 {
 				t.Fatalf("shutdown after %d head reads and %d validations", heads.Load(), validations.Load())
@@ -314,6 +380,77 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	}
 	roster = true
 	t.Run("lagging-roster", func(t *testing.T) { connect(t, http.StatusOK) })
+	t.Run("paged-browser", func(t *testing.T) {
+		holdRouteRefresh(t, peer, ws)
+		defer func() { browserQuery, browserDone = "", nil }()
+		browserQuery = "?workspace=" + ws + "&issues=paged"
+		connect(t, http.StatusOK)
+		browserQuery += "&workspaceId=other"
+		if body := connect(t, http.StatusNotFound); !strings.Contains(body, "workspace not found") {
+			t.Fatal("unexpected workspace mismatch response")
+		}
+		browserQuery += "&since=7"
+		connect(t, http.StatusNotFound)
+		id := f.data.Workspace.ID
+		confirmed := "?workspace=" + ws + "&issues=paged&workspaceId=" + id
+		browserQuery = confirmed
+		connect(t, http.StatusOK)
+
+		d := &scaleDatabase{config: config, workspaceID: id}
+		db := replayLimitDB(t, d)
+		defer db.Close()
+		number := func(seq int64) string { return strconv.FormatInt(seq, 10) }
+		appendBatch := func() domain.RealtimeEvent {
+			seq := seedReplayRows(t, d, 1, false) + 1
+			event := domain.RealtimeEvent{ID: id + "-" + number(seq), Seq: seq, Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+			if _, err := db.Exec("UPDATE domain_events SET event_type=?,actor_id=? WHERE workspace_id=? AND seq=?", event.Type, user.ID, id, seq); err != nil {
+				t.Fatal(err)
+			}
+			return event
+		}
+		replayOnly, last := appendBatch(), appendBatch()
+		browserQuery = confirmed + "&since=" + number(replayOnly.Seq-1)
+		var next domain.RealtimeEvent
+		browserDone = func(rec *httptest.ResponseRecorder) bool {
+			if next.ID == "" {
+				// The subscriber buffers a live copy of the replay tail and the next commit.
+				next = appendBatch()
+				peer.realtime.publish(ws, last)
+				peer.realtime.publish(ws, next)
+			}
+			return strings.Contains(rec.Body.String(), next.ID)
+		}
+		body := connect(t, http.StatusOK)
+		if !strings.Contains(body, `"cursor":`+number(last.Seq)) || strings.Contains(body, "resync_required") {
+			t.Fatal("expected replay through the registered head")
+		}
+		previous := -1
+		for _, event := range []domain.RealtimeEvent{replayOnly, last, next} {
+			frame := `"id":"` + event.ID + `"`
+			if strings.Count(body, frame) != 1 || strings.Index(body, frame) <= previous {
+				t.Fatalf("expected batch %d exactly once in order", event.Seq)
+			}
+			previous = strings.Index(body, frame)
+		}
+		browserDone = nil
+		browserQuery = confirmed + "&since=" + number(next.Seq)
+		connect(t, http.StatusOK)
+
+		if _, err := db.Exec("UPDATE workspace_event_seq SET pruned=? WHERE workspace_id=?", last.Seq, id); err != nil {
+			t.Fatal(err)
+		}
+		browserQuery = confirmed + "&since=" + number(last.Seq-1)
+		browserDone = func(rec *httptest.ResponseRecorder) bool {
+			if !strings.Contains(rec.Body.String(), "workspace.resync_required") {
+				return false
+			}
+			checkReplayReset(t, rec, next.Seq, 0)
+			return true
+		}
+		if body := connect(t, http.StatusOK); strings.Count(body, "workspace.resync_required") != 1 || strings.Contains(body, "notifications.batch_updated") {
+			t.Fatal("expected only a reset after the greeting for a pruned cursor")
+		}
+	})
 	lag()
 	t.Run("single-viewer-project", func(t *testing.T) {
 		live = &domain.RealtimeEvent{ID: "session-live-project", Type: "project.updated", AggregateID: "scope-allowed-project", Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
@@ -549,27 +686,53 @@ func TestRealtimeSessionSignInResponse(t *testing.T) {
 func TestRealtimeSessionRosterRetry(t *testing.T) {
 	p := newSyncChangesPair(t)
 	ws, team := p.data.Workspace, p.data.Teams[0].ID
-	doc := authRequest[domain.Document](t, p.admin, http.MethodPost, p.host.URL+"/api/documents", map[string]any{"title": "Notes", "teamIds": []string{team}}, ws.URLKey, http.StatusCreated)
+	document := func(team string) string {
+		return authRequest[domain.Document](t, p.admin, http.MethodPost, p.host.URL+"/api/documents", map[string]any{"title": "Notes", "teamIds": []string{team}}, ws.URLKey, http.StatusCreated).ID
+	}
+	open, restricted := document(team), document(p.private)
+	issue := authRequest[domain.Issue](t, p.admin, http.MethodPost, p.host.URL+"/api/issues", map[string]any{"title": "Before", "teamId": team}, ws.URLKey, http.StatusCreated)
 	_, other := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Other member", idgen.New("other-")+"@example.test", "member", team)
 	handler := newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []string{"other-role", "logout", "removed"} {
-		t.Run(change, func(t *testing.T) {
+	for _, test := range []struct {
+		change                   string
+		delivered, hidden, retry bool
+	}{
+		// An unrelated edit moves the revision, not what the viewer may see.
+		{change: "issue-title", delivered: true},
+		{change: "other-role", delivered: true},
+		{change: "left-team", delivered: true, hidden: true},
+		{change: "issue-title-each-time", retry: true},
+		{change: "logout"},
+		{change: "removed"},
+	} {
+		t.Run(test.change, func(t *testing.T) {
 			member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+			if err := p.repository.SetTeamMembership(t.Context(), ws.ID, p.private, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			var sent, changed atomic.Bool
+			var sent atomic.Bool
+			var changes atomic.Int32
 			ctx = store.WithSQLStatementObserver(ctx, func(string) {
-				if !sent.Load() || !calledFrom("validatePointRead") || !changed.CompareAndSwap(false, true) {
+				if !sent.Load() || !calledFrom("validatePointRead") {
+					return
+				}
+				if n := changes.Add(1); n > 1 && test.change != "issue-title-each-time" {
 					return
 				}
 				// Commit on the writer just before the live roster checks its epoch.
 				var err error
-				switch change {
+				switch test.change {
+				case "issue-title", "issue-title-each-time":
+					authRequest[domain.Issue](t, p.admin, http.MethodPatch, p.host.URL+"/api/issues/"+issue.ID, map[string]any{"title": idgen.New("After ")}, ws.URLKey, http.StatusOK)
 				case "other-role":
 					err = p.repository.UpdateMemberRole(t.Context(), ws.ID, other.ID, "admin")
+				case "left-team":
+					err = p.repository.SetTeamMembership(t.Context(), ws.ID, p.private, user.ID, "", false)
 				case "logout":
 					authRequest[any](t, member, http.MethodPost, p.host.URL+"/api/auth/logout", nil, "", http.StatusNoContent)
 				case "removed":
@@ -585,19 +748,29 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 				req.AddCookie(cookie)
 			}
 			rec := httptest.NewRecorder()
+			var received atomic.Bool
 			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
 				if sent.CompareAndSwap(false, true) {
-					payload := mustJSON(t, map[string]any{"presence": []domain.Presence{{ClientID: "reader", DocumentID: doc.ID}}})
-					p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "roster-" + change, Type: "presence.updated", Payload: payload, CreatedAt: time.Now().UTC()})
+					payload := mustJSON(t, map[string]any{"presence": []domain.Presence{{ClientID: "in-open", DocumentID: open}, {ClientID: "in-restricted", DocumentID: restricted}}})
+					p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "roster-" + test.change, Type: "presence.updated", Payload: payload, CreatedAt: time.Now().UTC()})
+				} else if strings.Contains(rec.Body.String(), "presence.updated") {
+					received.Store(true)
+					cancel()
 				}
 			}}
 			handler.ServeHTTP(w, req)
 			body := rec.Body.String()
-			if !changed.Load() || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, "presence.updated") {
-				t.Fatal("expected the stream to close during live roster validation")
+			if changes.Load() == 0 || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) {
+				t.Fatalf("roster was not checked: changes=%d error=%v", changes.Load(), ctx.Err())
 			}
-			if strings.Contains(body, "retry:") != (change == "other-role") {
-				t.Fatalf("unexpected retry decision after %s", change)
+			if received.Load() != test.delivered || strings.Contains(body, "presence.updated") != test.delivered {
+				t.Fatalf("roster delivered=%v, want %v", received.Load(), test.delivered)
+			}
+			if test.delivered && (!strings.Contains(body, "in-open") || strings.Contains(body, "in-restricted") == test.hidden) {
+				t.Fatal("roster does not match the viewer's current access")
+			}
+			if strings.Contains(body, "retry:") != test.retry {
+				t.Fatalf("unexpected retry decision after %s", test.change)
 			}
 		})
 	}

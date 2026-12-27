@@ -112,12 +112,15 @@ func (s *server) cancelWorkspaceDeletion(w http.ResponseWriter, r *http.Request)
 
 func (s *server) workspaceAccessStatus(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("workspaceKey")
-	user := authUser(r)
-	userID := ""
-	if user.ID != "" {
-		userID = user.ID
+	lookup := s.store.WorkspaceAccessStatus
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		lookup = read.WorkspaceAccessStatus
 	}
-	exists, hasMembership, role, data, ok := s.store.WorkspaceAccessStatus(r.Context(), key, userID)
+	exists, hasMembership, role, data, ok := lookup(r.Context(), key, authUser(r).ID)
+	if !ok && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return
+	}
 	if !ok || !exists {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"exists":              false,
@@ -143,7 +146,7 @@ func (s *server) workspaceAccessStatus(w http.ResponseWriter, r *http.Request) {
 	} else {
 		reason = "no_access"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.writeIssueRead(w, r, map[string]any{
 		"exists":              true,
 		"hasMembership":       hasMembership,
 		"authRestricted":      authRestricted,

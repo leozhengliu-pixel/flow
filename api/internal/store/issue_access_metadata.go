@@ -5,11 +5,35 @@ import (
 	"database/sql"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
 )
+
+// IssueFilterLabels reads label-only filters. Joint lookups use the project reader.
+func (s *SQLiteStore) IssueFilterLabels(ctx context.Context, workspace string, filter *IssueProjectFilter) error {
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	read := &ResourceRead{store: s, source: source}
+	defer read.Close()
+	return filter.readLabels(ctx, read)
+}
+
+func (filter *IssueProjectFilter) readLabels(ctx context.Context, read *ResourceRead) error {
+	return read.visitNative(ctx, "labels", func(_ int, node metadataLogicalNode) error {
+		return read.withHeader(ctx, node, []string{"ID", "Name", "Scope"}, func(value reflect.Value) error {
+			item := value.Interface().(domain.IssueLabel)
+			if strings.EqualFold(strings.TrimSpace(item.ID), filter.Label) || strings.EqualFold(strings.TrimSpace(item.Name), filter.Label) {
+				filter.Data.Labels = append(filter.Data.Labels, item)
+			}
+			return nil
+		})
+	})
+}
 
 // IssueAccessMetadata copies only the policy and team graph needed by bounded
 // issue queries. Document bodies, projects and the people directory stay out of

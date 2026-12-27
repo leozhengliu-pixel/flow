@@ -44,7 +44,7 @@ func (r *CommentActionRead) TransferOutput(ctx context.Context) error {
 }
 
 // LoadValidationHeaders retains raw validation directories from the same
-// installed generation as Actions. It preserves row order and map keys, and
+// generation as Actions. It preserves row order and map keys, and
 // deliberately supplies no FormerMembers lookup or viewer projection.
 func (r *CommentActionRead) LoadValidationHeaders(ctx context.Context) (err error) {
 	if r == nil || r.owner == nil {
@@ -171,6 +171,26 @@ func (r *InstalledMetadataRead) ReadCommentActions(ctx context.Context, issueID 
 	if err != nil {
 		return nil, err
 	}
+	return owner.readCommentActions(ctx, issueID)
+}
+
+// SnapshotCommentActions selects proposals from the same revision as the issue and preferences.
+func (r *IssueWriteAuthorizationRead) SnapshotCommentActions(ctx context.Context, issueID string) (*CommentActionRead, error) {
+	if r == nil || !r.snapshot || !r.commentActionValidation || r.owner.source == nil {
+		return nil, ErrPeerSnapshotRequired
+	}
+	if err := r.owner.source.Retain(); err != nil {
+		return nil, err
+	}
+	owner := &ResourceRead{store: r.owner.store, source: r.owner.source}
+	if err := owner.reserve(ctx, 128<<10); err != nil {
+		owner.Close()
+		return nil, err
+	}
+	return owner.readCommentActions(ctx, issueID)
+}
+
+func (owner *ResourceRead) readCommentActions(ctx context.Context, issueID string) (_ *CommentActionRead, err error) {
 	read := &CommentActionRead{Actions: []domain.CommentAction{}, owner: owner}
 	defer func() {
 		if err != nil {

@@ -29,6 +29,7 @@ type ResourceWindowRead struct {
 	owner             *ResourceRead
 	work              uint64
 	projectPolicyOnly bool
+	peopleOnly        bool
 }
 
 func (r *ResourceWindowRead) Close() {
@@ -65,6 +66,9 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		return nil, err
 	}
 	r := &ResourceWindowRead{owner: &ResourceRead{store: s}, projectPolicyOnly: projectPolicyOnly}
+	if projectPolicyOnly && userID != "" && kind == "people" {
+		r.peopleOnly, kind = true, "members"
+	}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -153,12 +157,20 @@ func resourceWindowNativeFields(collection string, typ reflect.Type, policyOnly 
 	return fields
 }
 
+// Membership projection supplies the directory rows from SQL.
+func (r *ResourceWindowRead) coreFields() []string {
+	if r.peopleOnly {
+		return []string{"teams", "teamSettings", "teamParents", "workspaceSettings", "userSettings", "settings"}
+	}
+	return resourceWindowCoreFields
+}
+
 func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string) error {
 	collections, err := resourceWindowCollections(kind)
 	if err != nil {
 		return err
 	}
-	fields := append([]string{"workspace", "viewer", "viewerRole"}, resourceWindowCoreFields...)
+	fields := append([]string{"workspace", "viewer", "viewerRole"}, r.coreFields()...)
 	fields = append(fields, collections...)
 	nextField, _ := reflect.TypeFor[domain.Bootstrap]().FieldByName("NextIssueNumber")
 	nextNode := r.owner.source.fields[nextField.Index[0]]
@@ -170,6 +182,24 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		index, field, _ := metadataLogicalField(name)
 		node := r.owner.source.fields[index]
 		value := target.Field(field.Index[0])
+		if r.peopleOnly && (name == "userSettings" || name == "settings") {
+			id := map[string]string{"userSettings": userID, "settings": "calendarAvailability"}[name]
+			if err := node.MapEntries(ctx, func(key, child metadataLogicalNode) error {
+				match, err := key.StringEqual(ctx, id)
+				if err != nil || !match {
+					return err
+				}
+				item, err := r.windowField(ctx, name, child)
+				if err == nil {
+					value.Set(reflect.MakeMapWithSize(value.Type(), 1))
+					value.SetMapIndex(reflect.ValueOf(id), item)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			continue
+		}
 		if name == "threadSubscriptions" && userID != "" {
 			r.Data.ThreadSubscriptions = []domain.ThreadSubscription{}
 			if err := r.visitViewerThreads(ctx, node, userID, func(child metadataLogicalNode) error {
@@ -786,7 +816,7 @@ func (r *ResourceWindowRead) canonicalProjectPolicy(ctx context.Context, tx *sql
 func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace, userID string) (domain.Bootstrap, error) {
 	s := r.owner.store
 	root := map[string]json.RawMessage{}
-	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
+	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, r.coreFields()...)
 	remaining := 2 << 20
 	for _, field := range fields {
 		expression := s.jsonText("data", field)
@@ -821,7 +851,7 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
 		}
 	}
 	delete(root, metadataCollectionsKey)
-	for _, field := range resourceWindowCoreFields {
+	for _, field := range r.coreFields() {
 		kind := collections[field]
 		if kind == "" {
 			continue
@@ -830,7 +860,10 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
 		object := map[string]json.RawMessage{}
 		where := "workspace_key=? AND field=?"
 		args := []any{resourceWindowKeyBytes / 4, MetadataRecordPageMaxBytes, workspace, field}
-		if field == "threadSubscriptions" && userID != "" {
+		if r.peopleOnly && (field == "userSettings" || field == "settings") {
+			where += " AND " + s.metadataRecordKeyEquals("record_key", "?")
+			args = append(args, map[string]string{"userSettings": userID, "settings": "calendarAvailability"}[field])
+		} else if field == "threadSubscriptions" && userID != "" {
 			where += " AND " + s.metadataRecordKeyEquals(s.jsonText("data", "userId"), "?")
 			args = append(args, userID)
 		}

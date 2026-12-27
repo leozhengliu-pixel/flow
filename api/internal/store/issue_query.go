@@ -174,9 +174,12 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	for _, review := range reviews {
 		ids = append(ids, review.IssueIDs...)
 	}
+	favoriteReviews := map[string]bool{}
 	for _, item := range favorites {
 		if item.UserID == userID && item.ResourceType == "issue" {
 			ids = append(ids, item.ResourceID)
+		} else if item.UserID == userID && item.ResourceType == "review" {
+			favoriteReviews[item.ResourceID] = true
 		}
 	}
 	for _, item := range subscriptions {
@@ -234,13 +237,21 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 		data.CustomerRequests = slices.DeleteFunc(customerRequests, func(item domain.CustomerRequest) bool {
 			return guest || (item.IssueID != "" && !visible[item.IssueID]) || (item.ProjectID != "" && !visibleProjects[item.ProjectID])
 		})
+		visiblePipelines := make(map[string]bool, len(data.ReleasePipelines))
+		for i := range data.ReleasePipelines {
+			visiblePipelines[data.ReleasePipelines[i].ID] = true
+		}
 		for _, release := range releases {
-			if release.PipelineID != "" && !slices.ContainsFunc(data.ReleasePipelines, func(p domain.ReleasePipeline) bool { return p.ID == release.PipelineID }) {
+			if release.PipelineID != "" && !visiblePipelines[release.PipelineID] {
 				continue
 			}
 			release.ProjectIDs = slices.DeleteFunc(release.ProjectIDs, func(id string) bool { return !visibleProjects[id] })
 			release.IssueIDs = slices.DeleteFunc(release.IssueIDs, func(id string) bool { return !visible[id] })
 			data.Releases = append(data.Releases, release)
+		}
+		visibleTeams := make(map[string]bool, len(data.Teams))
+		for i := range data.Teams {
+			visibleTeams[data.Teams[i].ID] = true
 		}
 		for _, review := range reviews {
 			if len(review.IssueIDs) > 0 && !slices.ContainsFunc(review.IssueIDs, func(id string) bool { return visible[id] }) {
@@ -248,12 +259,8 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 			}
 			review.IssueIDs = slices.DeleteFunc(review.IssueIDs, func(id string) bool { return !visible[id] })
 			maps.DeleteFunc(review.IssueLinkTypes, func(id, _ string) bool { return !visible[id] })
-			review.TeamReviewers = slices.DeleteFunc(review.TeamReviewers, func(id string) bool {
-				return !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
-			})
-			review.Favorite = slices.ContainsFunc(favorites, func(item domain.Favorite) bool {
-				return item.UserID == userID && item.ResourceType == "review" && (item.ResourceID == review.ID || item.ResourceID == review.SlugID)
-			})
+			review.TeamReviewers = slices.DeleteFunc(review.TeamReviewers, func(id string) bool { return !visibleTeams[id] })
+			review.Favorite = favoriteReviews[review.ID] || favoriteReviews[review.SlugID]
 			data.Reviews = append(data.Reviews, review)
 		}
 		data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.ResourceType == "issue" })
@@ -299,32 +306,35 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	}
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.ResourceType == "review" })
 	data.Subscriptions = slices.DeleteFunc(data.Subscriptions, func(item domain.Subscription) bool { return item.ResourceType == "review" })
-	reviewVisible := func(id string) bool {
-		return slices.ContainsFunc(data.Reviews, func(review domain.CodeReview) bool { return review.ID == id || review.SlugID == id })
+	visibleReviews := make(map[string]bool, len(data.Reviews))
+	for i := range data.Reviews {
+		visibleReviews[data.Reviews[i].ID] = true
+		visibleReviews[data.Reviews[i].SlugID] = true
 	}
 	for _, item := range favorites {
-		if item.UserID == userID && item.ResourceType == "review" && reviewVisible(item.ResourceID) {
+		if item.UserID == userID && item.ResourceType == "review" && visibleReviews[item.ResourceID] {
 			data.Favorites = append(data.Favorites, item)
 		}
 	}
 	for _, item := range subscriptions {
-		if item.UserID == userID && item.ResourceType == "review" && reviewVisible(item.ResourceID) {
+		if item.UserID == userID && item.ResourceType == "review" && visibleReviews[item.ResourceID] {
 			data.Subscriptions = append(data.Subscriptions, item)
 		}
 	}
 	data.IssueCollectionPaged = true
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.ResourceType == "release" })
 	data.Subscriptions = slices.DeleteFunc(data.Subscriptions, func(item domain.Subscription) bool { return item.ResourceType == "release" })
-	releaseVisible := func(id string) bool {
-		return slices.ContainsFunc(data.Releases, func(release domain.Release) bool { return release.ID == id })
+	visibleReleases := make(map[string]bool, len(data.Releases))
+	for i := range data.Releases {
+		visibleReleases[data.Releases[i].ID] = true
 	}
 	for _, item := range favorites {
-		if item.UserID == userID && item.ResourceType == "release" && releaseVisible(item.ResourceID) {
+		if item.UserID == userID && item.ResourceType == "release" && visibleReleases[item.ResourceID] {
 			data.Favorites = append(data.Favorites, item)
 		}
 	}
 	for _, item := range subscriptions {
-		if item.UserID == userID && item.ResourceType == "release" && releaseVisible(item.ResourceID) {
+		if item.UserID == userID && item.ResourceType == "release" && visibleReleases[item.ResourceID] {
 			data.Subscriptions = append(data.Subscriptions, item)
 		}
 	}

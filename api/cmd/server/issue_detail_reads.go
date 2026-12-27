@@ -52,7 +52,7 @@ func (s *server) getIssueRecordRelated(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, *issue.ParentID)
 	}
 	if len(ids) == 0 {
-		writeJSON(w, http.StatusOK, []domain.Issue{})
+		s.writeIssueRead(w, r, []domain.Issue{})
 		return
 	}
 	if len(ids) > 500 {
@@ -72,7 +72,7 @@ func (s *server) getIssueRecordRelated(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, items)
+	s.writeIssueRead(w, r, items)
 }
 
 func (s *server) issueRecordVisibility(w http.ResponseWriter, r *http.Request) {
@@ -102,5 +102,5 @@ func (s *server) issueRecordVisibility(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, id)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
+	s.writeIssueRead(w, r, map[string]any{"ids": ids})
 }
