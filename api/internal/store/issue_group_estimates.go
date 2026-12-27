@@ -3,13 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strconv"
 
 	"flow/api/internal/domain"
 )
-
-// issueEstimateSettingsChunk bounds the bound parameters of one team settings read.
-const issueEstimateSettingsChunk = 200
 
 // issueEstimateSettings is what estimate totals need of a team's settings
 // (the web estimates module's estimatePoints and resolvedTeamSettings).
@@ -206,8 +204,9 @@ func (s *SQLiteStore) issueEstimateTeamSettings(ctx context.Context, workspace s
 	flag := func(value sql.NullString) bool { return value.String == "1" || value.String == "true" }
 	for len(pending) > 0 {
 		next := []string{}
-		for start := 0; start < len(pending); start += issueEstimateSettingsChunk {
-			where, args := bindList("record_key", pending[start:min(start+issueEstimateSettingsChunk, len(pending))])
+		// Only two IDs, the scale name and two flags cross the wire per team.
+		for batch := range slices.Chunk(pending, MetadataRecordBatchMaxKeys) {
+			where, args := bindList("record_key", batch)
 			rows, err := s.db.QueryContext(ctx, "SELECT record_key,"+s.jsonText("data", "estimateType")+","+s.jsonText("data", "estimateCountUnestimated")+","+s.jsonText("data", "inheritIssueEstimation")+","+s.jsonText("data", "parentTeamId")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND "+where, append([]any{workspace}, args...)...)
 			if err != nil {
 				return nil, err

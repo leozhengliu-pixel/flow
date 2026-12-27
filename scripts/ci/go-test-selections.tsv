@@ -3216,6 +3216,7 @@ dialect	./internal/store	TestIssueEditRechecksErasedRecipient
 dialect	./internal/store	TestIssueEditRechecksRemovedNotification
 dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueEstimateSettingsPages
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
 dialect	./internal/store	TestIssueFamilyLockOrder
