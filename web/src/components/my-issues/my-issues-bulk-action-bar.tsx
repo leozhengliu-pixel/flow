@@ -51,6 +51,7 @@ const actions: { id: MyIssuesBulkAction; label: string; shortcut?: string }[] = 
 ]
 
 export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, actionOptions, onAction, onAskFlow, onClear, destructiveActions = [] }: MyIssuesBulkActionBarProps) {
+  selectedIssues = [...new Map(selectedIssues.map(row => [row.id, row])).values()]
   // "Set estimate…" is listed only when a selected issue's team uses estimates (the host returns its scale).
   const availableActions = actions.filter(action => ((action.id !== 'archive' && action.id !== 'delete') || destructiveActions.includes(action.id)) && (action.id !== 'estimate' || Boolean(actionOptions?.('estimate')?.length)))
   const directory = usePeopleDirectory()

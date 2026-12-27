@@ -918,6 +918,13 @@ dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
+dialect	./cmd/server	TestIssueDeleteSelectionAtomic
+dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionLimit
+dialect	./cmd/server	TestIssueDeleteSelectionOverlap
+dialect	./cmd/server	TestIssueDeleteSelectionPeer
+dialect	./cmd/server	TestIssueDeleteSelectionRevoked
+dialect	./cmd/server	TestIssueDeleteSelectionStatements
 dialect	./cmd/server	TestIssueDeleteSessionEpochRetry
 dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild

@@ -19,7 +19,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { applyExplorerFilters, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -42,7 +42,7 @@ export interface MyIssuesPageProps {
   workspaceSlug?: string
   onClearError?: () => void
   onCreateIssue?: (context?: MyIssuesCreateContext) => void
-  onDeleteIssues: (issueIds: string[]) => Promise<void>
+  onDeleteIssues: (issueIds: string[], versions?: Record<string, number>) => Promise<void>
   onNavigateView?: (view: MyIssuesView, href: string) => void
   onOpenIssue: (issue: Issue, sequence?: string[]) => void
   onOpenSidebar?: () => void
@@ -410,7 +410,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions.status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions)} onAction={(action, _issues, value) => { void controller.executeBulk(action, value) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions.status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions)} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 

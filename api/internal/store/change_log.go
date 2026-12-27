@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 // The change log is domain_events with a per-workspace cursor, seq, counted
@@ -82,11 +83,27 @@ func storedAggregateField(ctx context.Context, row domainEventRow) any {
 // commit together; through an *sqlTx on MySQL or PostgreSQL the cursor is
 // assigned once it commits.
 func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEventRow) (sql.Result, error) {
+	plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan)
+	if row.Type == "issue.deleted" && plan != nil && plan.DeleteRoot != "" {
+		row.AggregateID = plan.DeleteRoot
+	}
 	args, err := domainEventArgs(ctx, db, row, 0)
 	if err != nil {
 		return nil, err
 	}
-	return db.ExecContext(ctx, insertDomainEventSQL, args...)
+	result, err := db.ExecContext(ctx, insertDomainEventSQL, args...)
+	if err == nil && row.Type == "issue.deleted" && plan != nil && len(plan.ExtraDeletes) > 0 {
+		// The first event persisted the cleanup plan for the whole selection.
+		ctx, _ = WithPostCommitPlan(ctx, "")
+		for _, e := range plan.ExtraDeletes {
+			e.ID, e.CreatedAt = idgen.New("evt_"), time.Now().UTC()
+			row.ID, row.AggregateID, row.Payload, row.CreatedAt = e.ID, e.AggregateID, e.Payload, e.CreatedAt.Format(time.RFC3339Nano)
+			if _, err := insertDomainEvent(ctx, db, row); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return result, err
 }
 
 // A SQLite batch reserves its consecutive cursors in the same transaction.

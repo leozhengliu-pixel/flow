@@ -282,7 +282,7 @@ func publicAPIRateLimitedPath(path string) bool {
 func apiRequestComplexity(r *http.Request) int {
 	path := r.URL.Path
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if path == "/api/issues/batch" || path == "/api/issue-records/batch" {
+		if path == "/api/issues/batch" || path == "/api/issue-records/batch" || path == "/api/issues/batch/delete" || path == "/api/issue-records/batch/delete" {
 			return 100
 		}
 		return 1

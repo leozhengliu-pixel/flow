@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review.
 - After a version-checked bulk edit, queued edits to other fields still check the versions you saw.
 - Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.
 - Discarding a local draft also removes its unchanged copy if another tab moves it into the workspace during confirmation.
@@ -31,7 +32,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When many team cycles end together, automatic rollover can advance teams in smaller groups. A team that exceeds the limit alone no longer holds up the others.
 - A team’s first automatic cycle starts on its chosen weekday.
 - SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget. Failed Trash reads are logged.
-- Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project can take fewer database reads in large workspaces.
@@ -125,7 +125,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - The graph on the cycle detail page also refreshes when a status change is confirmed.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
-- Project lists keep selections across pages and check nested issues against their visible group. An incomplete update can clear a selection that is offscreen. After you confirm a bulk deletion in a paged project list, Flow rechecks the selected issues and skips those that no longer match.
+- Project lists keep selections across pages and check nested issues against their visible group. An incomplete update can clear a selection that is offscreen.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.

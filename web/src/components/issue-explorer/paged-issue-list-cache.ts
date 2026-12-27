@@ -79,7 +79,7 @@ registerSessionCacheClearer(clearPagedIssueListCache)
 if (typeof window !== 'undefined') {
   window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
     const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-    if (!detail?.force && !detail?.labelIds?.length) return
+    if (!detail?.force && !detail?.labelIds?.length && !detail?.removedIssueIds?.length) return
     for (const [signature, entry] of [...cachedIssueLists]) {
       if (entry.scope.workspaceKey === detail.workspaceKey && entry.mounts === 0) cachedIssueLists.delete(signature)
     }
