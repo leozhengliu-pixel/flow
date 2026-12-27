@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -20,6 +21,7 @@ type issueReadAttempt struct {
 	request                       http.Request
 	collections                   store.WriteCollections
 	detail                        issueDetailStart
+	anchorRetry                   error
 	browser, browserPolicyChecked bool
 	// moved can answer when the policy moved again during the rerun and the
 	// caller still has access. It receives the live request context.
@@ -108,7 +110,7 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 			// A browser project list uses the policy admitted in this
 			// snapshot. A moved epoch below repeats admission. Chat and
 			// issue reads also check time-dependent evidence at delivery.
-			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && !(pinnedProjectList(r) && read.browserPolicyChecked) {
+			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && r.Pattern != "GET /api/workspaces/{workspaceKey}/access-status" && !(pinnedProjectList(r) && read.browserPolicyChecked) {
 				data, _, err := s.requestIssueQueryAccess(r)
 				if err != nil {
 					issueRecordsErrorFor(w, r, err)
@@ -119,7 +121,7 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 				}
 			}
 		}
-		if err := read.Validate(); err != nil {
+		if err := cmp.Or(read.Validate(), read.anchorRetry); err != nil {
 			if errors.Is(err, store.ErrResourceAccessChanged) {
 				// Discard the rejected page before the retry reserves a new budget.
 				if beforeRetry != nil {
@@ -144,7 +146,7 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 	return true
 }
 
-// Reauthorize and rerun the GET once using a fresh snapshot when policy
+// Reauthorize and rerun the read once using a fresh snapshot when policy
 // changes during the read. The request's rate limit was
 // already charged, and the first attempt wrote no response.
 func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, read *issueReadAttempt) bool {
@@ -153,7 +155,7 @@ func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, rea
 		return false
 	}
 	read.Close()
-	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, true))
+	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, read.anchorRetry != nil))
 	if s.authorizeWorkspaceRequest(w, req, authUser(req)) {
 		mux.ServeHTTP(w, req)
 	}

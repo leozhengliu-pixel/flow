@@ -957,6 +957,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records/visibility" && bufferedAuthorizationJSON(r) == nil {
+			body := prepareAuthorizationBody(r)
+			body.err = json.NewDecoder(&jsonNULReader{source: http.MaxBytesReader(w, r.Body, jsonRequestLimit())}).Decode((*json.RawMessage)(&body.raw))
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}

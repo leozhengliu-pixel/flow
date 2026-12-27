@@ -283,6 +283,10 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	var data domain.Bootstrap
 	var role string
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		read.anchorRetry = store.ErrResourceAccessChanged
+		return data, store.ErrPeerSnapshotRequired
+	}
 	var resourceRead *store.ApplicationTaskContextRead
 	if s.store.BoundedMetadataEnabled() {
 		var supplied bool
