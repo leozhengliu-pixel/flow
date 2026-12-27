@@ -20,7 +20,7 @@ func TestMigrationReadsBeforeDelivery(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		key, user := f.data.Workspace.URLKey, f.data.Viewer
-		ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, user)
+		ctx := context.WithValue(store.ContextWithActor(workspaceFixtureContext(t.Context()), user), authUserContextKey{}, user)
 		source := domain.User{ID: "source", Email: "invite@example.test"}
 		raw, err := json.Marshal(domain.MigrationBundle{Workspace: f.data.Workspace, Users: []domain.User{source}})
 		if err != nil {
@@ -130,6 +130,11 @@ func TestPersonalArchiveRequiresCompleteReads(t *testing.T) {
 			t.Fatal("missing account read")
 		}
 		save(true)
+		bodyFault := refuseQuery(ctx, ".LoadAgentSessionBodies")
+		export(bodyFault, false)
+		if !bodyFault.fired.Load() {
+			t.Fatal("missing chat body lookup")
+		}
 		export(ctx, false)
 		save(false)
 		export(ctx, true)
