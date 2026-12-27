@@ -65,7 +65,7 @@ export function useInboxController(options: InboxControllerOptions) {
         setError(null)
       } catch (cause) {
         commit(rollback(latestRef.current))
-        onSelectedIdChange(previousSelected)
+        if (kind !== 'read') onSelectedIdChange(previousSelected)
         const nextError = {
           id,
           kind,

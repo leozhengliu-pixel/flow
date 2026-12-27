@@ -736,3 +736,22 @@ it('keeps two priority edits with unavailable storage', async () => {
     expect(screen.getByRole('switch', { name: 'Enable Mentions' })).not.toBeChecked()
   } finally { write.mockRestore() }
 })
+
+it('continues through pending read receipts and keeps the new selection after a late failure', async () => {
+  let fail!: (cause: Error) => void
+  vi.mocked(updateInboxNotification).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    .mockImplementationOnce(() => new Promise(() => {}))
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.setup().click(row('Alpha'))
+  const move = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+  move('ArrowDown')
+  move('ArrowDown')
+  expect(row('Charlie')).toHaveFocus()
+  await act(async () => fail(new Error('offline')))
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie')
+  move('ArrowUp')
+  expect(row('Bravo')).toHaveFocus()
+  move('ArrowUp')
+  expect(row('Alpha')).toHaveFocus()
+})

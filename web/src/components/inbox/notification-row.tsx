@@ -119,7 +119,8 @@ export function InboxNotificationRow(props: InboxNotificationRowProps) {
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled || event.currentTarget !== event.target) return
+    if (event.currentTarget !== event.target) return
+    if (disabled && !(pending && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))) return
     const key = event.key.toLowerCase()
     if (event.altKey || event.ctrlKey || event.metaKey) {
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.code === 'KeyF' || key === 'f')) {
