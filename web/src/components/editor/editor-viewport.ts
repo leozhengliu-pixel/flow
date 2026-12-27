@@ -98,7 +98,12 @@ export function useEditorPrinting() {
   return useSyncExternalStore(subscribeToPrint, () => printing)
 }
 
-export function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) {
+export function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean, eager: boolean) {
+  // Keep structured text searchable until the pane has layout, then show all rich nodes.
+  if (eager && element.getClientRects().length) {
+    setLive(true)
+    return
+  }
   const slot: Slot = { element, near: false, live, setLive }
   if (!observer) {
     observer = new IntersectionObserver(entries => {

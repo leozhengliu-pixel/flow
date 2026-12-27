@@ -31,9 +31,10 @@ export function ActivityComment(props: CommentProps) {
   if (!data && words.test(body)) {
     return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"><p>{body}</p></div></div>
   }
-  return <NearEditor full={validDocument(data) || (!words.test(body) && !simpleBold.test(body))} preview={<CommentPreview {...props}/>}>
-    <RichComment {...props} immediate/>
-  </NearEditor>
+  const structured = validDocument(data)
+  const comment = <RichComment {...props} immediate/>
+  if (!structured && !words.test(body) && !simpleBold.test(body)) return <div>{comment}</div>
+  return <NearEditor eager={structured} preview={<CommentPreview {...props}/>}>{comment}</NearEditor>
 }
 
 function CommentPreview({ body, data }: CommentProps) {
