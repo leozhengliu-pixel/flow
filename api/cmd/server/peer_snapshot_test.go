@@ -57,6 +57,16 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	if _, _, err := s.store.CreateCodingSession(t.Context(), session, task, ""); err != nil {
 		t.Fatal(err)
 	}
+	projectTask, err := s.store.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{
+		ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project,
+		CreatorID: f.data.Viewer.ID, AppUserID: "app_agent", Prompt: "Read project",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectSession := peerTaskSession(t, s.store, projectTask)
+	environment := peerTaskSession(t, s.store, peerCodingTask(f.key, codingEnvironmentAnchorResource, f.data.Viewer.ID))
+	standalone := peerTaskSession(t, s.store, peerCodingTask(f.key, codingAnchorAgentChat, f.data.Viewer.ID))
 	chat := seedPeerConversation(t, s.store, f.key, f.data.Viewer.ID)
 	if err := s.store.ReloadWorkspace(t.Context(), f.key); err != nil {
 		t.Fatal(err)
@@ -81,8 +91,11 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/agent/status", "", s.agentStatus},
 		{"GET /api/api-keys", "", s.listAPIKeys},
 		{"GET /api/agent-tasks", "/api/agent-tasks?issueId=" + issue, s.listApplicationAgentTasks},
+		{"GET /api/agent-tasks", "/api/agent-tasks?resourceType=project&resourceId=" + project, s.listApplicationAgentTasks},
 		{"GET /api/coding/sessions", "", s.listCodingSessions},
 		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + session.ID, s.getCodingSession},
+		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + projectSession.ID, s.getCodingSession},
+		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + environment.ID, s.getCodingSession},
 		{"GET /api/workspaces/{workspaceKey}/access-status", "/api/workspaces/" + f.key + "/access-status", s.workspaceAccessStatus},
 		{"GET /api/issue-records/{id}/context", "/api/issue-records/" + issue + "/context", s.getIssueRecordContext},
 		{"GET /api/issue-records/{id}/related", "/api/issue-records/" + issue + "/related", s.getIssueRecordRelated},
@@ -94,6 +107,9 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/workspace/preferences", "", s.getWorkspacePreferences},
 		{"GET /api/resource-windows/members", "/api/resource-windows/members?collection=users&limit=50", s.scaleMembers},
 		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + task.ID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + projectTask.ID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + environment.AgentSessionID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + standalone.AgentSessionID + "?after=", s.getApplicationAgentTask},
 		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
 		{"GET /api/issue-records/{id}/comment-actions", "/api/issue-records/" + issue + "/comment-actions", s.issueRecordAlias(s.listCommentActions)},
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", s.realtimeEvents},

@@ -377,6 +377,7 @@ dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingStatusDuringPeerLag
+dialect	./cmd/server	TestCodingTaskDetailDuringPeerLag
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
@@ -1067,6 +1068,8 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProjectCodingDetailDuringPeerLag
+dialect	./cmd/server	TestProjectCodingListDuringPeerLag
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
@@ -1112,6 +1115,8 @@ dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
 dialect	./cmd/server	TestProjectSummaryHTTPDuringPeerLag
 dialect	./cmd/server	TestProjectSummaryMalformedBodyAccess
 dialect	./cmd/server	TestProjectSummarySessionBoundary
+dialect	./cmd/server	TestProjectTaskDetailDuringPeerLag
+dialect	./cmd/server	TestProjectTaskListDuringPeerLag
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold

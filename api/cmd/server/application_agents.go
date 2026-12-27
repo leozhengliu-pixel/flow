@@ -284,11 +284,30 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	var data domain.Bootstrap
 	var role string
 	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		return data, store.ErrPeerSnapshotRequired
-	}
-	var resourceRead *store.ApplicationTaskContextRead
-	if s.store.BoundedMetadataEnabled() {
+		// Session reads need only the anchor decision and the viewer for
+		// the guest check. Keep rendering and edits on the full context.
+		sessionRead := r.Pattern == "GET /api/coding/sessions" || r.Pattern == "GET /api/coding/sessions/{id}"
+		if !read.browser || editing || !sessionRead ||
+			task.ResourceType != "project" && task.ResourceType != codingEnvironmentAnchorResource {
+			read.anchorRetry = store.ErrResourceAccessChanged
+			return data, store.ErrPeerSnapshotRequired
+		}
+		if task.ResourceType == "project" {
+			viewer, allowed := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
+			if !allowed {
+				return data, store.ErrAuthForbidden
+			}
+			data.Viewer, data.ViewerRole = viewer.user, viewer.role
+			return data, nil
+		}
+		var err error
+		data, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			read.anchorRetry = err
+			return data, err
+		}
+	} else if s.store.BoundedMetadataEnabled() {
+		var resourceRead *store.ApplicationTaskContextRead
 		var supplied bool
 		filterCredential := !s.authDisabled
 		if metadataReadRequest(r) {
@@ -406,11 +425,6 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		s.validateIssueRead(w, r, nil)
-		return
-	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
 		err = s.codingTaskAccess(r, policy, task, false)
@@ -425,6 +439,10 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 			ref = task.IssueID
 		}
 		viewer, allowed = s.agentTaskListResource(r, kind, ref)
+	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+		s.validateIssueRead(w, r, nil)
+		return
 	}
 	if !allowed || !agentTaskVisibleToViewer(task, viewer.user, viewer.role) {
 		respondMutation(w, errNotFound, 200, nil)
