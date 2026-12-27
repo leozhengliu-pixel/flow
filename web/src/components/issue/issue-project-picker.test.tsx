@@ -1,11 +1,34 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
+import * as relevance from '@/components/projects-page/projects-relevance'
+import * as bodies from '@/lib/resource-bodies'
 import { IssueProjectPicker } from './issue-project-picker'
 
 describe('issue project list search', () => {
+  it('reuses project ranking and skips dependency previews across ten title edits', async () => {
+    const rank = vi.spyOn(relevance, 'sortProjectsByRelevance')
+    const preview = vi.spyOn(bodies, 'projectSummaryText')
+    onTestFinished(() => { rank.mockRestore(); preview.mockRestore() })
+    const projects = Array.from({ length: 2500 }, (_, i) => ({ ...project, id: `p${i}`, name: `Project ${i}` }))
+    const data = makeBootstrap({ projects, invitations: [], projectTemplates: [], agentSkills: [] })
+    const picker = (title: string) => <I18nProvider><IssueProjectPicker issue={makeIssue({ title })} data={data} onUpdate={vi.fn()}/></I18nProvider>
+    const { rerender } = render(picker(''))
+    expect(rank).toHaveBeenCalledOnce()
+    rank.mockClear()
+    preview.mockClear()
+    for (let i = 1; i <= 10; i++) rerender(picker('a'.repeat(i)))
+    expect({ rankings: rank.mock.calls.length, previews: preview.mock.calls.length }).toEqual({ rankings: 0, previews: 0 })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: 'Add to project' }))
+    await user.click(screen.getByRole('option', { name: 'Create new project…' }))
+    expect(screen.getByRole('dialog', { name: 'Create project' })).toBeInTheDocument()
+    expect(preview).toHaveBeenCalledTimes(projects.length)
+  })
+
   it.each([1,9])('keeps %i projects searchable and uses a compact empty query only for short lists', async count => {
     const user = userEvent.setup()
     const projects = Array.from({length:count},(_,index)=>({...project,id:`project-${index}`,name:`Project ${index}`}))

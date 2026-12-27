@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { getCommandContext, resetCommandContext, OPEN_COMMAND_MENU_EVENT } from '@/components/command/command-context'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
+import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentPermission, FlowDocument } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
@@ -68,6 +68,28 @@ describe('team documents list', () => {
     window.history.replaceState(null, '', '/')
     resetCommandContext()
     for (const mock of Object.values(api)) mock.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('reuses the project directory across document searches in project order', () => {
+    let reads = 0
+    const projects = Array.from({ length: 2500 }, (_, i) => ({
+      ...project, get id() { reads++; return `p${i}` }, name: `Project ${i}`,
+    }))
+    setup([
+      makeDocument({ projectIds: ['p2499', 'p2498'] }),
+      makeDocument({ id: 'other', title: 'Release', projectIds: ['p2499'] }),
+    ], { projects })
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+    const input = screen.getByRole('textbox', { name: 'Find documents' })
+    reads = 0
+    fireEvent.change(input, { target: { value: 'r' } })
+    expect(screen.getByText('Release')).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'ro' } })
+    expect(screen.queryByText('Release')).toBeNull()
+    expect(screen.getByText('Roadmap')).toBeInTheDocument()
+    expect(screen.getByText('Project 2498')).toBeInTheDocument()
+    expect(screen.queryByText('Project 2499')).toBeNull()
+    expect(reads).toBe(0)
   })
 
   it('keeps desktop sort targets content-sized with glyph tracks and marks the sorted heading', () => {
