@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Printing an issue from its page or Inbox and printing a project overview or activity feed use the full page without the navigation sidebar.
 - The command menu focuses its search field when opened over another dialog and returns focus on dismissal.
 - The chat message field keeps focus and stays read-only while a reply is running.
 - Narrow notification and review pages include a Back to Inbox control.
