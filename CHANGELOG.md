@@ -7,7 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Document comments and sharing permissions can load during a workspace refresh.
+- Document comments and sharing permissions, initiative details and updates, Pulse feeds and trash can load during a workspace refresh.
+- Team settings, recurring issues, integrations, app installations, push subscriptions, webhooks, recent deliveries and the audit log can load during a workspace refresh.
 - Coding settings, usage, chat history, reviews, loop templates, connected accounts and security settings can load during a workspace refresh.
 - Browsers can retry a resource window read when repeated access changes leave the reader’s permissions intact.
 - Browsers can check coding environment proposals, snapshots and build logs during workspace refresh.

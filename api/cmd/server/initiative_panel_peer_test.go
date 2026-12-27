@@ -11,7 +11,10 @@ import (
 func seedInitiativePanel(t *testing.T, p syncChangesPair, author domain.User) {
 	t.Helper()
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.initiative", "panel-initiative", nil, func(data *domain.Bootstrap) error {
-		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "panel-initiative", Name: "Current initiative", LeadTeamID: p.data.Teams[0].ID, Creator: data.Viewer})
+		data.Initiatives = append(data.Initiatives, domain.Initiative{
+			ID: "panel-initiative", Name: "Current initiative", LeadTeamID: p.data.Teams[0].ID, Creator: data.Viewer,
+			Comments: []domain.Comment{{ID: "current-comment", Body: "Current discussion", User: author, CreatedAt: time.Now().UTC()}},
+		})
 		if data.WorkspaceSettings.FeatureFlags == nil {
 			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 		}
@@ -39,7 +42,10 @@ func TestInitiativeDetailDuringPeerLag(t *testing.T) {
 	seedInitiativePanel(t, p, user)
 	handler := holdBrowserPeer(t, p)
 	const path = "/api/initiatives/panel-initiative"
-	checkBrowserPeerPage(t, p, handler, clients[0], path, "Current initiative")
+	detail := decodeRecorder[domain.Initiative](t, checkBrowserPeerPage(t, p, handler, clients[0], path, "Current initiative"), 200)
+	if len(detail.Comments) != 1 || detail.Comments[0].ID != "current-comment" {
+		t.Fatal("missing initiative discussion")
+	}
 	comparePeerDetails(t, p, handler, clients, path)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/initiatives/{id}", path, p.peer.getInitiativeRecord, "Current initiative")
 }

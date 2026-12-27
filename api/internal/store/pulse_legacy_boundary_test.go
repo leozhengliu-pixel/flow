@@ -20,13 +20,15 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 	// requires review instead of being accepted by a shallow guard matcher.
 	// The bounded constructor installs source before returning; Close clears
 	// Snapshot before source, and LoadFeed rejects a nil Snapshot first.
+	// Browser feed and initiative update reads retain the policy generation
+	// before decoding any fields. The unread path still requires a delta.
 	// The point constructor retains its authorized source before returning.
 	// Chat's bounded branches return on failed reads, so pulse != nil is
 	// exact mode dispatch. Both legacy initiative-card callers and the sole
 	// pulseWorkspaceKey caller dispatch through their owned alternatives.
 	invariants := map[string]string{
 		"internal/store/point_authorization.go:BeginProjectUpdates":              "3d1bcfcd85c0654775e5531568e69aa6836404ff783ebf7e741c11a4dbe454d3",
-		"internal/store/hot_pulse_read.go:beginPulseRead":                        "77bb5de8706fba970cc772faf1dd5185d9adf9599307579ea230604bd6b07741",
+		"internal/store/hot_pulse_read.go:beginPulseRead":                        "494186319cd44be9f86416b1e81f44a291ae723217f72f765a4cf116bb324c32",
 		"internal/store/hot_pulse_read.go:Close":                                 "36570cd11e1f9b0e932d050c0918140f1350180bc862677e65ab1ea4d9b518d6",
 		"internal/store/hot_pulse_read.go:LoadFeed":                              "d5cee16913601f721be47f93005c203d7e7853fee87203ddb06cf2dc41d0f174",
 		"cmd/server/chat_update_cards.go:chatSendProjectUpdate":                  "d28aa38e558a4d26ea1d132d1ba9d9f8384880aa6d46fe119d18ea6f3b344c88",

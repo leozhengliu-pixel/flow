@@ -19,7 +19,7 @@ func seedAdminPanels(t *testing.T, p syncChangesPair) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	delivery := domain.WebhookDelivery{ID: "panel-delivery", WorkspaceKey: key, WebhookID: hook.ID, URL: hook.URL, Kind: domain.WebhookDeliveryKindEvent, EventID: "panel-event", EventType: "Issue", Action: "update", Payload: []byte("{}"), Status: "failed"}
+	delivery := domain.WebhookDelivery{ID: idgen.New("panel-delivery-"), WorkspaceKey: key, WebhookID: hook.ID, URL: hook.URL, Kind: domain.WebhookDeliveryKindEvent, EventID: idgen.New("panel-event-"), EventType: "Issue", Action: "update", Payload: []byte("{}"), Status: "failed"}
 	if inserted, err := p.repository.EnqueueWebhookDelivery(t.Context(), delivery); err != nil || !inserted {
 		t.Fatalf("delivery inserted=%t err=%v", inserted, err)
 	}

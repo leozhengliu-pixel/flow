@@ -23,6 +23,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
+		// Legacy calls still use the cold projection. The browser paths read
+		// only connection records or the current viewer's subscriptions.
 		"GET /api/integrations":                            "cold: server/server.listIntegrations",
 		"GET /api/push-subscriptions":                      "cold: server/server.listPushSubscriptions",
 		"POST /api/issue-records/visibility":               "hot",
@@ -62,6 +64,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
+		// These paths admit only the exact session forms exercised below.
+		// Each handler releases the SQL snapshot before its live access check.
 		"documents/{id}/comments",
 		"documents/{id}/permissions",
 		"initiatives/{id}",

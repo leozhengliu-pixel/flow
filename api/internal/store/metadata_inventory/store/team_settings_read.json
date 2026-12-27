@@ -5,7 +5,7 @@
     "BeginTeamSettingsRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses the installed team directory and one query for the active workspace role and the actor's team grants. Reads copy the visible settings inheritance chain and select fallback workflow states and default-template visibility headers as needed. PATCH authorization needs only the team policy and actor grants.",
+      "reason": "Pinned GETs source the team directory, settings, workflow states and default templates from the policy transaction. The following installed path also serves PATCH authorization. Uses the installed team directory and one query for the active workspace role and the actor's team grants. Reads copy the visible settings inheritance chain and select fallback workflow states and default-template visibility headers as needed. PATCH authorization needs only the team policy and actor grants.",
       "accessors": [
         "resident-state",
         "readTeamSettingsMemberships"

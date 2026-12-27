@@ -111,6 +111,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// borrows the policy transaction, the handler validates it before delivery.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The integration list redacts owned connections from the bound snapshot.
+	// The trash window decodes only the selected generation's headers and
+	// grant payloads. The viewer policy stays with the request until delivery.
 	// The integration callback reads owned connection values and workspace
 	// identity before the provider call. No reader reaches the mutation.
 	// The personal key filter checks only fields on each selected row.

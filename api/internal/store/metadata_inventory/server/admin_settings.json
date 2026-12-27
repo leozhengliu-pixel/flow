@@ -32,7 +32,7 @@
     "readWebhookSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads subscriptions from the installed workspace and checks admin, creator, audit-stream and API-key policy. Team visibility runs only for selected subscriptions. Point reads select a single subscription and the failures route can additionally read its legacy history.",
+      "reason": "Reads subscriptions from the pinned browser snapshot or the installed workspace and checks admin, creator, audit-stream and API-key policy. Team visibility runs only for selected subscriptions. Point reads select a single subscription and the failures route can additionally read its legacy history.",
       "accessors": [
         "BeginWebhookSettingsRead",
         "WebhookVisibleTeams"

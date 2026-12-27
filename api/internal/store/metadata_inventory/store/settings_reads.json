@@ -21,7 +21,7 @@
     "BeginWebhookSettingsRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads the webhook collection or one exact subscription and its optional failure events from the installed generation. It skips all unrelated collections.",
+      "reason": "Reads the webhook collection or one exact subscription and its optional failure events from the installed generation. Pinned browser lists and delivery pages select only subscription records in the caller’s transaction. It skips all unrelated collections.",
       "accessors": ["storedWorkspace", "beginSettingsReadSource"],
       "temperature": "hot",
       "temperatureReason": "Serves workspace and application subscriptions in the webhook settings routes."
@@ -29,7 +29,7 @@
     "WebhookVisibleTeams": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Checks the installed team visibility policy for teams named by candidate subscriptions. Directory exclusions or non-admin checks can use one principal membership query.",
+      "reason": "Checks the pinned or installed team visibility policy for teams named by candidate subscriptions. Directory exclusions or non-admin checks can use one principal membership query.",
       "accessors": ["resident-state", "readIssueMemberships"],
       "temperature": "hot",
       "temperatureReason": "Applies subscription visibility without a workspace projection."
@@ -37,7 +37,7 @@
     "beginSettingsReadSource": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Validates workspace identity before selection. API key reads use the authorization transaction and its exact generation when pinned. Other reads retain the installed logical source.",
+      "reason": "Validates workspace identity before selection. API key and webhook reads use the authorization transaction and its exact generation when pinned. Other reads retain the installed logical source.",
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Shared owned source for settings reads."
