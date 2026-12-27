@@ -379,11 +379,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		// Snapshot clones drop json:"-" fields such as the next issue number.
 		next.NextIssueNumber = nextIssueNumber
-		if scope.CreateIssues {
-			if err := s.reserveIssueKeys(ctx, tx, workspaceKey, &next); err != nil {
-				return err
-			}
-		}
 		if len(fields) > 0 {
 			copyMutationProjects(&next, stored)
 		}

@@ -690,9 +690,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		// Re-select complete values after both literal display passes.
 		attempt.data, err = profile.inputs(ctx, attempt.owner, prepared)
-		if err == nil && createIssues {
-			err = s.reserveIssueKeys(ctx, tx, workspace, &attempt.data)
-		}
 		if err != nil {
 			return err
 		}

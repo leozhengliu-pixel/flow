@@ -40,6 +40,10 @@ func WorkflowRunFullImageAttemptsForTesting() int64 {
 //     and issues and content come before the definitions);
 //   - a createIssue run whose Number fold overflows;
 //   - a resource issue whose stored row is larger than one point read admits
+//     (errIssueMutationRowTooLarge): the full image streams it as framed
+//     records, as the writer did before the point attempt;
+//
+// and, after the callback, a created issue whose ID or identifier is taken.
 //
 // The caller holds the write lock.
 func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRunWrite) error {
@@ -163,15 +167,18 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	// Reserve numbers after the resource row. The collection index gives
 	// the prepend position even when the highest number has been deleted.
 	var first sql.NullInt64
-	numbers := func(ctx context.Context, data *domain.Bootstrap) (int, bool, error) {
+	numbers := func(ctx context.Context) (int, bool, error) {
 		last, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause())
 		if err != nil {
 			return 0, false, err
 		}
-		err = tx.QueryRowContext(ctx, `SELECT (SELECT collection_order FROM issue_records WHERE workspace_key=? ORDER BY collection_order LIMIT 1)`, workspace).Scan(&first)
-		if err == nil {
-			data.NextIssueNumber = last + 1
-			err = s.reserveIssueKeys(ctx, tx, workspace, data)
+		var total int
+		err = tx.QueryRowContext(ctx, `SELECT (SELECT collection_order FROM issue_records WHERE workspace_key=? ORDER BY collection_order LIMIT 1),
+			COALESCE((SELECT total FROM issue_collection_counts WHERE workspace_key=?),0)`, workspace, workspace).Scan(&first, &total)
+		// Recover an uninitialized sequence or one below the population.
+		if err == nil && first.Valid && last < max(1, total) {
+			largest, _, err := s.workflowRunLargestIssueNumber(ctx, tx, workspace, &first)
+			return max(last, largest), true, err
 		}
 		return last, true, err
 	}
@@ -204,6 +211,20 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 		return ErrBoundedMetadataCoverage
 	}
 	createdIssues := data.Issues[:created]
+	if created > 0 {
+		ids := make([]string, 0, created)
+		for _, issue := range createdIssues {
+			exists, err := attempt.issueKeyTaken(ctx, tx, workspace, createdIssues, len(ids))
+			if err != nil {
+				return err
+			}
+			if exists || slices.Contains(ids, issue.ID) {
+				w.occupiedNumber = max(w.occupiedNumber, issue.Number)
+				return errWorkflowRunFullImage
+			}
+			ids = append(ids, issue.ID)
+		}
+	}
 	patched := inputs.resourceOrdinal >= 0 && !reflect.DeepEqual(inputs.before.Issues[0], data.Issues[created])
 	maintainIssues := !resourceFreeWorkflow(w.resourceType, w.resourceID) ||
 		slices.ContainsFunc(inputs.before.WorkflowDefinitions, workflowMayCreateIssue)
@@ -302,7 +323,10 @@ func workflowRunRecordIDExists(ctx context.Context, reader metadataRowReader, wo
 	return issue+content != 0, nil
 }
 
-func (s *SQLiteStore) reserveIssueKeys(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap) error {
+// workflowRunLargestIssueNumber folds the stored issues' Number in SQL: the
+// largest one, and whether any issue has one. One aggregate over the issue
+// rows; no issue reaches Go.
+func (s *SQLiteStore) workflowRunLargestIssueNumber(ctx context.Context, tx *sqlTx, workspace string, first *sql.NullInt64) (int, bool, error) {
 	expression := `CAST(json_extract(data,'$.number') AS INTEGER)`
 	switch s.dialect {
 	case "mysql":
@@ -310,14 +334,11 @@ func (s *SQLiteStore) reserveIssueKeys(ctx context.Context, tx *sqlTx, workspace
 	case "postgres":
 		expression = `CAST(flow_utf8(data)::jsonb->>'number' AS BIGINT)`
 	}
-	keys, err := queryStrings(ctx, tx, `WITH numbered AS (SELECT id,identifier,COALESCE(`+expression+`,0) AS n FROM (SELECT id,identifier,COALESCE(list_data,data) AS data FROM issue_records WHERE workspace_key=?) r) SELECT CONCAT('id:issue_',n) FROM numbered WHERE n>=?
-		UNION ALL SELECT CONCAT('id:',id) FROM numbered WHERE SUBSTR(CONCAT('',id),1,6)='issue_' AND id<>CONCAT('issue_',n)
-		UNION ALL SELECT CONCAT('ref:',identifier) FROM numbered WHERE identifier NOT LIKE CONCAT('%-',n) LIMIT 20001`, workspace, data.NextIssueNumber)
-	if len(keys) > maxScopedIssues {
-		return ErrMetadataWorkBudget
+	var largest sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(`+expression+`),MIN(collection_order) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&largest, first); err != nil {
+		return 0, false, err
 	}
-	data.ReservedIssueKeys = keys
-	return err
+	return int(largest.Int64), largest.Valid, nil
 }
 
 // workflowRunPatchedIssue decodes the resource issue's postimage: the

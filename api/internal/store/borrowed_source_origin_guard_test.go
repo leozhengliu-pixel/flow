@@ -187,9 +187,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
 		// Retry consults projected team IDs within the installed read.
-		// Workflow issue key reservations belong to one attempt.
+		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
-		"workflow_run_write.go": "e2955c29d315d5a9cae890fd4284c99165af5e73a7436064212a7e7a95fc7d78",
+		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		"issue_records.go":      "3ee03f8742a748f7920357d0c64cbea063fd9aa714daa924bd341eac825188bb",
 		"issue_query.go":        "608057284b7f727ed78b13438db89d959605b0ae266e88fabb772b20fee1ed99",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
@@ -229,7 +229,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "9412da5b516a739ca25e21a0208ab3c2519434dc0e6f9c1d509938f741f463fc",
+		"../../cmd/server/advanced_features.go": "ddad1d40326ed43f98bcde58930611026b6e5b2e67830d33e657b3ff1fb41a3f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
@@ -315,7 +315,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "c3ba76d4cbcaceaec2ab01a84946f186bf0e9b9690fbeefb7ae3d0c8cf2c5fb1",
+		"cycle_schedule_write.go":        "f0b5fddcbe8761f29a746da2aa3db9607e3cf83a8d4f05c82f1fc6c02aad6d97",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

@@ -2231,7 +2231,7 @@ func createIssueFromAsk(data *domain.Bootstrap, ask domain.Ask, now time.Time) (
 		}
 		state = &states[0]
 	}
-	number := allocateIssueNumber(data, team, 1)
+	number := max(data.NextIssueNumber, nextIssueNumber(data.Issues))
 	issue := domain.Issue{ID: fmt.Sprintf("issue_%d", number), Version: 1, Identifier: fmt.Sprintf("%s-%d", team.Key, number), Number: number, Title: ask.Title, Description: description, Priority: priority, PriorityLabel: priorityLabel(priority), SortOrder: float64(number), CreatedAt: now, UpdatedAt: now, Team: team, State: *state, Assignee: &data.Viewer, Creator: ask.Requester, Labels: []domain.IssueLabel{}, SubscriberIDs: []string{ask.Requester.ID}, Reactions: map[string][]string{}, SubIssueIDs: []string{}, Relations: []domain.IssueRelation{}, Attachments: []domain.Attachment{}}
 	update := domain.IssueUpdateInput{}
 	if assigneeID != "" {
@@ -4044,7 +4044,8 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 					continue
 				}
 			}
-			number := allocateIssueNumber(data, team, nextNumber)
+			number := nextNumber
+			nextNumber++
 			now := time.Now().UTC()
 			createdAt := importedTime(row[input.Mapping["createdAt"]], now)
 			updatedAt := importedTime(row[input.Mapping["updatedAt"]], createdAt)

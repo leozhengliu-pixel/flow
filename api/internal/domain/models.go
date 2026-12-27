@@ -3089,7 +3089,6 @@ type Bootstrap struct {
 	ResourceDetailsOmitted bool          `json:"resourceDetailsOmitted,omitempty"`
 	ProviderJobs           []ProviderJob `json:"providerJobs,omitempty"`
 	NextIssueNumber        int           `json:"-"`
-	ReservedIssueKeys      []string      `json:"-"`
 	// ViewerTeamIDs are the acting viewer's teams read from the membership
 	// records while a mutation's authorization callback runs; the stored
 	// snapshot's TeamMembers can lag those records. Not serialized.

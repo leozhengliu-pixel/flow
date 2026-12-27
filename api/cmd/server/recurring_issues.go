@@ -329,7 +329,6 @@ func recurrenceTarget(rule recurrenceRule, due, today time.Time) time.Time {
 // newTeamIssue builds an empty issue in team, numbered number, in the team's
 // default status.
 func newTeamIssue(data *domain.Bootstrap, team domain.Team, number int, creator domain.User, now time.Time) (domain.Issue, error) {
-	number = allocateIssueNumber(data, team, number)
 	state := stateForTeam(data, team.ID, teamSettings(data, team.ID).DefaultStateID)
 	if state == nil {
 		states := statesForTeam(data, team.ID)
