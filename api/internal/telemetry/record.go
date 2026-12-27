@@ -144,7 +144,7 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 	}
 	stages := r.stages
 	if r.method == "POST" && (r.route == "/mcp" || r.route == "/mcp/readonly") {
-		stages[MCP].detail = cmp.Or(stages[MCP].detail, stages[MCPProtocol].detail, map[int]string{429: "busy", 503: "busy", 500: "internal"}[code], "invalid")
+		stages[MCP].detail = MCPError(code, cmp.Or(stages[MCP].detail, stages[MCPProtocol].detail, "none"))
 	}
 	image := r.bootstrapImage
 	firstByteQueue := r.firstByteQueue
@@ -577,10 +577,13 @@ func BeginExternal(ctx context.Context, kind, host string) Operation {
 }
 
 func MCPError(code int, category string) string {
-	if code >= 400 {
-		return cmp.Or(map[int]string{401: "denied", 403: "denied", 429: "busy", 500: "internal", 503: "busy"}[code], "invalid")
+	if category != "none" || code < 400 {
+		return category
 	}
-	return category
+	if code >= 500 {
+		return cmp.Or(map[int]string{503: "busy", 504: "deadline"}[code], "internal")
+	}
+	return cmp.Or(map[int]string{401: "denied", 403: "denied", 429: "busy"}[code], "invalid")
 }
 
 // EndMCP keeps the error with the tool timing, off the metric labels.

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -58,8 +59,12 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 }
 
 type mcpLogToolKey struct{}
+type mcpReportedKey struct{}
 
 func logToolName(ctx context.Context, name string) string {
+	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok {
+		reported.Store(true)
+	}
 	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)
 	name = agentToolBaseName(firstNonEmpty(name, fallback))
 	if _, known := agentChangeToolAccess()[name]; known {

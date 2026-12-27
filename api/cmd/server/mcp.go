@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -77,17 +78,18 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		status := &statusRecorder{ResponseWriter: w}
 		call := &mcpCallWriter{ResponseWriter: status, category: "none"}
 		w = call
+		timing := telemetry.Begin(r.Context(), telemetry.Authentication)
+		actor, authenticated := s.authenticateMCP(w, r)
+		timing.End()
+		var reported atomic.Bool
 		defer func() {
 			call.category = telemetry.MCPError(status.status, call.category)
 			op.EndMCP(call.category)
-			if call.category != "none" {
+			if authenticated && !reported.Load() && call.category != "none" && call.category != "invalid" && !slices.Contains([]int{401, 403, 429}, status.status) {
 				requestLoggerFrom(r.Context()).WarnContext(r.Context(), "mcp request failed", "tool", logToolName(r.Context(), ""), "cause", call.category)
 			}
 		}()
-		timing := telemetry.Begin(r.Context(), telemetry.Authentication)
-		actor, ok := s.authenticateMCP(w, r)
-		timing.End()
-		if !ok {
+		if !authenticated {
 			return
 		}
 		if actor.Run == nil {
@@ -140,6 +142,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				params.Arguments = map[string]any{}
 			}
 			r = r.WithContext(context.WithValue(r.Context(), mcpLogToolKey{}, logToolName(r.Context(), params.Name)))
+			r = r.WithContext(context.WithValue(r.Context(), mcpReportedKey{}, &reported))
 			op = telemetry.BeginOperation(r.Context(), telemetry.MCP, params.Name)
 		}
 		// Key authentication already checked live SQL. The handshake and
@@ -815,7 +818,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 			defer cancel()
 			if err := s.store.ReplaceAgentRunKey(ctx, grant.run, "mcp:"+key, raw); err != nil {
-				requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool receipt could not be saved", "tool", logToolName(ctx, tool.Name), "cause", requestErrorCode(err))
+				requestLoggerFrom(ctx).WarnContext(ctx, "agent run tool receipt could not be saved", "run_id", grant.run.ID, "tool", logToolName(ctx, tool.Name), "cause", requestErrorCode(err))
 			}
 		}
 	}

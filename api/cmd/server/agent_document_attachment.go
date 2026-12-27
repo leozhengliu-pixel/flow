@@ -79,7 +79,7 @@ func (s *server) saveAgentDocumentAttachment(r *http.Request, key string, file d
 	result["markdown"] = renderDocumentBlock(card.node())
 	if position == "append" || position == "prepend" {
 		if err := s.insertDocumentFileCard(r, document.ID, card); err != nil {
-			requestLoggerFrom(r.Context()).WarnContext(r.Context(), "could not insert document file card", "tool", attachSessionFileTool, "cause", requestErrorCode(err))
+			requestLoggerFrom(r.Context()).WarnContext(r.Context(), "could not insert document file card", "document", document.ID, "tool", attachSessionFileTool, "cause", requestErrorCode(err))
 			result["message"] = "The file is attached. Card insertion could not be completed. To add the card, place the returned Markdown in the document."
 		} else {
 			result["inserted"] = true
