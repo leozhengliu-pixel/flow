@@ -296,6 +296,12 @@ dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
 dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
+dialect	./cmd/server	TestBulkChannelsChineseSummary
+dialect	./cmd/server	TestBulkChannelsDisconnected
+dialect	./cmd/server	TestBulkChannelsElevenAndPrivate
+dialect	./cmd/server	TestBulkChannelsFailedCommit
+dialect	./cmd/server	TestBulkChannelsRetryMixed
+dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsFailedCommit
 dialect	./cmd/server	TestBulkLoopsLimits
