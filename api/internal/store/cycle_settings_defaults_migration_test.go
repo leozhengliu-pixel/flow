@@ -28,7 +28,9 @@ func cycleSettingsDefaultsScenario(t *testing.T, workspace string, create func()
 			next.CycleSettings = map[string]domain.CycleSettings{}
 		}
 		for i := range 60 {
-			next.CycleSettings[fmt.Sprintf("legacy-cycle-%02d", i)] = legacy
+			id := fmt.Sprintf("legacy-cycle-%02d", i)
+			next.Teams = append(next.Teams, domain.Team{ID: id, Key: fmt.Sprintf("L%02d", i), Name: id})
+			next.CycleSettings[id] = legacy
 		}
 		next.CycleSettings["team_legacy_cycles"] = legacy
 		next.CycleSettings["team_explicit_cycles"] = explicit

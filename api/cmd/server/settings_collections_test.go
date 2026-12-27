@@ -228,7 +228,7 @@ func TestAuditStreamDeliveryDirectory(t *testing.T) {
 	received := make(chan string, 64)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received <- r.Header.Get("X-Flow-Delivery") }))
 	defer target.Close()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Add(time.Hour)
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		data.Webhooks = streamCollection(60, true)
 		data.Webhooks[0].Name = strings.Repeat("x", 8<<20)
