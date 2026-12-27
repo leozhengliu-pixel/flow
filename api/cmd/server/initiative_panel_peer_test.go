@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func seedInitiativePanel(t *testing.T, p syncChangesPair, author domain.User) {
@@ -85,4 +90,57 @@ func TestInitiativeUpdatesDuringPeerLag(t *testing.T) {
 	checkBrowserPeerPage(t, p, handler, clients[0], window+"&cursor="+first.NextCursor, "reply-30", "reply-00")
 	checkBrowserPeerPage(t, p, handler, clients[0], path+"?window=1&update=panel-update-00", "base64-json")
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/initiatives/{id}/updates", window, p.peer.listInitiativeUpdates, "reply-00")
+}
+
+func TestPulseFeedWaitsForInstallation(t *testing.T) {
+	p := newBrowserPeer(t)
+	key := p.data.Workspace.URLKey
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	seedInitiativePanel(t, p, p.data.Viewer)
+	// More than one record fence batch needs the installer's project build.
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.projects", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 250 {
+			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("bulk-%d", i), Name: "Other", TeamIDs: []string{p.data.Teams[0].ID}})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.assertBehind(t)
+	resume := startBrowserInstall(t, p.peer, key)
+	waited, policies, bodies := false, 0, 0
+	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Release the real installer only when this request joins its wait.
+		ctx := context.WithValue(r.Context(), peerReadProbe{}, func() bool {
+			waited = true
+			resume()
+			return false
+		})
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.Contains(q, "workspace_authz_epochs") {
+				policies++
+			}
+			if !strings.Contains(q, "FROM workspace_metadata_records WHERE") || !strings.Contains(strings.SplitN(q, " FROM ", 2)[0], "data") {
+				return
+			}
+			for _, field := range []string{"projects", "projectUpdates", "initiativeUpdates", "users", "savedViews"} {
+				if slices.Contains(args, any(field)) {
+					bodies++
+				}
+			}
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	w := browserPeerGET(t, p, observe, p.admin, "/api/pulse/feed?view=all&limit=30")
+	full := store.SnapshotRecoveryStatsForTesting()["fullReads"] - before
+	if !waited || policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "panel-update-00") {
+		t.Fatalf("waited=%t policy queries=%d body queries=%d full recoveries=%d status=%d", waited, policies, bodies, full, w.Code)
+	}
 }

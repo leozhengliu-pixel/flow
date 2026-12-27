@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,16 @@ func holdBrowserPeer(t *testing.T, p syncChangesPair) http.Handler {
 
 func holdBrowserInstall(t *testing.T, peer *server, key string) {
 	t.Helper()
+	finish := startBrowserInstall(t, peer, key)
+	hold := time.After(3 * time.Second)
+	t.Cleanup(func() {
+		<-hold
+		finish()
+	})
+}
+
+func startBrowserInstall(t *testing.T, peer *server, key string) func() {
+	t.Helper()
 	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(key)); err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +69,9 @@ func holdBrowserInstall(t *testing.T, peer *server, key string) {
 	case <-load.done:
 		t.Fatal("peer installation did not start")
 	}
-	hold := time.After(3 * time.Second)
+	resume := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(func() {
-		<-hold
-		close(release)
+		resume()
 		<-load.done
 		if load.err != nil {
 			t.Error(load.err)
