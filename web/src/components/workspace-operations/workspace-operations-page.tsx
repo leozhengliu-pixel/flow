@@ -14,7 +14,7 @@ import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import { hasFormAnswers } from '@/lib/template-form'
-import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { composerDraftKey, draftCleanup, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
 import { forgetDraft, isDraftOlder, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -74,7 +74,16 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const { t } = useI18n()
   const prepareDiscard = (draft: Draft) => {
     let clear: (() => void) | undefined
-    if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') clear = prepareClear(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
+    const copy = draft.id.startsWith('local:') ? draft : issueCopies.get(draft.id)
+    if (draft.type === 'issue' && copy) {
+      const key = issueDraftPrefix(user, workspace.workspace.id) + copy.id.slice('local:'.length)
+      const id = serverDraftId(copy)
+      const copies = id && [key, ...sources.get(key) ?? []].filter(source => {
+        const value = ClientStorage.get<{ remoteId?: string; clientKey?: string }>(source)
+        return value?.remoteId ? value.remoteId === id : value?.clientKey && value.clientKey === serverDrafts.get(id)?.clientKey
+      }).map(source => draftCleanup(source))
+      clear = copies ? () => copies.forEach(remove => remove()) : prepareClear(key)
+    }
     if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear = prepareClear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
     return () => { clear?.(); forgetDraft(serverDraftId(draft)) }
   }
@@ -90,17 +99,21 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     return draftSources(user, targets)
   }, [workspace, user])
   useLayoutEffect(() => migrateLocalDrafts(user, targets), [user, targets])
-  const localDrafts = readLocalIssueDrafts(workspace)
   const serverDrafts = new Map(workspace.drafts.filter(item => item.userId === user).map(item => [item.id, item]))
   const localComposerDrafts = readLocalComposerDrafts(user, workspace.workspace.id, sources).map<Draft>(local => {
     const remote = serverDrafts.get(serverDraftId(local) ?? '')
     return remote && isDraftOlder(local.updatedAt, remote.updatedAt)
       ? { ...remote, id: local.id, metadata: { ...remote.metadata, remoteId: remote.id } } : local
   })
-  const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
-  const mirroredIds = new Set(localComposerDrafts.map(serverDraftId))
+  const localIssues = readLocalIssueDrafts(workspace)
+  const issueCopies = new Map(localIssues.map(local => [serverDraftId(local), local]))
+  const localDrafts = localIssues.filter(local => {
+    const remote = serverDrafts.get(serverDraftId(local) ?? '')
+    return !remote || isDraftOlder(remote.updatedAt, local.updatedAt)
+  })
+  const mirroredIds = new Set([...localComposerDrafts, ...localDrafts].map(serverDraftId))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
-  const batchDrafts = [...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
+  const batchDrafts = [...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
   const drafts = [...loopDrafts, ...batchDrafts]
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && (draft.metadata?.resourceType ?? 'issue') === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
@@ -251,13 +264,7 @@ function DraftEmptyIllustration() {
 function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   if (typeof localStorage === 'undefined') return []
   const prefix = issueDraftPrefix(data.viewer.id, data.workspace.id)
-  const remoteByTeam = new Map<string, Draft>()
-  for (const item of data.drafts) {
-    if (item.userId !== data.viewer.id || item.type !== 'issue') continue
-    const teamId = typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''
-    const current = remoteByTeam.get(teamId)
-    if (!current || current.updatedAt.localeCompare(item.updatedAt) < 0) remoteByTeam.set(teamId, item)
-  }
+  const remoteByKey = new Map(data.drafts.filter(item => item.userId === data.viewer.id && item.type === 'issue' && item.clientKey).map(item => [item.clientKey, item.id]))
   const drafts: Draft[] = []
   const extra = ClientStorage.getKeys().filter(key => key.startsWith(prefix + 'extra:')).map(key => key.slice(prefix.length))
   for (const teamId of [...data.teams.map(team => team.id), ...extra]) {
@@ -268,15 +275,14 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
     const body = typeof description?.markdown === 'string' ? description.markdown : ''
     if (!title.trim() && !body.trim() && !hasFormAnswers(value.formValues)) continue
     const updatedAt = typeof value.updatedAt === 'string' ? value.updatedAt : new Date().toISOString()
-    const remote = remoteByTeam.get(teamId)
-    if (remote && Date.parse(remote.updatedAt) >= Date.parse(updatedAt)) continue
+    const remoteId = value.remoteId || (typeof value.clientKey === 'string' && remoteByKey.get(value.clientKey))
     drafts.push({
       id: `local:${teamId}`,
       userId: data.viewer.id,
       type: 'issue',
       title,
       body,
-      metadata: { ...value, teamId },
+      metadata: { ...value, teamId, remoteId },
       createdAt: updatedAt,
       updatedAt,
     })

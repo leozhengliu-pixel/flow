@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Drafts lists separate local and server issues for the same team. Discarding one keeps the others.
 - Switching teams before the first autosave keeps the destination team’s earlier draft separate.
 - Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.
 - Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
