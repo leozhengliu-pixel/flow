@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { useEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -33,13 +32,7 @@ vi.mock('@/lib/api', async original => ({
   updateUserSettings: vi.fn(),
 }))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-const mounts = vi.hoisted(() => vi.fn())
-vi.mock('@/components/detail/detail-pane', () => ({
-  DetailPane: ({ issue }: { issue: { title: string } }) => {
-    useEffect(() => { mounts(issue.title) }, [issue.title])
-    return <div data-testid="issue-detail">{issue.title}</div>
-  },
-}))
+vi.mock('@/components/detail/detail-pane', () => ({ DetailPane: ({ issue }: { issue: { title: string } }) => <div data-testid="issue-detail">{issue.title}</div> }))
 
 const READ_AT = '2026-10-02T00:00:00.000Z'
 
@@ -107,29 +100,6 @@ describe('inbox with unreads only', () => {
     await waitFor(() => expect(row('Alpha')).toHaveAttribute('data-read', 'true'))
     expect(titles()).toEqual(['Alpha', 'Bravo', 'Charlie'])
     expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Alpha')
-  })
-
-  it.each(['pause', 'reply key'])('mounts only the first and last issue in a burst ending with a %s', async end => {
-    renderInbox()
-    await screen.findByText('Alpha')
-    const [first, middle, last] = screen.getAllByRole('link')
-    fireEvent.keyDown(first, { key: 'Enter' })
-    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Alpha')
-    await waitFor(() => expect(first).not.toHaveAttribute('aria-disabled'))
-    fireEvent.keyDown(first, { key: 'ArrowDown' })
-    await waitFor(() => expect(middle).not.toHaveAttribute('aria-disabled'))
-    fireEvent.keyDown(middle, { key: 'ArrowDown' })
-    expect(last).toHaveFocus()
-    expect(last).toHaveAttribute('aria-current', 'page')
-    if (end === 'reply key') {
-      const reply = vi.fn(() => screen.getByTestId('issue-detail').textContent)
-      document.addEventListener('keydown', reply, { once: true })
-      fireEvent.keyDown(last, { key: 'r' })
-      expect(reply).toHaveReturnedWith('Charlie')
-    }
-    await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie'))
-    expect(mounts.mock.calls.flat()).toEqual(['Alpha', 'Charlie'])
-    expect(updateInboxNotification).toHaveBeenCalledTimes(3)
   })
 
   it('continues keyboard navigation from the opened notification', async () => {

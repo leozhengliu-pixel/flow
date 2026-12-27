@@ -9,7 +9,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - While the filter menu is open, list updates reuse choices for inactive fields.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
-- Moving quickly through Inbox issues with the arrow keys keeps the current detail visible until the next issue opens.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - The status history of an issue includes the type of each status for members too.
 - After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
