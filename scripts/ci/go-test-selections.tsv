@@ -760,6 +760,7 @@ dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
 dialect	./cmd/server	TestEmailIntakeRetriesWorkspaceRead
 dialect	./cmd/server	TestEmailIssueTriageStaysInItsTeam
+dialect	./cmd/server	TestEmailPreferenceControlsNewMentionMail
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
@@ -1158,6 +1159,7 @@ dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
+dialect	./cmd/server	TestMentionedMemberOpensCommentFromInbox
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
@@ -2122,6 +2124,7 @@ dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
+dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
