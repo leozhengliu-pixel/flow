@@ -777,6 +777,8 @@ dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
+dialect	./cmd/server	TestIssueLockHold343PersonalCreate
+dialect	./cmd/server	TestIssueLockHold343Settings
 dialect	./cmd/server	TestIssueMigrationRollback
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
 dialect	./cmd/server	TestIssueMoveUnicodeLabel
