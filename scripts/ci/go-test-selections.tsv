@@ -984,6 +984,7 @@ dialect	./cmd/server	TestIssueDeleteSelectionAncestorLimit
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionConcurrentLimit
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionGrandparentAudience
 dialect	./cmd/server	TestIssueDeleteSelectionInheritedAudience
 dialect	./cmd/server	TestIssueDeleteSelectionLimit
 dialect	./cmd/server	TestIssueDeleteSelectionLongDescriptions

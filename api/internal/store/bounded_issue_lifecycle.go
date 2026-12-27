@@ -214,12 +214,13 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil
 	}
 	// Discover the explicit targets and their links before walking the family.
-	var linked []string
+	var linked, ancestors []string
 	for _, id := range scope.IssueIDs {
 		p.deleting[id] = true
 		if record, ok := records[id]; ok {
 			if record.issue.ParentID != nil {
 				linked = append(linked, *record.issue.ParentID)
+				ancestors = append(ancestors, *record.issue.ParentID)
 			}
 			for _, relation := range record.issue.Relations {
 				linked = append(linked, relation.IssueID, relation.RelatedIssueID)
@@ -231,6 +232,24 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	}
 	if err := add(linked, false); err != nil {
 		return nil, err
+	}
+	// Include inherited grants in the preimage and the same sorted lock pass.
+	walked := map[string]bool{}
+	for depth := 1; len(ancestors) > 0; depth++ {
+		var next []string
+		for _, id := range ancestors {
+			if parent := records[id].issue.ParentID; !walked[id] && parent != nil && *parent != "" {
+				walked[id] = true
+				next = append(next, *parent)
+			}
+		}
+		if depth >= 63 && len(next) > 0 {
+			return nil, ErrIssueDeleteAncestors
+		}
+		if err := add(next, false); err != nil {
+			return nil, err
+		}
+		ancestors = next
 	}
 	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001, simple)
 	if err != nil {

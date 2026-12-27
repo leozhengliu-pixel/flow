@@ -511,6 +511,55 @@ func TestIssueDeleteSelectionInheritedAudience(t *testing.T) {
 	}
 }
 
+func TestIssueDeleteSelectionGrandparentAudience(t *testing.T) {
+	f := newParentRelationFixture(t)
+	grandparent := f.issue(t, f.admin, "Grandparent", map[string]any{"teamId": f.private})
+	parent := f.issue(t, f.admin, "Parent", map[string]any{"teamId": f.private, "parentId": grandparent})
+	f.share(t, grandparent, "viewer")
+	req := httptest.NewRequest("GET", "/api/realtime/events?workspace="+f.key, nil)
+	req = req.WithContext(context.WithValue(req.Context(), authUserContextKey{}, f.user))
+	for _, single := range []bool{false, true} {
+		child := f.issue(t, f.admin, "Child", map[string]any{"teamId": f.private, "parentId": parent})
+		other := f.issue(t, f.admin, "Other", map[string]any{"teamId": f.private})
+		head := issueGoldenHead(t, f.repository, f.key)
+		var live []domain.RealtimeEvent
+		f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+			if e.Type == "issue.deleted" {
+				live = append(live, e)
+			}
+		})
+		if single {
+			authRequest[any](t, f.admin, "DELETE", f.host.URL+"/api/issues/"+child, nil, f.key, 204)
+		} else {
+			authRequest[any](t, f.admin, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": []string{other, child}}, f.key, 204)
+		}
+		page, err := f.repository.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replay []domain.RealtimeEvent
+		for _, row := range page.Records {
+			e := row.Event
+			replay = append(replay, domain.RealtimeEvent{ID: e.ID, Type: e.Type, AggregateID: e.AggregateID, Payload: e.Payload})
+		}
+		for _, events := range [][]domain.RealtimeEvent{live, replay} {
+			var got []string
+			for _, event := range events {
+				projected, visible, err := f.service.pagedRealtimeEvent(req, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if visible {
+					got = append(got, projected.AggregateID)
+				}
+			}
+			if !slices.Equal(got, []string{child}) {
+				t.Fatalf("single=%t delivered %v, want only %s", single, got, child)
+			}
+		}
+	}
+}
+
 func TestIssueDeleteSelectionAncestorLimit(t *testing.T) {
 	f := newParentRelationFixture(t)
 	ids := selectionRows(t, f, 63)
