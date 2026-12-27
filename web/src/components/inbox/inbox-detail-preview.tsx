@@ -8,6 +8,7 @@ import { IssueOptionsMenu } from '@/components/issue/issue-options-menu'
 import { RelationPicker } from '@/components/issue/relation-picker'
 import { PulseIcon } from '@/components/pulse/pulse-icon'
 import { FlowBellCheckIcon, FlowBellIcon, FlowBranchIcon, FlowFavoriteFilledIcon, FlowFavoriteIcon, FlowIssueIdIcon, FlowOptionsIcon, FlowUrlIcon } from '@/components/issue/flow-header-icons'
+import { toast } from '@/lib/toast'
 import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { DeleteInboxIcon } from './inbox-page-shell'
@@ -126,8 +127,8 @@ function IssueDetailCopyStrip({ issue, href, onCopyLink, data, onUpdate }: { iss
   const copy = (text: string) => { void navigator.clipboard.writeText(text).catch(() => undefined) }
   const copyBranch = () => {
     const branch = configuredIssueBranch(issue, data)
-    if (!onUpdate) return copy(branch)
-    void copyIssueForWork(branch, 'branch', issue, data, onUpdate).catch(() => undefined)
+    void copyIssueForWork(branch, 'branch', issue, data, onUpdate, { onCopied: () => toast.success('Copied to clipboard') })
+      .catch(() => toast.error('Could not write to clipboard'))
   }
   return <div className="issue-command-strip flow-inbox-detail__command-strip"><div className="issue-command-buttons">
     <button className="issue-command-button" type="button" aria-label="Copy issue URL" disabled={!onCopyLink && !href} onClick={() => { if (onCopyLink) onCopyLink(); else if (href) copy(new URL(href, window.location.origin).href) }}><FlowUrlIcon /></button>

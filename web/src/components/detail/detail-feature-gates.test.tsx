@@ -1,3 +1,4 @@
+import { toast } from '@/lib/toast'
 import type { ComponentProps } from 'react'
 import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { ApiError } from '@/lib/api-client'
@@ -256,7 +257,7 @@ it('protects the pending sub-issue', async () => {
   expect(form.querySelector('input[type=file]')).toBeEnabled()
 })
 
-it('starts work after the detail branch shortcut when enabled', async () => {
+function renderBranchShortcut() {
     layout.desktop=true
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -266,7 +267,24 @@ it('starts work after the detail branch shortcut when enabled', async () => {
     data.issues[0].state = data.states.find(state => state.type === 'backlog')!
     const props={issue:data.issues[0],data,comments:[],activities:[],onClose:vi.fn(),onUpdate:vi.fn(),onDelete:vi.fn(),onCreateSubIssue:vi.fn(),onReactIssue:vi.fn(),onComment:vi.fn(),onEditComment:vi.fn(),onDeleteComment:vi.fn(),onReactComment:vi.fn(),onRelation:vi.fn(),onDeleteRelation:vi.fn(),onUpload:vi.fn(),onDeleteAttachment:vi.fn()} as ComponentProps<typeof DetailPane>
     render(<MemoryRouter><I18nProvider><TooltipProvider><DetailPane {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
-    fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true })
+    return { props, writeText, data, press: () => fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true }) }
+}
+
+it('starts work after the detail branch shortcut when enabled', async () => {
+    const { props, writeText, data, press } = renderBranchShortcut()
+    press()
     expect(writeText).toHaveBeenCalledOnce()
     await waitFor(() => expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ stateId: data.states.find(state => state.type === 'started')!.id }))
+})
+
+it('keeps copy success and reports one edit error for the detail branch shortcut', async () => {
+  const { props, press } = renderBranchShortcut()
+  const success = vi.spyOn(toast, 'success').mockReturnValue(0)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  try {
+    vi.mocked(props.onUpdate).mockRejectedValueOnce(new Error('Edit failed'))
+    await act(async () => { press() })
+    expect(success).toHaveBeenCalledExactlyOnceWith('Copied to clipboard')
+    expect(error).toHaveBeenCalledExactlyOnceWith('Could not update issue')
+  } finally { success.mockRestore(); error.mockRestore() }
 })

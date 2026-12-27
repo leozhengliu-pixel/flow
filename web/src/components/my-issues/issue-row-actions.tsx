@@ -141,7 +141,6 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const prompt = () => issue ? issueWorkPrompt(issue, data, url) : renderCodingPrompt(settings?.codingPromptTemplate, { identifier: row.identifier, title: row.title, description: row.description, branchName: branch, url }, { omitBranchName: data.workspaceSettings?.featureFlags?.['suggest-branch-name'] === false })
   const startWork = (kind: 'branch' | 'prompt') => {
     if (issue) void startIssueForWork(kind, issue, data, input => context.onUpdateIssue(row.id, input))
-      .catch(error => toast.error(error.message))
   }
   const copy = async (text: string, message?: string, kind?: 'branch' | 'prompt') => {
     try { await navigator.clipboard.writeText(text) }

@@ -115,8 +115,9 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const canEditIssue=viewerCanEditIssue(issue,data)
   const openProperty=(property:string)=>{const trigger=[...viewRef.current?.querySelectorAll<HTMLButtonElement>(`button[data-property="${property}"]`)??[]].find(button=>button.getClientRects().length>0);trigger?.click()}
   const copyShortcut=(value:string,branch=false)=>{
-    const copied=branch?copyIssueForWork(value,'branch',issue,data,onUpdate):navigator.clipboard.writeText(value)
-    void copied.then(()=>toast.success(t('Copied to clipboard'))).catch(()=>toast.error(t('Could not write to clipboard')))}
+    const onCopied=()=>toast.success(t('Copied to clipboard'))
+    const copied=branch?copyIssueForWork(value,'branch',issue,data,onUpdate,{onCopied}):navigator.clipboard.writeText(value).then(onCopied)
+    void copied.catch(()=>toast.error(t('Could not write to clipboard')))}
   useFlowHotkeys({
     A:()=>openProperty('assignee'), S:()=>openProperty('status'), P:()=>openProperty('priority'), L:()=>openProperty('labels'),
     I:()=>{if(!issue.archivedAt)void onUpdate({assigneeId:issue.assignee?.id===data.viewer.id?'':data.viewer.id}).catch(error=>toast.error(error instanceof Error?error.message:t('Could not update issue')))},

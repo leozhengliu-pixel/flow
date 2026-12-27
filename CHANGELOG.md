@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Copying a branch or prompt now keeps the clipboard confirmation and reports a failed status change once.
 - Re-enabling coding sessions now checks current service availability in the same tab.
 - Branch and prompt copies now check issue status, triage and edit access before starting work.
 - The agent switch and overview now use the same workspace preference as the sidebar.
