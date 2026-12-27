@@ -2068,8 +2068,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
       const sequence = ++historyRefreshSequence.current;
       const failed = () => {
-        if (verifyWorkspace && !signal.aborted && sequence === historyRefreshSequence.current)
-          setIssueHistoryState({key:`${verifyWorkspace}:${issueId}`,loading:false,error:true});
+        if (!signal.aborted && sequence === historyRefreshSequence.current)
+          setIssueHistoryState({key:`${verifyWorkspace ?? data?.workspace.urlKey}:${issueId}`,loading:false,error:true});
       };
       if (verifyWorkspace) {
         const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal).catch(failed);
@@ -2627,6 +2627,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         const held = new Set((dataRef.current?.issues ?? []).map(issue => issue.id));
         const wanted = action.issueIds.filter(id => !gone.has(id) && held.has(id));
         if (gone.size) setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !gone.has(issue.id)) }) : current);
+        if (data.issueCollectionPaged && !wanted.length && !gone.size)
+          setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? { ...current, issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1 } : current);
         if (wanted.length) {
           const returned = new Set<string>();
           for (let start = 0; start < wanted.length; start += 500) {

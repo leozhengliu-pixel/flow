@@ -59,7 +59,7 @@ export function CycleDetailPage({cycle,team,data,onBack,onUpdateCycle,onStartCyc
   const {issues:allCycleIssues,loading,error,retry}=useScopedIssueRecords(data,cycleQuery,cyclePredicate)
   const cycleIssues=useMemo(()=>applyExplorerFilters(allCycleIssues,filters,data),[allCycleIssues,filters,data])
   const graphKey=useMemo(()=>allCycleIssues.map(issue=>JSON.stringify([
-    issue.id, issue.state.id, issue.state.type, issue.estimate, issue.pendingEstimate, issue.startedAt, issue.completedAt, issue.canceledAt,
+    issue.id, issue.state.id, issue.state.type, issue.estimate, issue.pendingEstimate, issue.statusChangedAt, issue.startedAt, issue.completedAt, issue.canceledAt,
     issue.assignee?.id, issue.project?.id, issue.labels.map(label=>label.id)])).sort().join('|'),[allCycleIssues])
   const {timezone,estimateType,estimateAllowZero,estimateCountUnestimated}=resolvedTeamSettings(data.teamSettings,team.id)??{}
   const day=recurrenceDate(undefined,timezone||'UTC').getTime()
