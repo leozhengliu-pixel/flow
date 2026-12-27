@@ -144,7 +144,7 @@ describe('context-aware command menu', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
   })
 
-  it('deletes through the registered selection with one command confirmation', async () => {
+  it.each([false, true])('deletes through the registered selection with one command confirmation (repeated row %s)', async repeated => {
     const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
     onTestFinished(() => { confirm.mockRestore() })
     const rows = [first, second].map((issue, index) => issueToExplorerRow({ ...issue, version: index + 3 }, 'workspace'))
@@ -152,13 +152,21 @@ describe('context-aware command menu', () => {
     const onAction = vi.fn((action: MyIssuesBulkAction, selected: typeof rows, value?: string, confirmDelete?: () => Promise<boolean>) =>
       executeExplorerBulkAction({ action, ids: selected.map(row => row.id), value, confirmDelete, deleteRows: selected, data,
         issuesById: new Map(data.issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues }))
-    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={rows} destructiveActions={['delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={repeated ? [...rows, rows[0]] : rows} destructiveActions={['delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
+    expect(screen.getByLabelText('2 selected issues')).toBeVisible()
     const { user } = setup(getCommandContext())
     await user.click(screen.getByRole('option', { name: /^Delete/ }))
     expect(onDeleteIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], { 'issue-1': 3, 'issue-2': 4 })
     expect(onAction).toHaveBeenCalledOnce()
     expect(onAction.mock.calls[0].slice(0, 2)).toEqual(['delete', rows])
     expect(confirm).toHaveBeenCalledExactlyOnceWith('Delete 2 issues?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))
+  })
+
+  it('offers only Archive for an archive-only selection', () => {
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={[first, second].map(issue => issueToExplorerRow(issue, 'workspace'))} destructiveActions={['archive']} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
+    setup(getCommandContext())
+    expect(screen.getByRole('option', { name: /^Archive/ })).toBeVisible()
+    expect(screen.queryByRole('option', { name: /^Delete/ })).toBeNull()
   })
 
   it('keeps the displayed selection versions when the command menu has newer details', async () => {

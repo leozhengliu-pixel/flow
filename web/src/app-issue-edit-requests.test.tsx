@@ -24,6 +24,12 @@ import * as realtime from '@/lib/shared-realtime'
 import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
+vi.mock('@/lib/route-pages', async original => ({
+  ...await original<typeof import('@/lib/route-pages')>(),
+  AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
+    <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
+}))
+
 // Mount the first page in each populated group, including the board columns.
 vi.mock('react-virtuoso', async original => ({
   ...await original<typeof import('react-virtuoso')>(),
@@ -108,6 +114,10 @@ type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; up
 type Probe = {
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
+  switched?: boolean
+  holdRefresh?: boolean
+  refreshSignal?: AbortSignal | null
+  postSignal?: AbortSignal | null
   preview?: boolean
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
@@ -186,11 +196,14 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   const graph = `/api/cycles/${cycle.id}/graph`
   const groups = records + '/groups'
   let counts: Record<string, number> = {}
+  const removed = new Set<string>()
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams: params } = new URL(url, location.origin)
     if (init.method === 'DELETE') { probe.singles?.push(path); return new Response(null, { status: 204 }) }
     if (path === records + '/batch/delete' && probe.remove) {
+      probe.postSignal = init.signal
       const response = await probe.remove(JSON.parse(String(init.body)), new Headers(init.headers).get('X-Workspace-Key'), init.method)
+      if (response.status === 204) for (const id of JSON.parse(String(init.body)).issueIds) removed.add(id)
       if (response.status === 409) issue = { ...issue, version: 7, title: 'Updated first task' }
       return response
     }
@@ -208,8 +221,8 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     }
     if (!init?.method || init.method === 'GET') counts[key] = (counts[key] ?? 0) + 1
     if (path === '/api/auth/session') return Response.json({ user: viewer })
-    if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }, { workspace: other }] })
-    if (path === records + '/bootstrap') return Response.json(data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
+    if (path === '/api/account/bootstrap') return Response.json({ viewer: probe.switched ? teammate : viewer, workspaces: [{ workspace: data.workspace }, { workspace: other }] })
+    if (path === records + '/bootstrap') return Response.json(probe.switched ? { ...data, viewer: teammate } : data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
     if (path === manifest) return Response.json({ schema: 2, ...authority, ...stamp(), head: String(seq),
       core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1', ...(probe.batches ? ['local-store-outbox-v1'] : [])] : v2 ? capabilities : [] })
     if (path === changes) {
@@ -248,7 +261,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records || path === groups) {
       // No sub-issues. A positive hierarchy probe switches My issues to a tree.
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
-      const rows = [issue, ...rest].filter(item => item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
+      if (path === records && JSON.parse(params.get('filter') ?? 'null')?.field === 'id') {
+        probe.refreshSignal = init.signal
+        if (probe.holdRefresh) return new Promise<Response>(() => {})
+      }
+      const rows = [issue, ...rest].filter(item => !removed.has(item.id) && item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
       if (probe.missingVersion) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
@@ -262,6 +279,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   await act(async () => {
     render(<MemoryRouter initialEntries={[route]}>
+      <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
       <Link to={route}>Return to page</Link>
@@ -928,6 +946,8 @@ it.each([['list', false], ['assigned', false], ['list', true]] as const)('select
   expect(confirm).toHaveBeenCalledTimes(2)
   expect(probe.singles).toEqual([])
   expect(screen.queryByLabelText('2 selected issues')).toBeNull()
+  for (const id of [1, 2]) expect(document.querySelector(`[data-issue-row-id="issue-${id}"]`)).toBeNull()
+  expect(document.querySelector('[data-issue-row-id="issue-3"]')).toBeVisible()
 })
 
 it.each([200, 404, 405, 413, 429, 'missing'] as const)('selection deletion handles %s as one failure', async kind => {
@@ -959,14 +979,14 @@ it.each([false, true])('selection deletion reads a missing version once (failed=
   } else expect(post.mock.calls[0][0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
 })
 
-it('selection deletion from the row context menu stays in the original workspace', async () => {
+it('selection deletion already submitted stays in the original workspace', async () => {
   let finish!: (response: Response) => void
   const post = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
   const { remove, workspace, confirm, probe } = await startSelectionDelete({ remove: post })
   const invalidated = vi.fn()
   window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidated)
   try {
-    await remove(true)
+    await remove()
     expect(post).toHaveBeenCalledExactlyOnceWith({ issueIds: ['issue-1', 'issue-2'], expectedVersions: { 'issue-1': 1, 'issue-2': 1 } }, 'workspace', 'POST')
     expect(confirm).toHaveBeenCalledOnce()
     expect(invalidated).not.toHaveBeenCalled()
@@ -987,4 +1007,75 @@ it('closes an open preview on selection deletion without a realtime event', asyn
   await remove()
   expect(post).toHaveBeenCalledOnce()
   expect(document.querySelector('.issue-view')).toBeNull()
+})
+
+it('deletes only the clicked row from its context menu', async () => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  const { remove, confirm, probe } = await startSelectionDelete({ remove: post })
+  await remove(true)
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(post).not.toHaveBeenCalled()
+  expect(probe.singles).toEqual(['/api/issue-records/issue-1'])
+})
+
+it.each(['none', 'workspace', 'account'])('freezes missing versions before confirmation across a change of %s', async change => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  const { remove, confirm, probe, reads, workspace } = await startSelectionDelete({ remove: post, missingVersion: true })
+  let accept!: (yes: boolean) => void
+  confirm.mockReturnValue(new Promise(resolve => { accept = resolve }))
+  await remove()
+  expect(confirm).toHaveBeenCalledOnce()
+  expect.soft(reads('/api/issue-records/issue-1')).toBe(1)
+  if (change !== 'none') {
+    fireEvent.click(screen.getByText('Switch ' + change))
+    await advance(500)
+    if (change === 'account') {
+      probe.switched = true
+      fireEvent.click(screen.getByText('Sign in'))
+      await advance(1000)
+      expect(screen.queryByText('Sign in')).toBeNull()
+    } else expect(workspace()).toBe('other')
+  }
+  accept(true)
+  await advance(500)
+  expect(probe.singles).toEqual([])
+  if (change === 'none') {
+    expect(reads('/api/issue-records/issue-1')).toBe(1)
+    expect(post.mock.calls[0][0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
+  } else expect(post).not.toHaveBeenCalled()
+})
+
+it.each(['lost', '500', 'timeout'])('reconciles rendered rows after an uncertain delete (%s)', async kind => {
+  const post = vi.fn(async () => {
+    probe.deletedId = 'issue-1'
+    if (kind === 'lost') throw new TypeError('offline')
+    if (kind === 'timeout') return new Promise<Response>(() => {})
+    return new Response(null, { status: 500 })
+  })
+  const probe: Probe = { remove: post }
+  const { remove, error } = await startSelectionDelete(probe)
+  await remove()
+  if (kind === 'timeout') await advance(30_000)
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
+  expect(post).toHaveBeenCalledOnce()
+  expect(probe.refreshSignal).toBeDefined()
+  expect(document.querySelector('[data-issue-row-id="issue-1"]')).toBeNull()
+  expect(document.querySelector('[data-issue-row-id="issue-2"]')).toHaveAttribute('data-selected', 'true')
+  expect(screen.getByLabelText('1 selected issues')).toBeVisible()
+})
+
+it.each(['request', 'refresh'])('releases the selection after a stalled %s', async stage => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  if (stage === 'request') post.mockReturnValueOnce(new Promise(() => {}))
+  else post.mockResolvedValueOnce(new Response(null, { status: 404 }))
+  const { remove, confirm, probe } = await startSelectionDelete({ remove: post, holdRefresh: stage === 'refresh' })
+  await remove()
+  await advance(29_000)
+  const signal = stage === 'request' ? probe.postSignal : probe.refreshSignal
+  expect(signal?.aborted).toBe(false)
+  await advance(1000)
+  expect.soft(signal?.aborted).toBe(true)
+  await remove()
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledTimes(2)
 })

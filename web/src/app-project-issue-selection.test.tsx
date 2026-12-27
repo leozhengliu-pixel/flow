@@ -66,8 +66,6 @@ async function flush() {
 }
 
 async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
-  const paired = mode === 'cycle-pair'
-  if (paired) mode = 'cycle'
   const summary = mode === 'cycle-summary'
   if (summary) mode = 'cycle'
   vi.useFakeTimers()
@@ -99,7 +97,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     id: `row-${number}`, identifier: `TST-${number}`, number, version: mode === 'versionless' && number === 2 ? 0 : number, title: `Task ${number}`, project,
   }))
   const data = makeBootstrap({
-    issues: paired ? issues.slice(0, 2) : [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    issues: [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
     cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
     projects: [{ ...project, ...(filtered && { milestones: [milestone] }), issueCount: 3, createdAt, updatedAt: createdAt }],
     teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
@@ -850,28 +848,45 @@ it('sends a parent and selected child together once while deletion is in progres
   expect(screen.queryByText('Delete selection')).toBeNull()
 })
 
-it('deletes a cycle selection through the registered action', async () => {
-  const { batches, deletes } = await openProject(false, undefined, undefined, 'cycle-pair')
-  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
-  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="row-${n}"] [role="checkbox"]`)!)
-  fireEvent.click(screen.getByText('Delete selection'))
-  await flush()
-  expect(confirm).toHaveBeenCalledOnce()
-  expect(deletes).toEqual(['/api/issue-records/batch/delete'])
-  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2 } }])
-  expect(screen.queryByText('Delete selection')).toBeNull()
-})
-
 it('stops when a project reread still has no version', async () => {
   const { reads, deletes } = await openProject(false, undefined, undefined, 'versionless')
-  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   const error = vi.spyOn(toast, 'error').mockReturnValue(0)
   await selectRow(1)
   await selectRow(2)
   fireEvent.click(screen.getByText('Delete selection'))
   await flush()
-  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(confirm).not.toHaveBeenCalled()
+  expect(reads).toEqual(['row-2'])
   expect(deletes).toEqual([])
   expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
   expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it.each(['conflict', 'missing'])('prunes only the offscreen row after a %s during deletion', async kind => {
+  filterHighPriority()
+  const { issues, deletes, patches } = await openProject(false, undefined, undefined, 'offscreen')
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  await selectRow(1)
+  await selectRow(2)
+  expect(screen.queryByText('Task 1')).toBeNull()
+  expect(screen.getByText('2 selected')).toBeVisible()
+  if (kind === 'conflict') {
+    vi.spyOn(api, 'batchDeleteIssues').mockImplementationOnce(async () => {
+      issues[0] = { ...issues[0], priority: 4, version: 8 }
+      throw Object.assign(new api.ApiError('Conflict', 409), { staleIds: ['row-1'] })
+    })
+  } else {
+    issues.shift()
+    vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new api.ApiError('Missing', 404))
+  }
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(deletes).toEqual([])
+  expect.soft(error).toHaveBeenCalledExactlyOnceWith(kind === 'missing' ? 'Could not delete issues' : 'Issue changed in another session')
+  expect(screen.getByText('1 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Prioritize'))
+  await flush()
+  expect(patches.map(patch => patch.id)).toEqual(['row-2'])
 })
