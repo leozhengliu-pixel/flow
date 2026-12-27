@@ -24,6 +24,7 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	writer, peer := peers.stores[0], peers.servers[1]
 	f := scaleCreateFixture(t, writer, peers.servers[0], peers.first)
 	key, owner := f.data.Workspace.URLKey, f.data.Viewer
+	issue := authRequest[domain.Issue](t, f.admin, "POST", f.host.URL+"/api/issue-records", map[string]string{"title": "Heartbeat", "teamId": f.data.Teams[0].ID}, key, 201)
 	member, user := resourceAccessScaleJoin(t, f, "Member", idgen.New("peer-")+"@example.test", "member", f.data.Teams[0].ID)
 	_, other := resourceAccessScaleJoin(t, f, "Other", idgen.New("other-")+"@example.test", "member", f.data.Teams[0].ID)
 	edit := func(change func(*domain.Bootstrap)) {
@@ -115,12 +116,16 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 			}
 		})
 	}
+	heartbeat := "/api/realtime/presence?issues=paged"
+	beacon := "/api/realtime/presence?workspace=" + key + "&issues=paged"
 	for _, route := range []struct{ path, body string }{
 		{"/api/notifications", ""},
 		{"/api/notifications?id=" + notice, ""},
 		{"/api/pulse/unread", ""},
 		{"/api/pulse/capabilities", ""},
 		{"/api/drafts", ""},
+		{heartbeat, fmt.Sprintf(`{"clientId":"browser","issueId":%q,"route":"/issues","active":true}`, issue.ID)},
+		{beacon, fmt.Sprintf(`{"clientId":"leaving","issueId":%q,"route":"/issues","active":false}`, issue.ID)},
 		{"/api/realtime/presence", `{"clientId":"active","documentId":"current-document"}`},
 		{"/api/recent", `{"type":"project","id":"current-project"}`},
 		{"/api/account/bootstrap", ""},
@@ -131,6 +136,11 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 				method = "POST"
 			}
 			req := request(client, method, route.path, route.body)
+			if route.path == heartbeat {
+				req.Header.Set("X-Flow-Presence", "minimal")
+			} else if route.path == beacon {
+				req.Header.Del("X-Workspace-Key")
+			}
 			group.Go(func() {
 				w := httptest.NewRecorder()
 				peers.second.Config.Handler.ServeHTTP(w, req)
@@ -138,7 +148,7 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 				want := http.StatusOK
 				if removed && route.path != "/api/account/bootstrap" {
 					want = http.StatusForbidden
-				} else if route.path == "/api/recent" {
+				} else if route.path == "/api/recent" || route.path == heartbeat {
 					want = http.StatusNoContent
 				}
 				if w.Code != want {
@@ -206,37 +216,199 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	if state, err := peer.store.WorkspacePeerState(t.Context(), key); err != nil || state.Current {
 		t.Fatalf("peer should still be behind: current=%t err=%v", state.Current, err)
 	}
-	// Change another member's role after workspace admission. The document
-	// stays visible, but both writes must check the admitted policy again.
-	for _, tc := range []struct {
-		path, role, body string
-		handle           http.HandlerFunc
-	}{
-		{"/api/recent", "admin", `{"type":"document","id":"current-document"}`, peer.recordRecentResource},
-		{"/api/realtime/presence", "member", `{"clientId":"later","documentId":"current-document"}`, peer.updatePresence},
-	} {
+	// Only the upsert should remain after the recent target was admitted.
+	mux := http.NewServeMux()
+	var statements []string
+	mux.HandleFunc("POST /api/recent", func(w http.ResponseWriter, r *http.Request) {
+		if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) { statements = append(statements, q) })
+		peer.recordRecentResource(w, r.WithContext(ctx))
+	})
+	w := httptest.NewRecorder()
+	peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, request(f.admin, "POST", "/api/recent", `{"type":"document","id":"current-document"}`))
+	if w.Code != http.StatusNoContent || len(statements) != 1 || !strings.Contains(statements[0], "INSERT INTO recently_viewed") {
+		t.Errorf("recent status %d, handler statements %d", w.Code, len(statements))
+	}
+	for _, moves := range []int{1, 2} {
+		attempts := 0
 		mux := http.NewServeMux()
-		dispatched := false
-		mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
-			dispatched = true
-			if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, tc.role); err != nil {
-				t.Fatal(err)
+		mux.HandleFunc("POST /api/realtime/presence", func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts <= moves {
+				role := "admin"
+				if moves == 1 || attempts == 2 {
+					role = "member"
+				}
+				if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, role); err != nil {
+					t.Fatal(err)
+				}
 			}
-			tc.handle(w, r)
+			peer.updatePresence(w, r)
 		})
 		w := httptest.NewRecorder()
-		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, request(f.admin, "POST", tc.path, tc.body))
-		if !dispatched || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
-			t.Errorf("%s after policy change: dispatched=%t, status %d", tc.path, dispatched, w.Code)
+		req := request(f.admin, "POST", "/api/realtime/presence", fmt.Sprintf(`{"clientId":"later-%d","documentId":"current-document"}`, moves))
+		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, req)
+		if attempts != 2 || moves == 1 && (w.Code != 200 || !strings.Contains(w.Body.String(), "later-1")) ||
+			moves == 2 && (w.Code != 503 || w.Header().Get("Retry-After") == "") {
+			t.Errorf("presence after %d changes: attempts %d status %d", moves, attempts, w.Code)
 		}
+	}
+	roster, err := peer.snapshotPresence(t.Context(), key)
+	if err != nil || slices.ContainsFunc(roster, func(p domain.Presence) bool { return p.ClientID == "later-2" }) {
+		t.Errorf("unexpected publication after second change: %v", err)
 	}
 	for _, viewer := range []domain.User{owner, user} {
 		recent, err := writer.RecentResources(t.Context(), f.data.Workspace.ID, viewer.ID, 10)
-		if slices.ContainsFunc(recent, func(r domain.RecentResource) bool { return r.ResourceID == "current-document" }) {
-			t.Error("recent document committed across a policy change")
+		if slices.ContainsFunc(recent, func(r domain.RecentResource) bool { return r.ResourceID == "current-document" }) != (viewer.ID == owner.ID) {
+			t.Error("unexpected recent document")
 		}
 		if err != nil || slices.ContainsFunc(recent, func(r domain.RecentResource) bool { return r.ResourceID == project }) != (viewer.ID == owner.ID) {
 			t.Errorf("unexpected recently viewed projects for %s: %v", viewer.ID, err)
 		}
 	}
+	// A bulk change needs an installation. No project payload should be
+	// fetched while waiting for the worker already holding this workspace.
+	edit(func(data *domain.Bootstrap) {
+		for i := range data.Projects {
+			data.Projects[i].Description = "bulk update"
+		}
+	})
+	bodies := 0
+	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
+	req := request(f.admin, "GET", "/api/pulse/unread", "")
+	ctx := store.WithSQLStatementArgsObserverForTesting(req.Context(), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_metadata_records WHERE") && (strings.Contains(q, " THEN data") || strings.Contains(q, "CAST(data AS BLOB)") || strings.Contains(q, "record_key,data")) {
+			for _, arg := range args {
+				if arg == "projects" {
+					if strings.Contains(q, "record_key IN (") {
+						bodies += len(args) - 3
+					} else {
+						bodies++
+					}
+				}
+			}
+		}
+	})
+	w = httptest.NewRecorder()
+	peers.second.Config.Handler.ServeHTTP(w, req.WithContext(ctx))
+	full := store.SnapshotRecoveryStatsForTesting()["fullReads"] - before
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" || bodies != 0 || full != 0 {
+		t.Errorf("bulk project update: status=%d project body reads=%d full recoveries=%d", w.Code, bodies, full)
+	}
+
+}
+
+func TestPersonalInboxFirstInstall(t *testing.T) {
+	peers := newScalePeerServers(t)
+	peers.stopListening(1)
+	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
+	key := f.data.Workspace.URLKey
+	if peers.stores[1].HasWorkspace(key) {
+		t.Fatal("expected a workspace awaiting first installation")
+	}
+	authRequest[store.NotificationPage](t, f.admin, "GET", peers.second.URL+"/api/notifications", nil, key, http.StatusOK)
+	if peers.stores[1].HasWorkspace(key) {
+		t.Fatal("Inbox installed the workspace")
+	}
+}
+
+func TestPersonalReadRetry(t *testing.T) {
+	peers := newScalePeerServers(t)
+	peers.stopListening(1)
+	writer, peer := peers.stores[0], peers.servers[1]
+	f := scaleCreateFixture(t, writer, peers.servers[0], peers.first)
+	key := f.data.Workspace.URLKey
+	_, other := resourceAccessScaleJoin(t, f, "Other", idgen.New("other-")+"@example.test", "member", f.data.Teams[0].ID)
+	if err := peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, handler http.HandlerFunc, observe func(string)) *httptest.ResponseRecorder {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET "+path, handler)
+		ctx := store.WithSQLStatementObserver(t.Context(), observe)
+		req := httptest.NewRequestWithContext(ctx, "GET", peers.second.URL+path, nil)
+		req.Header.Set("X-Workspace-Key", key)
+		for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, req)
+		return w
+	}
+	role := "member"
+	move := func(t *testing.T) {
+		role = map[string]string{"member": "admin", "admin": "member"}[role]
+		if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, changes := range []int{1, 2} {
+		t.Run(fmt.Sprintf("drafts-%d", changes), func(t *testing.T) {
+			pages, moved := 0, 0
+			w := get("/api/drafts", peer.listDrafts, func(q string) {
+				if strings.Contains(q, "field='drafts'") && strings.Contains(q, "ORDER BY collection_order,record_key LIMIT") {
+					pages++
+				}
+				if pages > moved && moved < changes && strings.Contains(q, "workspace_authz_epochs") {
+					moved++
+					move(t)
+				}
+			})
+			if pages != 2 || moved != changes || changes == 1 && w.Code != 200 || changes == 2 && (w.Code != 503 || w.Header().Get("Retry-After") == "") {
+				t.Errorf("draft pages=%d changes=%d status=%d", pages, moved, w.Code)
+			}
+		})
+	}
+	t.Run("pulse-release", func(t *testing.T) {
+		if err := peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
+		var used []int
+		moved := false
+		w := get("/api/pulse/unread", func(w http.ResponseWriter, r *http.Request) {
+			used = append(used, peer.store.MetadataWorkUsedForTesting())
+			peer.getPulseUnread(w, r)
+		}, func(q string) {
+			if len(used) == 1 && !moved && strings.Contains(q, "FROM auth_sessions s JOIN auth_users") {
+				moved = true
+				move(t)
+			}
+		})
+		if !moved || w.Code != 200 || len(used) != 2 || used[1] > used[0] {
+			t.Errorf("Pulse work at dispatch %v, changed=%t status=%d", used, moved, w.Code)
+		}
+	})
+	t.Run("reused-key", func(t *testing.T) {
+		original := len(f.resources.workspaces)
+		create := func(urlKey string) domain.Workspace {
+			data := authRequest[domain.Bootstrap](t, f.admin, "POST", f.host.URL+"/api/workspaces", map[string]any{"name": "Personal", "urlKey": urlKey, "tutorial": false}, "", 201)
+			f.resources.workspaces = append(f.resources.workspaces, data.Workspace.URLKey)
+			return data.Workspace
+		}
+		first := create(normalizeWorkspaceKey(idgen.New("original-")))
+		key = first.URLKey
+		attempts := 0
+		w := get("/api/drafts", func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts != 1 {
+				t.Error("dispatched a retry to the replacement workspace")
+				return
+			}
+			moved := authRequest[domain.Bootstrap](t, f.admin, "PATCH", f.host.URL+"/api/workspaces/"+key, map[string]string{"urlKey": normalizeWorkspaceKey(idgen.New("moved-")), "name": "Moved"}, key, 200)
+			f.resources.workspaces[original] = moved.Workspace.URLKey
+			second := create(key)
+			if second.URLKey != key || second.ID == first.ID {
+				t.Fatal("key was not reused")
+			}
+			read := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			if !peer.retryIssueRead(w, read.request.Context(), read) {
+				t.Fatal("retry did not run")
+			}
+		}, nil)
+		if attempts != 1 || w.Code != http.StatusForbidden {
+			t.Errorf("reused key: attempts=%d status=%d", attempts, w.Code)
+		}
+	})
 }
