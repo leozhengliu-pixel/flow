@@ -396,7 +396,7 @@ import { useExitPresence } from '@/components/ui/motion';
 import { PeopleProvider } from '@/components/property/people-provider'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
-import { clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
+import { clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
@@ -1000,10 +1000,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   });
   const recordedResource = useRef("");
   const loadedWorkspaceKey = data?.workspace.urlKey;
-  useEffect(() => {
-    // Warm the composer during bootstrap, before the keyboard shortcut can open it.
-    if (requestedWorkspaceKey && !localStartup) void CreateIssueDialog.preload().catch(() => undefined);
-  }, [requestedWorkspaceKey, localStartup]);
   // Pointing at a project or document link starts loading the body the paged
   // workspace data left out, so the page can open with it.
   const prefetchedDocuments = useRef(new Set<string>());
@@ -1077,15 +1073,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [route, data, translateTitle, location.pathname, pagedInboxUnread]);
   useEffect(() => {
     if (!loadedWorkspaceKey) return;
-    const retainedIssues = Boolean(localCheckpointRef.current);
-    // For a large retained list, load the editor when a row gets pointer or
-    // keyboard focus. Keep its modules out of the list's idle heap.
-    const preloadOnIdle = !retainedIssues || (dataRef.current?.issues.length ?? 0) <= LOCAL_STARTUP_ISSUE_LIMIT;
-    const warmDetails = () => {
-      void DetailPane.preload().catch(() => undefined);
-      void CreateIssueDialog.preload().catch(() => undefined);
-      if (!retainedIssues) void ProjectDetailPage.preload().catch(() => undefined);
-    };
     const onIntent = (event: Event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
@@ -1095,19 +1082,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (link instanceof HTMLAnchorElement) prefetchResourceBody(link.pathname);
       if (target.closest('.sidebar-compose, .phone-create-issue, [data-board-add-issue]')) void CreateIssueDialog.preload().catch(() => undefined);
     };
-    const idle = typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function';
-    let timer: number | undefined;
-    if (renderedStartup && preloadOnIdle) timer = idle ? window.requestIdleCallback(warmDetails, { timeout: 1500 }) : window.setTimeout(warmDetails, 500);
     document.addEventListener('pointerover', onIntent, { passive: true });
     document.addEventListener('focusin', onIntent);
     return () => {
-      if (timer !== undefined) {
-        if (idle) window.cancelIdleCallback(timer); else window.clearTimeout(timer);
-      }
       document.removeEventListener('pointerover', onIntent);
       document.removeEventListener('focusin', onIntent);
     };
-  }, [loadedWorkspaceKey, renderedStartup, prefetchResourceBody]);
+  }, [loadedWorkspaceKey, prefetchResourceBody]);
   const loadAccount = useCallback(async () => {
     const viewerId = sessionViewerRef.current;
     setError(false);
