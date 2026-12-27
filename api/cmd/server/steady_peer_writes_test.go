@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,13 +136,15 @@ func TestRequestNeedsCopyOfItsOwnFirstProbe(t *testing.T) {
 					return
 				}
 				p.addSteadyLabel(t, "Steady late.")
-				started.Store(true)
+				waiting := make(chan struct{})
+				signal := sync.OnceFunc(func() { close(waiting) })
+				ctx := context.WithValue(t.Context(), peerReadProbe{}, func() bool { started.Store(true); signal(); return false })
 				go func() {
-					err := p.reader.ensureCurrentWorkspace(t.Context(), p.workspace)
+					err := p.reader.ensureCurrentWorkspace(ctx, p.workspace)
+					signal()
 					joined <- outcome{err, p.copyHasLabel("Steady late.")}
 				}()
-				// Let it reach the refresh that is still running.
-				time.Sleep(200 * time.Millisecond)
+				<-waiting
 			}
 			p.builds.Store(0)
 			p.addSteadyLabel(t, "Steady first.")
