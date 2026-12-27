@@ -57,26 +57,18 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 	named := func(kind, resource, update string) (string, string, string) {
 		switch kind {
 		case "project", "initiative":
-			if verb == "created" {
-				return kind + ".commented", resource, update
+			prefix := kind + "."
+			if update != "" {
+				prefix += "update_"
 			}
-			return kind + ".comment_" + verb, resource, update
-		case "project_update", "initiative_update":
-			prefix := kind[:len(kind)-len("_update")]
 			if verb == "created" {
-				return prefix + ".update_commented", resource, update
+				return prefix + "commented", resource, update
 			}
-			return prefix + ".update_comment_" + verb, resource, update
+			return prefix + "comment_" + verb, resource, update
 		case "document":
 			return "document.comment_" + verb, resource, update
 		}
 		return "comment." + verb, resource, update
-	}
-	contentKind := func(resource string) string {
-		if slices.ContainsFunc(data.Documents, func(document domain.Document) bool { return document.ID == resource }) {
-			return "document"
-		}
-		return "issue"
 	}
 	if operation == "create" {
 		if issue, err := mcpFindIssue(data, targetID); err == nil {
@@ -98,14 +90,9 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 				return named("document", document.ID, "")
 			}
 		}
-		for projectID, updates := range data.ProjectUpdates {
-			if slices.ContainsFunc(updates, func(update domain.ProjectUpdate) bool { return update.ID == targetID }) {
-				return named("project_update", projectID, targetID)
-			}
-		}
-		for initiativeID, updates := range data.InitiativeUpdates {
-			if slices.ContainsFunc(updates, func(update domain.InitiativeUpdate) bool { return update.ID == targetID }) {
-				return named("initiative_update", initiativeID, targetID)
+		for _, update := range appendProjectAndInitiativeUpdates(data) {
+			if update.ID == targetID {
+				return named(update.Type, update.ParentID, targetID)
 			}
 		}
 		// A milestone keeps its comments under its own ID.
@@ -116,7 +103,10 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 	}
 	for resource, comments := range data.Comments {
 		if has(comments) {
-			return named(contentKind(resource), resource, "")
+			if slices.ContainsFunc(data.Documents, func(d domain.Document) bool { return d.ID == resource }) {
+				return named("document", resource, "")
+			}
+			return named("issue", resource, "")
 		}
 	}
 	for _, project := range data.Projects {
@@ -129,18 +119,9 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 			return named("initiative", initiative.ID, "")
 		}
 	}
-	for projectID, updates := range data.ProjectUpdates {
-		for _, update := range updates {
-			if has(update.Comments) {
-				return named("project_update", projectID, update.ID)
-			}
-		}
-	}
-	for initiativeID, updates := range data.InitiativeUpdates {
-		for _, update := range updates {
-			if has(update.Comments) {
-				return named("initiative_update", initiativeID, update.ID)
-			}
+	for _, update := range appendProjectAndInitiativeUpdates(data) {
+		if has(update.Comments) {
+			return named(update.Type, update.ParentID, update.ID)
 		}
 	}
 	return named("issue", targetID, "")
@@ -162,7 +143,8 @@ func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
 // front of the REST route for it (authorizeCommentTool). The check of the
 // comment itself is made in the write.
 type commentToolWrite struct {
-	key domain.APIKey
+	request *http.Request
+	key     domain.APIKey
 	// person, role and teams are set when an application acts for a person.
 	person *domain.User
 	role   string
@@ -224,6 +206,7 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 	if err != nil {
 		return write, err
 	}
+	write.request = request
 	if write.person == nil {
 		return write, s.authorizeMCPRequest(request, actor)
 	}

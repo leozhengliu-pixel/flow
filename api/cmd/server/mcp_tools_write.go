@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1114,39 +1116,104 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 	if body == "" {
 		return nil, fmt.Errorf("body is required")
 	}
-	id := stringArg(args, "id")
-	parentID := stringArg(args, "parentId")
-	if id != "" {
-		// Models sometimes pass the issue (ID or identifier such as DEV-14) as the
-		// comment id; when no comment matches, post a new comment on that issue.
-		if !mcpCommentVisible(data, id) && parentID == "" {
-			if issue, err := mcpFindIssue(data, id); err == nil {
-				return s.mutateAnyComment(ctx, actor, data, issue.ID, body, objectArg(args, "bodyData"), "create")
+	id, reply := stringArg(args, "id"), stringArg(args, "parentId")
+	ref, only := firstNonEmpty(id, reply), stringArg(args, "statusUpdateType")
+	doc, update, initiative := stringArg(args, "documentId"), stringArg(args, "statusUpdateId"), stringArg(args, "initiativeId")
+	if only != "" && (update == "" || ref != "") {
+		return nil, fmt.Errorf("statusUpdateType requires a status update parent")
+	}
+	save := func(target, operation string) (any, error) {
+		return s.mutateAnyComment(ctx, actor, data, target, body, objectArg(args, "bodyData"), operation)
+	}
+	missing, operation := errors.New("comment parent not found"), "create"
+	var comment domain.Comment
+	if ref != "" {
+		operation, missing = "reply", errors.New("comment not found")
+		if id != "" {
+			operation = "update"
+		}
+		if mcpCommentVisible(data, ref) {
+			return save(ref, operation)
+		}
+		// Models sometimes pass an issue ID or identifier as the comment ID.
+		if issue, err := mcpFindIssue(data, ref); reply == "" && err == nil {
+			return save(issue.ID, "create")
+		}
+		var err error
+		doc, comment, err = s.store.CommentResource(ctx, actor.WorkspaceKey, ref)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, workspaceProjectionError{cause: err}
+		}
+		update, initiative = "", ""
+	} else {
+		for _, key := range []string{"issueId", "projectId", "initiativeId", "documentId", "milestoneId", "statusUpdateId"} {
+			if value := stringArg(args, key); value != "" {
+				if ref != "" {
+					return nil, fmt.Errorf("provide exactly one comment parent")
+				}
+				ref = value
 			}
 		}
-		return s.mutateAnyComment(ctx, actor, data, id, body, objectArg(args, "bodyData"), "update")
-	}
-	if parentID != "" {
-		return s.mutateAnyComment(ctx, actor, data, parentID, body, objectArg(args, "bodyData"), "reply")
-	}
-	parents := []string{"issueId", "projectId", "initiativeId", "documentId", "milestoneId", "statusUpdateId"}
-	parent := ""
-	for _, key := range parents {
-		if value := stringArg(args, key); value != "" {
-			if parent != "" {
-				return nil, fmt.Errorf("provide exactly one comment parent")
+		if ref == "" {
+			return nil, fmt.Errorf("comment parent is required")
+		}
+		if doc == "" && initiative == "" && update == "" {
+			if issue, err := mcpFindIssue(data, ref); err == nil {
+				ref = issue.ID
 			}
-			parent = value
+			return save(ref, "create")
 		}
 	}
-	if parent == "" {
-		return nil, fmt.Errorf("comment parent is required")
+	if doc != "" {
+		read, err := s.store.BeginDocumentRead(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, store.DocumentReadRequest{Ref: doc, PointPolicy: true, AuthorizationOnly: true, SkipProjects: true})
+		if err != nil {
+			return nil, toolAccessError(err, missing)
+		}
+		defer read.Close()
+		item, err := documentByID(&read.Data, doc)
+		if err != nil || s.requestDocumentRole(ctx, read.Data, *item) == "none" {
+			return nil, missing
+		}
+		data.Documents = []domain.Document{*item}
+		if operation == "create" {
+			ref = item.ID
+		} else {
+			data.Comments[item.ID] = []domain.Comment{comment}
+		}
+	} else {
+		read, ok, err := s.store.BeginPulseSourceRead(ctx, actor.WorkspaceKey)
+		if err != nil || !ok {
+			return nil, toolAccessError(err, missing)
+		}
+		defer read.Close()
+		if err := read.LoadCommentTargets(ctx, update, firstNonEmpty(id, reply)); err != nil {
+			return nil, workspaceProjectionError{cause: err}
+		}
+		access := toolAccess(ctx)
+		if access == nil {
+			access = &toolWriteAccess{view: data, key: actor.APIKey}
+		}
+		projectVisible := func(id string) bool { return resourceExists(&data, "project", id) }
+		for _, item := range read.Snapshot.Initiatives {
+			if access.view.ViewerRole != "guest" && initiativeInTeams(item, access.view.ViewerRole, access.team, projectVisible) {
+				data.Initiatives = append(data.Initiatives, item)
+			}
+		}
+		data.ProjectUpdates, data.InitiativeUpdates = read.Snapshot.ProjectUpdates, read.Snapshot.InitiativeUpdates
+		filterApplicationScopeProjection(&data, actor.APIKey)
+		if initiative != "" {
+			item, err := mcpFindInitiative(data, initiative)
+			if err != nil {
+				return nil, missing
+			}
+			ref = item.ID
+		} else if update != "" && !slices.ContainsFunc(appendProjectAndInitiativeUpdates(data), func(u mcpStatusUpdate) bool {
+			return u.ID == update && (only == "" || only == u.Type) && resourceExists(&data, u.Type, u.ParentID)
+		}) {
+			return nil, missing
+		}
 	}
-	// The mutation matches issues by ID; models pass identifiers such as DEV-24.
-	if issue, err := mcpFindIssue(data, parent); err == nil {
-		parent = issue.ID
-	}
-	return s.mutateAnyComment(ctx, actor, data, parent, body, objectArg(args, "bodyData"), "create")
+	return save(ref, operation)
 }
 
 func (s *server) deleteMCPComment(ctx context.Context, actor mcpActor, id string) (any, error) {
@@ -1213,15 +1280,46 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	case "delete":
 		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, "", http.MethodDelete, nil)
 	default:
-		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, updateID, http.MethodPost, map[string]any{"body": body})
+		var input any = map[string]any{"body": body}
+		if updateID != "" || eventType == "initiative.commented" || eventType == "document.comment_created" {
+			input = domain.CommentCreateInput{Body: body, BodyData: bodyData, ParentID: optionalString(payload.CommentID)}
+		}
+		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, updateID, http.MethodPost, input)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if operation != "delete" && (updateID != "" || strings.HasPrefix(eventType, "document.") || strings.HasPrefix(eventType, "initiative.")) {
+		handlers := map[string]http.HandlerFunc{
+			"document.comment_created": s.createDocumentComment, "initiative.commented": s.createInitiativeComment,
+			"project.update_commented": s.createProjectUpdateComment, "initiative.update_commented": s.createInitiativeUpdateComment,
+			"document.comment_updated": s.updateDocumentComment, "initiative.comment_updated": s.updateInitiativeComment,
+		}
+		if handler := handlers[eventType]; handler != nil && (operation != "update" || write.person == nil) {
+			response := newToolRecorder(write.request)
+			handler(response, write.request)
+			if response.Code >= 400 {
+				return response.result()
+			}
+			var out struct {
+				domain.Comment
+				Comments []domain.Comment
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+				return nil, err
+			}
+			if len(out.Comments) > 0 {
+				out.Comment = out.Comments[len(out.Comments)-1]
+			}
+			return s.mentionReport(ctx, data, out.Comment, appMentions), nil
+		}
 	}
 	if (operation == "create" || operation == "reply") && store.IsIssueDiscussionMutation(ctx) {
 		ctx = store.WithIssueAncestorInputs(ctx)
 	} else if strings.HasPrefix(eventType, "document.") {
 		ctx = documentContentScope(ctx, aggregateID)
+	} else if eventType == "initiative.comment_updated" {
+		ctx = projectRecordScope(ctx, "initiative", "comment", aggregateID, payload)
 	} else if updateID != "" && (operation == "update" || operation == "delete") {
 		kind, _, _ := strings.Cut(eventType, ".")
 		ctx = projectRecordScope(ctx, kind, "update", aggregateID, payload)
@@ -1277,18 +1375,16 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 				return err
 			}
 		}
-		for key, updates := range next.ProjectUpdates {
-			for index := range updates {
-				if found, err := findIn("", store.CommentsOf(&updates[index].Comments)); found || err != nil {
-					next.ProjectUpdates[key] = updates
+		for i := range next.ProjectUpdates[aggregateID] {
+			if update := &next.ProjectUpdates[aggregateID][i]; update.ID == updateID {
+				if found, err := findIn("", store.CommentsOf(&update.Comments)); found || err != nil {
 					return err
 				}
 			}
 		}
-		for key, updates := range next.InitiativeUpdates {
-			for index := range updates {
-				if found, err := findIn("", store.CommentsOf(&updates[index].Comments)); found || err != nil {
-					next.InitiativeUpdates[key] = updates
+		for i := range next.InitiativeUpdates[aggregateID] {
+			if update := &next.InitiativeUpdates[aggregateID][i]; update.ID == updateID {
+				if found, err := findIn("", store.CommentsOf(&update.Comments)); found || err != nil {
 					return err
 				}
 			}
@@ -1304,46 +1400,11 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 				store.ChildrenOf(project).AddComment(result)
 				return nil
 			}
-			if initiative, err := initiativeByID(next, targetID); err == nil {
-				result = newMCPComment(next.Viewer, body, bodyData, nil)
-				initiative.Comments = append(initiative.Comments, result)
-				return nil
-			}
-			for _, document := range next.Documents {
-				if equalFoldAny(targetID, document.ID, document.SlugID) {
-					if !write.allows(s, next, document.ID, domain.Comment{}, operation) {
-						return store.ErrAuthForbidden
-					}
-					result = newMCPComment(next.Viewer, body, bodyData, nil)
-					next.Comments[document.ID] = append(next.Comments[document.ID], result)
-					return nil
-				}
-			}
 			for _, project := range next.Projects {
 				for _, milestone := range store.ChildrenOf(&project).Milestones() {
 					if milestone.ID == targetID {
 						result = newMCPComment(next.Viewer, body, bodyData, nil)
 						next.Comments[targetID] = append(next.Comments[targetID], result)
-						return nil
-					}
-				}
-			}
-			for key, updates := range next.ProjectUpdates {
-				for index := range updates {
-					if updates[index].ID == targetID {
-						result = newMCPComment(next.Viewer, body, bodyData, nil)
-						updates[index].Comments = append(updates[index].Comments, result)
-						next.ProjectUpdates[key] = updates
-						return nil
-					}
-				}
-			}
-			for key, updates := range next.InitiativeUpdates {
-				for index := range updates {
-					if updates[index].ID == targetID {
-						result = newMCPComment(next.Viewer, body, bodyData, nil)
-						updates[index].Comments = append(updates[index].Comments, result)
-						next.InitiativeUpdates[key] = updates
 						return nil
 					}
 				}

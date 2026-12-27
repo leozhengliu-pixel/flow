@@ -109,7 +109,8 @@
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
-        "POST /api/initiatives/{id}/comments (server/main.go:1056)"
+        "POST /api/initiatives/{id}/comments (server/main.go:1056)",
+        "server/server.mutateAnyComment"
       ]
     },
     "createInitiativeReminder": {
@@ -161,7 +162,8 @@
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
-        "POST /api/initiatives/{id}/updates/{updateId}/comments (server/main.go:1065)"
+        "POST /api/initiatives/{id}/updates/{updateId}/comments (server/main.go:1065)",
+        "server/server.mutateAnyComment"
       ]
     },
     "createIssue": {
@@ -301,7 +303,8 @@
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
-        "POST /api/projects/{id}/updates/{updateId}/comments (server/main.go:1045)"
+        "POST /api/projects/{id}/updates/{updateId}/comments (server/main.go:1045)",
+        "server/server.mutateAnyComment"
       ]
     },
     "createRelation": {
@@ -756,7 +759,8 @@
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
-        "PATCH /api/initiatives/{id}/comments/{commentId} (server/main.go:1057)"
+        "PATCH /api/initiatives/{id}/comments/{commentId} (server/main.go:1057)",
+        "server/server.mutateAnyComment"
       ]
     },
     "updateInitiativeResource": {
