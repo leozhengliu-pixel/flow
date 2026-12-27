@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -425,6 +426,32 @@ func TestBatchLabelIntentRevoked(t *testing.T) {
 	}
 }
 
+// The fallback PATCH path must re-evaluate a group move, including with an empty inbox.
+func TestIssueLabelIntentFallbackPeer(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Notifications, data.NotificationDeliveries = nil, nil
+		data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "color", ResourceType: "issue", Name: "Color"})
+		old := domain.IssueLabel{ID: "first-color", Name: "First", GroupID: "color", Scope: "workspace"}
+		data.Labels = append(data.Labels, old, domain.IssueLabel{ID: "next-color", Name: "Next", Scope: "workspace"})
+		issue, _ := issueByID(data, id)
+		issue.Labels = []domain.IssueLabel{old}
+	}
+	s := f.reset(t, "warm")
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.regroup", "", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Labels {
+			if data.Labels[i].ID == "next-color" {
+				data.Labels[i].GroupID = "color"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkIntentIssue(t, f.patch(s, f.data.Viewer, nil, id, map[string]any{"addedLabelIds": []string{"next-color"}}, false), 2, "next-color")
+}
+
 // A stale replica must match the current name or ID and evict only the live sibling.
 func TestBatchLabelIntentPeerSLA(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
@@ -500,9 +527,12 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 			}
 			count := func(field string) (int, int) {
 				s := f.reset(t, "installed")
+				var mu sync.Mutex
 				var total, selected int
 				groups := map[string]int{}
 				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					mu.Lock()
+					defer mu.Unlock()
 					total++
 					switch {
 					case strings.HasPrefix(q, "SELECT") && strings.Contains(q, " FROM issue_records ") && (strings.Contains(q, " AS row_bytes") || strings.HasPrefix(q, "SELECT CASE WHEN ") || strings.HasPrefix(q, "SELECT COUNT(*),COALESCE(MAX(") || strings.HasPrefix(q, "SELECT id,collection_order,data FROM") || strings.HasPrefix(q, "SELECT id,data FROM") || strings.HasPrefix(q, "SELECT data FROM")):
@@ -534,6 +564,8 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 					}
 					checkBatchLabels(t, f.batchRequest(ctx, s, f.data.Viewer, nil, ids, update, nil, false), want, 2)
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				t.Logf("%s selected=%d total=%d groups=%v", field, selected, total, groups)
 				if len(groups) != 4 || groups["history"] < 2 || groups["issue reads"] < 2 {
 					t.Fatalf("incomplete count %v", groups)

@@ -1004,6 +1004,7 @@ dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
 dialect	./cmd/server	TestIssueLabelIntentDeliveries
+dialect	./cmd/server	TestIssueLabelIntentFallbackPeer
 dialect	./cmd/server	TestIssueLabelIntentHistory
 dialect	./cmd/server	TestIssueLabelIntentOldPeer
 dialect	./cmd/server	TestIssueLabelIntentReplay

@@ -794,12 +794,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			}) {
 				return ErrSeparateIssueEdits
 			}
-			if callbackErr != nil {
-				return cmp.Or(checkAccess(), callbackErr)
-			}
 		}
 		if callbackErr != nil {
-			return callbackErr
+			return cmp.Or(checkAccess(), callbackErr)
 		}
 		if len(beforeCallback.Issues) > len(keys) {
 			if len(data.Issues) != len(beforeCallback.Issues) || !reflect.DeepEqual(data.Issues[len(keys):], beforeCallback.Issues[len(keys):]) {

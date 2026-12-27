@@ -6967,10 +6967,30 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		changes["snoozedUntil"] = *input.SnoozedUntil
 	}
 	if input.EditsLabels() {
-		next, err := editedIssueLabels(data, *issue, input)
-		if err != nil {
-			return nil, err
+		next := []domain.IssueLabel{}
+		added := labelsByID(data, input.AddedLabelIDs)
+		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) || !labelsAvailableToTeam(data, added, issue.Team.ID) {
+			return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 		}
+		for _, id := range input.RemovedLabelIDs {
+			if label := labelByID(data, id); label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) {
+				return nil, fmt.Errorf("%w: invalid label removal", errInvalid)
+			}
+		}
+		for _, old := range issue.Labels {
+			if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
+				continue
+			}
+			if current := labelByID(data, old.ID); current != nil {
+				old = *current
+				old.IssueCount = 0
+				if old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
+					continue
+				}
+			}
+			next = append(next, old)
+		}
+		next = append(next, added...)
 		if !sameStringSet(issueLabelIDs(next), issueLabelIDs(issue.Labels)) {
 			issue.Labels = next
 			changes["labels"] = strings.Join(issueLabelIDs(next), ",")
@@ -7849,36 +7869,6 @@ func optionalString(value string) *string {
 func slug(value string) string {
 	return domain.Slugify(value)
 }
-
-// Resolve membership against the locked issue and current directory on every attempt.
-func editedIssueLabels(data *domain.Bootstrap, issue domain.Issue, input domain.IssueUpdateInput) ([]domain.IssueLabel, error) {
-	next := []domain.IssueLabel{}
-	added := labelsByID(data, input.AddedLabelIDs)
-	if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) || !labelsAvailableToTeam(data, added, issue.Team.ID) {
-		return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
-	}
-	for _, id := range input.RemovedLabelIDs {
-		label := labelByID(data, id)
-		if label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) {
-			return nil, fmt.Errorf("%w: invalid label removal", errInvalid)
-		}
-	}
-	for _, old := range issue.Labels {
-		if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
-			continue
-		}
-		if current := labelByID(data, old.ID); current != nil {
-			old = *current
-			old.IssueCount = 0
-			if old.GroupID != "" && !labelGroupMultiSelect(data, old.GroupID) && slices.ContainsFunc(added, func(label domain.IssueLabel) bool { return label.GroupID == old.GroupID }) {
-				continue
-			}
-		}
-		next = append(next, old)
-	}
-	return append(next, added...), nil
-}
-
 func labelsByID(data *domain.Bootstrap, ids []string) []domain.IssueLabel {
 	return labelsByIDForResource(data, ids, "issue")
 }
