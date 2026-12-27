@@ -2265,6 +2265,7 @@ dialect	./internal/store	TestCredentialRecordBaseline
 dialect	./internal/store	TestCredentialTypedDifferential
 dialect	./internal/store	TestCurrentCommentActionSettings
 dialect	./internal/store	TestCurrentNotificationMailClaimsByID
+dialect	./internal/store	TestCustomerMergeProjectSummaryLockOrder
 dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
