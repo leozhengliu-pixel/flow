@@ -19,7 +19,9 @@ type Request = { kind: EntityUpdatesKind; ids: string[] }
 /** Asks the app to load updates for these entities (no-op outside paged mode). */
 export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[]) {
   const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))]
-  if (unique.length) window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, ids: unique } }))
+  for (let i = 0; i < unique.length; i += MAX_PER_REQUEST) {
+    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
+  }
 }
 
 /** Requests updates for the given entities whenever the id list changes. */
@@ -41,7 +43,6 @@ export function entityUpdatesEventTarget(event: Pick<RealtimeEvent, 'type' | 'ag
 }
 
 const MAX_CONCURRENT = 4
-/** Per request burst; a surface never needs more than a screenful of entities. */
 const MAX_PER_REQUEST = 60
 
 type SetData = (update: (current: BootstrapData | null) => BootstrapData | null) => void
