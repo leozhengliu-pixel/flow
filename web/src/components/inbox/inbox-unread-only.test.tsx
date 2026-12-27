@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { batchNotifications, fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
-import { inboxUnread } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { CodeReview, Notification, NotificationList } from '@/types/flow'
 
@@ -84,7 +84,11 @@ beforeEach(() => {
   vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 3 } as Awaited<ReturnType<typeof listIssueRecords>>)
   vi.mocked(fetchPulseSummary).mockResolvedValue({ title: 'Daily Pulse', generatedAt: READ_AT, text: '', ai: false, sections: [] })
   vi.mocked(fetchPulseCapabilities).mockResolvedValue({ aiSummaries: false, audio: false })
-  vi.mocked(updateInboxNotification).mockImplementation(async (id, input) => ({ ...unread.find(item => item.id === id)!, readAt: input.read ? READ_AT : undefined }))
+  let clock = Date.parse(READ_AT)
+  vi.mocked(updateInboxNotification).mockImplementation(async (id, input) => {
+    const updatedAt = new Date(++clock).toISOString()
+    return { ...unread.find(item => item.id === id)!, updatedAt, readAt: input.read ? updatedAt : undefined }
+  })
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -949,4 +953,27 @@ it('moves the detail with Tab before deleting', async () => {
   expect(screen.getByTestId('issue-detail')).toHaveTextContent('Bravo')
   press('Delete')
   expect(writes).toHaveBeenCalledWith('n-2', { deleted: true })
+})
+
+function live(entity: Notification) {
+  act(() => { window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'notification.updated', payload: { entity } } })) })
+}
+
+it.each(['none', 'unread first', 'focus', 'unread only'])('continues past stamped read receipts in %s', async mode => {
+  localStorage.setItem('flow.inbox.display-options', JSON.stringify({
+    ordering: 'newest', showRead: mode !== 'unread only', showSnoozed: false, priorityInbox: false,
+    showUnreadFirst: mode === 'unread first', unreadGrouping: mode === 'focus' ? 'focus' : 'none',
+  }))
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  press('ArrowDown')
+  await act(async () => {})
+  expect(titles()).toEqual(['Alpha', 'Bravo', 'Charlie'])
+  press('ArrowDown')
+  await act(async () => {})
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie')
+  expect(row('Charlie')).toHaveFocus()
+  live({ ...unread[1], occurrenceCount: 2, updatedAt: '2026-10-03T00:00:00.000Z' })
+  expect(titles()).toEqual(['Bravo', 'Alpha', 'Charlie'])
 })

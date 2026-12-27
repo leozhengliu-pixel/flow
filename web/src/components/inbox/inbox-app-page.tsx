@@ -54,6 +54,7 @@ const priorityRule: Record<string, PriorityInboxRuleId> = {
 }
 
 interface InboxProjection extends InboxNotificationRowData {
+  occurrenceCount?: number
   issueId: string
   sourceType: 'comment' | 'activity'
   sourceId: string
@@ -230,7 +231,11 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const [syncedSource, setSyncedSource] = useState<{ listPending: boolean; source: InboxProjection[] }>()
   if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {
     setSyncedSource({ listPending, source })
-    setNotifications(source)
+    const prior = new Map(notifications.map(row => [row.id, row]))
+    setNotifications(source.map(row => {
+      const previous = prior.get(row.id)
+      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp } : row
+    }))
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
 
@@ -867,7 +872,8 @@ function projectInbox(data: BootstrapData, t: (source: string) => string, change
   })
   const overrides = new Map(data.notifications.map(({ id, type, category, sourceType }) =>
     [id, changes[priorityRule[category === 'documents' || (sourceType === 'project' && category === 'subscriptions') ? category : type]]]))
-  return rows.map(row => ({ ...row, priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
+  const occurrences = new Map(data.notifications.map(item => [item.id, item.occurrenceCount]))
+  return rows.map(row => ({ ...row, occurrenceCount: occurrences.get(row.id), priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
 }
 
 /** Team membership for the Team filter: the issue's team, the project's teams, or the initiative's teams. */
