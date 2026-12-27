@@ -2005,6 +2005,7 @@ dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMemberAuditCancellation
 dialect	./cmd/server	TestTeamMemberAuditLargeDirectory
+dialect	./cmd/server	TestTeamMemberAuditNameTimeout
 dialect	./cmd/server	TestTeamMemberAuditWithoutNames
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
 dialect	./cmd/server	TestTeamMembershipConcurrentAddAudit
