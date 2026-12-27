@@ -1731,47 +1731,59 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 	}
 	viewer := f.s.store.Bootstrap().Viewer
 	now := time.Now().UTC().Truncate(time.Second)
-	note := domain.Notification{ID: "note", RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: now, UpdatedAt: now}
-	add := func(notes ...domain.Notification) {
-		t.Helper()
-		if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", "note", nil, func(data *domain.Bootstrap) error {
-			data.Notifications = append(data.Notifications, notes...)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	boundary := note
-	boundary.ID, boundary.CreatedAt, boundary.UpdatedAt = "boundary", now.Add(-15*time.Minute), now.Add(-15*time.Minute)
-	add(note, boundary)
-	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, now)
-	for _, id := range []string{note.ID, boundary.ID} {
-		if _, ok := f.delivery(t, hook, "notification:"+id+":"); ok {
-			t.Fatal("queued before the comment read succeeded")
-		}
-	}
-	newer := make([]domain.Notification, 50)
-	for i := range newer {
-		newer[i] = domain.Notification{ID: idgen.New("later_"), Category: "other", RecipientID: note.RecipientID, Actor: viewer, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)}
-	}
-	add(newer...)
-	f.s.sweepAppUserNotifications(refusedHookRead(t, "NotificationRecord"), f.workspace, now.Add(defaultDeliverySchedulerInterval))
-	for tick := range 2 {
-		f.s.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(time.Duration(tick+2)*defaultDeliverySchedulerInterval))
-	}
-	expired := note
-	expired.ID, expired.CreatedAt, expired.UpdatedAt = "expired", now.Add(time.Minute), now.Add(time.Minute)
-	add(expired)
-	f.s.sweepAppUserNotifications(refusedHookRead(t, "ResourceComment"), f.workspace, expired.UpdatedAt)
-	f.s.sweepAppUserNotifications(t.Context(), f.workspace, expired.UpdatedAt.Add(16*time.Minute))
-	if _, ok := f.delivery(t, hook, "notification:expired:"); ok {
-		t.Fatal("retried after the retry window")
+	peer := &server{store: f.s.store, allowedOrigin: f.s.allowedOrigin}
+	expected := map[string]string{key: issue.Title}
+	for _, read := range []string{"IssueRecord", "ResourceComment"} {
+		t.Run(read, func(t *testing.T) {
+			note := func(id string, age time.Duration) domain.Notification {
+				at := now.Add(-age)
+				return domain.Notification{ID: read + id, RecipientID: f.installed.UserID, Category: "mentions", IssueID: issue.ID, CommentID: comment.ID, Actor: viewer, CreatedAt: at, UpdatedAt: at}
+			}
+			recent := note("recent", 5*time.Minute-time.Second)
+			older := note("older", 5*time.Minute)
+			expired := note("expired", 16*time.Minute)
+			if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "notification.fixture", recent.ID, nil, func(data *domain.Bootstrap) error {
+				data.Notifications = append(data.Notifications, recent, older, expired)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			prefix := func(n domain.Notification) string { return "notification:" + n.ID + ":" }
+			f.s.sweepAppUserNotifications(refusedHookRead(t, read), f.workspace, now)
+			if _, ok := f.delivery(t, hook, prefix(recent)); ok {
+				t.Fatal("recent notification sent before the read succeeded")
+			}
+			reduced, ok := f.delivery(t, hook, prefix(older))
+			var body struct {
+				Notification struct {
+					CommentID      string
+					Issue, Comment json.RawMessage
+				}
+			}
+			if !ok || json.Unmarshal(reduced.Payload, &body) != nil || body.Notification.Comment != nil ||
+				(body.Notification.Issue != nil) != (read == "ResourceComment") || body.Notification.CommentID != comment.ID {
+				t.Fatal("expected a reduced payload with the available fields")
+			}
+			peer.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(time.Minute))
+			if got, ok := f.delivery(t, hook, prefix(recent)); !ok || !bytes.Contains(got.Payload, []byte(comment.Body)) {
+				t.Fatal("next server did not deliver the complete notification")
+			}
+			f.s.sweepAppUserNotifications(t.Context(), f.workspace, now.Add(2*time.Minute))
+			if _, ok := f.delivery(t, hook, prefix(expired)); ok {
+				t.Fatal("sent outside the notification window")
+			}
+			if got, ok := f.delivery(t, hook, prefix(older)); !ok || got.ID != reduced.ID || !bytes.Equal(got.Payload, reduced.Payload) {
+				t.Fatal("a later sweep changed the reduced delivery")
+			}
+			expected[prefix(recent)] = comment.Body
+			expected[prefix(older)] = comment.ID
+		})
 	}
 	page, err := f.s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook.ID, Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for prefix, body := range map[string]string{key: issue.Title, "notification:note:": comment.Body, "notification:boundary:": comment.Body} {
+	for prefix, body := range expected {
 		count := 0
 		for _, item := range page.Items {
 			if strings.HasPrefix(item.EventID, prefix) {
@@ -1779,7 +1791,7 @@ func TestWebhookNotificationReadRetry(t *testing.T) {
 			}
 		}
 		if d, ok := f.delivery(t, hook, prefix); count != 1 || !ok || !bytes.Contains(d.Payload, []byte(body)) {
-			t.Fatalf("%s: %d deliveries, expected one complete payload", prefix, count)
+			t.Fatalf("%s: %d deliveries, expected one matching payload", prefix, count)
 		}
 	}
 }

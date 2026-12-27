@@ -108,7 +108,6 @@ type server struct {
 	chatInterrupted                sync.Map // workspace keys with an unfinished chat round
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
-	notificationRetries            map[notificationRetry]time.Time
 	workspaceLastSweep             atomic.Int64
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
