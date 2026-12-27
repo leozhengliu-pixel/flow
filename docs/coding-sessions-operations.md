@@ -68,6 +68,7 @@ should never stay in one phase forever. If one looks stuck:
 3. By phase:
    - **queued**: global or workspace concurrency is full (`FLOW_CODING_MAX_SESSIONS`, `FLOW_CODING_WORKSPACE_SESSIONS`) or a spend limit applies. It fails with `capacityUnavailable` after `FLOW_CODING_QUEUE_TIMEOUT`.
    - **starting**: `Pending` with `FailedScheduling` means taints, node selector, region or quota (see [Quota](#quota-and-capacity)); `ErrImagePull` means the image or pull secret; an init container failure means the archive restore (see [Snapshot failures](#snapshot-failures)).
+   - **setup** can fail if the saved harness state request keeps returning `503`. Check storage. If the runner cannot unpack the archive, it starts a fresh conversation.
    - **running** with no activity: the runner sends heartbeats every 15 s. If the Pod runs but heartbeats stopped, Flow marks the session `runnerLost` after `FLOW_CODING_HEARTBEAT_TIMEOUT`. Check that the sandbox can reach Flow (NetworkPolicy, `FLOW_CODING_RUNTIME_URL`).
    - **publishing**: the code host API is failing; Flow retries with backoff, then `pullRequestFailed` or `pushFailed`. The branch is kept and **Create PR** stays available.
    - **stopping**: the runner gets twice `FLOW_CODING_STOP_GRACE` to push work in progress, then the Pod is force-deleted.
@@ -279,7 +280,7 @@ flow namespace                         opensandbox-system           opensandbox
 1. Check the release notes for runner, proxy and values changes. If upgrading
    from the old browser queue shared by viewers, ask users to copy waiting
    messages before reloading or signing out. Flow cannot send messages from
-   that queue. Per-viewer queues still send when the agent is idle. After the
+   that queue. Per-viewer queues reuse the message key on retry. If a message stays refused, check your files and press **Send**. After the
    upgrade, check both the conversation and the waiting queue. Resend only
    messages missing from both, attaching their files again.
 2. Prepare matching versions of Flow, the sandbox image and the egress proxy image. The egress image defaults to the chart's appVersion; keep `coding.image` pinned to the matching sandbox image.

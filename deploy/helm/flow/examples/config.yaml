@@ -28,6 +28,7 @@ server:
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
+    # For a workflow transaction limit error (413), see maxTransactionBytes in docs/configuration.md.
     # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME

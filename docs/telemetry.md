@@ -189,6 +189,8 @@ topk(10, histogram_quantile(0.95,
 ))
 ```
 
+For slow project pages, check `flow.stage.project.list.installed_count`, `flow.stage.project.list.derived_count` and `flow.stage.project.list.fullReads_count`. Each counts how often that stage ran.
+
 Filter the slow event panel in Loki with
 `{service_name="flow-api"} |= "flow.request.slow"`. Expand the record to see stage
 times and follow its trace ID to Tempo, or use the same ID in an OTLP-backed

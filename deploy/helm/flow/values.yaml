@@ -20,6 +20,7 @@ imagePullSecrets: []
 replicaCount: 1
 
 # For this upgrade and rollback, stop all writers and use Recreate.
+# Drain agent workers before stopping the API. Restart with matching versions.
 # Follow docs/bounded-metadata-activation.md for backup and restore.
 # Start with --set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false
 # and verify /api/health and the data before starting more replicas.
