@@ -900,6 +900,11 @@ func TestWorkerChatStopBeforeAwaiting(t *testing.T) {
 		if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("held")}); err != nil {
 			t.Fatal(err)
 		}
+		// The claim answer omits the principal, which the completion route reads from the store.
+		run, err := repo.AgentRun(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// The completion request already read the held run when Stop arrived.
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
