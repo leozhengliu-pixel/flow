@@ -234,10 +234,20 @@ func refreshIssueReferences(data *domain.Bootstrap) {
 	}
 }
 
+// IssueMilestoneNames collects names by project and milestone ID in the existing reference read.
+type IssueMilestoneNames map[[2]string]string
+
+func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueMilestoneNamesKey{}, names)
+}
+
+type issueMilestoneNamesKey struct{}
+
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) == 0 {
 		return nil
 	}
+	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	ids := []string{}
 	for _, issue := range issues {
 		ids = append(ids, issue.Team.ID, issue.State.ID, issue.Creator.ID)
@@ -252,6 +262,9 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 		}
 		if issue.Project != nil {
 			ids = append(ids, issue.Project.ID)
+			if names != nil && issue.ProjectMilestoneID != nil {
+				names[[2]string{issue.Project.ID, *issue.ProjectMilestoneID}] = ""
+			}
 		}
 		for _, label := range issue.Labels {
 			ids = append(ids, label.ID)
@@ -315,7 +328,22 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 				refs.labels[v.ID] = v
 			case "projects":
 				var v domain.ProjectSummary
-				err = json.Unmarshal(raw, &v)
+				if names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames); len(names) > 0 {
+					var project struct {
+						domain.ProjectSummary
+						Milestones []struct{ ID, Name string }
+					}
+					err = json.Unmarshal(raw, &project)
+					v = project.ProjectSummary
+					for _, item := range project.Milestones {
+						key := [2]string{project.ID, item.ID}
+						if _, wanted := names[key]; wanted {
+							names[key] = item.Name
+						}
+					}
+				} else {
+					err = json.Unmarshal(raw, &v)
+				}
 				refs.projects[v.ID] = v
 			}
 			if err != nil {

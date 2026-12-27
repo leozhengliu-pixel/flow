@@ -540,3 +540,27 @@ func TestMCPIssueCustomerRequestCount(t *testing.T) {
 		t.Fatalf("want two active requests on %s, got %v", issue.ID, items)
 	}
 }
+
+func issueMilestoneFixture(t *testing.T) (*server, mcpActor, domain.Issue) {
+	t.Helper()
+	return issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		project := domain.Project{ID: "roadmap", Name: "Roadmap", TeamIDs: []string{issue.Team.ID}}
+		milestone := domain.ProjectMilestone{ID: "launch", ProjectID: project.ID, Name: "Launch"}
+		store.ChildrenOf(&project).AddMilestone(milestone)
+		data.Projects = append(data.Projects, project)
+		issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
+		issue.ProjectMilestoneID = &milestone.ID
+	})
+}
+
+func TestMCPIssueDetailMilestone(t *testing.T) {
+	s, actor, issue := issueMilestoneFixture(t)
+	detail, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "get_issue", map[string]any{"id": issue.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "launch", "name": "Launch"}
+	if got := detail.(map[string]any)["projectMilestone"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("detail milestone = %v, want %v", got, want)
+	}
+}
