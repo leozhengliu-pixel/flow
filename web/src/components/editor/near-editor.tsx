@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
-type Slot = { element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
+type Slot = { timer?: number; element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
 const slots = new Map<Element, Slot>()
 let observer: IntersectionObserver | undefined
 let printing = false
@@ -25,7 +25,7 @@ function trim() {
   if (live.length <= 60) return
   const idle = live.filter(({ element, near }) => {
     const card = element.closest('article') ?? element
-    return !near && !card.contains(document.activeElement)
+    return !near && !element.hasAttribute('data-keep-editor') && !card.contains(document.activeElement)
       && !selected(element) && !card.querySelector('[aria-expanded="true"], [data-state="open"]')
   }).map(slot => {
     const rect = slot.element.getBoundingClientRect()
@@ -53,15 +53,22 @@ function afterPrint() {
   trim()
 }
 
-function observe(element: HTMLElement, setLive: Slot['setLive']) {
-  const slot = { element, near: false, live: false, setLive }
+function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) {
+  const slot: Slot = { element, near: false, live, setLive }
   if (!observer) {
     observer = new IntersectionObserver(entries => {
+      let delay = 200
       for (const entry of entries) {
         const current = slots.get(entry.target)
         if (!current) continue
         current.near = entry.isIntersecting
-        if (current.near) activate(current)
+        clearTimeout(current.timer)
+        if (!current.near || current.live) continue
+        // Let plain previews pass through during a fling. Focus and print still mount immediately.
+        if (current.element.hasAttribute('data-plain-field')) {
+          current.timer = window.setTimeout(() => { activate(current); trim() }, delay)
+          delay += 16
+        } else activate(current)
       }
       trim()
     }, { rootMargin: '300px', scrollMargin: '300px' })
@@ -75,6 +82,7 @@ function observe(element: HTMLElement, setLive: Slot['setLive']) {
   const rect = element.getBoundingClientRect()
   if (rect.height && rect.bottom >= 0 && rect.top <= window.innerHeight) activate(slot)
   return () => {
+    clearTimeout(slot.timer)
     observer?.unobserve(element)
     slots.delete(element)
     if (slots.size) return
@@ -88,11 +96,32 @@ function observe(element: HTMLElement, setLive: Slot['setLive']) {
 }
 
 /** Keep searchable content in the feed and mount the interactive view once it comes into reach. */
-export function NearEditor({ children, preview }: { children: ReactNode; preview: ReactNode }) {
+export function NearEditor({ children, preview, field }: {
+  children: ReactNode | ((focus: boolean) => ReactNode)
+  preview: ReactNode
+  field?: { plain: boolean; eager: boolean; keep: boolean; className: string; onFocus: () => void }
+}) {
   const ref = useRef<HTMLDivElement>(null)
-  const [live, setLive] = useState(typeof IntersectionObserver === 'undefined')
+  const [initial] = useState(!!field?.eager || typeof IntersectionObserver === 'undefined')
+  const [live, setLive] = useState(initial)
+  const [focus, setFocus] = useState(false)
   useLayoutEffect(() => {
-    if (typeof IntersectionObserver !== 'undefined') return observe(ref.current!, setLive)
-  }, [])
-  return <div ref={ref} onBlur={resume}>{live ? children : preview}</div>
+    if (typeof IntersectionObserver !== 'undefined') return observe(ref.current!, next => {
+      setLive(next)
+      if (!next) setFocus(false)
+    }, initial)
+  }, [initial])
+  return <div ref={ref} className={field?.className} data-keep-editor={field?.keep || undefined} onBlur={resume}
+    data-plain-field={field?.plain || undefined} tabIndex={field && !live ? 0 : undefined} onFocusCapture={event => {
+      if (!field) return
+      field.onFocus()
+      if (!live && event.target === event.currentTarget) {
+        setFocus(true)
+        const slot = slots.get(event.currentTarget)!
+        slot.live = true
+        setLive(true)
+      }
+    }}>
+    {live ? typeof children === 'function' ? children(focus) : children : preview}
+  </div>
 }

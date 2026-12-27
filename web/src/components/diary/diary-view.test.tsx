@@ -1,5 +1,8 @@
+import { Editor } from '@tiptap/core'
+import { editorViewport } from '@/test/editor-viewport'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -72,6 +75,121 @@ describe('DiaryView', () => {
     stubEditorEnvironment()
   })
   afterEach(() => { vi.unstubAllGlobals() })
+
+  it('opens five entries once each and keeps all five ready as new entries arrive', async () => {
+    editorViewport()
+    const docs = Array.from({ length: 5 }, (_, i) => ({ ...entry(`Note ${i}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    try {
+      const { container, rerender } = render(view(...docs))
+      const boxes = await screen.findAllByRole('textbox', { name: 'Diary entry' })
+      expect(boxes).toHaveLength(5)
+      expect(mounts).toHaveBeenCalledTimes(5)
+      expect(listDocuments).toHaveBeenCalledOnce()
+      const user = userEvent.setup()
+      await user.click(boxes[0])
+      await user.keyboard('unsent')
+      const updated = [{ ...entry('New'), id: 'new' }, ...docs]
+      vi.mocked(listDocuments).mockResolvedValue(updated)
+      await act(async () => rerender(view(...updated)))
+      expect(container).toHaveTextContent('New')
+      expect(boxes[0]).toHaveFocus()
+      expect(boxes[0]).toHaveTextContent('unsent')
+    } finally { mounts.mockRestore() }
+  })
+
+  it('starts editing on the first click or keyboard focus on a plain preview', async () => {
+    editorViewport()
+    const docs = Array.from({ length: 12 }, (_, i) => ({ ...entry(`Note ${i}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    const user = userEvent.setup()
+    const { container } = render(view(...docs))
+    const fields = container.querySelectorAll<HTMLElement>('.diary-entry__editor')
+    await user.click(screen.getByText('Note 10'))
+    await waitFor(() => expect(fields[10].querySelector('[contenteditable=true]')).toHaveFocus())
+    await user.keyboard(' extra')
+    expect(fields[10]).toHaveTextContent('Note 10 extra')
+    vi.mocked(updateDocument).mockResolvedValue({ ...docs[10], content: 'Note 10 extra' })
+    act(() => fields[11].focus())
+    await waitFor(() => expect(fields[11].querySelector('[contenteditable=true]')).toHaveFocus())
+  })
+
+  it('opens a mention on the first click after scrolling to a distant entry', async () => {
+    const show = editorViewport()
+    const docs = Array.from({ length: 8 }, (_, i) => ({ ...entry(i === 7 ? '[Launch plan](/workspace/document/plan-abc)' : `Note ${i}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    function Location() { return <output>{useLocation().pathname}</output> }
+    const { container } = render(<MentionShell data={mentionFixture()}>
+      <DiaryView data={{ ...bootstrap(), documents: docs }}/><Location/>
+    </MentionShell>)
+    const last = container.querySelectorAll('.diary-entry')[7]
+    expect(last).toHaveTextContent('Launch plan')
+    expect(last.querySelector('[contenteditable=true]')).toBeNull()
+    show([last])
+    await waitFor(() => expect(last.querySelector('a[data-agent-entity="document"]')).toHaveTextContent('Launch plan'))
+    await userEvent.setup().click(last.querySelector('a[data-agent-entity="document"]')!)
+    expect(container.querySelector('output')).toHaveTextContent('/workspace/document/plan-abc')
+  })
+
+  it('does not start editors for plain entries that pass through during a fast scroll', async () => {
+    const show = editorViewport()
+    const docs = Array.from({ length: 24 }, (_, i) => ({ ...entry(`Note ${i}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    try {
+      const { container } = render(view(...docs))
+      await act(async () => {})
+      const rows = Array.from(container.querySelectorAll('.diary-entry'))
+      vi.useFakeTimers()
+      for (let i = 0; i < 20; i += 4) {
+        show(rows.slice(i, i + 4))
+        act(() => { vi.advanceTimersByTime(55) })
+      }
+      show(rows.slice(20))
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(mounts).toHaveBeenCalledTimes(4)
+      expect(rows[23].querySelector('[contenteditable]')).toHaveAccessibleName('Diary entry')
+      expect(rows[0]).toHaveTextContent('Note 0')
+    } finally {
+      vi.useRealTimers()
+      mounts.mockRestore()
+    }
+  })
+
+  it('opens only nearby entries and protects the active draft through scrolling, refresh and conflict', async () => {
+    const show = editorViewport()
+    const docs = Array.from({ length: 65 }, (_, i) => ({ ...entry(`Notes **${i}**`), id: String(i), version: 1 }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    const user = userEvent.setup()
+    const { container, rerender } = render(view(...docs))
+    const rows = Array.from(container.querySelectorAll('.diary-entry'))
+    show([rows[0]])
+    const boxes = () => container.querySelectorAll('[contenteditable=true]')
+    expect(boxes()).toHaveLength(1)
+    expect(rows[64]).toHaveTextContent('Notes 64')
+    expect(rows[64].querySelector('.diary-entry__editor strong')).toHaveTextContent('64')
+    const first = boxes()[0]
+    expect(first).toHaveAccessibleName('Diary entry')
+    await user.click(first)
+    await user.keyboard('unsent')
+    show(rows.slice(1, 60))
+    const remote = { ...docs[0], version: 2, content: 'Remote' }
+    const updated = [remote, ...docs.slice(1)]
+    vi.mocked(listDocuments).mockResolvedValue(updated)
+    await act(async () => rerender(view(...updated)))
+    expect(first).toHaveFocus()
+    expect(first).toHaveTextContent('unsent')
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: remote })
+    await user.click(screen.getByRole('heading', { name: 'My diary' }))
+    await screen.findByText('Could not save')
+    show(rows.slice(60))
+    expect(boxes().length).toBeLessThanOrEqual(60)
+    show([rows[0]])
+    expect(first).toBeInTheDocument()
+    expect(first).toHaveTextContent('unsent')
+    expect(rows[0]).toHaveTextContent('Remote')
+  })
 
   it('requests active entries for this viewer, including documents without a creator', async () => {
     vi.mocked(listDocuments).mockResolvedValue([{ ...entry('Legacy entry'), creator: { ...bootstrap().viewer, id: '' } }])

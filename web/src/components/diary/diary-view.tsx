@@ -5,6 +5,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
+import { NearTextField } from '@/components/activity/rich-comment'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { createDocument, deleteDocument, getDocument, listDocuments, updateDocument } from '@/lib/api'
 import { useI18n } from '@/i18n/i18n'
@@ -181,17 +182,23 @@ export function DiaryView({
                   <CalendarDays size={14} aria-hidden="true" />
                   <strong>{formatDiaryHeading(entry.date)}</strong>
                 </div>
-                <div className="diary-entry__editor" onFocusCapture={() => setDraft(entry.id, latest.current[entry.id] ?? { base: entry, content: value })}>
-                  {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
-                  {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
-                  <MentionTextField
-                    ariaLabel={t('Diary entry')}
-                    onBlur={() => void persistEntry(entry)}
-                    onChange={content => setDraft(entry.id, { ...(refreshed ? { base: entry } : latest.current[entry.id] ?? { base: entry }), content })}
-                    placeholder={t('Write today’s notes…')}
-                    value={value}
-                  />
-                </div>
+                <NearTextField value={value} label={t('Diary entry')} field={{
+                  className: 'diary-entry__editor', eager: entries.length <= 5, keep: !!drafts[entry.id],
+                  plain: /^[\p{L}\p{N} ]+$/u.test(value), onFocus: () => setDraft(entry.id, latest.current[entry.id] ?? { base: entry, content: value }) }}>
+                  {(focus, preview) => <>
+                    {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
+                    {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
+                    <MentionTextField
+                      autoFocus={focus}
+                      loadingFallback={preview}
+                      ariaLabel={t('Diary entry')}
+                      onBlur={() => void persistEntry(entry)}
+                      onChange={content => setDraft(entry.id, { ...(refreshed ? { base: entry } : latest.current[entry.id] ?? { base: entry }), content })}
+                      placeholder={t('Write today’s notes…')}
+                      value={value}
+                    />
+                  </>}
+                </NearTextField>
               </article>
             )
           })}

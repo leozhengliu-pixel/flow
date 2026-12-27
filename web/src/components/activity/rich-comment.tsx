@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, type ComponentProps, type ReactNode } from 'react'
 import { documentSourceToDoc } from '@/components/documents/document-json-doc'
 import { DocumentBlocks } from '@/components/documents/document-json-view'
 import { NearEditor } from '@/components/editor/near-editor'
@@ -39,6 +39,26 @@ function CommentPreview({ body, data }: CommentProps) {
       <DocumentBlocks doc={documentSourceToDoc({ content: body, contentData: data })}/>
     </div>
   </>
+}
+
+export function NearTextField({ label, value, field, children }: {
+  label: string
+  value: string
+  field: NonNullable<ComponentProps<typeof NearEditor>['field']>
+  children: (focus: boolean, preview: ReactNode) => ReactNode
+}) {
+  const preview = <FieldPreview label={label} value={value}/>
+  return <NearEditor field={field} preview={<div className="mention-text-field">{preview}</div>}>
+    {focus => children(focus, preview)}
+  </NearEditor>
+}
+
+function FieldPreview({ label, value }: { label: string; value: string }) {
+  return <div className="issue-description-root">
+    <div aria-label={label} role="document" translate="no" className="tiptap ProseMirror flow-prosemirror description-editor">
+      <DocumentBlocks doc={documentSourceToDoc({ content: value })}/>
+    </div>
+  </div>
 }
 
 function SelectionQuote({ data }: Pick<CommentProps, 'data'>) {

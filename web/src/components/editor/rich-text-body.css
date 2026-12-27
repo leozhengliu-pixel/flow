@@ -295,5 +295,5 @@
 }
 
 @media print {
-  :has(.project-activity) { height: auto !important; overflow: visible !important; }
+  :has(:is(.diary-page, .project-activity)) { height: auto !important; overflow: visible !important; }
 }

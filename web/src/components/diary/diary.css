@@ -1,3 +1,5 @@
+.secondary-page:has(> .diary-page) { overflow-y: auto; }
+
 .diary-page {
   display: flex;
   flex-direction: column;
