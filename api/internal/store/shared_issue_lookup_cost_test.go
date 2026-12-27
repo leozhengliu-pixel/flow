@@ -36,6 +36,7 @@ func TestSharedIssueLookupCost(t *testing.T) {
 	other.seed(t, f, 1)
 	// Separate the effect of adding workspace keys from changing fan-out.
 	large.measure(t, f, 1, true)
+	large.measure(t, f, 1000, true)
 	for _, percent := range []int{5, 30} {
 		for _, w := range []*lookupWorkspace{&large, &small, &other} {
 			w.seed(t, f, w.size*percent/100)
@@ -145,6 +146,12 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 		var plans [2]string
 		for i, statement := range statements {
 			plans[i] = sharedLookupPlan(t, f, statement, values, roots)
+		}
+		if f.dialect == "mysql" && w.size == 20000 && w.children == 1 {
+			want := "using issue_records_parent_idx (workspace_key='" + key + "', parent_id=parent.id)"
+			if !strings.Contains(plans[0], want) {
+				t.Fatalf("%s query=%s: expected %s in product plan: %s", label, kind, want, plans[0])
+			}
 		}
 		control := ""
 		if kind == "count" && grants == 1 && f.dialect != "sqlite" {
