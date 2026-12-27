@@ -68,10 +68,7 @@ const legacyMetadataPointRowsMax = 64
 //
 //   - rows are edited in place with unchanged IDs, or the new array is
 //     an ordered subsequence of verbatim copies of the stored frames;
-//   - the field holds one stored record row per image row (no inline
-//     prefix), so the rows hold distinct record keys and the IDs of the
-//     copied rows differ from the changed rows' IDs (headers would otherwise
-//     fall back to the full field writer for a duplicate).
+//   - removals match every original ID to a distinct stored key in recovery order.
 //
 // A point field is then written by the array fast path only (writeArray):
 // pointFastReady refuses it otherwise, and the write runs again with the
@@ -167,22 +164,39 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 		// Every row is a verbatim copy: the field did not change.
 		return true, nil
 	}
+	state, name := p.keyState, f.field.name
+	if drops > 0 && (state == nil || state.workspace != p.workspace || state.stamp != p.baseStamp ||
+		state.manifest[name] != "array" || !state.fenceableCollection(name) || len(state.records[name]) != len(origins)) {
+		return false, nil
+	}
+	// Equal counts and strict recovery order prove a one-to-one match.
+	prior, matched := "", 0
 	err = f.before.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 		if len(before) < len(changed) && int(key.Int()) == changed[len(before)] {
 			before = append(before, node)
+		}
+		if drops > 0 {
+			id, err := legacyMetadataRecordField(ctx, node, "ID")
+			if err != nil || id.size > 1024 {
+				return err
+			}
+			k, plain, err := metadataLogicalPlainString(ctx, id)
+			row, found := state.records[name][k]
+			prev := state.records[name][prior]
+			if err != nil || !plain || !found || row.physical || !issueKeyUsable(RecordKey{name, k}) ||
+				prior != "" && (row.order < prev.order || row.order == prev.order && k <= prior) {
+				return err
+			}
+			prior, matched = k, matched+1
 		}
 		return nil
 	})
 	if err != nil {
 		return false, err
 	}
-	if len(before) != len(changed) {
+	if len(before) != len(changed) || drops > 0 && matched != len(origins) {
 		return false, nil
 	}
-	// The stored image is its inline prefix and then its record rows, one per
-	// record key. As many rows as image rows leave no inline row and no
-	// repeated ID; a count that differs (an inline or mixed collection, or
-	// rows the stored image does not show) takes the complete plan.
 	if backed, err := p.pointRowsBacked(ctx, f, len(origins)); !backed || err != nil {
 		return false, err
 	}

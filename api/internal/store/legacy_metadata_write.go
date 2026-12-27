@@ -57,6 +57,7 @@ type legacyMetadataWritePlan struct {
 	workspace              string
 	workspaceID            string
 	baseStamp              copyStamp
+	keyState               *coldPublishState
 	work                   *ResourceRead
 	frames                 *metadataLogicalBuilder
 	requested, actual      *metadataLogicalSource
@@ -156,7 +157,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 	}
-	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), keyState: before.fenceState.Load(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
 	defer func() {
 		if plan.inlineRoot != nil {
 			plan.inlineRoot.Close()

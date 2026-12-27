@@ -59,6 +59,7 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 		t.Fatal(err)
 	}
 	t.Cleanup(repo.releaseMetadataLogicalSources)
+	repo.metadataResidency.requireCoverage = true
 	if err := repo.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestIssueDeleteHeaderRows(t *testing.T) {
 	defer tx.Rollback()
 	work := &ResourceRead{store: repo}
 	defer work.Close()
-	plan := legacyMetadataWritePlan{store: repo, workspace: f.data.Workspace.URLKey, tx: tx, work: work, requested: next}
+	plan := legacyMetadataWritePlan{store: repo, workspace: f.data.Workspace.URLKey, baseStamp: old.Stamp(), keyState: old.fenceState.Load(), tx: tx, work: work, requested: next}
 	for _, link := range issueDeleteRows {
 		field, _ := metadataFieldByName(link.field)
 		selected := &legacyMetadataWriteField{field: field, before: old.fields[field.index], next: next.fields[field.index]}
@@ -194,6 +195,12 @@ func TestIssueDeleteHeaderRows(t *testing.T) {
 		}
 		want := 1
 		if !link.link {
+			unproven := plan
+			unproven.keyState = nil
+			probe := &legacyMetadataWriteField{field: field, before: selected.before, next: selected.next}
+			if ok, err := unproven.pointHeaders(ctx, probe); err != nil || ok || len(probe.rows) != 0 {
+				t.Fatalf("%s: expected complete headers without stored keys, planned=%t err=%v", link.field, ok, err)
+			}
 			want = 3
 			if len(selected.order) != 2 || selected.rows[selected.order[0]].ordinal != 0 || selected.rows[selected.order[1]].ordinal != 4 {
 				t.Errorf("%s: missing first or last survivor", link.field)
