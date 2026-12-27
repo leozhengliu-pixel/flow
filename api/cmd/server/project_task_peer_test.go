@@ -71,8 +71,11 @@ func TestProjectTaskDetailDuringPeerLag(t *testing.T) {
 
 func peerTaskSession(t *testing.T, repo *store.SQLiteStore, task domain.AgentTask) domain.CodingSession {
 	t.Helper()
-	source := domain.CodingSourceComment
-	if task.ResourceType == codingEnvironmentAnchorResource {
+	source := task.ResourceType
+	switch task.ResourceType {
+	case "project":
+		source = domain.CodingSourceComment
+	case codingEnvironmentAnchorResource:
 		source = domain.CodingSourceEnvironmentSetup
 	}
 	task.CodingSessionID = idgen.New("session-")
@@ -84,9 +87,9 @@ func peerTaskSession(t *testing.T, repo *store.SQLiteStore, task domain.AgentTas
 	return session
 }
 
-func peerEnvironmentTask(p syncChangesPair, creator string) domain.AgentTask {
-	return domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: p.data.Workspace.URLKey,
-		ResourceType: codingEnvironmentAnchorResource, ResourceID: idgen.New("env-"), Status: "pending",
+func peerCodingTask(workspace, kind, creator string) domain.AgentTask {
+	return domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: workspace,
+		ResourceType: kind, ResourceID: idgen.New("resource-"), Status: "pending",
 		CreatorID: creator, AppUserID: "app_agent", CreatedAt: time.Now().UTC()}
 }
 
@@ -97,7 +100,7 @@ func TestProjectCodingListDuringPeerLag(t *testing.T) {
 	clients, user := peerReaders(t, p)
 	public := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.data.Teams[0].ID, user.ID))
 	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, user.ID))
-	env := peerTaskSession(t, p.repository, peerEnvironmentTask(p, user.ID))
+	env := peerTaskSession(t, p.repository, peerCodingTask(p.data.Workspace.URLKey, codingEnvironmentAnchorResource, user.ID))
 	handler := holdBrowserPeer(t, p)
 	const path = "/api/coding/sessions"
 	checkBrowserPeerPage(t, p, handler, clients[0], path, public.ID, private.ID, env.ID)
@@ -118,7 +121,7 @@ func TestProjectCodingDetailDuringPeerLag(t *testing.T) {
 	task := peerProjectTask(t, p, team, user.ID)
 	public := peerTaskSession(t, p.repository, task)
 	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, user.ID))
-	env := peerTaskSession(t, p.repository, peerEnvironmentTask(p, operator.ID))
+	env := peerTaskSession(t, p.repository, peerCodingTask(p.data.Workspace.URLKey, codingEnvironmentAnchorResource, operator.ID))
 	handler := holdBrowserPeer(t, p)
 	const prefix = "/api/coding/sessions/"
 	checkBrowserPeerPage(t, p, handler, clients[0], prefix+public.ID, public.AgentSessionID)
@@ -164,4 +167,25 @@ func TestProjectCodingDetailDuringPeerLag(t *testing.T) {
 			return fmt.Errorf("missing task project")
 		})
 	})
+}
+
+func TestCodingTaskDetailDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	create := func(kind, creator string) string {
+		t.Helper()
+		task := peerCodingTask(p.data.Workspace.URLKey, kind, creator)
+		peerTaskSession(t, p.repository, task)
+		return "/api/agent-tasks/" + task.ID + "?after="
+	}
+	env := create(codingEnvironmentAnchorResource, user.ID)
+	chat := create(codingAnchorAgentChat, user.ID)
+	review := create(codingAnchorPullRequest, p.data.Viewer.ID)
+	external := create(domain.CodingSourceExternal, p.data.Viewer.ID)
+	handler := holdBrowserPeer(t, p)
+	checkBrowserPeerPage(t, p, handler, p.admin, env, codingEnvironmentAnchorResource)
+	checkBrowserPeerPage(t, p, handler, clients[0], chat, codingAnchorAgentChat)
+	checkBrowserPeerPage(t, p, handler, clients[0], review, codingAnchorPullRequest)
+	comparePeerDetails(t, p, handler, clients, env, chat, review, external)
+	revokeBrowserPeerRead(t, p, clients[0], user, "/api/agent-tasks/{id}", chat, p.peer.getApplicationAgentTask, codingAnchorAgentChat)
 }

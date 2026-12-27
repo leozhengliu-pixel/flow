@@ -425,11 +425,6 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" && task.ResourceType != "project" {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		s.validateIssueRead(w, r, nil)
-		return
-	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
 		err = s.codingTaskAccess(r, policy, task, false)
