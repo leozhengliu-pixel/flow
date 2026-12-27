@@ -107,6 +107,7 @@ func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 	normalizedRaw, _ := json.Marshal(bundle)
 	data, err := s.workspaceDataWithError(r)
 	if migrationReadFailed(w, data, err) {
+		markCreateReceiptRefused(w)
 		return
 	}
 	now := time.Now().UTC()
