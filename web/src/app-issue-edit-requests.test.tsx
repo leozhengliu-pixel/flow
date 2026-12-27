@@ -578,3 +578,24 @@ it.each([true, false])('renews history after a permission event on another issue
   await advance(1200)
   expect(reads(history)).toBe(visible ? 2 : 1)
 })
+
+it('advances the pending journal on navigation inside the workspace', async () => {
+  const { disk, head, after } = await pendingReads('list')
+  expect(after).toEqual(['40'])
+  fireEvent.click(screen.getByText('Local list'))
+  await advance(50)
+  expect(disk.head()).toBe(head())
+  await advance(1200)
+  expect(after).toEqual(['40', '41'])
+})
+
+it.each(['pageshow', 'focus'])('catches up the hidden journal on %s', async event => {
+  const { disk, head, after } = await pendingReads('list')
+  window.dispatchEvent(new Event('pagehide'))
+  await advance(1200)
+  expect(after).toEqual(['40'])
+  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: event === 'pageshow' }))
+  if (event === 'focus') window.dispatchEvent(new Event('focus'))
+  await advance(50)
+  expect(disk.head()).toBe(head())
+})

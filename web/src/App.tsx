@@ -670,7 +670,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setSession(null);
   }, [localStoreShadow, resetWorkspaceReads]);
   useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
-  useEffect(() => () => localStoreShadow.cancelEdits(), [localStoreShadow, location.pathname]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
   // Repeated sync resets of one surface back off, then switch it to compatibility reads (see sync-reset-backoff).
@@ -902,6 +901,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
+  useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);

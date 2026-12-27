@@ -254,7 +254,10 @@ class ShadowRun {
     if (signal.aborted) return
     this.restartCheck()
     window.addEventListener('online', this.onOnline, { signal })
-    window.addEventListener('focus', this.onOnline, { signal })
+    window.addEventListener('focus', () => {
+      if (this.pagedIssues) this.page = undefined
+      this.onOnline()
+    }, { signal })
     window.addEventListener('pagehide', this.onPageHide, { signal })
     window.addEventListener('pageshow', this.onPageShow, { signal })
     window.addEventListener('storage', this.onStorage, { signal })
@@ -772,7 +775,10 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    cancelEdits() { run?.edits.cancel() },
+    navigate(viewerId: string | undefined, workspaceKey: string) {
+      if (run && run.viewerId === viewerId && run.workspaceKey === workspaceKey && run.edits.pending()) run.schedule()
+      else run?.edits.cancel()
+    },
     schedule(viewerId?: string, workspaceKey?: string, verify?: boolean, cursor?: string, edit?: boolean) {
       if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify, cursor, edit)
     },
