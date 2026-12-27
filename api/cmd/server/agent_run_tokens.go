@@ -350,7 +350,7 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	if call.Change != nil {
 		seq, err := s.store.AppendAgentRunChange(request.Context(), grant.run, name, arguments, *call.Change)
 		if err != nil {
-			requestLoggerFrom(request.Context()).WarnContext(request.Context(), "agent run undo could not be recorded", "run_id", grant.run.ID)
+			requestLoggerFrom(request.Context()).WarnContext(request.Context(), "agent run undo could not be recorded", "tool", logToolName(request.Context(), name), "cause", requestErrorCode(err))
 		} else {
 			item := newAgentRunChangeRef(grant.run.ID, seq, *call.Change)
 			ref = &item

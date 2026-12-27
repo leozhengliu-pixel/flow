@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -210,13 +209,10 @@ func (s *server) addAgentRunNotices(ctx context.Context, run store.AgentRun, not
 		return json.Marshal(append(current, added...))
 	})
 	if err != nil {
-		log.Printf("agent run %s: notices not recorded: %v", run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run notices not recorded", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 	if len(added) == 0 {
 		return
-	}
-	for _, notice := range added {
-		log.Printf("agent run %s: %s", run.ID, notice)
 	}
 	if run.Kind != store.AgentRunKindLoop {
 		return
@@ -257,7 +253,7 @@ func (s *server) agentRunListedConnectors(r *http.Request, grant *agentRunGrant,
 	}
 	tools, err := s.agentRunConnectorTools(r.Context(), grant)
 	if err != nil {
-		log.Printf("agent run %s: connector discovery failed: %v", grant.run.ID, err)
+		requestLoggerFrom(r.Context()).WarnContext(r.Context(), "agent run connector discovery failed", "tool", logToolName(r.Context(), ""), "cause", requestErrorCode(err))
 		return nil
 	}
 	listed := make([]map[string]any, 0, len(tools))
@@ -438,7 +434,7 @@ func agentRunConnectorOutcomeKey(name string, args map[string]any) string {
 func (s *server) recordAgentRunConnectorOutcome(ctx context.Context, run store.AgentRun, name string, args map[string]any, failed bool) {
 	raw, _ := json.Marshal(map[string]bool{"isError": failed})
 	if err := s.store.ReplaceAgentRunKey(context.WithoutCancel(ctx), run, agentRunConnectorOutcomeKey(name, args), raw); err != nil {
-		log.Printf("agent run %s: connector outcome not recorded: %v", run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run connector outcome not recorded", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 }
 
@@ -484,7 +480,7 @@ func (s *server) auditAgentRunConnectorCall(grant *agentRunGrant, tool connector
 		appendAudit(data, "agent_run.mcp_tool_call", "agent_run", grant.run.ID, metadata)
 		return nil
 	}); err != nil {
-		log.Printf("agent run %s: connector call audit: %v", grant.run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run connector call audit", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 }
 

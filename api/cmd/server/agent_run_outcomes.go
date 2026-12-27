@@ -50,7 +50,7 @@ func (s *server) recordAgentRunWrite(ctx context.Context, run store.AgentRun, ou
 		err = s.store.RecordAgentRunToolCall(ctx, run, key, time.Now().UnixNano(), raw)
 	}
 	if err != nil {
-		log.Printf("agent run %s: write outcome not recorded: %v", run.ID, err)
+		requestLoggerFrom(ctx).WarnContext(ctx, "agent run write outcome not recorded", "tool", logToolName(ctx, ""), "cause", requestErrorCode(err))
 	}
 	actor, _ := ctx.Value(authUserContextKey{}).(domain.User)
 	s.agentWriteAudit(ctx, run.WorkspaceKey, actor, "agent_run", run.ID)(outcome)
