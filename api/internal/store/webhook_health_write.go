@@ -407,7 +407,7 @@ func webhookWriteFallback(err error) bool {
 // MutateApplicationWebhooks rechecks the selected hooks in a SQL snapshot.
 // Resolve the event before locking rows. A competing commit changes the
 // version vector and the retry recomputes the remaining work.
-func (s *SQLiteStore) MutateApplicationWebhooks(ctx context.Context, workspace string, ids []string, mutate func(*domain.Bootstrap) error) error {
+func (s *SQLiteStore) MutateApplicationWebhooks(ctx context.Context, workspace string, ids, observed []string, mutate func(*domain.Bootstrap) error) error {
 	const event, aggregate = "webhook.updated", "application_webhooks"
 	payload := map[string]any{"managed": true}
 	var scope MetadataRecordScope
@@ -421,10 +421,18 @@ func (s *SQLiteStore) MutateApplicationWebhooks(ctx context.Context, workspace s
 			if err != nil {
 				return err
 			}
+			for _, id := range observed {
+				if !slices.ContainsFunc(h.hooks, func(hook domain.Webhook) bool { return hook.ID == id }) {
+					return errWebhookHealthLayout
+				}
+			}
 			before := domain.Bootstrap{Webhooks: append([]domain.Webhook{}, h.hooks...), Workspace: domain.Workspace{ID: a.base.workspaceID}}
 			next := before
 			if err := mutate(&next); err != nil {
 				return err
+			}
+			if a.source.Stamp() != a.base || a.source.behind.Load() {
+				return errMutationCopyStale
 			}
 			changes, root, err := scaleRecordChanges(ctx, a.owner, before, next)
 			if err != nil {
@@ -450,6 +458,11 @@ func (s *SQLiteStore) MutateApplicationWebhooks(ctx context.Context, workspace s
 			return a.persistEvent(ctx, candidate, event, aggregate, payload, func() error {
 				if err := h.lock(ctx, a, scope.Write...); err != nil {
 					return err
+				}
+				if stamp, err := readMetadataStamp(ctx, a.tx, workspace); err != nil {
+					return err
+				} else if stamp != a.base {
+					return errMutationCopyStale
 				}
 				a.tx.metadataWritten = true
 				return writeMetadataRecordChanges(ctx, a.tx, workspace, issueReferences{}, changes)

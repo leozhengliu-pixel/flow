@@ -6,7 +6,7 @@
       "owner": "P21",
       "status": "reviewed",
       "accessors": ["MutateWorkspaceScoped"],
-      "reason": "Reads the selected webhook rows in one snapshot and checks their versions under the record locks. Unsupported layouts retain the complete webhooks field callback. TestApplicationWebhookStartup checks writes and publication across replicas. TestApplicationWebhookReconcileOutcomes checks the lifecycle effects.",
+      "reason": "Reads the selected webhook rows in one snapshot and checks their versions under the record locks. A missing previously observed hook takes the complete field path, covered by TestApplicationWebhookPhysicalKey. The writer checks the installed revision for aggregate resolution and checks it again under the hook locks. TestApplicationWebhookAggregateOnLaggingPeer checks the published entity. TestApplicationWebhookStartup checks writes and publication across replicas. TestApplicationWebhookReconcileOutcomes checks the lifecycle effects.",
       "temperature": "hot",
       "temperatureReason": "Delivery scheduler startup, periodic reconciliation and application lifecycle changes.",
       "callers": ["server/server.saveApplicationWebhooks"]

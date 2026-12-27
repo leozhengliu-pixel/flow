@@ -254,6 +254,8 @@ func applicationWebhookLifecycleEvent(eventType string) (changes, members bool) 
 // changes of one workspace start.
 var applicationMemberPause = 5 * time.Second
 
+var applicationReconcileQueue sync.Mutex
+
 type applicationReconcileKey struct {
 	workspace string
 	members   bool
@@ -354,8 +356,8 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 				return
 			}
 		}
-		applicationWebhookReconcile.Lock()
-		defer applicationWebhookReconcile.Unlock()
+		applicationReconcileQueue.Lock()
+		defer applicationReconcileQueue.Unlock()
 		if ctx.Err() != nil {
 			finish(time.Time{})
 			return
@@ -511,6 +513,8 @@ func managedWebhookID(workspace, clientID string) string {
 // line with the installed applications, sending revoked and permission
 // change events for the differences.
 func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, registry *applicationWebhookRegistry) error {
+	applicationWebhookReconcile.Lock()
+	defer applicationWebhookReconcile.Unlock()
 	bounded := s.store.BoundedMetadataEnabled()
 	var data domain.Bootstrap
 	var ok bool
@@ -646,8 +650,11 @@ func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organiz
 		added, removed []string
 		appUserID      string
 	}
-	var ids []string
+	var ids, observed []string
 	for _, client := range clientIDs {
+		if hook, ok := existing[client]; ok {
+			observed = append(observed, hook.ID)
+		}
 		ids = append(ids, firstNonEmpty(existing[client].ID, managedWebhookID(workspace, client)))
 	}
 	ctx, plan := store.WithPostCommitPlan(ctx, "webhook.updated")
@@ -722,7 +729,7 @@ func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organiz
 		next.Webhooks = kept
 		return nil
 	}
-	err := s.store.MutateApplicationWebhooks(ctx, workspace, ids, change)
+	err := s.store.MutateApplicationWebhooks(ctx, workspace, ids, observed, change)
 	if err != nil {
 		return fmt.Errorf("save hooks: %w", err)
 	}
