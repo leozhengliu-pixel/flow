@@ -191,6 +191,7 @@ dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAgentTeamArgumentUndoRestore
+dialect	./cmd/server	TestAgentTeamFormerIdentifierUndoRestore
 dialect	./cmd/server	TestAgentTeamMoveLeftAlone
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
@@ -3296,6 +3297,7 @@ dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueReferenceMetadataPages
+dialect	./internal/store	TestIssueReferenceStatementCounts
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer

@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
@@ -415,7 +416,7 @@ func (refs *issueReferences) decodeReference(field string, names IssueMilestoneN
 	return nil
 }
 
-func (s *SQLiteStore) issueCandidateReferenceValue(ctx context.Context, tx *sqlTx, workspace string, held *ResourceRead, row issueCandidateReferenceRow, target any) error {
+func (s *SQLiteStore) issueCandidateReferenceValue(ctx context.Context, reader metadataReader, workspace string, held *ResourceRead, row issueCandidateReferenceRow, target any) error {
 	if row.raw != nil && row.size <= taskIssueBatchBytes {
 		decode, err := metadataAggregatePayloadJSONWork(ctx, row.raw)
 		if err != nil {
@@ -452,21 +453,43 @@ func (s *SQLiteStore) issueCandidateReferenceValue(ctx context.Context, tx *sqlT
 	if s.dialect == "sqlite" {
 		payload = "CAST(data AS BLOB)"
 	}
-	for offset := int64(0); offset < row.size; {
-		size := min(int64(taskIssueChunkBytes), row.size-offset)
-		var chunk []byte
-		if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN "+scratch.byteLength("data")+"=? THEN SUBSTR("+payload+",?,?) ELSE NULL END"+
-			" FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", row.size, offset+1, size, workspace,
-			row.field, issueAuthorizationLocator(s, row.key, row.blob)).Scan(&chunk); err != nil {
+	// Stream the row and check its size and owner in one statement. Doubling
+	// chunk numbers keeps recursion depth logarithmic even for large rows.
+	chunk := strconv.Itoa(taskIssueChunkBytes)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{(row.size-1)/taskIssueChunkBytes + 1, workspace, row.field, issueAuthorizationLocator(s, row.key, row.blob), row.size})
+	rows, err := reader.QueryContext(ctx, `WITH RECURSIVE chunks(n) AS (
+		SELECT 1 UNION ALL SELECT n*2+d FROM chunks CROSS JOIN (SELECT 0 AS d UNION ALL SELECT 1) digits WHERE n*2+d<=?
+	) SELECT n,SUBSTR(`+payload+`,(n-1)*`+chunk+`+1,`+chunk+`) FROM workspace_metadata_records CROSS JOIN chunks
+		WHERE workspace_key=? AND field=? AND record_key=? AND `+held.byteLength("data")+`=?`+filter, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var written int64
+	for rows.Next() {
+		var n int64
+		var part []byte
+		if err := rows.Scan(&n, &part); err != nil {
 			return err
 		}
-		if int64(len(chunk)) != size {
+		// Each chunk owns a disjoint range. Avoid sorting payloads in SQL.
+		offset := (n - 1) * taskIssueChunkBytes
+		if int64(len(part)) != min(int64(taskIssueChunkBytes), row.size-offset) {
 			return io.ErrUnexpectedEOF
 		}
-		if _, err := spool.Write(chunk); err != nil {
+		if _, err := spool.Seek(offset, io.SeekStart); err != nil {
 			return taskIssueSpoolError(err)
 		}
-		offset += size
+		if _, err := spool.Write(part); err != nil {
+			return taskIssueSpoolError(err)
+		}
+		written += int64(len(part))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if written != row.size {
+		return ErrConcurrentWrite
 	}
 	part := metadataCollectionRange{size: row.size}
 	typ := reflect.TypeOf(target).Elem()
