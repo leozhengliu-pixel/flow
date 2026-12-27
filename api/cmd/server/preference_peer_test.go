@@ -27,9 +27,21 @@ func checkPeerPreferences(t *testing.T, path string) {
 	t.Helper()
 	p := newBrowserPeer(t)
 	key, team := p.data.Workspace.URLKey, p.data.Teams[0].ID
-	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", team)
-	guest, guestUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Guest", idgen.New("guest-")+"@example.test", "guest", team)
-	signingOut, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Leaving", idgen.New("leaving-")+"@example.test", "member", team)
+	join := func(name, role string) (*http.Client, domain.User) {
+		return resourceAccessScaleJoin(t, p.scalePlatformFixture, name, idgen.New("reader-")+"@example.test", role, team)
+	}
+	role := "member"
+	if path == "/api/workspace/preferences" {
+		role = "admin"
+	}
+	reader, user := join("Reader", role)
+	guest, guestUser := join("Guest", "guest")
+	signingOut, _ := join("Leaving", role)
+	clients := []*http.Client{p.admin, reader, guest}
+	if role == "admin" {
+		member, _ := join("Member", "member")
+		clients = append(clients, member)
+	}
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
@@ -39,22 +51,26 @@ func checkPeerPreferences(t *testing.T, path string) {
 		authRequest[domain.WorkspaceSettings](t, p.admin, "PATCH", p.host.URL+path, map[string]string{"invitePermission": "members"}, key, 200)
 	} else {
 		authRequest[domain.UserSettings](t, guest, "PATCH", p.host.URL+path, map[string]string{"interfaceTheme": "Light"}, key, 200)
-		authRequest[domain.UserSettings](t, member, "PATCH", p.host.URL+path, map[string]string{"interfaceTheme": "Dark"}, key, 200)
+		authRequest[domain.UserSettings](t, reader, "PATCH", p.host.URL+path, map[string]string{"interfaceTheme": "Dark"}, key, 200)
 	}
 	handler := holdBrowserPeer(t, p)
-	checkBrowserPeerPage(t, p, handler, member, path, want)
-	for _, client := range []*http.Client{p.admin, member, guest} {
+	checkBrowserPeerPage(t, p, handler, reader, path, want)
+	for _, client := range clients {
 		base := browserPeerGET(t, p, p.host.Config.Handler, client, path)
 		page := browserPeerGET(t, p, handler, client, path)
-		if base.Code != 200 || page.Code != base.Code || !bytes.Equal(page.Body.Bytes(), base.Body.Bytes()) {
+		status := http.StatusOK
+		if role == "admin" && client != p.admin && client != reader {
+			status = http.StatusForbidden
+		}
+		if base.Code != status || page.Code != base.Code || !bytes.Equal(page.Body.Bytes(), base.Body.Bytes()) {
 			t.Fatalf("%s differs from installed response (%d, %d)", path, page.Code, base.Code)
 		}
 	}
-	retryPreferenceRead(t, p, member, path, handle, func() error {
-		return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, guestUser.ID, "member")
+	retryPreferenceRead(t, p, reader, path, handle, func() error {
+		return p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, guestUser.ID, role)
 	})
 	checkPreferenceDenials(t, p, path, handle, guest, guestUser, signingOut)
-	revokeBrowserPeerRead(t, p, member, user, path, path, handle, want)
+	revokeBrowserPeerRead(t, p, reader, user, path, path, handle, want)
 	if used := p.peer.store.MetadataWorkUsedForTesting(); used != 0 {
 		t.Fatalf("settings retained %d work bytes", used)
 	}
@@ -281,9 +297,19 @@ func TestPickerPolicyChangesDuringPeerLag(t *testing.T) {
 	if err := p.repository.SetTeamMembership(t.Context(), id, p.private, user.ID, "member", true); err != nil {
 		t.Fatal(err)
 	}
-	handler := holdBrowserPeer(t, p)
 	const users = "/api/resource-windows/members?collection=users&limit=50"
 	const teams = "/api/resource-windows/members?collection=teamMembers&limit=50"
+	// End the session at the same point on the idle server, after admission.
+	idle, _ := join("Leaving at rest", team)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/resource-windows/members", func(w http.ResponseWriter, r *http.Request) {
+		authRequest[any](t, idle, "POST", p.host.URL+"/api/auth/logout", nil, "", http.StatusNoContent)
+		p.service.scaleMembers(w, r)
+	})
+	if w := browserPeerGET(t, p, p.service.withColdMetadataRouteMux(mux, p.service.authenticate(mux)), idle, users); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "items") {
+		t.Fatalf("idle picker after sign-out: status %d", w.Code)
+	}
+	handler := holdBrowserPeer(t, p)
 	retryPreferenceRead(t, p, viewer, users, p.peer.scaleMembers, func() error {
 		return p.repository.UpdateMemberRole(t.Context(), id, otherUser.ID, "admin")
 	})

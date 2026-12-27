@@ -260,6 +260,10 @@ func TestBrowserPeerProjectAccessDuringPeerLag(t *testing.T) {
 		_, err := sql.ExecContext(t.Context(), query, account.ID)
 		return err
 	})
+	// Complete journal coverage after the direct account update.
+	if remaining, err := p.repository.RepairRecordJournal(t.Context(), p.data.Workspace.ID); err != nil || remaining {
+		t.Fatalf("account journal repair: remaining=%t err=%v", remaining, err)
+	}
 	changeBrowserPeerRead(t, p, member, pattern, path, p.peer.listProjectUpdates, "authzEpoch", func() error {
 		return p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.project_teams", project.ID, nil, func(data *domain.Bootstrap) error {
 			for i := range data.Projects {
