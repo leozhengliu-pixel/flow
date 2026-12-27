@@ -368,7 +368,7 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 		}
 		plan := explain(v.query)
 		if strings.Contains(v.query, inboxSizeProbe) && strings.Contains(plan, "-> Sort:") {
-			t.Fatal("inbox size probe sorted the owner's rows")
+			t.Fatalf("inbox probe sorted the owner's rows: %s", plan)
 		}
 		if keys || strings.Contains(v.query, inboxSizeProbe) {
 			// Compare the key scan with MySQL's own choice on the same data.

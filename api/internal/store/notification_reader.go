@@ -96,7 +96,7 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 			k.id,k.created_at,` + notificationJudged + `,CASE WHEN n.id IS NOT NULL` + rows.open() + ` THEN n.data END AS data
 			FROM (SELECT n.workspace_key,n.kind,n.resource_id,n.id,n.created_at
 				FROM ` + s.notificationOwnerTable() + ` WHERE ` + keyWhere + `
-				ORDER BY n.created_at DESC,n.id DESC LIMIT ? OFFSET ?) k
+				ORDER BY n.created_at DESC,n.id DESC LIMIT ?) k
 			LEFT JOIN workspace_content_records n ON n.workspace_key=k.workspace_key AND n.kind=k.kind
 				AND n.resource_id=k.resource_id AND n.id=k.id AND ` + where + rows.join
 		bindings = slices.Concat(rows.prefixArgs, rows.args, keyArgs)
@@ -110,15 +110,11 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 		statement += " UNION ALL " + unreadSQL
 		statementArgs = slices.Concat(statementArgs, unreadArgs, rows.args)
 	}
-	// Try the larger window only if the first filled at least a quarter of the page.
 	first := (3*size + 1) / 2
-	for attempt, width := range [...]int{first, 2 * size, 0} {
-		if attempt == 1 && 4*len(page) < size {
-			continue
-		}
+	for _, width := range [...]int{first, 0} {
 		query, values := statement, statementArgs
 		if keys && width > 0 {
-			query, values = keySQL, slices.Concat(bindings, []any{width, attempt * first}, args)
+			query, values = keySQL, slices.Concat(bindings, []any{width}, args)
 		}
 		batch, scanned, n, other, err := s.scanNotificationPage(ctx, query, values)
 		if err != nil {

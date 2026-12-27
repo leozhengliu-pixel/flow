@@ -136,10 +136,25 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 		var windows bool
 		if (s.dialect == "mysql" || s.dialect == "postgres") && q.ID == "" && !q.PendingDesktop {
 			// The size probe only chooses a plan. It supplies no rows to the page.
-			probe := "SELECT TRUE FROM " + s.notificationOwnerTable() + " WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? LIMIT 1 OFFSET 1000"
-			if err := s.db.QueryRowContext(ctx, probe, q.Workspace, q.UserID).Scan(&windows); err != nil && err != sql.ErrNoRows {
+			const order = " ORDER BY n.created_at DESC,n.id DESC"
+			table, sizeOrder := s.notificationOwnerTable(), ""
+			if s.dialect == "postgres" {
+				sizeOrder = order
+			}
+			where, args, err := s.notificationPageWhere(NotificationQuery{Workspace: q.Workspace, UserID: q.UserID, Cursor: q.Cursor, IncludeSnoozed: true, IncludeArchived: true, IncludeDeleted: true})
+			if err != nil {
 				return NotificationPage{}, err
 			}
+			size := q.pageSize() + 1 + notificationPageSpare
+			probe := `SELECT (SELECT COUNT(*) FROM (SELECT n.status,n.next_attempt_at FROM ` + table + ` WHERE ` + where + order + ` LIMIT ?) recent
+				WHERE (? OR status<>'archived') AND (? OR status<>'deleted') AND (? OR status=CASE WHEN ? THEN 'read' ELSE 'unread' END) AND (? OR next_attempt_at='' OR next_attempt_at<=?))
+				FROM (SELECT 1 FROM ` + table + ` WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=?` + sizeOrder + ` LIMIT 1 OFFSET 1000) large_inbox`
+			args = append(args, (3*size+1)/2, q.IncludeArchived, q.IncludeDeleted, q.Read == nil, q.Read != nil && *q.Read, q.IncludeSnoozed, time.Now().UTC().Format(issueRecordTimestamp), q.Workspace, q.UserID)
+			var eligible int
+			if err := s.db.QueryRowContext(ctx, probe, args...).Scan(&eligible); err != nil && err != sql.ErrNoRows {
+				return NotificationPage{}, err
+			}
+			windows = 4*eligible >= size
 		}
 		// Only the windowed page needs a snapshot across statements.
 		if _, held := heldWorkspaceReader(ctx, s, q.Workspace); windows && !held {
