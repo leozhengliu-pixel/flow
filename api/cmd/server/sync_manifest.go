@@ -264,6 +264,7 @@ func writeSyncError(w http.ResponseWriter, err error) {
 		(&metadataReadGate{}).busy(w, retryAfter)
 	default:
 		syncReadLogger(w).Warn("sync records unavailable", "cause", requestErrorCode(err))
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Sync records are not ready; use the legacy read endpoint")
 	}
 }
