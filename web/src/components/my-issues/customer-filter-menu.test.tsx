@@ -1,7 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import * as api from '@/lib/api'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap } from '@/test/fixtures'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { customerFilterOptions } from '@/components/issue-explorer/issue-explorer-model'
 import { MyIssuesFilterMenu } from './my-issues-filter-menu'
 import type { MyIssuesFilterKey } from './my-issues-surface'
@@ -83,4 +86,75 @@ describe('an open filter sub-menu across list updates', () => {
     rerender(menu({ options: field => options(field), optionsPending: true }))
     expect(screen.queryByRole('listbox', { name: 'Customers' })).not.toBeInTheDocument()
   })
+})
+
+it('refreshes an open priority filter during live patches at most once per second', async () => {
+  let current = makeBootstrap({ issueCollectionPaged: true, issues: [makeIssue()] })
+  let edits = 0
+  const read = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => ({
+    groups: [{ value: '2', count: 20000 - edits }, { value: '1', count: edits }],
+  }))
+  const onToggle = vi.fn()
+  const menu = (open: boolean) => <I18nProvider><MyIssuesFilterMenu open={open}
+    trigger={<button>Filter</button>} onOpenChange={vi.fn()} onToggle={onToggle}
+    issueCountScope={{ data: current, query: {} }} availableFields={['priority']}
+    options={() => [{ id: '2', label: 'High' }, { id: '1', label: 'Urgent' }]}/>
+  </I18nProvider>
+  try {
+    const view = render(menu(true))
+    vi.useFakeTimers()
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    fireEvent.mouseMove(screen.getByRole('option', { name: /^Priority/ }))
+    await advance(0)
+    const high = () => screen.getByRole('option', { name: /^High/ })
+    expect(high()).toHaveTextContent('20000 issues')
+    const patch = () => {
+      const issue = makeIssue({ id: String(++edits), priority: 1, priorityLabel: 'Urgent' })
+      const result = applyRealtimePatch(current, { type: 'issue.updated', id: issue.id, actorId: 'other', createdAt: issue.updatedAt, payload: { issue } })
+      if (!result.handled) throw new Error('Expected an issue patch')
+      current = result.data
+      view.rerender(menu(true))
+    }
+    patch()
+    await advance(999)
+    expect(read).toHaveBeenCalledTimes(1)
+    await advance(1)
+    expect(high()).toHaveTextContent('19999 issues')
+    for (let i = 0; i < 10; i++) {
+      patch()
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: current.workspace.urlKey, issueId: String(edits) } }))
+      await advance(100)
+    }
+    expect(read).toHaveBeenCalledTimes(3)
+    const urgent = screen.getByRole('option', { name: /^Urgent/ })
+    expect(urgent).toHaveTextContent('11 issues')
+    fireEvent.click(urgent)
+    expect(onToggle).toHaveBeenCalledWith('priority', expect.objectContaining({ id: '1' }))
+    patch()
+    view.rerender(menu(false))
+    await advance(2000)
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally { read.mockRestore(); vi.useRealTimers() }
+})
+
+it('finishes a slow count read while edits continue and refreshes again', async () => {
+  const current = makeBootstrap({ issueCollectionPaged: true })
+  const read = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => {
+    const count = read.mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 1400))
+    return { groups: [{ value: '2', count }] }
+  })
+  const menu = () => <I18nProvider><MyIssuesFilterMenu open trigger={<button>Filter</button>}
+    onOpenChange={vi.fn()} onToggle={vi.fn()} issueCountScope={{ data: { ...current, issues: [makeIssue()] }, query: {} }}
+    availableFields={['priority']} options={() => [{ id: '2', label: 'High' }]}/></I18nProvider>
+  try {
+    const view = render(menu())
+    vi.useFakeTimers()
+    fireEvent.mouseMove(screen.getByRole('option', { name: /^Priority/ }))
+    for (let i = 0; i < 8; i++) {
+      view.rerender(menu())
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    }
+    expect(screen.getByRole('option', { name: /^High/ })).toHaveTextContent('2 issues')
+  } finally { read.mockRestore(); vi.useRealTimers() }
 })

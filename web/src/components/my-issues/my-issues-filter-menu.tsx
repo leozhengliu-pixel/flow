@@ -35,7 +35,7 @@ import { CUSTOMER_NUMBER_COMPARISONS, parseCustomerNumberInput } from '@/compone
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { ReleasePipelineIcon } from '@/components/releases/release-icons'
 import { MyIssuesPhoneFilterIcon } from './my-issues-phone-filter-icons'
-import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
+import { useIssueFilterGroups } from '@/hooks/use-issue-record-groups'
 import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { explorerFilterOptions, explorerPropertyOptions } from '@/components/issue-explorer/issue-explorer-model'
 import type { IssueQueryInput } from '@/lib/api'
@@ -127,7 +127,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const issueCountData = issueCountScope?.data
   const pagedIssueCounts = issueCountData?.issueCollectionPaged
   const groupBy = open && activeField ? countGroups[activeField] : undefined
-  const groups = useIssueRecordGroups(issueCountData, issueCountScope && groupBy ? { ...issueCountScope.query, groupBy } : undefined)
+  const groups = useIssueFilterGroups(issueCountData, issueCountScope && groupBy ? { ...issueCountScope.query, groupBy } : undefined)
   // Composite options share the legacy counting rules. Load their scoped summaries only when opened.
   // Relations shows counts only in search results.
   const needsRecords = Boolean(pagedIssueCounts && open && activeField && countFromRecords.has(activeField) && (activeField !== 'relations' || query.trim()))

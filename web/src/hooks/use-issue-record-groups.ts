@@ -8,11 +8,24 @@ import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInp
 import type { BootstrapData } from '@/types/flow'
 
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts) {
   const [refresh, setRefresh] = useState(0)
+  const queueCounts = useRef<() => void>(undefined)
+  // A full issue patch changes the list without a separate invalidation event.
+  useEffect(() => { queueCounts.current?.() }, [counts?.issues, counts?.revision])
+  const countScope = counts?.scope
+  const reading = counts?.reading
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    if (countScope) queueCounts.current = () => {
+      if (timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (reading?.current) return queueCounts.current?.()
+        setRefresh(value => value + 1)
+      }, 1000)
+    }
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspaceKey) return
@@ -21,17 +34,22 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (detail.issueId) ids.push(detail.issueId)
         if (ids.length) return patch.current(ids)
       }
+      if (!detail.force && queueCounts.current) return queueCounts.current()
       clearTimeout(timer)
+      timer = undefined
       if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
+      queueCounts.current = undefined
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey, patch])
+  }, [enabled, workspaceKey, patch, countScope, reading])
   return refresh
 }
+
+type FilterCounts = { reading: React.RefObject<boolean>; scope: string; issues: BootstrapData['issues']; revision?: number }
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>
 
@@ -39,15 +57,22 @@ export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: 
   return useIssueRecordGroupBatch(data, query && [query], undefined, retryKey)?.[0]
 }
 
-export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }, retryKey?: string) {
+export function useIssueFilterGroups(data: BootstrapData | undefined, query?: IssueRecordGroupsInput) {
+  return useIssueRecordGroupBatch(data, query && [query], undefined, undefined, data?.issues)?.[0]
+}
+
+export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }, retryKey?: string, filterIssues?: BootstrapData['issues']) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const failed = useRef(false)
   const [retry, setRetry] = useState(0)
   const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
+  const reading = useRef(false)
+  const counts = filterIssues && queryKey ? { reading, scope, issues: filterIssues, revision: data?.issueCollectionRevision } : undefined
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, counts)
+  const revision = counts ? undefined : data?.issueCollectionRevision
   useEffect(() => {
     failed.current = false
     if (!queryKey) return
@@ -78,15 +103,16 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
       return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
     }
     const attempt = (part?: ReadPart) => singleReadAttempt(lifetime, () => batch(part))
+    reading.current = true
     void (windowRefresh ? attempt() : retryRead(abort.signal, attempt)).then(groups => {
       if (!lifetime.aborted) setResult({ scope, groups })
     }, error => {
       if (lifetime.aborted) return
       failed.current = true
       if (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status)) setResult(undefined)
-    })
+    }).finally(() => { if (!abort.signal.aborted) reading.current = false })
     return () => abort.abort()
-  }, [readController, scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh, retry])
+  }, [readController, scope, workspaceKey, queryKey, refresh, revision, windowRefresh, retry])
   useEffect(() => {
     if (failed.current && retryKey) setRetry(count => count + 1)
   }, [retryKey])
