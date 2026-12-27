@@ -16,7 +16,7 @@
       "temperatureReason": "Onboarding reads complete settings when the announcement exceeds the page budget. The scoped welcome write locks changed directory entries before inbox rows.",
       "callers": [
         "acceptInvitation (api/cmd/server/auth.go:3273)",
-        "joinOrganization (api/cmd/server/invite_links.go:305)"
+        "joinOrganization (api/cmd/server/invite_links.go:332)"
       ]
     },
     "testWelcomeMessage": {
