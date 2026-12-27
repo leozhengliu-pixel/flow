@@ -250,5 +250,18 @@ func TestMCPLongCall(t *testing.T) {
 			!strings.Contains(got, "cause=tool") || strings.Contains(got, "private_") {
 			t.Error("expected one warning for the slow receipt check and one for its result")
 		}
+
+		// The slot waiter and the caller observer both see the cancellation.
+		logs = captureServerLogs(t)
+		s.toolCallLimiter = newToolCallLimiter(1)
+		s.toolCalls().slots <- struct{}{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		defer time.AfterFunc(31*time.Second, cancel).Stop()
+		mcpToolErrorText(t, callMCPReceipt(t, ctx, s.mcpHTTP(false), key, "", "get_workspace", nil))
+		if got := logs.String(); strings.Count(got, "tool=get_workspace") != 2 || !strings.Contains(got, "stage=mcp.slot_wait") ||
+			strings.Count(got, "cause=canceled") != 1 {
+			t.Error("expected a single cancellation report for the slot wait")
+		}
 	})
 }
