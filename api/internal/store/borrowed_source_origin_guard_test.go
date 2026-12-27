@@ -380,7 +380,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "800cba8592f697c33ed8056d706bc1f5c55e2948e7722e9c2125835e4743bc1b",
+		"bounded_issue_lifecycle.go": "1af4877200493b4a9cc565da99c372ba5a91079bf2d41923ee0365411d3e9872",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

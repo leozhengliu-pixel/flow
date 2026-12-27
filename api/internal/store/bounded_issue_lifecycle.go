@@ -258,7 +258,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		p.family = queue[1:]
 	}
 	if !simple && tx.dialect != "sqlite" {
-		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array'"}
+		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array' OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "trash") + ")"}
 		if slices.ContainsFunc(sortedKeys(p.deleting), func(id string) bool { return records[id].issue.Project != nil }) {
 			probe.inline += " OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
 		}
@@ -447,7 +447,7 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 			}
 			if p.lockKeys != nil {
 				if len(p.lockKeys) == 0 || p.lockKeys[len(p.lockKeys)-1].Kind != selected.field {
-					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array'"
+					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array' OR NOT (" + journalNoInlineArraySQL(owner.store.dialect, "data", selected.field) + ")"
 				}
 				id, err := legacyScheduleParentID(ctx, owner, node)
 				p.lockKeys = append(p.lockKeys, RecordKey{selected.field, id})
