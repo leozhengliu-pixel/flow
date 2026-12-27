@@ -69,14 +69,15 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.sla_scope", "", nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		data.Settings["sla"] = map[string]any{"enabled": true}
-		project := domain.ProjectSummary{ID: "sla-shared", Name: "Shared"}
+		// Keep project progress independent of the priority selection.
+		project := domain.ProjectSummary{ID: "sla-other", Name: "Other"}
 		data.Projects = append(data.Projects, domain.Project{ID: project.ID, Name: project.Name, TeamIDs: []string{data.Teams[0].ID}, CreatedAt: now, UpdatedAt: now})
 		for i := range unrelated + matching {
-			id, priority := fmt.Sprintf("%s%d", slaUnrelated, i), 3
+			id, priority, owner := fmt.Sprintf("%s%d", slaUnrelated, i), 3, &project
 			if i >= unrelated {
-				id, priority = fmt.Sprintf("sla-match-%d", i), 1
+				id, priority, owner = fmt.Sprintf("sla-match-%d", i), 1, nil
 			}
-			data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: fmt.Sprintf("SLA-%d", i+1), Title: id, Priority: priority, Project: &project,
+			data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: fmt.Sprintf("SLA-%d", i+1), Title: id, Priority: priority, Project: owner,
 				Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, Version: 1, CreatedAt: now, UpdatedAt: now})
 			data.Comments[id] = []domain.Comment{{ID: id + "-comment", Body: id, User: data.Viewer, Version: 1, CreatedAt: now}}
 		}
@@ -92,7 +93,7 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 	}
 
 	cookie := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
-	save := func(method, suffix, body string, status int, all bool) string {
+	save := func(method, suffix, body string, status int, full bool) string {
 		t.Helper()
 		var mu sync.Mutex
 		var reads []slaRuleRead
@@ -113,10 +114,14 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 		observed := slices.Clone(reads)
 		mu.Unlock()
 		var issues, content, locked int
+		var priorityLookup bool
 		var lockedIDs []string
 		for _, read := range observed {
+			if strings.Contains(read.query, "archived IN (0,1) AND priority IN (") {
+				priorityLookup = true
+			}
 			if strings.Contains(read.query, "MIN(created_at) FROM issue_records WHERE workspace_key=? AND project_id=?") {
-				t.Error("rule save recomputed progress for the shared project")
+				t.Error("rule save recomputed progress for an unrelated project")
 			}
 			if strings.Contains(read.query, " FROM issue_records ") && strings.Contains(read.query, " FOR UPDATE") {
 				for _, arg := range read.args {
@@ -131,9 +136,6 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 			n := read.unrelatedRows(t, db, config.Driver)
 			if strings.Contains(read.query, " workspace_content_records ") {
 				content += n
-			} else if all {
-				// Every issue now needs a clock. Its comment is still unrelated.
-				continue
 			} else {
 				issues += n
 			}
@@ -141,17 +143,17 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 				locked += n
 			}
 		}
-		if config.Driver != "sqlite" {
-			want := matching
-			if all {
-				want += unrelated
+		if full {
+			if priorityLookup || issues < unrelated || content < unrelated || config.Driver != "sqlite" && locked < 2*unrelated {
+				t.Errorf("%s %s: expected full issue and content reads for a rule without selectors, got issues=%d content=%d locked=%d", method, suffix, issues, content, locked)
 			}
-			if len(lockedIDs) != want || !slices.IsSorted(lockedIDs) || len(slices.Compact(lockedIDs)) != want {
-				t.Errorf("%s %s: expected one sorted lock pass over %d issues, observed %d IDs", method, suffix, want, len(lockedIDs))
+		} else {
+			if !priorityLookup || issues+content+locked != 0 {
+				t.Errorf("%s %s: priority lookup=%t unrelated issues=%d content=%d locked=%d, want indexed priority selection and zero unrelated rows", method, suffix, priorityLookup, issues, content, locked)
 			}
-		}
-		if len(observed) == 0 || issues+content+locked != 0 {
-			t.Errorf("%s %s: %d selects, unrelated issues=%d content=%d locked=%d, want observed reads and zero unrelated rows", method, suffix, len(observed), issues, content, locked)
+			if config.Driver != "sqlite" && (len(lockedIDs) != matching || !slices.IsSorted(lockedIDs) || len(slices.Compact(lockedIDs)) != matching) {
+				t.Errorf("%s %s: expected one sorted lock pass over %d issues, observed %d IDs", method, suffix, matching, len(lockedIDs))
+			}
 		}
 		if suffix == "/reorder" {
 			return ""
@@ -182,9 +184,10 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 	check(urgent, "active", matching)
 	save(http.MethodPatch, "/"+urgent, fmt.Sprintf(`{"pauseStatuses":[%q]}`, f.data.States[0].ID), 200, false)
 	check(urgent, "paused", matching)
-	remove := save(http.MethodPost, "", `{"name":"Default","action":"remove"}`, 201, false)
+	remove := save(http.MethodPost, "", `{"name":"Remove urgent","action":"remove","filters":{"priority":1}}`, 201, false)
 	save(http.MethodPost, "/reorder", fmt.Sprintf(`{"ids":[%q,%q]}`, remove, urgent), 200, false)
 	check(urgent, "removed", matching)
+	save(http.MethodPatch, "/"+remove, `{"filters":{}}`, 200, true)
 	save(http.MethodPatch, "/"+remove, `{"action":"add"}`, 200, true)
 	check(remove, "active", matching+unrelated)
 }
