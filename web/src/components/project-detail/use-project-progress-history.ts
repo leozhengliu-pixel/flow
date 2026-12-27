@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { fetchProjectProgressHistory } from '@/lib/api'
 import { ApiError, isConnectivityError } from '@/lib/api-client'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
@@ -62,8 +63,12 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
   }, [key, paged, refresh, update, statusTotals])
   useEffect(() => {
     if (!workspace || !key) return
+    let lastForce: string | undefined
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<{ workspaceKey?: string }>).detail?.workspaceKey !== workspace) return
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== workspace) return
+      if (detail.force && detail.eventId && detail.eventId === lastForce) return
+      if (detail.force) lastForce = detail.eventId
       cache.expire(key)
       setRefresh(value => value + 1)
     }
@@ -74,10 +79,10 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       cache.expire(key)
       setUpdate(value => value + 1)
     }
-    window.addEventListener('flow-issue-query-invalidated', invalidate)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     window.addEventListener(PROJECT_PROGRESS_CHANGED, updated)
     return () => {
-      window.removeEventListener('flow-issue-query-invalidated', invalidate)
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       window.removeEventListener(PROJECT_PROGRESS_CHANGED, updated)
     }
   }, [key, project, workspace])

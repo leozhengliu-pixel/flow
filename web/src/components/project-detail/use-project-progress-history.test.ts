@@ -35,6 +35,24 @@ it('reads the history again when the server has updated it, and keeps the old ch
   expect(result.current.history?.scopeHistory).toHaveLength(1)
 })
 
+it('refreshes once per forced event on arrival and application, and still refreshes for unnamed events', async () => {
+  vi.mocked(fetchProjectProgressHistory).mockResolvedValue(history([1]))
+  const { result } = renderHook(() => useProjectProgressHistory('acme', 'u1', 'replay', '2026-11-01', 'r1', true))
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  const invalidate = (eventId?: string, workspaceKey = 'acme') => act(async () => {
+    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey, force: true, eventId } }))
+  })
+  await invalidate('a', 'other')
+  await invalidate('a')
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(2)
+  await invalidate('a')
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(2)
+  await invalidate('b')
+  await invalidate()
+  await invalidate()
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(5)
+})
+
 it('keeps the chart when an update cannot be read, and shows the error only without a chart', async () => {
   vi.mocked(fetchProjectProgressHistory).mockResolvedValueOnce(history([1]))
   const { result } = renderHook(() => useProjectProgressHistory('acme', 'u1', 'p3', '2026-11-01', 'r1'))
