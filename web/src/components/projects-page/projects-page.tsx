@@ -1,4 +1,4 @@
-import { retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
+import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -260,6 +260,7 @@ export function ProjectsPage({
   // loads. Only directory rows carry authoritative counts in a paged workspace.
   const seedProjects = workspaceKey && customerData?.issueCollectionPaged ? EMPTY_PROJECTS : projects
   const [pagedProjects, setPagedProjects] = useState<Project[]>(projectWindow.enabled ? EMPTY_PROJECTS : seedProjects)
+  const directoryRoot = useRef<HTMLDivElement>(null)
   const directoryRows = useLatestRef(pagedProjects)
   const [directoryLoading, setDirectoryLoading] = useState(seedProjects.length === 0)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
@@ -356,6 +357,8 @@ export function ProjectsPage({
         if (more) moreRequested = true
         return
       }
+      const scroller = '.lp-project-table__virtual [data-virtuoso-scroller]'
+      const automatic = more && directoryRoot.current?.querySelector(scroller)
       const background = started && !more
       const issueRefresh = background && !pending && Boolean(issueDue)
       started = true
@@ -451,6 +454,7 @@ export function ProjectsPage({
         } else if (controller.signal.aborted) return
         else if (more) {
           toast.error(error instanceof Error ? error.message : 'Could not load projects')
+          if (automatic) await pausePaging(controller.signal, scroller, error).catch(() => {})
         } else {
           if (!loaded) {
             setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
@@ -1029,7 +1033,7 @@ export function ProjectsPage({
     views={projectViews}
   >
     <div className={`lp-projects__workspace ${sidebarOpen ? 'has-insights' : ''}`}>
-      <div className="lp-projects__data"><ProjectWindowTimelineContext.Provider value={projectWindow.enabled ? projectWindow.metadata?.timeline : undefined}><ProjectsDataView
+      <div className="lp-projects__data" ref={directoryRoot}><ProjectWindowTimelineContext.Provider value={projectWindow.enabled ? projectWindow.metadata?.timeline : undefined}><ProjectsDataView
         {...view.dataViewProps}
         groups={projectWindow.enabled ? projectWindowGroups(view.groups, leadScopedVisibleItems, projectWindow.metadata) : view.dataViewProps.groups}
         loading={loading || (projectWindow.enabled ? projectWindow.loading : directoryLoading) && !items.length}

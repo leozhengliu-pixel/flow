@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api-client'
 import * as attachments from '@/components/agent/agent-attachments'
 import { logoutAccount } from '@/lib/api'
 import { announceSessionChange, invalidateLocalStoreResponse, onLocalStoreSessionEnd } from '@/lib/local-store-db'
@@ -429,6 +430,26 @@ describe('composer', () => {
       shrink.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('paces retries of a refused queued prompt and allows Send', async () => {
+    vi.useFakeTimers()
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    writeQueuedMessages(key, 'cs-1', [{ id: 'q', text: 'Earlier', createdAt: '' }])
+    vi.mocked(api.promptCodingSession).mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      throw Object.assign(new ApiError('Unavailable', 503), { retryAfterMs: 12_000 })
+    })
+    renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data)
+    for (let i = 0; i < 300; i++) await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(api.promptCodingSession).toHaveBeenCalledTimes(3)
+    const queue = screen.getByRole('list', { name: 'Queued messages' })
+    expect(queue).toHaveTextContent('Earlier')
+    await act(async () => within(queue).getByRole('button', { name: 'Send' }).click())
+    expect(api.promptCodingSession).toHaveBeenCalledTimes(4)
   })
 
   it('queues a message while the agent works and sends it once it is idle', async () => {
