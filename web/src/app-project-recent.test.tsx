@@ -4,18 +4,24 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import type { ProjectsPageProps } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
-import { projectsPath } from '@/lib/app-routes'
+import { projectsPath, searchPath } from '@/lib/app-routes'
 import { clearNavigationCache } from '@/lib/navigation-cache'
+import type { SearchResult } from '@/types/flow'
 import { makeBootstrap, project, viewer } from '@/test/fixtures'
 
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
 vi.mock('@/lib/route-pages', async original => ({
   ...await original<typeof import('@/lib/route-pages')>(),
   ProjectsPage: ({ onOpenProject, onOpenProjectIssues }: ProjectsPageProps) => <>
-    <button onClick={() => onOpenProject(project)}>Open overview</button>
-    <button onClick={() => onOpenProjectIssues(project)}>Open issues</button>
+    <button onClick={() => onOpenProject?.(project)}>Open overview</button>
+    <button onClick={() => onOpenProjectIssues?.(project)}>Open issues</button>
   </>,
-  ProjectDetailPage: () => <Link to={projectsPath('workspace')}>Back to projects</Link>,
+  WorkspaceSearchPage: ({ onOpenResult }: { onOpenResult: (result: SearchResult) => void }) =>
+    <button onClick={() => onOpenResult({ type: 'project', id: project.id, title: project.name, score: 1 })}>Open result</button>,
+  ProjectDetailPage: () => <>
+    <Link to={projectsPath('workspace')}>Back to projects</Link>
+    <Link to={searchPath('workspace')}>Search projects</Link>
+  </>,
 }))
 
 afterEach(() => {
@@ -50,4 +56,8 @@ it('records each project visit once, including a return through the issues link'
   fireEvent.click(await screen.findByText('Open issues'))
   await screen.findByText('Back to projects')
   expect(recent).toEqual([visit, visit])
+  fireEvent.click(screen.getByText('Search projects'))
+  fireEvent.click(await screen.findByText('Open result'))
+  await screen.findByText('Back to projects')
+  expect(recent).toEqual([visit, visit, visit])
 })
