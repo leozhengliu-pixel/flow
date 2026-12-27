@@ -767,6 +767,10 @@ func (s *SQLiteStore) migrateIssueSequences(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, orders ...map[string]int) error {
+	return s.insertIssueRecordBatch(ctx, tx, workspace, issues, true, orders...)
+}
+
+func (s *SQLiteStore) insertIssueRecordBatch(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, upsert bool, orders ...map[string]int) error {
 	if prepared, _ := ctx.Value(legacyIssueHistoryPreparedKey{}).(bool); !prepared {
 		if err := s.recordIssueFieldHistory(ctx, tx, workspace, issues, nil); err != nil {
 			return err
@@ -780,6 +784,9 @@ func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 		insert = strings.TrimSuffix(insert, ") VALUES ") + ",collection_order) VALUES "
 		tuple = strings.TrimSuffix(tuple, ")") + ",?)"
 		update += ",collection_order=excluded.collection_order"
+	}
+	if !upsert {
+		update = ""
 	}
 	for start := 0; start < len(issues); {
 		end := start

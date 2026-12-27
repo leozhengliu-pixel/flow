@@ -62,7 +62,7 @@ func TestWorkflowSelectedInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer source.Release()
-				inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "issue", "issue-0", nil)
+				inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "issue", "issue-0", 0, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -106,7 +106,7 @@ func TestWorkflowSelectedInputs(t *testing.T) {
 				if len(expectedRuns) > 500 {
 					expectedRuns = expectedRuns[len(expectedRuns)-500:]
 				}
-				image, err := inputs.image(t.Context(), nil, nil)
+				image, err := inputs.image(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +150,7 @@ func TestWorkflowLargeRetainedRunBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
-	inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "", "", nil)
+	inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "", "", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestWorkflowLargeRetainedRunBodies(t *testing.T) {
 	inputs.data.WorkflowRuns[2].NextRetryAt = nil
 	appended := domain.WorkflowRun{ID: "new", WorkflowID: "target", Status: "succeeded", Output: map[string]string{"new": "exact"}}
 	inputs.data.WorkflowRuns = append(inputs.data.WorkflowRuns, appended)
-	image, err := inputs.image(t.Context(), nil, nil)
+	image, err := inputs.image(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestWorkflowRetainedRunPatchGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer source.Release()
-			inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "", "", nil)
+			inputs, err := view.loadWorkflowRunInputs(t.Context(), source, "target", "", "", 0, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func TestWorkflowRetainedRunPatchGuard(t *testing.T) {
 			case "reorder":
 				inputs.data.WorkflowRuns[0], inputs.data.WorkflowRuns[1] = inputs.data.WorkflowRuns[1], inputs.data.WorkflowRuns[0]
 			}
-			image, err := inputs.image(t.Context(), nil, nil)
+			image, err := inputs.image(t.Context())
 			if image != nil {
 				image.Release()
 			}

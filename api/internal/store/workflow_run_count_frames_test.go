@@ -9,12 +9,7 @@ import (
 	"flow/api/internal/domain"
 )
 
-// A workflow run that names an issue recounts every label's and project's
-// IssueCount. Records whose stored count already equals the recount keep
-// their stored frames, so the next generation's decoded images (the paged
-// bootstrap's included) reuse them; a record whose count drifted is rewritten
-// with the recount, and the installed values are exactly what rewriting every
-// record gave. A resource-free run changes no issue and recounts nothing.
+// Workflow writes leave unrelated label and project counts to their readers.
 func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	f, view, workspace := coldDecodeFixture(t)
 	run := func(id, resource string) {
@@ -39,10 +34,7 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// rewritten lists the IDs of name's records whose frames the run did not
-	// keep, after checking the field's installed value against the previous
-	// one with the given records' IssueCount replaced.
-	rewritten := func(before, after *metadataLogicalSource, name string, counts map[string]int) []string {
+	rewritten := func(before, after *metadataLogicalSource, name string) []string {
 		t.Helper()
 		index, _, _ := metadataLogicalField(name)
 		kept := map[coldFrameKey]bool{}
@@ -79,13 +71,8 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := range want.Len() {
-			if count, ok := counts[want.Index(i).FieldByName("ID").String()]; ok {
-				want.Index(i).FieldByName("IssueCount").SetInt(int64(count))
-			}
-		}
 		if !reflect.DeepEqual(got.Interface(), want.Interface()) {
-			t.Fatalf("%s: installed records differ from the recount", name)
+			t.Fatalf("%s: installed records changed", name)
 		}
 		return ids
 	}
@@ -94,7 +81,7 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	run("count-frames-1", "count-frames-absent-issue")
 	after := coldDecodeInstalled(t, view, workspace)
 	for _, name := range []string{"labels", "projects"} {
-		if ids := rewritten(before, after, name, nil); len(ids) != 0 {
+		if ids := rewritten(before, after, name); len(ids) != 0 {
 			t.Fatalf("a run with no count change rewrote %s %v", name, ids)
 		}
 	}
@@ -106,18 +93,14 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO issue_records(workspace_key,id,identifier,team_id,state_id,state_type,priority,assignee_id,project_id,creator_id,cycle_id,parent_id,sort_order,title,archived,version,created_at,updated_at,collection_order,data) VALUES(?,'count-frames-issue','CF-1','','','',0,'',?,'','','',0,'',0,0,'','',1,'{}')`, workspace, to); err != nil {
 		t.Fatal(err)
 	}
-	counts := map[string]int{}
-	for _, project := range []string{to} {
-		var count int
-		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND archived=0 AND project_id=?`, workspace, project).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		counts[project] = count
+	var count int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND archived=0 AND project_id=?`, workspace, to).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("active project issues=%d: %v", count, err)
 	}
 	run("count-frames-free", "")
 	free := coldDecodeInstalled(t, view, workspace)
 	for _, name := range []string{"labels", "projects"} {
-		if ids := rewritten(after, free, name, nil); len(ids) != 0 {
+		if ids := rewritten(after, free, name); len(ids) != 0 {
 			t.Fatalf("a resource-free run recounted %s %v", name, ids)
 		}
 	}
@@ -125,18 +108,10 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	run("count-frames-2", "count-frames-absent-issue")
 	drifted := coldDecodeInstalled(t, view, workspace)
 	defer drifted.Release()
-	ids := rewritten(after, drifted, "projects", counts)
-	if len(ids) == 0 || len(ids) > len(counts) {
-		t.Fatalf("drifted counts %v: rewrote %v", counts, ids)
-	}
-	for _, id := range ids {
-		if _, ok := counts[id]; !ok {
-			t.Fatalf("drifted counts %v: rewrote %s", counts, id)
+	defer after.Release()
+	for _, name := range []string{"labels", "projects"} {
+		if ids := rewritten(after, drifted, name); len(ids) != 0 {
+			t.Fatalf("run rewrote unrelated %s %v", name, ids)
 		}
 	}
-	if labels := rewritten(after, drifted, "labels", nil); len(labels) != 0 {
-		t.Fatalf("label counts did not change; rewrote %v", labels)
-	}
-	after.Release()
-	t.Logf("drifted counts %v rewrote %v", counts, ids)
 }

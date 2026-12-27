@@ -183,8 +183,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"live_team_reuse.go": "c6ef6be493e5e437eb1e482e20452e1db65626a4bad1bdbbb3ffd4292196135e",
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
-		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
-		"issue_records.go":      "1330e7e2c298d3fbad75b6a166609aa63224dfd4a7581890ab240458e3038059",
+		// Retry consults projected team IDs within the installed read.
+		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
+		"workflow_run_write.go": "949e34667e56b4daab21159475ddc7aab9a1bae18adad520a51e37d6b3e3345c",
+		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		"issue_query.go":        "a7b493d84b69ad8fa6c5c81f3a9437c718c877dd90752c9d8af04e422a0440e8",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.

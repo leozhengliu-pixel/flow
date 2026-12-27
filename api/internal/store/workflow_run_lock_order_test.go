@@ -9,9 +9,8 @@ import (
 	"flow/api/internal/domain"
 )
 
-// A workflow run locks its issue before the projects whose counts moved. An
-// issue edit locks them in the other order. The edit must neither fail nor
-// wait until the database finds the cycle.
+// A workflow holds the target issue while an edit holds a project row.
+// Unrelated project drift must not delay the edit.
 func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 	f, view, workspace := coldDecodeFixture(t)
 	if f.dialect == "sqlite" {

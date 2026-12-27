@@ -351,7 +351,7 @@ func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
 	}
 	defer tx.Rollback()
 	for i := range 2 {
-		if err := writeWorkflowRunIssueTotals(ctx, tx, ws, i+1); err != nil {
+		if err := writeWorkflowRunIssueTotals(ctx, tx, ws, i+1, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -68,6 +68,11 @@ func TestWorkflowIssueNumberSelection(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if mode == "create" {
+				if _, err := f.db.ExecContext(t.Context(), "UPDATE issue_number_sequences SET last_number=100 WHERE workspace_key=?", ws); err != nil {
+					t.Fatal(err)
+				}
+			}
 			view := coldIncrementalReloadedView(t, f, ws)
 			locked, folded := false, false
 			ctx := WithSQLStatementObserver(scaleResourceOutputContext(t), func(q string) {
@@ -84,6 +89,9 @@ func TestWorkflowIssueNumberSelection(t *testing.T) {
 			calls := 0
 			err := view.MutateWorkflowRun(ctx, ws, id, "", "", nil, func(data *domain.Bootstrap) error {
 				calls++
+				if mode == "create" && workflowInputsNextIssueNumber(data.Issues) != 101 {
+					t.Fatal("creation did not use the reserved sequence")
+				}
 				if mode != "full" {
 					return ErrNoMutation
 				}
@@ -119,7 +127,7 @@ func TestWorkflowIssueNumberSelection(t *testing.T) {
 				if err != nil || got.Number != 3 || calls != 2 {
 					t.Fatalf("number=%d callbacks=%d: %v", got.Number, calls, err)
 				}
-			} else if calls != 1 || locked != (mode == "create") || folded != locked {
+			} else if calls != 1 || locked != (mode == "create") || folded {
 				t.Fatalf("callbacks=%d locked=%t folded=%t", calls, locked, folded)
 			}
 		})

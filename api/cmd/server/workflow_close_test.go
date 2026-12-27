@@ -658,8 +658,7 @@ func workflowCloseCases() []workflowCloseCase {
 			}
 		}, want: "succeeded"},
 		{name: "all-actions", issue: true, actions: allActions, want: "succeeded"},
-		// Projects' derived IssueCount: a run recounts every project from the
-		// active issues naming it, rewriting only the rows that drifted.
+		// Project count drift must leave warm and reloaded runs equivalent.
 		{name: "project-count-drift", issue: true, actions: allActions, seed: projectDrift, want: "succeeded"},
 		{name: "project-count-drift-create", actions: func(env *workflowCloseEnv) []domain.WorkflowAction {
 			return []domain.WorkflowAction{workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", "SW500 created")}

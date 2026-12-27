@@ -32,7 +32,7 @@ func membershipAuthorizationRequest(r *http.Request) bool {
 	if r.URL.Path == "/api/desktop-notifications/ack" || r.URL.Path == "/api/agent/sessions/stream" {
 		return true
 	}
-	if workflowRunExecutionRequest(r) {
+	if _, retry := scaleEscapedRouteParts(r, "/api/workflow-runs/{runId}/retry"); retry || workflowRunExecutionRequest(r) {
 		return true
 	}
 	if _, matched := scaleEscapedRouteParts(r, "/api/workspaces/{workspaceKey}/teams"); matched {
