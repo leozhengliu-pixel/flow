@@ -156,3 +156,49 @@ func TestStaticAssetEncodings(t *testing.T) {
 		t.Errorf("page: %d %v", w.Code, w.Header())
 	}
 }
+
+func TestStaticAssetPreconditions(t *testing.T) {
+	dir := webBuild(t, "app.js", "app.js", "app.js.br", "app.js.gz", "legacy.js")
+	for _, name := range []string{"app.js", "legacy.js"} {
+		if err := os.WriteFile(filepath.Join(dir, "assets", name), []byte(strings.Repeat("abcd", 512)), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := (&server{staticPath: dir}).withStaticFiles(http.NotFoundHandler())
+	for _, name := range []string{"app.js", "legacy.js"} {
+		for _, coding := range []string{"br", "gzip", "identity"} {
+			request := func(method, header, value string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, "/assets/"+name, nil)
+				r.Header.Set("Accept-Encoding", coding)
+				if header != "" {
+					r.Header.Set(header, value)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Header().Get("Vary") != "Accept-Encoding" {
+					t.Fatal("missing Vary", name, coding)
+				}
+				return w
+			}
+			tag := request("GET", "", "").Header().Get("ETag")
+			if tag == "" {
+				t.Fatal("missing tag")
+			}
+			for _, method := range []string{"GET", "HEAD"} {
+				for _, tc := range []struct {
+					header, value string
+					status        int
+				}{{"If-Match", `"old"`, 412}, {"If-None-Match", tag, 304}} {
+					w := request(method, tc.header, tc.value)
+					if w.Code != tc.status || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "" || w.Header().Get("Content-Encoding") != "" {
+						t.Errorf("%s %s %s %s: %d %v body=%d", method, name, coding, tc.header, w.Code, w.Header(), w.Body.Len())
+					}
+				}
+			}
+			w := request("GET", "Range", "bytes=1-2")
+			if w.Code != 206 || w.Body.String() != "bc" || w.Header().Get("Content-Encoding") != "" || w.Header().Get("Content-Length") != "2" {
+				t.Fatal(name, coding, w.Code, w.Header())
+			}
+		}
+	}
+}

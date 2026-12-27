@@ -154,6 +154,16 @@ func serveDiskAsset(w http.ResponseWriter, r *http.Request, dir assetDir, name s
 	return true
 }
 
+type storedAssetResponse struct{ http.ResponseWriter }
+
+func (w storedAssetResponse) WriteHeader(status int) {
+	if status == http.StatusPreconditionFailed {
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Encoding")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, content io.ReadSeeker, modified time.Time, size int64, root *os.Root) {
 	w.Header().Add("Vary", "Accept-Encoding")
 	accept := strings.Join(r.Header.Values("Accept-Encoding"), ",")
@@ -183,6 +193,7 @@ func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, cont
 			}
 			defer f.Close()
 			content, modified, size, encoding = f, stored.ModTime(), stored.Size(), variant.coding
+			w = storedAssetResponse{w}
 			w.Header().Set("Content-Encoding", encoding)
 			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 			break
