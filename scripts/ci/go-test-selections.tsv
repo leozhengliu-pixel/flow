@@ -4321,6 +4321,8 @@ dialect	./internal/store	TestTeamMoveUnchangedParent
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
 dialect	./internal/store	TestTeamParentWorkspaceDroppedAfterPin
+dialect	./internal/store	TestTeamPatchPrivateCacheBatch
+dialect	./internal/store	TestTeamPatchPrivateIssueRace
 dialect	./internal/store	TestTeamPolicyNamespacePredicate
 dialect	./internal/store	TestTeamPolicyNativeOwnedEncoding
 dialect	./internal/store	TestTeamPolicyNativePreservesInstalledRecovery
