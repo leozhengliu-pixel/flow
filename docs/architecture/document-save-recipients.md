@@ -1,0 +1,17 @@
+# Selecting document save recipients
+
+A document save needs two sets of people. The first can receive a notice. The second supplies the names and profiles embedded in the records being saved. Only the first set determines the notification reservation.
+
+## Establish the expected recipients
+
+In `api/cmd/server/document_notifications_test.go:123`, use the existing authenticated fixture to record the recipients by notification type and delivery channel in a workspace with 50 people. Keep the same people, documents, grants and preferences when expanding the fixture to 6,500. Compare fresh documents so the quiet period cannot hide a difference.
+
+Exercise a text save with `?history=summary` and a mixed edit that moves the document, changes subscribers and adds mentions. The four groups in `api/cmd/server/advanced_features.go:1008–1027` are edits, mentions, moves and subscription changes. Check additions and removals separately. Include rich mentions, Markdown names and emails, an existing mention, a subscription stored separately, and a participant without a subscription. Remove a team grant between preparation and commit and check the retry against the changed membership.
+
+## Select inputs on every attempt
+
+1. At `api/cmd/server/advanced_features.go:760–780`, pass the proposed edits to the save reader. Resolve file cards against the current document as at line 846. Reuse `api/cmd/server/document_notifications.go:415–446` to combine old and proposed subscribers, document subscriptions and newly mentioned IDs. For Markdown, scan only ID, name and email first. Preserve matching order and duplicate IDs. A comment author gets no additional save notification just for participating.
+2. In `api/internal/store/document_update_write.go:184–310` and `api/internal/store/document_point_write.go:79–125`, select the document and its subscriptions before reading profiles, preferences and push settings. Reuse `api/internal/store/bounded_portfolio_documents.go:908` for selected rows. For installed text saves the current document comes from SQL later, at `api/internal/store/document_save_record_fence.go:271`.
+3. In `api/internal/store/document_save_record_fence.go:371–383,634–742`, collect subscriptions from both inline and separate rows before selecting the other fields. Retain the same transaction for the document, candidate headers and selected rows. At line 590 restrict the active member and team queries to the candidates. Keep the editor's separate SQL principal, the authorization epoch check and the existing lock order. At `api/cmd/server/document_save_authorization.go:215–284`, keep the installed path's epoch validation. Never infer grants from stored profiles.
+4. In `api/internal/store/resident_document_write.go:486–533,620–639,1245`, collect the actor, document creator, linked project leads and creators, comment authors, activity actors and notification actors. Keep their display records available for refresh and row comparison. The SQL preparation currently releases its reader before the content lookup, so move the participant lookup into that snapshot or fence the selected rows before use.
+5. At `api/internal/store/document_update_write.go:161–168`, reserve four waves for the distinct candidate IDs, including members absent from the stored user list. Preserve the content charge and the per-delivery allowance in `api/internal/store/bounded_discussion_write.go:86–111`. Apply the existing role and preference checks at `api/cmd/server/document_notifications.go:349` to each actual delivery.
