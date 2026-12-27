@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -297,9 +298,9 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	// The stream's issue policy has no project headers. Check the same
 	// project and viewer as a session read, without retaining its output.
 	if task.ResourceType == "project" && (pinned || !editing && r.URL.Path == "/api/realtime/events" && s.store.BoundedMetadataEnabled()) {
-		viewer, allowed := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
+		viewer, allowed, err := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
 		if !allowed {
-			return data, store.ErrAuthForbidden
+			return data, cmp.Or(err, store.ErrAuthForbidden)
 		}
 		data.Viewer, data.ViewerRole = viewer.user, viewer.role
 		return data, nil
@@ -443,7 +444,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		if kind == "issue" {
 			ref = task.IssueID
 		}
-		viewer, allowed = s.agentTaskListResource(r, kind, ref)
+		viewer, allowed, _ = s.agentTaskListResource(r, kind, ref)
 	}
 	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
 		s.validateIssueRead(w, r, nil)
