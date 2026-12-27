@@ -22,6 +22,14 @@ func (s *server) startLoopRun(ctx context.Context, workspace, loopID string, tri
 	return domain.LoopRun{}, store.ErrLoopStartChanged
 }
 
+// loopStartReadError lets the queue repeat a start whose read was interrupted.
+func loopStartReadError(err error) error {
+	if errors.Is(err, context.Canceled) || isRetryableBusy(err) || databaseUnavailable(err) || store.IsDatabaseLockConflict(err) {
+		return errors.Join(store.ErrEventReceiversUnavailable, err)
+	}
+	return err
+}
+
 func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
 	read, ok, err := s.store.BeginLoopRunStartRead(ctx, workspace, loopID)
 	if err != nil {
@@ -61,9 +69,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil && (trigger.bulkRunID == "" || issue.ID == trigger.EntityID) {
 			run.EntityIdentifier = issue.Identifier
 		} else if trigger.bulkRunID != "" {
-			if err != nil && (errors.Is(err, context.Canceled) || isRetryableBusy(err) || databaseUnavailable(err) || store.IsDatabaseLockConflict(err)) {
-				err = errors.Join(store.ErrEventReceiversUnavailable, err)
-			} else {
+			if err = loopStartReadError(err); !errors.Is(err, store.ErrEventReceiversUnavailable) {
 				err = errors.Join(errConflict, err)
 			}
 			loopGuards.abandon(guardKey, err)
