@@ -112,7 +112,8 @@ func TestIssueBatchMergedDelivery(t *testing.T) {
 				data.Issues[i].Priority = 0
 			}
 		}
-		data.Notifications, data.NotificationDeliveries = nil, nil
+		// A nil collection leaves the previous case in SQL.
+		data.Notifications, data.NotificationDeliveries = []domain.Notification{}, []domain.NotificationDelivery{}
 	}
 	email := func(want int) domain.NotificationDelivery {
 		t.Helper()
