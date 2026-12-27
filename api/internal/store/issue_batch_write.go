@@ -771,7 +771,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				if plan.BatchTargets[issue.ID] && plan.BatchRemaining >= 0 {
 					settings := data.TeamSettings[issue.Team.ID]
 					channel := connected && issue.State != beforeCallback.Issues[i].State &&
-						(settings.SlackChannelID != "" || strings.TrimSpace(settings.SlackChannelName) != "")
+						(stored.lacksCommit(baseStamp) || settings.SlackChannelID != "" || strings.TrimSpace(settings.SlackChannelName) != "")
 					if listening || channel {
 						plan.BatchChannel = plan.BatchChannel || channel
 						plan.captureBatchChange(ctx, s, beforeCallback.Issues[i], issue, channel)
