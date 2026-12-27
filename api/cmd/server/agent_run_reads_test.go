@@ -82,7 +82,7 @@ func TestWorkerLoopRetriesConcurrencyRead(t *testing.T) {
 	db, s, loop := runReadLoop(t)
 	ctx, id := t.Context(), loop.ID
 	fault := refuseQuery(ctx, ".RunningLoopRuns")
-	if err := s.reserveWorkerLoopRun(fault, db.key, s.loopLimits()); err == nil || !fault.fired.Load() {
+	if err := s.reserveWorkerLoopRun(fault, db.key, s.loopLimits(), nil); err == nil || !fault.fired.Load() {
 		t.Fatal("a failed count should defer admission")
 	}
 	prev := domain.LoopRun{ID: idgen.New("run-"), LoopID: id, Status: "running", StartedAt: time.Now().UTC()}
@@ -127,9 +127,33 @@ func TestWorkerLoopRetriesPromptIssue(t *testing.T) {
 	if !fault.fired.Load() || failure != "" || prompt == nil || !strings.Contains(prompt.System, data.Issues[0].Identifier) {
 		t.Fatal("expected the triggering issue after retry", failure)
 	}
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	attempt := store.WithSQLStatementObserver(interrupted, func(query string) {
+		if strings.Contains(query, " FROM issue_records ") && calledFrom(".IssueRecord") {
+			cancel()
+		}
+	})
+	if prompt, failure := s.workerLoopPayload(attempt, run, info); interrupted.Err() == nil || prompt != nil || failure != "" {
+		t.Fatal("canceled request settled setup", failure)
+	}
+	if state, err := s.readWorkerLoopState(ctx, run.ID); err != nil || state.FailReason != "" {
+		t.Fatal("canceled request saved a failure", err)
+	}
 	info.Trigger.EntityID = idgen.New("missing-")
 	if prompt, failure := s.workerLoopPayload(ctx, run, info); prompt != nil || failure == "" {
 		t.Fatal("missing issue must end setup")
+	}
+	if _, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := db.repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunFailed, Attempt: run.Attempts}, time.Now())
+	if err != nil || finished.Status != store.AgentRunCanceled {
+		t.Fatal("stop", finished.Status, err)
+	}
+	s.finishWorkerLoopRun(ctx, finished, info, finished.Status, finished.Error)
+	if saved, err := db.repo.LoopRun(ctx, db.key, record.ID); err != nil || saved.Status != "cancelled" {
+		t.Fatal("stop should win over setup failure", saved.Status, err)
 	}
 }
 
@@ -172,8 +196,14 @@ func TestCodingAnchorRetriesPhaseRead(t *testing.T) {
 	}
 	appendActivity(ctx, "response")
 	metadataReloadSourceExec(t, db, "DELETE FROM coding_sessions WHERE workspace_key=? AND id=?", db.key, task.CodingSessionID)
-	if _, err := db.repo.AppendAgentActivity(ctx, db.key, task.ID, task.Version, domain.AgentActivity{Type: "action"}); !errors.Is(err, store.ErrIssueVersion) {
-		t.Fatal("missing anchor reopened", err)
+	lookups := 0
+	observed := store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "SELECT phase FROM coding_sessions") {
+			lookups++
+		}
+	})
+	if _, err := db.repo.AppendAgentActivity(observed, db.key, task.ID, task.Version, domain.AgentActivity{Type: "action"}); !errors.Is(err, store.ErrIssueVersion) || lookups != 1 {
+		t.Fatal("missing anchor", lookups, err)
 	}
 }
 
@@ -243,6 +273,13 @@ func TestChatGroupRetriesTranscriptRead(t *testing.T) {
 	f.s.chatGroupUpdateThread(l.ctx, f.record, root, true, func(thread *chatGroupThread) {
 		thread.add(chatGroupLine{MessageID: root, Text: "Question"})
 	})
+	mention := failSettingsRead(l.ctx, ".GetChatAction", store.ErrDatabaseUnavailable)
+	f.s.chatGroupUpdateThread(mention, f.record, root, true, func(*chatGroupThread) {
+		t.Fatal("must read the existing transcript before adding a mention")
+	})
+	if !mention.fired.Load() {
+		t.Fatal("missed the transcript read")
+	}
 	dm := chatDMRequest{record: f.record, identity: f.identity, command: l.payload.Command, group: &chatGroupReply{ChatID: chatDMTestChat, Root: root}}
 	fault := failSettingsRead(l.ctx, ".GetChatAction", store.ErrDatabaseUnavailable)
 	l.ctx = fault
