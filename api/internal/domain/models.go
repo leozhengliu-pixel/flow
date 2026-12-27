@@ -1,8 +1,11 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -3484,6 +3487,9 @@ type IssueUpdateInput struct {
 	SLABreachesAt           *string        `json:"slaBreachesAt,omitempty"`
 	SLAType                 *string        `json:"slaType,omitempty"`
 	LabelIDs                *[]string      `json:"labelIds,omitempty"`
+	AddedLabelIDs           []string       `json:"addedLabelIds,omitempty"`
+	RemovedLabelIDs         []string       `json:"removedLabelIds,omitempty"`
+	ClearLabels             *bool          `json:"clearLabels,omitempty"`
 	SubscriberIDs           *[]string      `json:"subscriberIds,omitempty"`
 	Archived                *bool          `json:"archived,omitempty"`
 	ParentID                *string        `json:"parentId,omitempty"`
@@ -3493,6 +3499,57 @@ type IssueUpdateInput struct {
 	NextOccurrenceAt        *string        `json:"nextOccurrenceAt,omitempty"` // legacy alias for the first due date
 	// SnoozedUntil hides a triage issue until the time passes; "" clears it.
 	SnoozedUntil *string `json:"snoozedUntil,omitempty"`
+}
+
+func (u IssueUpdateInput) EditsLabels() bool {
+	return u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil || u.ClearLabels != nil
+}
+
+// LabelReferences supplies the metadata keys for locks and reads, never the replacement list.
+func (u IssueUpdateInput) LabelReferences() IssueUpdateInput {
+	if u.EditsLabels() {
+		ids := slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs)
+		return IssueUpdateInput{LabelIDs: &ids, ExpectedVersion: u.ExpectedVersion}
+	}
+	return u
+}
+
+func (u *IssueUpdateInput) UnmarshalJSON(raw []byte) error {
+	type plain IssueUpdateInput
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode((*plain)(u)); err != nil {
+		return err
+	}
+	// Check presence even for nulls, which normally decode like omitted fields.
+	if !u.EditsLabels() && !bytes.Contains(raw, []byte("null")) {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for name, value := range fields {
+		key := strings.ToLower(name)
+		edit := key == "addedlabelids" || key == "removedlabelids" || key == "clearlabels"
+		if (edit || u.EditsLabels()) && (string(value) == "null" || !edit && key != "expectedversion") {
+			return errors.New("expected a label-only edit")
+		}
+	}
+	if !u.EditsLabels() {
+		return nil
+	}
+	if u.ClearLabels != nil && (!*u.ClearLabels || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil) {
+		return errors.New("clearLabels requires true and no other changes")
+	}
+	seen := map[string]bool{}
+	for _, id := range *u.LabelReferences().LabelIDs {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return errors.New("expected distinct nonempty label IDs")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 type IssueLinkInput struct {

@@ -1311,6 +1311,9 @@ func issueUpdateIsNoopWithSettings(settings map[string]domain.TeamSettings, issu
 }
 
 func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
+	if input.EditsLabels() {
+		return false
+	}
 	if input.Description != nil || input.DescriptionState != nil || input.DescriptionData != nil || input.ContentState != nil || input.ExpectedDocumentVersion != nil || len(input.DocumentUpdateIDs) > 0 {
 		return false
 	}
