@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 35, waitSettings.reason: 66,
+		waitEvents.reason:    8, waitResources.reason: 35, waitSettings.reason: 65,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -58,7 +58,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"notifications", "drafts", "pulse/unread", "pulse/capabilities"} {
+	for _, path := range []string{"notifications", "notifications/state", "drafts", "pulse/unread", "pulse/capabilities"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
 			t.Errorf("%s needs browser snapshot admission", path)
 		}
@@ -248,6 +248,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 	state := inbox.Clone(session)
 	state.URL.Path = "/api/notifications/state"
 	check(state, "workspace", installedWait)
+	state.URL.RawQuery = ""
+	state.Header.Set("X-Workspace-Key", "workspace")
+	check(state, "workspace", snapshotOnly)
+	check(state.WithContext(withAgentRun(session, store.AgentRun{WorkspaceKey: "workspace"})), "workspace", installedWait)
+	check(state.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
 	project := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects", nil)
 	check(project, "", installedWait)
 	check(httptest.NewRequest(http.MethodGet, "/api/projects", nil), "workspace", installedWait)

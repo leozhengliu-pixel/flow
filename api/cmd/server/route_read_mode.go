@@ -70,6 +70,13 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	return rule
 }
 
+func notificationStateWaitReason(_ *server, r *http.Request) string {
+	if r.URL.RawQuery != "" || r.Header.Get("X-Workspace-Key") != workspaceKey(r) {
+		return waitSettings.reason
+	}
+	return ""
+}
+
 func issueReadWaitReason(_ *server, r *http.Request) string {
 	if !boundedIssueAuthorizationRequest(r) {
 		return "issue authorization needs a workspace projection"
@@ -259,7 +266,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/loop-templates":                                          waitSettings,
 	"GET /api/notification-preferences":                                waitSettings,
 	"GET /api/notifications":                                           {mode: snapshotOnly, cookie: true},
-	"GET /api/notifications/state":                                     waitSettings,
+	"GET /api/notifications/state":                                     {mode: snapshotOnly, cookie: true, early: true, waitIf: notificationStateWaitReason},
 	"GET /api/oauth-applications":                                      waitSettings,
 	"GET /api/oauth-applications/{id}":                                 waitSettings,
 	"GET /api/oauth-applications/{id}/webhook":                         waitSettings,

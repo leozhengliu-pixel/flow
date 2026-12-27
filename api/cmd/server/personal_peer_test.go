@@ -98,6 +98,10 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 		}
 		return req
 	}
+	badge := authRequest[store.NotificationState](t, f.admin, "GET", f.host.URL+"/api/notifications/state", nil, key, http.StatusOK)
+	if badge.UnreadCount < 1 || badge.Revision == "" {
+		t.Fatal("expected a current unread notification and revision")
+	}
 	hold := time.After(4 * time.Second)
 	var group sync.WaitGroup
 	// Draft mutations still need the installed references and preimages.
@@ -120,6 +124,7 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	beacon := "/api/realtime/presence?workspace=" + key + "&issues=paged"
 	for _, route := range []struct{ path, body string }{
 		{"/api/notifications", ""},
+		{"/api/notifications/state", ""},
 		{"/api/notifications?id=" + notice, ""},
 		{"/api/pulse/unread", ""},
 		{"/api/pulse/capabilities", ""},
@@ -136,6 +141,10 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 				method = "POST"
 			}
 			req := request(client, method, route.path, route.body)
+			if route.path == "/api/notifications/state" {
+				req.Header.Del("Content-Type")
+				req.Header.Set("X-Client-ID", "browser")
+			}
 			if route.path == heartbeat {
 				req.Header.Set("X-Flow-Presence", "minimal")
 			} else if route.path == beacon {
@@ -167,6 +176,12 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 					}
 				}
 				switch route.path {
+				case "/api/notifications/state":
+					var got store.NotificationState
+					decode(&got)
+					if got.UnreadCount != badge.UnreadCount || got.Revision != badge.Revision || w.Header().Get("Cache-Control") != "no-store" {
+						t.Errorf("badge count/revision %d/%s, want %d/%s without caching", got.UnreadCount, got.Revision, badge.UnreadCount, badge.Revision)
+					}
 				case "/api/account/bootstrap":
 					var account domain.AccountBootstrap
 					decode(&account)
@@ -350,6 +365,19 @@ func TestPersonalReadRetry(t *testing.T) {
 		}
 	}
 	for _, changes := range []int{1, 2} {
+		t.Run(fmt.Sprintf("badge-%d", changes), func(t *testing.T) {
+			attempts := 0
+			w := get("/api/notifications/state", func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				if attempts <= changes {
+					move(t)
+				}
+				peer.notificationState(w, r)
+			}, nil)
+			if attempts != 2 || changes == 1 && w.Code != 200 || changes == 2 && (w.Code != 503 || w.Header().Get("Retry-After") == "") {
+				t.Errorf("badge attempts=%d changes=%d status=%d", attempts, changes, w.Code)
+			}
+		})
 		t.Run(fmt.Sprintf("drafts-%d", changes), func(t *testing.T) {
 			pages, moved := 0, 0
 			w := get("/api/drafts", peer.listDrafts, func(q string) {

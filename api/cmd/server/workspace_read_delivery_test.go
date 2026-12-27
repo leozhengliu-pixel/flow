@@ -65,7 +65,7 @@ func TestWorkspaceReadAdmission(t *testing.T) {
 		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
 		for i, path := range []string{
 			"/api/viewer", "/api/agent/status", "/api/api-keys", "/api/workspaces/" + f.key + "/access-status",
-			"/api/pulse/unread", "/api/pulse/capabilities",
+			"/api/pulse/unread", "/api/pulse/capabilities", "/api/notifications/state",
 			"/api/issue-records/visibility", "/api/agent-tasks?issueId=" + issue, "/api/issue-records/project-summary?projectId=" + project,
 		} {
 			method := http.MethodGet
@@ -93,6 +93,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 		{"visibility", "POST", "/api/issue-records/visibility"},
 		{"anchor", "GET", "/api/agent-tasks"},
 		{"detached", "GET", "/api/notifications"},
+		{"badge", "GET", "/api/notifications/state"},
 		{"access status", "GET", "/api/workspaces/{workspaceKey}/access-status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +109,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 					return
 				}
 				read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-				if !ok || (read.detached != nil) != (tc.name == "detached") {
+				if !ok || (read.detached != nil) != (tc.name == "detached" || tc.name == "badge") {
 					t.Fatal("unexpected initial snapshot")
 				}
 				if tc.name == "anchor" {
