@@ -158,3 +158,40 @@ it('finishes a slow count read while edits continue and refreshes again', async 
     expect(screen.getByRole('option', { name: /^High/ })).toHaveTextContent('2 issues')
   } finally { read.mockRestore(); vi.useRealTimers() }
 })
+
+it.each(['patch', 'revision'])('keeps the last count refresh for a %s between two deliveries of one event', async mode => {
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [makeIssue()] })
+  let count = 5
+  const read = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => ({ groups: [{ value: '2', count }] }))
+  const menu = (current: typeof data) => <I18nProvider><MyIssuesFilterMenu open trigger={<button>Filter</button>}
+    onOpenChange={vi.fn()} onToggle={vi.fn()} issueCountScope={{ data: current, query: {} }}
+    availableFields={['priority']} options={() => [{ id: '2', label: 'High' }]}/></I18nProvider>
+  const send = (detail: object) => act(() => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, ...detail } }))
+  })
+  const force = { force: true, eventId: 'membership1' }
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    const view = render(menu(data))
+    vi.useFakeTimers()
+    fireEvent.mouseMove(screen.getByRole('option', { name: /^Priority/ }))
+    await advance(0)
+    send(force)
+    await advance(20)
+    count = 4
+    if (mode === 'revision') {
+      send({ removedIssueIds: ['outside'] })
+      view.rerender(menu({ ...data, issueCollectionRevision: 1 }))
+    } else {
+      const issue = makeIssue({ id: '2', priority: 1 })
+      const result = applyRealtimePatch(data, { type: 'issue.updated', id: issue.id, actorId: 'other', createdAt: issue.updatedAt, payload: { issue } })
+      if (!result.handled) throw new Error('Expected an issue patch')
+      view.rerender(menu(result.data))
+    }
+    await advance(20)
+    send(force)
+    await advance(4000)
+    expect(screen.getByRole('option', { name: /^High/ })).toHaveTextContent('4 issues')
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally { read.mockRestore(); vi.useRealTimers() }
+})
