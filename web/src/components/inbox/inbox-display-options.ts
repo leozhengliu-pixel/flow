@@ -17,11 +17,11 @@ export function useInboxDisplayOptions(legacy?: unknown) {
     return { ...defaults, ...(valid ? value : {}), priorityInbox, unreadGrouping: value?.unreadGrouping === 'focus' ? 'focus' : 'none' }
   }, [legacy, value])
   useEffect(() => {
-    if (typeof legacy === 'boolean' && typeof value?.priorityInbox !== 'boolean') save({ ...options, ...readDisplay() })
+    if (typeof legacy === 'boolean' && value?.priorityInbox === undefined) save({ ...options, ...readDisplay() })
   }, [legacy, options, save, value])
   const update = (next: InboxDisplayOptions) => {
     const changes = Object.fromEntries(Object.entries(next).filter(([key, v]) => options[key as keyof InboxDisplayOptions] !== v))
-    const { priorityInbox, ...other } = defaults
+    const { priorityInbox: _priority, ...other } = defaults
     save({ ...other, ...readDisplay(), ...changes })
   }
   return [options, update] as const
