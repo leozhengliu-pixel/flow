@@ -80,7 +80,7 @@ function callOccurrence(context: FlowRunContext, call: TurnCall) {
   let occurrence = 0
   for (const earlier of context.turns.flat()) {
     if (earlier === call) break
-    if (earlier.callId === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
+    if ((earlier.providerId ?? earlier.callId) === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
   }
   return occurrence
 }
