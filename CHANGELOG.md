@@ -14,18 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Dashboard sharing and export downloads use the open workspace. Agent links keep the selected draft and reply.
 - Label favorites, team labels and label groups open the selected items. Profile and label names can end in a file extension.
 - Chat previews keep the selected view or fragment. Inbox links can open a notification beyond the first page.
-- Copying a branch or prompt now keeps the clipboard confirmation and reports a failed status change once.
-- Re-enabling coding sessions now checks current service availability in the same tab.
-- Branch and prompt copies now check issue status, triage and edit access before starting work.
-- The agent switch and overview now use the same workspace preference as the sidebar.
-- Review comments follow the current coding session preference when sending a comment to an agent.
-- Enabling coding sessions takes effect on the next issue without waiting for the status cache to expire.
-- The coding sessions switch starts off until the workspace enables sessions.
-- The issue detail branch shortcut follows the preference to move work to started.
-- The issue row menu follows the start preference after copying a branch or prompt, including when opening a coding tool.
-- Copying a branch from Inbox uses the selected format and the preference to start work.
-- Copying branches and prompts for selected issues uses the configured formats.
-- Copy as prompt in issue options uses the member’s coding prompt template and the workspace branch suggestion setting.
+- Copying a branch name or prompt uses your chosen formats in lists, bulk actions, the options menu and Inbox. With the start preference on, it also starts the issue if you can edit it and it isn’t archived or in triage.
+- The coding session and agent switches in settings show their real state and take effect right away. Coding sessions show as off until the workspace turns them on.
 - Issue, milestone and release date pickers follow the chosen first day of the week.
 - Numbered cycle links and issue breadcrumbs use the cycle from the team in the URL.
 - Opening a copied issue template link selects the template’s team and workflow.
