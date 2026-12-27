@@ -31,6 +31,7 @@ const REVIEW_TABS: { id: ReviewRouteTab; label: string }[] = [
 export function PullRequestHeader({
   data,
   review,
+  pageUrl,
   issues,
   tab,
   fullWindow,
@@ -47,6 +48,7 @@ export function PullRequestHeader({
 }: {
   data: BootstrapData;
   review: CodeReview;
+  pageUrl: string;
   issues: Issue[];
   tab: ReviewRouteTab;
   fullWindow: boolean;
@@ -76,7 +78,7 @@ export function PullRequestHeader({
   };
   const copyUrl = async () => {
     try {
-      await navigator.clipboard.writeText(location.href.split("#")[0]);
+      await navigator.clipboard.writeText(pageUrl);
       toast.success(t("Copied URL to clipboard"));
     } catch {
       toast.error(t("Could not copy to clipboard"));

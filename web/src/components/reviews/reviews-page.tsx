@@ -609,10 +609,13 @@ function ReviewDetail({
     return () => window.clearTimeout(timer);
   }, [review.events, review.id, tab, data.workspace.urlKey, onNavigate, review]);
 
+  const tabSearch = agentSessionId && agentInURL ? `?showAgent=${agentShown}&agentSessionId=${encodeURIComponent(agentSessionId)}` : agentShown ? "?showAgent=true" : "";
+  const pageUrl = new URL(reviewPath(data.workspace.urlKey, review, tab) + tabSearch, location.origin).href;
   return (
     <>
       <div className="review-detail-chrome">
       <PullRequestHeader
+        pageUrl={pageUrl}
         data={data}
         review={review}
         issues={issues}
@@ -624,7 +627,7 @@ function ReviewDetail({
         onOpenPicker={onOpenPicker}
         onOpenSidebar={onOpenSidebar}
         returnPath={backPath}
-        tabSearch={agentSessionId && agentInURL ? `?showAgent=${agentShown}&agentSessionId=${encodeURIComponent(agentSessionId)}` : agentShown ? "?showAgent=true" : ""}
+        tabSearch={tabSearch}
         tabActions={
           agentSessionId ? (
             <ReviewAgentToggle
@@ -637,6 +640,7 @@ function ReviewDetail({
         }
         menu={
           <PullRequestActionsMenu
+            pageUrl={pageUrl}
             review={review}
             busy={busy}
             canQuickApprove={canReview}

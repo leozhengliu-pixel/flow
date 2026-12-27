@@ -18,6 +18,7 @@ type ReviewMutation = { favorite?: boolean; draft?: boolean; status?: CodeReview
 /** "Pull request actions" (…) menu: open, favorite, copy, link, reviewers, state changes. */
 export function PullRequestActionsMenu({
   review,
+  pageUrl,
   busy,
   onMutate,
   onOpenPicker,
@@ -27,6 +28,7 @@ export function PullRequestActionsMenu({
   canQuickApprove,
 }: {
   review: CodeReview;
+  pageUrl: string;
   busy?: boolean;
   onMutate: (input: ReviewMutation) => Promise<void>;
   onOpenPicker: (value: "reviewers" | "issues") => void;
@@ -83,7 +85,7 @@ export function PullRequestActionsMenu({
             </RadixMenu.SubTrigger>
             <RadixMenu.Portal>
               <RadixMenu.SubContent data-flow-motion="floating" className="project-action-menu project-action-submenu" sideOffset={4} collisionPadding={16}>
-                <MenuItem icon={<Link2 />} label={t("Copy URL")} onSelect={() => void copy(location.href.split("#")[0], "Copied URL to clipboard")} />
+                <MenuItem icon={<Link2 />} label={t("Copy URL")} onSelect={() => void copy(pageUrl, "Copied URL to clipboard")} />
                 <MenuItem icon={<GitBranch />} label={t("Copy branch name")} onSelect={() => void copy(review.headBranch, "Copied branch name to clipboard")} />
                 <MenuItem icon={<Copy />} label={t("Copy title")} onSelect={() => void copy(review.title, "Copied title to clipboard")} />
               </RadixMenu.SubContent>

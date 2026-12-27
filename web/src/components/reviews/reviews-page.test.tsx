@@ -1,3 +1,4 @@
+import { parseAppRoute } from "@/lib/app-routes"
 import { render as renderUI, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -679,3 +680,17 @@ it("comments on removed lines, shows left-side threads and retries changes that 
     expect(api.commentOnReview).toHaveBeenCalledWith(reviewWithThreads.id, "Keep this", { path: "src/index.ts", line: 2, side: "LEFT" }),
   );
 });
+
+it.each(['header'])('copies the embedded review from its %s', async source => {
+  const user = userEvent.setup()
+  const before = location.href
+  try {
+    history.replaceState(null, '', '/workspace/inbox?notification=n')
+    renderDetail({ ...review, events: [...review.events, { id: 'note', type: 'commented', body: 'A note', actor: teammate, createdAt: review.createdAt }] })
+    if (source === 'comment') await user.click(screen.getByRole('button', { name: 'Comment actions' }))
+    await user.click(screen.getByRole('button', { name: source === 'comment' ? 'Copy link to comment' : 'Copy URL' }))
+    const link = new URL(await navigator.clipboard.readText())
+    expect(parseAppRoute(link.pathname)).toMatchObject({ kind: 'review', workspaceSlug: 'workspace', reviewSlug: review.slugId, tab: 'overview' })
+    expect(link.hash).toBe(source === 'comment' ? '#comment-note' : '')
+  } finally { history.replaceState(null, '', before) }
+})
