@@ -74,6 +74,25 @@ export function idempotencyKey(runId: string, callId: string, tool: string, args
   return `${runId.slice(0, 80)}:${createHash('sha256').update(`${runId}\u0000${callId}\u0000${digest}${suffix}`).digest('hex')}`
 }
 
+// RunState saves turns through the held call. Only calls before it count on replay.
+function callOccurrence(context: FlowRunContext, call: TurnCall) {
+  const wanted = canonicalJson(parsedArguments(call.arguments))
+  let occurrence = 0
+  for (const earlier of context.turns.flat()) {
+    if (earlier === call) break
+    if (earlier.callId === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
+  }
+  return occurrence
+}
+
+/** The SDK tracks completed call IDs across turns. Give a later occurrence its own ID there. */
+export function chatCallId(context: FlowRunContext, call: TurnCall) {
+  const occurrence = callOccurrence(context, call)
+  if (!occurrence) return call.callId
+  const key = idempotencyKey('', call.callId, call.name, parsedArguments(call.arguments), occurrence)
+  return 'call_' + createHash('sha256').update(key).digest('hex').slice(0, 32)
+}
+
 /**
  * The model's call this tool call runs: the latest turn's call of the tool with the same arguments that has not run
  * yet in this process. The SDK hands the meta resolver the tool and arguments, not the call id; the model observer
@@ -89,13 +108,7 @@ function turnCall(context: FlowRunContext, tool: string, args: unknown) {
     const call = turn.find(call => !claimed.has(call) && matches(call))
     if (call) {
       claimed.add(call)
-      // RunState saves turns through the held call. Only calls before it count on replay.
-      let occurrence = 0
-      for (const earlier of context.turns.flat()) {
-        if (earlier === call) break
-        if (earlier.callId === call.callId && matches(earlier)) occurrence++
-      }
-      return { callId: call.callId, occurrence }
+      return { callId: call.callId, occurrence: callOccurrence(context, call) }
     }
   }
   return undefined

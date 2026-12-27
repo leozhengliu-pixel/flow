@@ -245,3 +245,40 @@ test('a message with images runs as an image input', async () => {
   const sent = JSON.stringify(model.calls[0]!.request.input)
   assert.ok(sent.includes('input_image') && sent.includes('data:image/png;base64,iVBORw0K') && sent.includes('What is wrong here?'), sent)
 })
+
+test('a new call after approval reaches the tool once per replay with the same new key', async () => {
+  const name = 'save_comment'
+  const comment = () => functionCall(name, {}, { callId: 'call_0' })
+  const held = tool<any>({ name: 'external_ask', description: 'Ask', strict: false, needsApproval: true,
+    parameters: { type: 'object', properties: {} }, execute: async () => 'Done',
+  })
+  let saved: { state: string } | undefined
+  const suspended: SuspendedStore = {
+    save: async (state, meta) => { saved = { ...meta, state } },
+    load: async () => saved,
+    clear: async () => {}, // Replay the saved approval after a lost completion.
+  }
+  const keys: unknown[] = []
+  const session = (model: ScriptedModel) => {
+    const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused', { name: 'chat-occurrences', runId: 'run_first' }), {
+      connect: async () => {}, close: async () => {},
+      listTools: async () => [{ name, inputSchema: { type: 'object', properties: {} } }],
+      callToolResult: async (_name: string, _args: unknown, meta?: Record<string, unknown>) => {
+        keys.push(meta?.['flow/idempotency-key'])
+        return { content: [{ type: 'text', text: 'Done' }] }
+      },
+    })
+    return new FlowAgentWorker(config(), { model }).session({
+      sessionId: 'chat', chat: true, runId: 'run_first', systemPrompt: 'test', tools: [held], allTools: true,
+      history: new MemorySession('chat'), mcpServers: [server], suspended,
+    })
+  }
+  const first = session(new ScriptedModel([[comment()], [functionCall('external_ask', {}, { callId: 'ask' })]]))
+  assert.equal((await first.send('Go')).status, 'awaiting')
+  for (let i = 0; i < 2; i++) {
+    const resumed = session(new ScriptedModel([[comment()], [assistantMessage('Done.')]]))
+    assert.equal((await resumed.resumeWith({ ask: 'approved' })).status, 'response')
+  }
+  assert.match(String(keys[0]), /^run_first:call_0:[0-9a-f]{16}$/)
+  assert.deepEqual(keys, [keys[0], keys[0] + ':1', keys[0] + ':1'])
+})
