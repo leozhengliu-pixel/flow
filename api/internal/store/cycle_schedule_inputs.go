@@ -144,7 +144,7 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 			data.CycleSettings = map[string]domain.CycleSettings{}
 			names := []string{"Enabled", "AutoCreate"}
 			if !preflight {
-				names = append(names, "AutoMigrate", "DurationWeeks", "CooldownWeeks", "UpcomingCount")
+				names = append(names, "AutoMigrate", "DurationWeeks", "CooldownWeeks", "StartsOn", "UpcomingCount")
 			}
 			err = node.MapEntries(ctx, func(key, record metadataLogicalNode) error {
 				ownedKey, err := cycleScheduleNativeValue(ctx, owner, key)
