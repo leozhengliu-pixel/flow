@@ -1993,6 +1993,7 @@ dialect	./cmd/server	TestWorkspacePreferencesDuringPeerLag
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
 dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
+dialect	./cmd/server	TestWorkspaceReadAPIKeyRetryWork
 dialect	./cmd/server	TestWorkspaceReadAdmission
 dialect	./cmd/server	TestWorkspaceReadAgentRun
 dialect	./cmd/server	TestWorkspaceReadCodingFallback

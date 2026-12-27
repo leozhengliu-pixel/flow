@@ -693,6 +693,23 @@ func TestResourceWindowManifestDeliveryRetry(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReadAPIKeyRetryWork(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.key_list", "", nil, func(data *domain.Bootstrap) error {
+		for range 32 {
+			data.APIKeys = append(data.APIKeys, domain.APIKey{ID: idgen.New("read-key-"), CreatorID: f.data.Viewer.ID, Name: "Read key", CreatedAt: time.Now().UTC()})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := checkWorkspaceReadRetryWork(t, f, "/api/api-keys", s.listAPIKeys)
+	if got := decodeRecorder[[]domain.APIKey](t, w, http.StatusOK); len(got) != 32 {
+		t.Errorf("returned %d keys, want 32", len(got))
+	}
+}
+
 func TestWorkspaceReadPageManifestRetryWork(t *testing.T) {
 	scaleOptions(t)
 	for _, surface := range []string{"projects-page", "initiatives-page"} {
@@ -720,23 +737,33 @@ func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path str
 		calls, moved := 0, false
 		mux := http.NewServeMux()
 		req := scaleSmallReadRequest(f.scalePlatformFixture, path)
+		atDelivery := func(string) {
+			if change && calls == 1 && !moved {
+				moved = true
+				move()
+			}
+		}
+		ctx := t.Context()
+		if path == "/api/api-keys" {
+			// The key list keeps its transaction until the live epoch check.
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if strings.Contains(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+					atDelivery(q)
+				}
+			})
+		}
 		mux.HandleFunc("GET "+req.URL.Path, func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-			if !ok || read.detached == nil {
-				t.Fatal("expected a detached manifest snapshot")
+			if !ok || (read.detached == nil) != (path == "/api/api-keys") {
+				t.Fatal("unexpected policy snapshot")
 			}
-			if change && calls == 1 {
-				read.detached = store.WithSQLStatementObserver(read.detached, func(string) {
-					if !moved {
-						moved = true
-						move()
-					}
-				})
+			if read.detached != nil {
+				read.detached = store.WithSQLStatementObserver(read.detached, atDelivery)
 			}
 			handle(w, r)
 		})
-		w := serveWorkspaceReadRetry(s, mux, req.WithContext(t.Context()))
+		w := serveWorkspaceReadRetry(s, mux, req.WithContext(ctx))
 		wantCalls := 1
 		if change {
 			wantCalls = 2

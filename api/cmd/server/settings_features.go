@@ -1614,7 +1614,9 @@ func (s *server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 			result = append(result, publicAPIKey(item))
 		}
 	}
-	s.writeIssueRead(w, r, result)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, result)
+	}
 }
 
 type apiKeyCreateInput struct {
