@@ -206,3 +206,26 @@ for (const { samples, failed, error } of [
     assert.equal(record.error, error)
   })
 }
+
+test('only the injected batch conflict is expected, including its resource error', () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  const page = new EventEmitter()
+  page.mainFrame = () => undefined
+  const injected = new WeakMap()
+  const monitor = watch(context, origin, injected)
+  context.emit('page', page)
+  const url = origin + '/api/issues/batch'
+  function conflict(simulated) {
+    const request = { url: () => url, method: () => 'POST', frame: () => ({ page: () => page }), resourceType: () => 'fetch' }
+    context.emit('request', request)
+    if (simulated) injected.set(request, 409)
+    context.emit('response', { request: () => request, status: () => 409, headers: () => ({}) })
+    page.emit('console', { type: () => 'error', location: () => ({ url }), text: () => 'Failed to load resource: the server responded with a status of 409 (Conflict)' })
+    return requestFailures(monitor.requests.at(-1))
+  }
+  assert.deepEqual(conflict(true), [])
+  assert.equal(monitor.errors.length, 0)
+  assert.deepEqual(conflict(false), ['HTTP 409'])
+  assert.equal(monitor.errors.length, 1)
+})
