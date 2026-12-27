@@ -15,7 +15,9 @@ import * as store from '@/lib/local-store-db'
 import type { LocalStoreAuthority } from '@/lib/local-store-model'
 import type { LocalSlice } from '@/lib/local-store-slice-model'
 import * as resume from '@/lib/local-store-resume'
-import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
+import type { OutboxEdit, OutboxOutcome } from '@/lib/local-store-outbox-model'
+import type { IssueUpdateInput } from '@/types/flow'
+import { connectLocalOutbox, queueDurableIssueEdit } from '@/lib/local-store-outbox'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -103,7 +105,7 @@ function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, loc
       vi.spyOn(resume, 'localStoreLoadedWorkspace').mockReturnValue({ checkpoint: meta!, seeded: false })
     }
   }
-  return { shadowWrites, head: () => meta?.head }
+  return { db, shadowWrites, head: () => meta?.head }
 }
 
 const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', 'cycle', 'closed'] as const
@@ -112,6 +114,9 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
 
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
 type Probe = {
+  setupLabels?: (rows: Issue[], data: BootstrapData) => void
+  edit?: (id: string, input: IssueUpdateInput, key: string | null) => Promise<Response>
+  pending?: OutboxEdit[]
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   labelGate?: Promise<void>
   labelWrites?: unknown[]
@@ -156,6 +161,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  probe.setupLabels?.([issue, ...rest], data)
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
   const team = issue.team.key
@@ -166,6 +172,10 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   if (page === 'board') localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:active:display`,
     '{"layout":"board","ordering":"importance","nestedSubIssues":false}')
 
+  if (probe.setupLabels) localStorage.setItem(workspaceKey + ':issue-explorer:team:team-1:active:display', JSON.stringify({
+    properties: ['labels', 'priority', 'status'], nestedSubIssues: false,
+    ...(page === 'board' && { layout: 'board', grouping: 'labelGroup', labelGroupId: 'type', ordering: 'manual', showEmptyGroups: true }),
+  }))
   let seq = 40
   const authority = { viewerId: viewer.id, workspaceId: data.workspace.id, authzEpoch: '2', head: String(seq) }
   const stamp = () => ({ revision: `4:${seq}`, eventCursor: String(seq) })
@@ -177,7 +187,24 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   const transactions = new Map<number, ReturnType<typeof transaction>>()
   const after: string[] = []
-  const disk = stubLocalStore(data, authority, local)
+  const disk = stubLocalStore(probe.setupLabels ? structuredClone(data) : data, authority, local)
+  if (probe.pending) {
+    vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey, authzEpoch: '2', token: 'local' })
+    const edits = probe.pending, outcomes = new Map<string, OutboxOutcome>()
+    Object.assign(disk.db, {
+      pendingEdits: async () => [...edits],
+      appendEdit: async (edit: OutboxEdit) => { edits.push(edit); return true },
+      markEditSent: async (id: string) => edits.find(edit => edit.id === id),
+      settleEdit: async (edit: OutboxEdit, outcome: OutboxOutcome) => {
+        if (!edits.includes(edit)) return false
+        outcomes.set(edit.id, outcome)
+        edits.splice(edits.indexOf(edit), 1)
+        return true
+      },
+      editOutcome: async (id: string) => outcomes.get(id),
+      clearSettledEdits: async () => {},
+    })
+  }
   let stream!: realtime.SharedRealtimeOptions
   vi.spyOn(realtime, 'connectSharedRealtime').mockImplementation(options => {
     stream = options
@@ -232,6 +259,9 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       after.push(cursor)
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
+    }
+    if (probe.edit && init.method === 'PATCH' && path.startsWith(records + '/')) {
+      return probe.edit(path.split('/').at(-1)!, JSON.parse(String(init.body)), new Headers(init.headers).get('X-Flow-Local-Mutation'))
     }
     if (path === record && init.method === 'PATCH' && probe.labelGate) {
       const change = JSON.parse(String(init.body))
@@ -1135,4 +1165,137 @@ it('shows pending detail chips across menu close and reopen, then settles each c
   await advance(300)
   expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }, { addedLabelIds: ['Beta'] }])
   expect(screen.getByLabelText('Selected labels')).toHaveTextContent('AlphaBeta')
+})
+
+const issueRow = (n = 1) => document.querySelector<HTMLElement>('[data-issue-row-id="issue-' + n + '"]')!
+async function pickOption(name: string) {
+  await advance(200)
+  const option = [...document.querySelectorAll('[role=option]')].find(el => el.textContent?.includes(name))
+  expect(option).toBeDefined()
+  fireEvent.click(option!)
+  await advance(200)
+}
+
+async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
+  const board = mode === 'drag'
+  const durable = mode === 'close' || mode === 'unsupported'
+  const gate = Promise.withResolvers<void>()
+  const pending: OutboxEdit[] = [], writes: { id: string; input: IssueUpdateInput; key: string | null }[] = []
+  const rows: Issue[] = []
+  let data!: BootstrapData, offline = false
+  await openPage({ page: board ? 'board' : 'list', local: true, inbox: 'none' }, {
+    ...(durable && { pending, batches: [] }),
+    setupLabels(issues, workspace) {
+      data = workspace
+      rows.push(...issues)
+      data.labels = ['Apricot', 'Berry', 'Cherry'].map((id, i) => ({
+        id, name: id, color: '#aaa', resourceType: 'issue', scope: 'Workspace', groupId: board && i < 2 ? 'type' : undefined,
+      }))
+      data.labelGroups = [{ ...data.labelGroups[0], id: 'type', name: 'Type', resourceType: 'issue', multiSelect: false, scope: 'Workspace' }]
+      rows.forEach((row, i) => {
+        row.sortOrder = 10 * (i + 1)
+        row.labels = board ? [[data.labels[0], data.labels[2]], [data.labels[1]], []][i] : [data.labels[durable ? 2 : 0]]
+      })
+    },
+    async edit(id, input, key) {
+      writes.push({ id, input, key })
+      if (!durable && writes.length === 1) await gate.promise
+      if (offline) throw new TypeError('Failed to fetch')
+      if (mode === 'unsupported' && input.addedLabelIds) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
+      if (mode === 'rollback' && input.stateId) return Response.json({ error: 'Invalid' }, { status: 400 })
+      const row = rows.find(item => item.id === id)!
+      const ids = new Set(row.labels.map(item => item.id))
+      for (const removed of input.removedLabelIds ?? []) ids.delete(removed)
+      for (const added of input.addedLabelIds ?? []) {
+        if (board && added === 'Berry') ids.delete('Apricot')
+        ids.add(added)
+      }
+      row.labels = data.labels.filter(item => ids.has(item.id))
+      if (input.stateId) row.state = data.states.find(state => state.id === input.stateId)!
+      if (input.sortOrder !== undefined) row.sortOrder = input.sortOrder
+      row.version++
+      return Response.json(row)
+    },
+  })
+  return { gate, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
+}
+
+it('removes the preceding queued label on a second board drop into No label', async () => {
+  const { gate, writes, rows } = await labelList('drag')
+  const card = (n: number) => document.querySelector<HTMLElement>('[data-board-card][aria-label^="TST-' + n + ' "]')!
+  const drag = async (n: number) => {
+    const event = { dataTransfer: { setData() {} } }
+    fireEvent.dragStart(card(1), event)
+    fireEvent.dragOver(card(n), event)
+    fireEvent.drop(card(n), event)
+    if (card(1)) fireEvent.dragEnd(card(1), event)
+    await advance(300)
+  }
+  await drag(2)
+  await drag(3)
+  gate.resolve()
+  await advance(6000)
+  expect(writes.filter(w => w.input.removedLabelIds).map(w => w.input)).toEqual([{ removedLabelIds: ['Berry'] }])
+  expect(rows[0].labels.map(l => l.id)).toEqual(['Cherry'])
+  expect(card(1).closest('[data-board-column]')).toHaveAttribute('aria-label', expect.stringContaining('No label'))
+})
+
+it('keeps a confirmed label visible after a status rollback', async () => {
+  const { gate, rows, writes } = await labelList('rollback')
+  fireEvent.click(issueRow().querySelector('[role="checkbox"]')!)
+  fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+  await pickOption('Change or add labels')
+  await pickOption('Berry')
+  fireEvent.click(issueRow().querySelector('[data-property="status"]')!)
+  await pickOption('Todo')
+  gate.resolve()
+  await advance(8500)
+  expect(writes.map(w => w.input.stateId)).toEqual([undefined, 'todo'])
+  expect(rows[0].labels.map(l => l.id)).toEqual(['Apricot', 'Berry'])
+  expect(issueRow().querySelector('[data-property="labels"]')).toHaveAttribute('aria-label', expect.stringContaining('Berry'))
+  expect(issueRow().querySelector('[data-property="status"]')).toHaveAttribute('aria-label', expect.stringContaining(started.name))
+})
+
+async function toggleApricot() {
+  fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+  await pickOption('Apricot')
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await advance(400)
+}
+
+it('stores both offline label choices before tab close and replays in order', async () => {
+  const { data, pending, rows, setOffline } = await labelList('close')
+  setOffline(true)
+  await toggleApricot()
+  await toggleApricot()
+  const staged = pending.map(edit => edit.input)
+  cleanup()
+  await advance(100)
+  resetIssueMutationQueue()
+  const tab = connectLocalOutbox({ viewerId: viewer.id, workspaceId: data.workspace.id, workspaceKey: data.workspace.urlKey }, () => {}, () => {}, () => {})
+  try {
+    setOffline(false)
+    tab.owner(true)
+    await advance(12000)
+    expect(staged).toEqual([{ addedLabelIds: ['Apricot'] }, { removedLabelIds: ['Apricot'] }])
+    expect(pending).toEqual([])
+    expect(rows[0].labels.map(l => l.id)).toEqual(['Cherry'])
+  } finally { tab.close() }
+})
+
+it('settles an unsupported durable choice and saves another issue status', async () => {
+  const { rows, pending, writes } = await labelList('unsupported')
+  const error = vi.spyOn(toast, 'error')
+  await toggleApricot()
+  fireEvent.click(issueRow(2).querySelector('[data-property="status"]')!)
+  await pickOption('In progress')
+  await advance(12000)
+  expect(rows[1].state.id).toBe(started.id)
+  expect(pending).toEqual([])
+  const attempts = writes.filter(w => w.id === rows[0].id)
+  expect(attempts).toHaveLength(4)
+  expect(attempts[0].key).toBeTruthy()
+  expect(new Set(attempts.map(w => w.key)).size).toBe(1)
+  expect(error).toHaveBeenCalledOnce()
+  expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
 })
