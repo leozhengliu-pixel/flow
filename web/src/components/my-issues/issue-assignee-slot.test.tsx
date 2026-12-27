@@ -1,3 +1,4 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -108,14 +109,7 @@ it('opens with the renamed assignee and current selection', async () => {
   expect(screen.getByText('Renamed').closest('[role=option]')).toHaveAttribute('aria-checked', 'true')
 })
 it('keeps the choices while the menu fades out', async () => {
-  // The test DOM does not run CSS animations, so report one for a closed menu.
-  const read = window.getComputedStyle.bind(window)
-  const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
-    const current = read(node, pseudo)
-    return node.getAttribute('data-flow-motion') === 'floating' ? new Proxy(current, {
-      get: (target, key) => key === 'animationName' ? node.getAttribute('data-state') === 'closed' ? 'leave' : 'enter' : Reflect.get(target, key, target),
-    }) : current
-  })
+  const styles = simulateMenuExit()
   try {
     render(<I18nProvider><IssueAssigneeSlot issue={{ assignee: member }} options={options} onChange={vi.fn()} avatarClassName="avatar"/></I18nProvider>)
     await userEvent.click(screen.getByRole('combobox'))

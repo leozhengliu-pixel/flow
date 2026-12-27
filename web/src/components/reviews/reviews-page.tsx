@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -726,6 +727,7 @@ function PeopleIssuePicker({
   const [query, setQuery] = useState('');
   const linked = useIssuesById(type === 'issues' ? selected : [], data);
   const issueOptions = useIssueSearch(query, data.issues, type === 'issues' && Boolean(data.issueCollectionPaged), data.workspace.urlKey);
+  const reviewers = useMemo(() => type === "reviewers" ? firstById(data.users) : undefined, [type, data.users]);
   const options =
     type === "reviewers"
       ? data.users.map((user) => ({
@@ -765,7 +767,7 @@ function PeopleIssuePicker({
         <div role="listbox" aria-multiselectable onKeyDown={command.onKeyDown}>
           {command.filteredOptions.map((option) => {
             const checked = command.isSelected(option.id),
-              user = type === "reviewers" ? data.users.find((item) => item.id === option.id) : undefined;
+              user = reviewers?.get(option.id);
             return (
               <button
                 type="button"

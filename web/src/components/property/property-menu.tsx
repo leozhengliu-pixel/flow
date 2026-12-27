@@ -1,3 +1,4 @@
+import { useExitPresence } from '@/components/ui/motion'
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -81,6 +82,10 @@ export interface PropertyOptionSubmenu {
 
 export type PropertyMenuKind = 'standard' | 'labels' | 'project-labels' | 'project' | 'milestone'
 
+function optionPerson(option: PropertyOption, label: string, users: ReturnType<typeof usePeopleDirectory>['users']): PersonIdentity | undefined {
+  return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
+}
+
 export function PropertyMenu({ label, value, icon, options, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
   disabled?: boolean
@@ -148,14 +153,15 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const directory = usePeopleDirectory()
   const labelColors = useLabelColors()
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
-  const menuOptions = useMemo(() => options.map(rawOption => {
-    // Label dots show the colour the theme draws them in.
-    const option = labelPicker && rawOption.color ? { ...rawOption, color: labelColors.dot(rawOption.color) } : rawOption
-    const person = option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(directory.users, option.id) ?? { id: option.id, label: option.label } : undefined)
-    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, keywords: `${option.keywords ?? ''} ${personSearchText({ ...person, ...directoryPerson(directory.users, person.id) })}`, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' } : option
-  }), [options, directory.users, label, labelPicker, labelColors])
   const [localOpen, setLocalOpen] = useState(false)
   const open = embedded || (controlledOpen ?? localOpen)
+  const present = useExitPresence(open)
+  const menuOptions = useMemo(() => present ? options.map(rawOption => {
+    // Label dots show the colour the theme draws them in.
+    const option = labelPicker && rawOption.color ? { ...rawOption, color: labelColors.dot(rawOption.color) } : rawOption
+    const person = optionPerson(option, label, directory.users)
+    return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, keywords: `${option.keywords ?? ''} ${personSearchText({ ...person, ...directoryPerson(directory.users, person.id) })}`, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' } : option
+  }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
   const [activeTrigger, setActiveTrigger] = useState<string>()
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -179,8 +185,9 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const selected = multiple || selectedIds.length ? selectedIds : [selectedId ?? options.find(option => option.label === value)?.id ?? '']
   const selectionKey = JSON.stringify(selected)
   const selectedSet = useMemo(() => new Set<string>(JSON.parse(selectionKey)), [selectionKey])
-  const selectedPerson = selected.length === 1 ? menuOptions.find(option => option.id === selected[0])?.person : undefined
-  if (!hoverContent && !tooltip && selectedPerson) {
+  const triggerOption = !hoverContent && !tooltip && selected.length === 1 ? options.find(option => option.id === selected[0]) : undefined
+  const selectedPerson = triggerOption && optionPerson(triggerOption, label, directory.users)
+  if (selectedPerson) {
     hoverContent = <PersonInfo person={selectedPerson}/>
     hoverClassName = 'person-info-surface'
   }
@@ -203,7 +210,7 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const labelMenu = labelMenuModel(kind === 'labels' ? orderedOptions : [], selectedSet, command.query.trim() ? { query: command.query, matches: option => labelMatches.has(option.id), groupMatches: name => matchesSearch(command.query.trim(), [name], undefined, { fuzzy: true }) } : undefined)
   // The reference's label picker: with nothing selected and no query, labels already in use (on issues, or picked by the viewer before) list first under "Frequently used";
   // a label of a group names its group after it there.
-  const labelUsage = kind === 'labels' && open ? readLabelUsage() : {}
+  const labelUsage = kind === 'labels' && present ? readLabelUsage() : {}
   const frequentLabels: LabelMenuEntry[] = kind === 'labels' && !groupHeading && !command.query && labelMenu.selected.length === 0 ? orderedOptions.filter(option => !selectedSet.has(option.id) && ((option.issueCount ?? 0) > 0 || (labelUsage[option.id] ?? 0) > 0)).map(option => ({ type: 'label', option, groupName: option.groupId && option.groupLabel ? 'detail' : undefined })) : []
   const frequentIds = new Set(frequentLabels.map(entry => entry.type === 'label' ? entry.option.id : ''))
   const notFrequent = (entry: LabelMenuEntry) => entry.type === 'group' || !frequentIds.has(entry.option.id)
@@ -218,12 +225,12 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const labelEntry = (entry: LabelMenuEntry, checked: boolean) => entry.type === 'group'
     ? <LabelGroupOption key={`group:${entry.group.id}`} group={entry.group} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
     : <CommandOption key={entry.option.id} option={entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} labelHover listboxId={listboxId} icon={iconFor(label)} multi onChoose={() => command.choose(entry.option)} onActive={() => { setOpenLabelGroupId(undefined); command.setActiveId(entry.option.id) }}/>
-  const projectOptions = open && kind === 'project' ? command.filteredOptions : []
+  const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const noProject = projectOptions.filter(option => !option.id)
   const projects = projectOptions.filter(option => option.id)
   const selectedProjects = projects.filter(option => command.isSelected(option.id))
   const otherProjects = projects.filter(option => !command.isSelected(option.id))
-  const createName = command.query.trim()
+  const createName = present ? command.query.trim() : ''
   const canCreateLabel = kind === 'labels' && Boolean(onCreate && createName && !options.some(option => option.label.toLocaleLowerCase() === createName.toLocaleLowerCase()))
   const canCreateStandard = kind === 'standard' && Boolean(createOptionLabel && onCreate && createName && !options.some(option => option.label.toLocaleLowerCase() === createName.toLocaleLowerCase()))
   const createStandard = () => { if (!canCreateStandard || !onCreate) return; setOpen(false); void onCreate(createName) }
@@ -264,7 +271,7 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const menuTrigger = customTrigger
     ? <Popover.Anchor asChild>{customTrigger({ open, activeTrigger, openMenu: triggerId => { setActiveTrigger(triggerId); setHoverOpen(false); setOpen(true) } })}</Popover.Anchor>
     : tooltipContent ? <Tooltip.Trigger asChild>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
-  const content = kind === 'project' && !open ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div data-property-multiple={multiple ? kind : undefined} onKeyDown={onCommandKeyDown}>
+  const content = !present ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div data-property-multiple={multiple ? kind : undefined} onKeyDown={onCommandKeyDown}>
           {kind === 'standard' && groupHeading && <h3 className="sr-only">{t(groupHeading)}</h3>}
           <div className={`property-command-search${hideSearch && !command.query ? ' is-visually-hidden' : ''}`}>
             <input ref={commandInputRef} value={command.query} onFocus={() => setOpenLabelGroupId(undefined)} onChange={event => { command.onQueryChange(event.target.value); onSearchChange?.(event.target.value) }} aria-label={placeholder} aria-controls={listboxId} aria-activedescendant={command.activeId ? `${listboxId}-${command.activeId || 'none'}` : undefined} placeholder={placeholder} autoComplete="off" spellCheck={false}/>

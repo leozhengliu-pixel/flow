@@ -19,17 +19,35 @@ const initiative = {
 const other = { ...initiative, id: 'initiative-2', name: 'Platform' }
 const template = { id: 'template-1', name: 'Launch', description: '', summary: '', priority: 0, initiativeIds: ['initiative-2', 'initiative-gone'] } as unknown as ProjectTemplate
 
-function mount(users = makeBootstrap().users, projects: typeof project[] = []) {
-  const data = makeBootstrap({ users, initiatives: [initiative, other] })
+function mount(users = makeBootstrap().users, projects: typeof project[] = [], current = initiative) {
+  const data = makeBootstrap({ users, initiatives: [current, other] })
   const onUpdate = vi.fn()
   const props = {
-    ...data, data, initiative, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews: [], tab: 'projects', onCreateProject: createProject, onUpdate,
+    ...data, data, initiative: current, initiativeUpdates: [], documents: [], projects, projectTemplates: [template], savedViews: [], tab: 'projects', onCreateProject: createProject, onUpdate,
   } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   render(<MemoryRouter><I18nProvider><InitiativeDetailPage {...props}/></I18nProvider></MemoryRouter>)
   return onUpdate
 }
 
 describe('a new project of an initiative', () => {
+  it('counts project leads once in first appearance order', async () => {
+    let reads = 0
+    const projects = Array.from({ length: 24 }, (_, index) => {
+      const lead = index === 1 ? undefined : { ...viewer, id: String(index % 12), displayName: 'Lead ' + index }
+      return { ...project, id: String(index), get lead() { reads++; return lead } }
+    })
+    mount([viewer], projects, { ...initiative, projectIds: projects.map(item => item.id) })
+    const toggle = screen.queryByRole('button', { name: 'Open Initiative details' })
+    if (toggle) await userEvent.click(toggle)
+    reads = 0
+    await userEvent.click(screen.getByRole('tab', { name: 'Leads' }))
+    const rows = document.querySelectorAll('.li-progress-rows > div')
+    expect(rows[0]).toHaveTextContent('Lead 02')
+    expect(rows[1]).toHaveTextContent('No lead1')
+    expect(rows[1].querySelector('i')).toHaveStyle({ width: '50%' })
+    expect(reads).toBeLessThanOrEqual(projects.length * 2)
+  })
+
   it('indexes initiative preview members once', () => {
     const users = [viewer], scans = vi.spyOn(users, 'find')
     mount(users, [{ ...project, memberIds: [viewer.id] }])

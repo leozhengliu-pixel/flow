@@ -1,3 +1,4 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -123,4 +124,21 @@ describe('dropdown assignee list (older bulk bar)', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Invite and assign…' }))
     expect(onInvite).toHaveBeenCalledTimes(1)
   })
+})
+
+it('builds row labels on shortcut opening and keeps the choices on exit', () => {
+  const labels = [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }]
+  const maps = vi.spyOn(labels, 'map')
+  const picker = (open: boolean) => <I18nProvider><RowCommandPicker propertyLabel="Labels" label="Labels" kind="labels" multi selectedIds={['b']} options={labels} searchLabel="Search" trigger="Labels" open={open} onSelect={vi.fn()}/></I18nProvider>
+  const styles = simulateMenuExit()
+  try {
+    const view = render(picker(false))
+    expect(maps).not.toHaveBeenCalled()
+    view.rerender(picker(true))
+    const rows = screen.getAllByRole('option')
+    expect(rows.map(row => row.textContent)).toEqual(['Beta', 'Alpha'])
+    view.rerender(picker(false))
+    expect(rows[0].closest('[data-state="closed"]')).toBeTruthy()
+    expect(rows[1]).toBeInTheDocument()
+  } finally { styles.mockRestore() }
 })

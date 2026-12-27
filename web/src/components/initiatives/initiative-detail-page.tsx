@@ -660,11 +660,20 @@ function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { lin
     const counts = [...new Set(linked.map(project => project.status.name))].map(label => ({ key: label, label, count: linked.filter(project => project.status.name === label).length }))
     return <ProgressRows entity rows={counts}/>
   }
-  const counts = [...new Set(linked.map(project => project.lead?.id ?? ''))].map(id => ({ key: id || 'unassigned', label: linked.find(project => (project.lead?.id ?? '') === id)?.lead?.displayName || linked.find(project => (project.lead?.id ?? '') === id)?.lead?.name || 'No lead', count: linked.filter(project => (project.lead?.id ?? '') === id).length }))
-  return <ProgressRows entity rows={counts}/>
+  const counts = new Map<string, { key: string; label: string; count: number }>()
+  for (const { lead } of linked) {
+    const id = lead?.id ?? ''
+    const row = counts.get(id)
+    if (row) row.count++
+    else counts.set(id, { key: id || 'unassigned', label: lead?.displayName || lead?.name || 'No lead', count: 1 })
+  }
+  return <ProgressRows entity rows={[...counts.values()]}/>
 }
 
-function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; count: number }[]; entity?: boolean }) { return <div className="li-progress-rows">{rows.map(row => <div key={row.key}><span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span><i style={{ width: `${Math.max(8, row.count / Math.max(...rows.map(item => item.count)) * 100)}%` }}/><small>{row.count}</small></div>)}</div> }
+function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; count: number }[]; entity?: boolean }) {
+  const maximum = Math.max(...rows.map(item => item.count))
+  return <div className="li-progress-rows">{rows.map(row => <div key={row.key}><span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span><i style={{ width: `${Math.max(8, row.count / maximum * 100)}%` }}/><small>{row.count}</small></div>)}</div>
+}
 
 function InitiativeHealthMenu({ health, onHealth }: { health: Project['health']; onHealth: (health: Project['health']) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={`li-health is-${health}`} type="button"><i/>{healthLabel(health)}</button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu">{(['onTrack', 'atRisk', 'offTrack'] as Project['health'][]).map(item => <DropdownMenu.Item key={item} onSelect={() => onHealth(item)}><span className={`li-update-health is-${item}`}/>{healthLabel(item)}{item === health && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 

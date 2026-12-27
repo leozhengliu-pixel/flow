@@ -1,5 +1,6 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import { controlAnimationFrames } from '@/test/animation-frames'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -123,4 +124,56 @@ describe('label group rows', () => {
     expect(row.querySelector('.property-command-group-copy > .property-command-label')).toHaveTextContent('缺陷')
     expect(row.querySelector('.property-command-group-detail')).toHaveTextContent(longGroup)
   })
+})
+
+it('reads only the selected person for a closed menu and keeps the first matching card', async () => {
+  const unrelated = vi.fn(() => ({ id: 'other', name: 'Other' }))
+  const choices = [{ id: 'other', label: 'Other', get person() { return unrelated() } }, { id: 'one', label: 'First' }, { id: 'one', label: 'Second' }]
+  render(<I18nProvider><PropertyMenu label="Owner" value="First" options={choices}/></I18nProvider>)
+  expect(unrelated).not.toHaveBeenCalled()
+  await userEvent.hover(screen.getByRole('combobox'))
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('First')
+})
+
+it('builds the project rows on controlled opening and keeps them during exit', () => {
+  const choices = [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }]
+  const maps = vi.spyOn(choices, 'map')
+  const menu = (open: boolean) => <I18nProvider><PropertyMenu label="Project" selectedId="b" options={choices} open={open}/></I18nProvider>
+  const styles = simulateMenuExit()
+  try {
+    const view = render(menu(false))
+    expect(maps).not.toHaveBeenCalled()
+    view.rerender(menu(true))
+    const rows = screen.getAllByRole('option')
+    expect(rows.map(row => row.textContent)).toEqual(['Beta', 'Alpha'])
+    view.rerender(menu(false))
+    expect(document.querySelector('[data-state="closed"] [role=option]')).toBe(rows[0])
+    expect(rows[1]).toBeInTheDocument()
+  } finally { styles.mockRestore() }
+})
+
+it('shows choices immediately on a phone and retains them in the closing sheet', () => {
+  const media = window.matchMedia
+  const phone = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === '(max-width: 767px)' }))
+  const styles = simulateMenuExit('dialog')
+  try {
+    const menu = (open: boolean) => <I18nProvider><PropertyMenu label="Project" selectedId="a" options={[{ id: 'a', label: 'Alpha' }]} open={open}/></I18nProvider>
+    const view = render(menu(false))
+    view.rerender(menu(true))
+    const choice = screen.getByRole('option', { name: 'Alpha' })
+    expect(choice.closest('.phone-menu-surface')).toHaveAttribute('data-state', 'open')
+    view.rerender(menu(false))
+    expect(choice.closest('.phone-menu-surface')).toHaveAttribute('data-state', 'closed')
+  } finally {
+    styles.mockRestore()
+    phone.mockRestore()
+  }
+})
+
+it('opens the selected submenu from the keyboard on the first render', () => {
+  const submenu = { placeholder: 'Select team', heading: 'Teams', selectedId: 'a', options: [{ id: 'a', label: 'Alpha' }], onChoose: vi.fn() }
+  render(<I18nProvider><PropertyMenu label="Team" selectedId="team" options={[{ id: 'team', label: 'Team', submenu }]} open tree/></I18nProvider>)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowRight' })
+  const choices = screen.getByRole('listbox', { name: 'Teams' })
+  expect(within(choices).getByRole('option', { name: 'Alpha' })).toHaveAttribute('aria-checked', 'true')
 })

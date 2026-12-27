@@ -6,7 +6,7 @@ import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, t
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
-import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
+import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@/types/flow'
 import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
@@ -496,6 +496,14 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
   }, [cache, signature, updateGroups, setRevision, readFailed, workspaceKey, settle])
+  const milestoneById = useMemo(() => {
+    if (query.groupBy !== 'milestone') return
+    const index = new Map<string, ProjectMilestone>()
+    for (const project of data.projects) {
+      for (const item of project.milestones ?? []) if (!index.has(item.id)) index.set(item.id, item)
+    }
+    return index
+  }, [query.groupBy, data.projects])
   const descriptor = ({ value, count }: Group): MyIssuesGroupData => {
     const field = query.groupBy ?? 'status'
     const base = { id: pagedGroupId(field, value), issues: [], totalCount: count }
@@ -568,7 +576,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         return { ...base, ...groupTitle(cycle?.name, 'Cycle', 'No cycle'), createContext: { cycleId: value } }
       }
       case 'milestone': {
-        const milestone = data.projects.flatMap(project => project.milestones ?? []).find(item => item.id === value)
+        const milestone = milestoneById?.get(value)
         return { ...base, ...groupTitle(milestone?.name, 'Milestone', 'No milestone') }
       }
       case 'customer': {

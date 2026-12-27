@@ -1,3 +1,4 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -177,4 +178,19 @@ describe('Customers page (the reference app CustomersPage)', () => {
     expect(header.querySelector('small')).toBeNull()
     expect(document.querySelector('main')).toHaveClass('workspace-directory--customers')
   })
+})
+
+it('filters people once for the directory without preparing closed owner menus', async () => {
+  const data = customerData()
+  const scans = vi.spyOn(data.users, 'filter')
+  const styles = simulateMenuExit()
+  try {
+    renderDirectory(data)
+    expect(scans).toHaveBeenCalledTimes(1)
+    const user = userEvent.setup()
+    await user.click(within(rowFor('Globex')).getByRole('button', { name: 'Change customer owner' }))
+    const choice = screen.getByText(teammate.displayName)
+    await user.keyboard('{Escape}')
+    expect(choice.closest('[data-state="closed"]')).toBeTruthy()
+  } finally { styles.mockRestore() }
 })

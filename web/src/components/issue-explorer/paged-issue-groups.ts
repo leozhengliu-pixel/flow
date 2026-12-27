@@ -2,7 +2,7 @@ import type { BootstrapData } from '@/types/flow'
 import type { IssueQueryInput } from '@/lib/api'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { statusGroupIndex } from '@/lib/status-groups'
-import { focusGroupDescriptor, groupDescriptors, sortGroups, type IssueGroupingContext } from './issue-grouping'
+import { focusGroupDescriptor, groupDescriptors, milestoneDescriptor, sortGroups, type IssueGroupingContext } from './issue-grouping'
 import type { MyIssuesGrouping } from '@/components/my-issues/my-issues-surface'
 
 type StatusGroupContext = Pick<BootstrapData, 'states' | 'teams'> & Partial<Pick<BootstrapData, 'teamSettings' | 'labels'>>
@@ -73,11 +73,26 @@ export function pagedGroupValue(field: string | undefined, id: string) {
 export function sortPagedGroups<T extends { value: string; count: number }>(groups: readonly T[], field: string | undefined, data: BootstrapData, order?: 'asc' | 'desc', board = false) {
   if (field === 'creator') return order === 'desc' ? [...groups].reverse() : [...groups]
   const grouping = field === 'labels' ? 'label' : (field ?? 'status') as MyIssuesGrouping
+  if (grouping === 'milestone') {
+    const wanted = new Set(groups.map(group => group.value))
+    const ranks = new Map<string, ReturnType<typeof milestoneDescriptor>>()
+    // Match the first containing project, then the first project with that ID.
+    const seen = new Set<string>()
+    for (const project of data.projects) {
+      if (!wanted.size) break
+      project.milestones?.forEach((item, i) => {
+        if (wanted.delete(item.id) && !seen.has(project.id)) ranks.set(item.id, milestoneDescriptor(project.id, item, i))
+      })
+      seen.add(project.id)
+    }
+    const missing = milestoneDescriptor()
+    return sortGroups(groups.map(group => ({ group, descriptor: ranks.get(group.value) ?? missing })), order).map(item => item.group)
+  }
   const context = { data, noneFirst: board, labelGroupId: undefined }
   const descriptors = groups.map(group => {
     const id = group.value
     const state = data.states.find(item => item.id === id)
-    const project = grouping === 'milestone' ? data.projects.find(item => item.milestones?.some(milestone => milestone.id === id)) : data.projects.find(item => item.id === id)
+    const project = data.projects.find(item => item.id === id)
     const person = data.users.find(item => item.id === id)
     const label = data.labels.find(item => item.id === id)
     const row = {
