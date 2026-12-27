@@ -2315,6 +2315,13 @@ func materializeTeamStates(data *domain.Bootstrap, teamID string) {
 		settings.DefaultStateID = state.ID
 	}
 	data.TeamSettings[teamID] = settings
+	for _, id := range teamDescendantIDs(data, teamID) {
+		child := data.TeamSettings[id]
+		if owner, ok := domain.WorkflowOwner(data.TeamSettings, id); ok && owner == teamID && idMap[child.DefaultStateID].ID != "" {
+			child.DefaultStateID = idMap[child.DefaultStateID].ID
+			data.TeamSettings[id] = child
+		}
+	}
 }
 
 func currentCycle(data *domain.Bootstrap, teamID string) *domain.Cycle {
