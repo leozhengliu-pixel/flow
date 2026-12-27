@@ -325,9 +325,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
-    invalidateSelection.current()
+    // The invalidation event already identifies the affected selections.
     requestRefresh()
-  }, [data.issueCollectionRevision, invalidateSelection, requestRefresh])
+  }, [data.issueCollectionRevision, requestRefresh])
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail

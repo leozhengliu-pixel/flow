@@ -632,14 +632,24 @@ it.each([
   expect(patches.map(patch => patch.id)).toEqual(['row-2'])
 })
 
-it('reloads project totals for an unheld batch', async () => {
-  const { stream, summaries } = await openProject()
+it('reloads project totals for an unheld batch and keeps evicted group selections', async () => {
+  const { stream, summaries, cache } = await openProject()
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  expect(cache.contains('row-2')).toBe(false)
+  expect(screen.getByText('3 selected')).toBeVisible()
   expect(summaries).toHaveBeenCalledOnce()
   const issueIds = Array.from({ length: 51 }, (_, i) => 'other-' + i)
   const event = { id: '47', type: 'issue.batch_updated', aggregateId: 'batch', actorId: teammate.id, createdAt: new Date().toISOString(), payload: { issueIds } }
   act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
   await act(async () => { await vi.advanceTimersByTimeAsync(500) })
   expect(summaries).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('3 selected')).toBeInTheDocument()
 })
 
 it('keeps subscribers on a paged team issue', async () => {
