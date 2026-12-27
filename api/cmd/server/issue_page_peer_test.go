@@ -59,7 +59,7 @@ func TestIssueSimilarDuringPeerLag(t *testing.T) {
 	const hidden = "/api/issue-records/page-hidden/similar?limit=5"
 	base := browserPeerGET(t, p, p.host.Config.Handler, client, hidden)
 	denied := browserPeerGET(t, p, handler, client, hidden)
-	if base.Code != http.StatusForbidden || denied.Code != base.Code || denied.Body.String() != base.Body.String() {
+	if base.Code != http.StatusForbidden || denied.Code != base.Code || !sameBrowserPeerBody(t, base, denied) {
 		t.Fatalf("hidden target: installed %d, held %d", base.Code, denied.Code)
 	}
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records/{id}/similar", path, p.peer.getIssueRecordSimilar, "page-second")

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
 	"strings"
@@ -83,7 +82,7 @@ func TestCodingSnapshotLogsDuringPeerLag(t *testing.T) {
 	member := clients[0]
 	installed := browserPeerGET(t, p, p.host.Config.Handler, member, path)
 	pinned := browserPeerGET(t, p, handler, member, path)
-	if pinned.Code != http.StatusForbidden || installed.Code != pinned.Code || !bytes.Equal(installed.Body.Bytes(), pinned.Body.Bytes()) ||
+	if pinned.Code != http.StatusForbidden || installed.Code != pinned.Code || !sameBrowserPeerBody(t, installed, pinned) ||
 		!strings.Contains(pinned.Body.String(), codingSnapshotAccessDenied) || strings.Contains(pinned.Body.String(), line) {
 		t.Fatalf("non-owner log access differs from the expected denial: installed %d, snapshot %d", installed.Code, pinned.Code)
 	}
