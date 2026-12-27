@@ -263,9 +263,10 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			return nil, err
 		}
 		p.inlineRoot = len(roots) > 0
+		// Yield linked rows to an in-flight issue edit before retrying.
 		if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
 			return nil, err
-		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
+		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records, len(probe.lockKeys) != 0); err != nil {
 			return nil, err
 		} else if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
 			return nil, err
