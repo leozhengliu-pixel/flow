@@ -59,6 +59,9 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 		t.Fatal(err)
 	}
 	t.Cleanup(repo.releaseMetadataLogicalSources)
+	if err := repo.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
 	old, err := repo.retainMetadataLogicalSource(ctx, ws)
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,228 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLiteStore, int) {
+	t.Helper()
+	f := newIssueDeleteFixture(t, nil)
+	ctx, ws, id := t.Context(), f.data.Workspace.URLKey, f.selection.ID
+	keys := []string{"A", "B", "X", "C", "D"}
+	drops := 1
+	if variant == "62" || variant == "63" {
+		drops = 62
+		if variant == "63" {
+			drops++
+		}
+		keys = []string{"A"}
+		for i := range drops {
+			keys = append(keys, fmt.Sprintf("X%02d", i))
+		}
+		keys = append(keys, "D")
+	}
+	if err := f.store.MutateWorkspace(WithColdWork(ctx, "stored links"), ws, "test.links", id, nil, func(d *domain.Bootstrap) error {
+		d.SLAEvents = nil
+		for _, key := range keys {
+			parent := "other"
+			if strings.HasPrefix(key, "X") {
+				parent = id
+			}
+			d.SLAEvents = append(d.SLAEvents, domain.SLAEvent{ID: key, IssueID: parent, Type: "start"})
+		}
+		d.CustomerRequests = []domain.CustomerRequest{{ID: "request", CustomerID: "customer", IssueID: id}}
+		d.Releases = []domain.Release{{ID: "release", SlugID: "release", IssueIDs: []string{id, "keep"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	switch variant {
+	case "duplicate", "empty", "mismatch":
+		key, native, parent := "X", "B", id
+		if variant == "empty" {
+			key, native, parent = "B", "", "other"
+		}
+		if variant == "mismatch" {
+			key, native, parent = "C", "different", "other"
+		}
+		tx := beginFenceTx(t, f.store)
+		defer tx.Rollback()
+		journalScalePut(t, tx, ws, "slaEvents", key, domain.SLAEvent{ID: native, IssueID: parent, Type: "start"})
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	case "mixed":
+		var raw []byte
+		if err := f.store.db.QueryRowContext(ctx, "SELECT data FROM workspace_states WHERE workspace_key=?", ws).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var root map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &root); err != nil {
+			t.Fatal(err)
+		}
+		root["slaEvents"] = json.RawMessage(`[{"id":"inline","issueId":"other","type":"start"}]`)
+		raw, err := json.Marshal(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putInlineRootFixture(t, scaleFixture{f.store, f.data}, string(raw))
+	}
+	if err := f.store.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	peer := documentPointView(t, scaleFixture{f.store.testViewOwner, f.data})
+	peer.metadataResidency.requireCoverage = true
+	var err error
+	f.ctx, err = f.store.WithIssueDeleteSession(f.ctx, ws, f.data.Workspace.ID, f.token, f.selection, allowProjectFixtureMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, peer, drops
+}
+
+type deleteKeyResult struct {
+	rows, releases, requests, events [][]string
+	installed, applied               map[string]any
+}
+
+func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
+	t.Helper()
+	f, peer, drops := deleteKeyFixture(t, variant)
+	ws, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	head := scaleHeadOf(t, peer, workspaceID)
+	prior := legacyMetadataPointPlansOff.Swap(off)
+	defer legacyMetadataPointPlansOff.Store(prior)
+	start := legacyMetadataPointPlans.Load()
+	race := variant == "anchor" || variant == "interior"
+	crossed := false
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if !race || crossed || !strings.Contains(q, "THEN record_key ELSE NULL END,collection_order FROM workspace_metadata_records WHERE") || len(args) < 2 || args[1] != "slaEvents" {
+			return
+		}
+		if f.callbacks != 1 || !off && legacyMetadataPointPlans.Load()-start != 3 {
+			t.Fatal("expected selected links and a prepared removal")
+		}
+		crossed = true
+		// The deletion holds X. Commit a different row after selection and
+		// before the first order lookup, on an independent transaction.
+		tx, err := peer.db.BeginTx(ctx, peer.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if variant == "anchor" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='slaEvents' AND record_key='A'", ws); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			journalScalePut(t, tx, ws, "slaEvents", "C", domain.SLAEvent{ID: "C", IssueID: "other", Type: "ended"})
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := f.remove(ctx, func(d *domain.Bootstrap) error {
+		if len(d.SLAEvents) != drops || len(d.CustomerRequests) != 1 || len(d.Releases) != 1 {
+			return fmt.Errorf("unexpected link selection")
+		}
+		d.SLAEvents = nil
+		d.CustomerRequests[0].IssueID = ""
+		d.Releases[0].IssueIDs = []string{"keep"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if race {
+		if !crossed {
+			t.Fatal("missed the order lookup")
+		}
+		f.check(t, 2, 1)
+	} else {
+		f.check(t, 1, 1)
+		want := int64(2) // Only the request and release edits.
+		if variant == "62" {
+			want++
+		}
+		if off {
+			want = 0
+		}
+		if got := legacyMetadataPointPlans.Load() - start; got != want {
+			t.Errorf("point plans=%d want %d", got, want)
+		}
+	}
+	page := loopStampJournal(t, peer, workspaceID, head)
+	if err := peer.ReloadWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := peer.ApplyCommittedPage(t.Context(), workspaceID, page); err != nil || applied != page.Next {
+		t.Fatalf("peer application=%q err=%v", applied, err)
+	}
+	out := deleteKeyResult{installed: map[string]any{}, applied: map[string]any{}}
+	for _, name := range []string{"slaEvents", "customerRequests", "releases"} {
+		for view, fields := range map[*SQLiteStore]map[string]any{f.store: out.installed, peer: out.applied} {
+			value, err := projectLinkInstalledField(t, view, ws, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields[name] = value
+		}
+	}
+	verify := beginFenceTx(t, f.store)
+	defer verify.Rollback()
+	out.rows = noticeResultRows(t, verify, ws, "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('slaEvents','customerRequests','releases') ORDER BY field,collection_order,record_key")
+	out.requests = noticeResultRows(t, verify, ws, "SELECT request_id,issue_id,customer_id,important,project_id FROM customer_request_filter_records WHERE workspace_key=? ORDER BY request_id")
+	out.releases = noticeResultRows(t, verify, ws, "SELECT release_id,issue_id,pipeline_id,stage,status,released_at FROM release_issue_filter_records WHERE workspace_key=? ORDER BY release_id,issue_id")
+	out.events = noticeResultRows(t, verify, workspaceID, "SELECT aggregate_id,payload FROM domain_events WHERE workspace_id=? AND event_type='issue.deleted'")
+	if len(out.events) != 1 || len(out.requests) != 0 || len(out.releases) != 1 || out.releases[0][1] != "keep" {
+		t.Fatalf("events=%v request links=%v release links=%v", out.events, out.requests, out.releases)
+	}
+	if race || variant == "duplicate" {
+		want := []string{"A:start", "B:start", "C:start", "D:start"}
+		if variant == "interior" {
+			want[2] = "C:ended"
+		}
+		if variant == "anchor" {
+			want = []string{"B:start", "C:start", "D:start"}
+		}
+		var got []string
+		for _, row := range out.rows {
+			if row[0] == "slaEvents" {
+				var event domain.SLAEvent
+				if err := json.Unmarshal([]byte(row[3]), &event); err != nil || event.ID != row[1] {
+					t.Fatalf("stored event %q: %v", row[1], err)
+				}
+				got = append(got, event.ID+":"+event.Type)
+			}
+		}
+		var stored any
+		if err := json.Unmarshal(inlineWriterField(t, f.store, ws, "slaEvents"), &stored); err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(stored, out.installed["slaEvents"]) || !reflect.DeepEqual(stored, out.applied["slaEvents"]) {
+			t.Fatalf("surviving links=%v want %v err=%v", got, want, err)
+		}
+	}
+	return out
+}
+
+func TestIssueDeleteStoredKeys(t *testing.T) {
+	for _, variant := range []string{"duplicate", "empty", "mismatch", "mixed", "62", "63", "anchor", "interior"} {
+		if (variant == "anchor" || variant == "interior") && journalScaleDatabaseConfig(t).Driver == "sqlite" {
+			continue // The two independent row writers require row locks.
+		}
+		t.Run(variant, func(t *testing.T) {
+			complete := deleteKeyWrite(t, variant, true)
+			point := deleteKeyWrite(t, variant, false)
+			if !reflect.DeepEqual(complete, point) {
+				t.Errorf("stored links, events or installed images differ: complete=%+v point=%+v", complete, point)
+			}
+		})
+	}
+}

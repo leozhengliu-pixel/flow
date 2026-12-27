@@ -2711,6 +2711,7 @@ dialect	./internal/store	TestIssueDeleteSessionReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueDeleteSessionRevokedOnFallback
 dialect	./internal/store	TestIssueDeleteSessionWithoutCoordinator
+dialect	./internal/store	TestIssueDeleteStoredKeys
 dialect	./internal/store	TestIssueDetailSnapshotLookup
 dialect	./internal/store	TestIssueEditAttemptsWhileAMessageIsSent
 dialect	./internal/store	TestIssueEditOnOneServerKeepsRows
