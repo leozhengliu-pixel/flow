@@ -103,6 +103,47 @@ func TestWorkflowStateCopyConcurrentCreate(t *testing.T) {
 	}
 }
 
+func TestWorkflowStateTypeConcurrentMove(t *testing.T) {
+	db := newScaleDatabase(t)
+	h := db.handler(t, true)
+	const path = "/api/teams/team_test/states"
+	state := requestJSON[domain.WorkflowState](t, h, "POST", path, map[string]string{"name": "Ready", "type": "unstarted"}, 201)
+	other := &scaleDatabase{repo: openScaleServerTestStore(t, db.config), key: db.key, users: db.users[1:]}
+	peer := other.handler(t, true)
+	issue := requestJSON[domain.Issue](t, peer, "POST", "/api/issue-records", map[string]string{
+		"teamId": "team_test", "title": "Status change", "stateId": "team_test_state_progress",
+	}, 201)
+
+	var discovered, moved bool
+	hook := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT id FROM issue_records WHERE workspace_key=? AND state_id IN (") {
+				discovered = true
+			}
+			// Move once after discovery, just before the editor takes the status locks.
+			if discovered && !moved && strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && len(args) > 1 && args[1] == "states" {
+				moved = true
+				got := requestJSON[domain.Issue](t, peer, "PATCH", "/api/issue-records/"+issue.ID, map[string]string{"stateId": state.ID}, 200)
+				if got.State.ID != state.ID || got.State.Type != "unstarted" {
+					t.Fatalf("status during move = %+v", got.State)
+				}
+			}
+		})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	requestJSON[domain.WorkflowState](t, hook, "PATCH", path+"/"+state.ID, map[string]string{"type": "started"}, 200)
+	if !moved {
+		t.Fatal("expected the peer move before the status lock")
+	}
+	var id, kind string
+	if err := replayLimitDB(t, db).QueryRow("SELECT state_id,state_type FROM issue_records WHERE workspace_key=? AND id=?", db.key, issue.ID).Scan(&id, &kind); err != nil {
+		t.Fatal(err)
+	}
+	if id != state.ID || kind != "started" {
+		t.Fatalf("indexed status = %q %q, want %q started", id, kind, state.ID)
+	}
+}
+
 func TestWorkflowStateCreateReceipt(t *testing.T) {
 	db := sharedWorkflowDatabase(t)
 	s := &server{store: db.repo, authDisabled: true}

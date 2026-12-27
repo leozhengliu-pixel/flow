@@ -318,6 +318,14 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads, workflow...); err != nil {
 				return err
 			}
+			// Under the status locks, include moves committed since discovery.
+			for _, column := range scope.IssueColumns {
+				if len(workflow) > 0 && tx.dialect != "sqlite" && column.Column == "state_id" {
+					if err := checkIssueColumnSet(ctx, tx, workspaceKey, column, records); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		if strings.HasPrefix(eventType, "workflow_state") && len(scope.IssueColumns) > 0 && scope.IssueColumns[0].Column == "team_id" {
 			if err := s.checkTeamIssueSet(ctx, tx, workspaceKey, scope.IssueColumns[0].Values, records); err != nil {

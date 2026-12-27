@@ -16,6 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issues shown in more than one group use the newest loaded version in every group.
 - Select all in a group skips issues that leave the filter while pages load.
 - Select all in a group keeps the last issue in view when pages overlap.
+- Issue counts reflect the new status type even when someone moves an issue into that status during the edit.
 - Quick milestone moves save in order and keep milestones added, renamed or removed during the save. If a move fails, the project shows the last saved order.
 - Open cycle pages pick up issues moved into the cycle while you’re viewing it.
 - Discarded project drafts stay cleared when you switch between Comment and Update.

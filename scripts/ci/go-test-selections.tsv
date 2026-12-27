@@ -2267,6 +2267,7 @@ dialect	./cmd/server	TestWorkflowStateCreateReceipt
 dialect	./cmd/server	TestWorkflowStateFirstDefault
 dialect	./cmd/server	TestWorkflowStateFirstReorder
 dialect	./cmd/server	TestWorkflowStateTwoEditors
+dialect	./cmd/server	TestWorkflowStateTypeConcurrentMove
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
 dialect	./cmd/server	TestWorkspaceCacheExpiry
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries

@@ -51,8 +51,12 @@ func (s *SQLiteStore) checkTeamIssueSet(ctx context.Context, tx *sqlTx, workspac
 	if _, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause()); err != nil {
 		return err
 	}
-	for batch := range slices.Chunk(teams, 500) {
-		clause, args := bindList("team_id", batch)
+	return checkIssueColumnSet(ctx, tx, workspace, IssueColumnScope{Column: "team_id", Values: teams}, records)
+}
+
+func checkIssueColumnSet(ctx context.Context, tx *sqlTx, workspace string, column IssueColumnScope, records map[string]storedIssueRecord) error {
+	for batch := range slices.Chunk(column.Values, 500) {
+		clause, args := bindList(column.Column, batch)
 		ids, err := queryStrings(ctx, tx, "SELECT id FROM issue_records WHERE workspace_key=? AND "+clause, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
