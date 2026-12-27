@@ -823,6 +823,9 @@ func TestLoopCommentTargets(t *testing.T) {
 				t.Errorf("%s %s accepted different parents", kind, field)
 			}
 			delete(args, "issueId")
+			if _, err := f.service.callFlowTool(ctx, actor, "save_comment", args); err == nil || !strings.Contains(err.Error(), "only change the issue") {
+				t.Errorf("%s %s resolved loop target: %v", kind, field, err)
+			}
 			if err := check(args); err == nil {
 				t.Errorf("%s %s allowed outside the trigger", kind, field)
 			}

@@ -1213,7 +1213,8 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 		}
 	}
 	target := loopStringArg(args, "issueId", "issue", "id")
-	if name == "save_comment" {
+	if name == "save_comment" && (target == "" || loopStringArg(args, "id", "parentId") != "") {
+		normalizeAgentToolArgs(name, args)
 		target = scope.s.loopWriteSubjectOf(ctx, scope.workspace, scope.targets, name, args).parentID
 	}
 	if slices.Contains([]string{"save_issue", "save_comment", "create_attachment", "delete_attachment", "delete_comment", "triage_issue"}, name) && target != "" {
