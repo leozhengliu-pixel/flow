@@ -79,13 +79,15 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		return children
 	}
-	trashFamily := func(data *domain.Bootstrap, id string, descendants []string, children map[string][]string) error {
+	trashFamily := func(data *domain.Bootstrap, id string, descendants []string, children map[string][]string, access []deletedIssueAccess) error {
 		// Each retry captures the audience and cleanup from its own preimage.
 		var trashed, documentIDs []string
 		if batch != nil {
 			receipts = batch.issueReceipts(*data, id, descendants)
 		}
-		access := deletedIssueAccessEntries(data, append([]string{id}, descendants...))
+		if access == nil {
+			access = deletedIssueAccessEntries(data, append([]string{id}, descendants...))
+		}
 		for index := len(descendants) - 1; index >= 0; index-- {
 			documentID, err := trashIssue(data, descendants[index], id, children[descendants[index]])
 			if err != nil {
@@ -116,7 +118,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			if !keep && (!bounded || !records) {
 				descendants = issueDescendants(data, id, s.familyEditor(r))
 			}
-			return trashFamily(data, id, descendants, children)
+			return trashFamily(data, id, descendants, children, nil)
 		}
 		allowed := s.familyEditor(r)
 		if bounded {
@@ -142,8 +144,13 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		if len(stale) > 0 {
 			return &store.IssueBatchConflict{StaleIDs: stale}
 		}
-		for _, root := range roots {
-			if err := trashFamily(data, root, families[root], children); err != nil {
+		// Detaching children changes the grants they inherit from selected parents.
+		audiences := make([][]deletedIssueAccess, len(roots))
+		for i, root := range roots {
+			audiences[i] = deletedIssueAccessEntries(data, append([]string{root}, families[root]...))
+		}
+		for i, root := range roots {
+			if err := trashFamily(data, root, families[root], children, audiences[i]); err != nil {
 				return err
 			}
 		}

@@ -337,3 +337,36 @@ func TestIssueDeleteSelectionStatements(t *testing.T) {
 		t.Fatal("unexpected delete statement counts")
 	}
 }
+
+func TestIssueDeleteSelectionInheritedAudience(t *testing.T) {
+	f := newParentRelationFixture(t)
+	for _, reverse := range []bool{false, true} {
+		parent := f.issue(t, f.admin, "Parent", map[string]any{"teamId": f.private})
+		child := f.issue(t, f.admin, "Child", map[string]any{"teamId": f.private, "parentId": parent})
+		f.share(t, parent, "viewer")
+		ids := []string{parent, child}
+		if reverse {
+			slices.Reverse(ids)
+		}
+		var events []domain.RealtimeEvent
+		f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+			if event.Type == "issue.deleted" {
+				events = append(events, event)
+			}
+		})
+		authRequest[any](t, f.admin, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids, "keepSubIssues": true}, f.key, 204)
+		req := httptest.NewRequest("GET", "/api/realtime/events?workspace="+f.key, nil)
+		req = req.WithContext(context.WithValue(req.Context(), authUserContextKey{}, f.user))
+		var got []string
+		for _, event := range events {
+			projected, visible, err := f.service.pagedRealtimeEvent(req, event)
+			if err != nil || !visible {
+				t.Fatalf("reverse=%v event=%s visible=%v: %v", reverse, event.AggregateID, visible, err)
+			}
+			got = append(got, projected.AggregateID)
+		}
+		if !slices.Equal(got, ids) {
+			t.Fatalf("delivered %v, want %v", got, ids)
+		}
+	}
+}

@@ -973,6 +973,7 @@ dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionInheritedAudience
 dialect	./cmd/server	TestIssueDeleteSelectionLimit
 dialect	./cmd/server	TestIssueDeleteSelectionOverlap
 dialect	./cmd/server	TestIssueDeleteSelectionPeer
