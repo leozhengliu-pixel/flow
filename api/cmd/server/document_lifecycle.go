@@ -510,7 +510,24 @@ func (s *server) listDocumentSubscribers(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, subscriberUsers(&data, s.documentMemberDirectory(r), *document))
+	authority := takeDocumentReadAuthority(r, "subscribers")
+	var directory memberDirectory
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		// Resolve subscriber names in the document snapshot, without caching its members.
+		members, err := s.store.ListMembers(r.Context(), data.Workspace.ID)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		directory = memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}}
+		directory.populate(members, nil)
+	} else {
+		directory = s.documentMemberDirectory(r)
+	}
+	users := subscriberUsers(&data, directory, *document)
+	if s.validateIssueRead(w, r, authority.Close) {
+		writeJSON(w, http.StatusOK, users)
+	}
 }
 
 // addDocumentSubscribers subscribes members (the viewer or others) to a
