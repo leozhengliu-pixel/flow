@@ -3157,6 +3157,7 @@ dialect	./internal/store	TestOwnedReadRetainsGenerationAndWork
 dialect	./internal/store	TestOwnedSelectionBudgetErrors
 dialect	./internal/store	TestOwnedSelectionCloseAndBindings
 dialect	./internal/store	TestOwnershipCancellationAndBudgetRecovery
+dialect	./internal/store	TestPagedWorkspaceProjectionDifferential
 dialect	./internal/store	TestPanickingColdWriteReleasesItsLocks
 dialect	./internal/store	TestParentHashArrayErrorDifferential
 dialect	./internal/store	TestParentMapCancellationAndRelease
