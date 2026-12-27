@@ -838,7 +838,20 @@ func TestChatQueuedActionReadRetry(t *testing.T) {
 				defer closeReads()
 				return f.s.processChatInbound(ctx, record, job, click)
 			}
-			err := run(refusedHookRead(t, read))
+			target := click.ActionID
+			switch read {
+			case "chatDMThreadFor":
+				target = chatDMThreadID(record, "parent")
+			case "chatDMPreference":
+				target = chatDMPreferenceID(record, identity.OpenID)
+			}
+			refusal := &webhookInsertRefusal{Context: ctx, read: ".GetChatAction", done: make(chan struct{}), err: context.DeadlineExceeded}
+			close(refusal.done)
+			err := run(store.WithSQLStatementArgsObserverForTesting(refusal, func(query string, args []any) {
+				if strings.Contains(query, "FROM chat_actions WHERE") && len(args) > 2 {
+					refusal.active.Store(args[2] == target)
+				}
+			}))
 			if !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) || !chatJobFinal(err, domain.ChatJob{Attempts: 8}) {
 				t.Fatalf("expected bounded retry, got %v", err)
 			}
