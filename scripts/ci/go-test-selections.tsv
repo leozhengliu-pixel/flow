@@ -3186,6 +3186,8 @@ dialect	./internal/store	TestNormalizerDenseDependenciesRejectBeforeDecode
 dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled
 dialect	./internal/store	TestNormalizerLargeDependencyUsesParentCredit
 dialect	./internal/store	TestNormalizerTypedDependencyNativeOffset
+dialect	./internal/store	TestNotificationBatchInterleavings
+dialect	./internal/store	TestNotificationBatchJournalDeletes
 dialect	./internal/store	TestNotificationBatchPageStatements
 dialect	./internal/store	TestNotificationBatchResourceLockOrder
 dialect	./internal/store	TestNotificationReadBatchKeepsFirstRead
@@ -3196,6 +3198,7 @@ dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
 dialect	./internal/store	TestNotificationReadKeepsReplacementUnread
 dialect	./internal/store	TestNotificationReadLargeStoredError
 dialect	./internal/store	TestNotificationReadPhysicalOrder
+dialect	./internal/store	TestNotificationWriteLocksAndCommit
 dialect	./internal/store	TestNumberingPreflightPools
 dialect	./internal/store	TestNumberingProgress
 dialect	./internal/store	TestNumberingProgressCommit
