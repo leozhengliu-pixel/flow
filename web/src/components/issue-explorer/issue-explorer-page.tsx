@@ -385,7 +385,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .catch(() => toast.error('Could not save team default'))
   } : undefined
   const menuGroups = usesPagedList ? pagedGroups : groupSummaries(groups)
-  const listGroups = groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? ''))
+  const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const displayModified = !issueDisplayEqual(display, viewDefault)
   const displayMenuProps = {
     phoneIssueMenu: true,
@@ -613,7 +613,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const filtersChanged = editorMode !== 'edit' || !savedView || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(filtersFromSavedView(savedView)))
   const suggestion = useMemo(() => editorMode && filtersChanged ? suggestView(filters, { states: data.states, locale }) : {}, [data.states, editorMode, filters, filtersChanged, locale])
   const shownSavedView = savedView && editorMode === 'edit' && editorDraft ? { ...savedView, name: editorDraft.name.trim() || savedView.name, description: editorDraft.description, icon: editorDraft.visual.icon, color: editorDraft.visual.color } : savedView
-  const visibleCount = usesPagedList ? pagedTotal : new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size
+  const visibleCount = usesPagedList ? pagedTotal : summaryRows.length
   const hiddenByFilters = clearableFilters.length ? Math.max(0, (data.issueCollectionPaged ? baseTotal ?? 0 : clientBaseCount ?? 0) - visibleCount) : 0
   const clearPersonalFilters = () => { if (bandActive) setExtraFilters([]); else persistFilters([]) }
   const filteredEmptyState = effectiveFilters.length ? <NoMatchingIssues hidden={hiddenByFilters} onClear={clearPersonalFilters}/> : undefined

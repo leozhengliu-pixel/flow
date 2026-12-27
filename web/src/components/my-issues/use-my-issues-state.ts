@@ -15,13 +15,22 @@ export interface MyIssuesSelectionState {
 
 export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = true): MyIssuesSelectionState {
   const visibleIssues = useMemo(() => groups.flatMap(group => group.issues), [groups])
-  const visibleIds = useMemo(() => new Set(visibleIssues.map(issue => issue.id)), [visibleIssues])
+  // Store all positions for issues that appear in multiple groups.
+  const visibleIds = useMemo(() => {
+    const positions = new Map<string, number | number[]>()
+    visibleIssues.forEach(({ id }, index) => {
+      const prior = positions.get(id)
+      if (Array.isArray(prior)) prior.push(index)
+      else positions.set(id, prior === undefined ? index : [prior, index])
+    })
+    return positions
+  }, [visibleIssues])
   const [selectedIds, updateSelectedIds] = useState<Set<string>>(() => new Set())
   const [previewIssueId, setPreviewIssueId] = useState<string | undefined>(undefined)
   const rangeAnchor = useRef<string | undefined>(undefined)
 
   // Selection and preview drop rows that are no longer visible (compared during render rather than in an effect).
-  const [seenPrune, setSeenPrune] = useState<{ pruneHidden: boolean; visibleIds: Set<string> }>()
+  const [seenPrune, setSeenPrune] = useState<{ pruneHidden: boolean; visibleIds: typeof visibleIds }>()
   if (!seenPrune || seenPrune.pruneHidden !== pruneHidden || seenPrune.visibleIds !== visibleIds) {
     setSeenPrune({ pruneHidden, visibleIds })
     if (pruneHidden) {
@@ -54,10 +63,13 @@ export function useMyIssuesSelection(groups: MyIssuesGroupData[], pruneHidden = 
     rangeAnchor.current = issueId
   }
 
+  const selectedIssues = useMemo(() => [...selectedIds].flatMap(id => visibleIds.get(id) ?? [])
+    .sort((a, b) => a - b).map(index => visibleIssues[index]), [selectedIds, visibleIds, visibleIssues])
+  const preview = previewIssueId === undefined ? undefined : visibleIds.get(previewIssueId)
   return {
     selectedIds,
-    selectedIssues: visibleIssues.filter(issue => selectedIds.has(issue.id)),
-    previewIssue: visibleIssues.find(issue => issue.id === previewIssueId),
+    selectedIssues,
+    previewIssue: preview === undefined ? undefined : visibleIssues[Array.isArray(preview) ? preview[0] : preview],
     previewIssueId,
     clearSelection: () => { updateSelectedIds(new Set()); rangeAnchor.current = undefined },
     closePreview: () => setPreviewIssueId(undefined),
