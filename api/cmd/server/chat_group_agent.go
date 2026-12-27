@@ -368,7 +368,7 @@ func (s *server) chatGroupAgentMessage(ctx context.Context, record domain.ChatIn
 	} else if found.Kind != "" {
 		conversation = &found
 	}
-	if len(bindings) > 0 && conversation == nil {
+	if len(bindings) > 0 && conversation == nil && command.chosenWorkspace == "" {
 		// A bound group works in its binding's workspace.
 		targets, err := s.chatDMTargets(ctx, record, identity)
 		if err != nil {

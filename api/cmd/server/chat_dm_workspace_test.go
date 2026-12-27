@@ -325,3 +325,57 @@ func TestChatDMSecondaryIntegrationRead(t *testing.T) {
 		t.Fatalf("primary targets=%d err=%v", len(targets), err)
 	}
 }
+
+func TestChatDMPendingWorkspaceFirstChoice(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	other := linkChatDMWorkspace(t, f, db, db.key+"-second", "second")
+	ctx, release := beginMetadataOutputReads(t.Context())
+	defer release()
+	pending := chatInboundCommand{Kind: "dm_message", MessageID: "om_question", ChatID: chatDMTestChat, OpenID: f.identity.OpenID,
+		Values: chatMutationsValues(map[string]string{"messageType": "text", "content": chatTextContent("What changed?")})}
+	click := chatInboundCommand{Kind: "card_action", OpenID: pending.OpenID, MessageID: "om_card", ChatID: pending.ChatID}
+	for _, key := range []string{db.key, other.URLKey} {
+		action := chatDMAction{Kind: "dm_workspace", OpenID: click.OpenID, WorkspaceKey: key, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
+		personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatKey(f.record.ConnectionID, key), action))
+	}
+	run := func(key string, attempt int) error {
+		click.ActionID = chatKey(f.record.ConnectionID, key)
+		job := domain.ChatJob{DedupKey: chatKey(f.record.ConnectionID, "action", click.ActionID, click.OpenID), Attempts: attempt}
+		return f.s.processChatInbound(ctx, f.record, job, click)
+	}
+	transport := http.DefaultTransport
+	fail := true
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if fail && r.Method == http.MethodPatch {
+			fail = false
+			return chatTestResponse(http.StatusServiceUnavailable, `{"code":1}`), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	if err := run(db.key, 1); err == nil || fail {
+		t.Fatal("expected first card update to fail")
+	}
+	personalCheck(t, run(other.URLKey, 1))
+	if len(f.sent) != 1 || !strings.Contains(f.sent[0]["content"].(string), "already") {
+		t.Error("expected a notice for the other workspace")
+	}
+	// A later explicit switch changes the default for future messages.
+	personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatDMPreferenceID(f.record, click.OpenID), chatDMThread{Kind: "workspace", OpenID: click.OpenID, WorkspaceKey: other.URLKey}))
+	personalCheck(t, run(db.key, 2))
+	for range 2 {
+		event := f.cardTriggerEvent(click.OpenID, click.ChatID, click.MessageID, chatKey(f.record.ConnectionID, other.URLKey), "", "evt_again", nil)
+		w := f.callback(t, event, time.Now(), true)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "already") || f.chatInboundJobs(t) != 0 {
+			t.Fatal("expected the repeated click to report the saved choice")
+		}
+	}
+	if got, err := f.s.chatDMPreference(ctx, f.record, f.identity); err != nil || got != other.URLKey {
+		t.Fatalf("later preference=%q err=%v", got, err)
+	}
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 10, time.Now())
+	var reply chatDMReplyJob
+	if err != nil || len(jobs) != 1 || jobs[0].DedupKey != chatKey(f.record.ConnectionID, "message", pending.MessageID) ||
+		json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.Workspace != db.key || reply.Command.MessageID != pending.MessageID {
+		t.Fatalf("replies=%d workspace=%q err=%v", len(jobs), reply.Workspace, err)
+	}
+}

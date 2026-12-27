@@ -490,8 +490,11 @@ func (s *server) chatDMChooseTarget(ctx context.Context, dm chatDMRequest, threa
 	if err != nil {
 		return chatDMTarget{}, false, err
 	}
+	if chosen := dm.command.chosenWorkspace; chosen != "" && thread == nil {
+		thread = &chatDMThread{WorkspaceKey: chosen}
+	}
 	if thread != nil {
-		if target, ok := chatDMFindTarget(targets, thread.WorkspaceKey); ok {
+		if target, ok := chatDMFindTarget(targets, thread.WorkspaceKey); ok && (dm.command.chosenWorkspace == "" || target.Workspace == dm.command.chosenWorkspace) {
 			return target, true, nil
 		}
 		chatLogDirectMessage(ctx, dm.record, dm.job, "dm_conversation_workspace_unlinked")
@@ -571,6 +574,22 @@ func (s *server) chatDMSendWithActions(ctx context.Context, dm chatDMRequest, ke
 
 // Card actions.
 
+var chatDMAlreadyChosen = chatToastError{en: "A workspace has already been chosen for this message.", zh: "这条消息已经选择了工作区。"}
+
+// PutChatAction inserts once. All buttons and their retries share this choice.
+func (s *server) chatDMClaimChoice(ctx context.Context, stored domain.ChatAction, action chatDMAction) error {
+	stored.ID = "chat_dm_choice_" + chatKey(stored.ConnectionID, action.Pending.MessageID)
+	stored.Payload, _ = json.Marshal(action.WorkspaceKey)
+	if err := s.store.PutChatAction(ctx, stored); err != nil {
+		return err
+	}
+	first, err := s.store.GetChatAction(ctx, stored.WorkspaceKey, stored.ConnectionID, stored.ID)
+	if isNoRows(err) || errors.Is(err, store.ErrChatRecordDecode) || err == nil && (first.UserID != stored.UserID || !bytes.Equal(first.Payload, stored.Payload)) {
+		return chatDMAlreadyChosen
+	}
+	return err
+}
+
 func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegrationRecord, job domain.ChatJob, command chatInboundCommand, stored domain.ChatAction, action chatDMAction) error {
 	zh := action.Chinese
 	identity, linked, err := s.chatDMLinked(ctx, record, command.OpenID)
@@ -601,8 +620,21 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 	dm.target = target
 	switch action.Kind {
 	case "dm_workspace":
-		if err := s.chatDMPutState(ctx, record, identity.UserID, chatDMPreferenceID(record, identity.OpenID), chatDMThread{Kind: "workspace", OpenID: identity.OpenID, WorkspaceKey: target.Workspace}); err != nil {
+		if action.Pending != nil {
+			if err := s.chatDMClaimChoice(ctx, stored, action); errors.Is(err, chatDMAlreadyChosen) {
+				return s.chatDMNotice(ctx, dm, chatDMText(zh, chatDMAlreadyChosen.en, chatDMAlreadyChosen.zh))
+			} else if err != nil {
+				return err
+			}
+			action.Pending.chosenWorkspace = target.Workspace
+			job.DedupKey = chatKey(record.ConnectionID, "message", action.Pending.MessageID)
+		}
+		if current, err := s.chatDMPreference(ctx, record, identity); err != nil && !isNoRows(err) {
 			return err
+		} else if action.Pending == nil || job.Attempts <= 1 || current == "" {
+			if err := s.chatDMPutState(ctx, record, identity.UserID, chatDMPreferenceID(record, identity.OpenID), chatDMThread{Kind: "workspace", OpenID: identity.OpenID, WorkspaceKey: target.Workspace}); err != nil {
+				return err
+			}
 		}
 		if err := s.chatDMUpdate(ctx, record, command.MessageID, chatDMNoticeCard(chatDMText(zh, "Workspace", "工作区"), chatDMText(zh, "Flow uses "+target.Name+" in this chat. Send “switch workspace” to change it.", "这个对话使用 "+target.Name+"。发送“切换工作区”即可更改。"))); err != nil {
 			return err
