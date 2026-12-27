@@ -516,11 +516,12 @@ export function ProjectIssues({
   const [selectionRows] = useState(createExplorerRowCache);
   const loadedParents = useMemo(() => new Map(loadedIssues.map(row => [row.id, row.parentId])), [loadedIssues]);
   const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? [])
-    .filter(issue => !nestedRoots.has(issue.id) || loadedParents.get(issue.id) === issue.parentId) : [], [loadedParents, nestedRoots, rowIssues, selected, usesPagedList]);
+    .filter(issue => (issue.project?.id === project.id || issue.needsDetailRefresh) &&
+      (!nestedRoots.has(issue.id) || loadedParents.get(issue.id) === issue.parentId)) : [], [loadedParents, nestedRoots, project.id, rowIssues, selected, usesPagedList]);
   const selectedRows = useMemo(() => usesPagedList && issueData
-    ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => row.project?.id === project.id && (!display.hiddenGroupIds.length ||
-        groupDescriptors(nestedRoots.has(row.id) ? issueToExplorerRow(nestedRoots.get(row.id)!, issueData.workspace.urlKey, loadedIssues, issueData) : row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id))))
-    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, loadedIssues, nestedRoots, project.id, retained, selected, selectionRows, usesPagedList]);
+    ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => !display.hiddenGroupIds.length ||
+        groupDescriptors(nestedRoots.has(row.id) ? issueToExplorerRow(nestedRoots.get(row.id)!, issueData.workspace.urlKey, loadedIssues, issueData) : row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id)))
+    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, loadedIssues, nestedRoots, retained, selected, selectionRows, usesPagedList]);
   if (usesPagedList && selected.size !== selectedRows.length) setSelected(new Set(selectedRows.map(row => row.id)));
   const latestSelection = useLatestRef(selected);
   const select = (issueId: string, isSelected: boolean) =>

@@ -75,7 +75,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     stream = options
     return () => {}
   })
-  const cache = new PagedIssueCache(1)
+  const cache = new PagedIssueCache(mode === 'loaded' ? 2 : 1)
   vi.spyOn(lists, 'issueListState').mockReturnValue({ cache, groups: [] })
   const createdAt = '2026-08-01T00:00:00Z'
   const cycle = { id: 'cycle-1', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
@@ -435,7 +435,7 @@ it('ends stalled detail reads after thirty seconds and allows another action', a
   expect(patches.map(patch => patch.change)).toEqual([{ priority: 1, expectedVersion: 2 }])
 })
 
-it.each(['update', 'deletion', 'refresh', 'ID-only update', 'removal', 'batch'])('omits an evicted row after a remote %s in a filtered project', async kind => {
+it.each(['update', 'matching update', 'deletion', 'refresh', 'ID-only update', 'removal', 'batch'])('omits an evicted row after a remote %s in a filtered project', async kind => {
   filterHighPriority()
   const { issues, stream, patches, cache } = await openProject()
   for (const number of [1, 2, 3]) await selectRow(number)
@@ -444,7 +444,7 @@ it.each(['update', 'deletion', 'refresh', 'ID-only update', 'removal', 'batch'])
   if (kind === 'refresh') {
     act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace' } })) })
   } else {
-    const entity = { ...issues[1], version: 4, priority: 4, priorityLabel: 'Low' }
+    const entity = { ...issues[1], version: 4, ...(kind === 'matching update' ? { title: 'Revised' } : { priority: 4, priorityLabel: 'Low' }) }
     const type = kind === 'deletion' ? 'issue.deleted' : kind === 'batch' ? 'issue.batch_updated' : 'issue.updated'
     const payload = kind === 'batch' ? { issueIds: [entity.id] } : kind === 'removal' ? { removedIssueIds: [entity.id] }
       : kind === 'ID-only update' ? {} : { entity }
@@ -524,4 +524,62 @@ it.each([true, false])('keeps a failed copy selected until retry succeeds (clipb
   await flush()
   expect(copied).toEqual([issues.slice(0, 2).map(issue => issue.description).join('\n\n')])
   expect(screen.queryByText('2 selected')).toBeNull()
+})
+
+it.each(['visible', 'loaded', 'excluded'])('checks membership after a remote edit sorted by last update (%s)', async kind => {
+  filterHighPriority()
+  localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ ordering: 'updated' }))
+  const { issues, pages, stream, cache } = await openProject(false, undefined, undefined, kind)
+  await selectRow(2)
+  if (kind === 'loaded') {
+    fireEvent.click(screen.getByText('Scroll'))
+    await flush()
+    expect(screen.getByText('Task 3')).toBeVisible()
+  }
+  expect(cache.records().some(row => row.id === 'row-2')).toBe(true)
+  const entity = { ...issues[1], version: 4, updatedAt: new Date().toISOString(), priority: kind === 'excluded' ? 4 as const : 2 as const }
+  pages[1] = kind === 'excluded' ? pages[2] : entity
+  const event = { id: '44', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: entity.updatedAt, payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(kind !== 'excluded')
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  await flush()
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(kind !== 'excluded')
+})
+
+it.each(['ID', 'batch IDs', 'summary', 'summary with unchanged sort key', 'summary without project'])('waits for the cached page to answer after receiving only %s', async kind => {
+  filterHighPriority()
+  const { issues, pages, stream } = await openProject()
+  await selectRow(2)
+  const stays = kind === 'batch IDs' || kind === 'summary without project'
+  pages[1] = stays ? { ...pages[1], version: 4, title: 'Refreshed' } : pages[2]
+  const row = issues[1]
+  if (kind === 'ID') {
+    act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', issueId: row.id } })) })
+  } else {
+    const entity = { ...row, version: 4, isSummary: true, priority: kind === 'summary' ? 4 : row.priority,
+      project: kind === 'summary without project' ? undefined : row.project }
+    const batch = kind === 'batch IDs'
+    const event = { id: '45', type: batch ? 'issue.batch_updated' : 'issue.updated', aggregateId: row.id,
+      actorId: teammate.id, createdAt: new Date().toISOString(), payload: batch ? { issueIds: [row.id] } : { entity } }
+    act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  }
+  expect(screen.queryByText('1 selected')).toBeInTheDocument()
+  await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+  await flush()
+  expect(screen.getByText(stays ? 'Refreshed' : 'Task 3')).toBeVisible()
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(stays)
+})
+
+it.each([true, false])('keeps a selection after editing its priority only while it matches (filtered=%s)', async filtered => {
+  if (filtered) filterHighPriority()
+  const { patches } = await openProject()
+  await selectRow(1)
+  fireEvent.click(screen.getByRole('combobox', { name: 'High Priority' }))
+  fireEvent.click(screen.getByRole('option', { name: /Urgent/ }))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-1', change: { priority: 1, expectedVersion: 1 } }])
+  expect(Boolean(screen.queryByText('1 selected'))).toBe(!filtered)
 })
