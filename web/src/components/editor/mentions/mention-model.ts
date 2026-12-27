@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core'
+import { workspaceSavedViewPath } from '@/lib/app-routes'
 import { userMentionPattern } from '@/components/agent/agent-answer-content'
 import { peekAgentRecord } from '@/components/agent/agent-entity-fetch'
 import {
@@ -63,7 +64,8 @@ export function mentionAttrsForEntity(data: BootstrapData | undefined, entity: A
     mentionType: kind,
     id: agentEntityKey(entity),
     label: agentEntityLabel(entity),
-    href: entity.kind === 'user' || !data ? '' : agentEntityPath(data, entity),
+    href: entity.kind === 'user' || !data ? '' : entity.kind === 'view'
+      ? workspaceSavedViewPath(data.workspace.urlKey, entity.view.id) : agentEntityPath(data, entity),
     title: entity.kind === 'issue' ? entity.issue.title : '',
   }
 }
@@ -73,7 +75,7 @@ export function mentionAttrsForTarget(data: BootstrapData, target: AgentEntityTa
   const entity = resolveMentionEntity(data, target)
   if (entity) {
     const attrs = mentionAttrsForEntity(data, entity)
-    return pathOverride && entity.kind === 'link' ? { ...attrs, href: pathOverride } : attrs
+    return pathOverride && (entity.kind === 'link' || (entity.kind === 'view' && pathOverride.startsWith(workspaceSavedViewPath(data.workspace.urlKey, '')))) ? { ...attrs, href: pathOverride } : attrs
   }
   return {
     mentionType: target.kind,
