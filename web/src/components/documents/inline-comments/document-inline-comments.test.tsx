@@ -31,7 +31,7 @@ vi.mock('@/components/editor/composer', () => ({
     </form>
   },
 }))
-vi.mock('@/components/activity/rich-comment', () => ({ RichComment: ({ body }: { body: string }) => <p>{body}</p> }))
+vi.mock('@/components/activity/rich-comment', () => ({ ActivityComment: ({ body }: { body: string }) => <p>{body}</p> }))
 
 import { buildThreads, findMarkRanges, findQuoteRange, layoutGutter } from './inline-comments-model'
 import { createInlineCommentsPlugin, inlineCommentsPluginKey } from './inline-comments-plugin'

@@ -8,7 +8,7 @@ import './initiative-mention-fields.css'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { Avatar } from '@/components/issue/issue-row'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { SelectControl } from '@/components/ui/select-control'
 import type { Initiative, InitiativeMutationInput, InitiativeUpdate, Project, User } from '@/types/flow'
 function healthLabel(value: Project['health']) {
@@ -148,7 +148,7 @@ export function UpdatesFloatingPanel({
                   <span className={`li-update-health is-${update.health}`} />
                   {healthLabel(update.health)}
                 </header>
-                <div className="li-rich-text" data-i18n-ignore><RichComment body={update.body} data={update.bodyData} /></div>
+                <div className="li-rich-text" data-i18n-ignore><ActivityComment body={update.body} data={update.bodyData} /></div>
               </article>
             ))}
           </div>

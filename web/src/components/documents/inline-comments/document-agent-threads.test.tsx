@@ -11,7 +11,7 @@ import { DocumentInlineComments } from './document-inline-comments'
 vi.mock('@/lib/application-agents', async original => ({ ...await original<typeof import('@/lib/application-agents')>(), listApplicationTasks: vi.fn(), getApplicationTask: vi.fn() }))
 vi.mock('@/components/agent/agent-rich-text', () => ({ AgentRichText: ({ content }: { content: string }) => <div>{content}</div> }))
 vi.mock('@/components/editor/composer', () => ({ Composer: ({ placeholder }: { placeholder: string }) => <form aria-label={placeholder}/> }))
-vi.mock('@/components/activity/rich-comment', () => ({ RichComment: ({ body }: { body: string }) => <p>{body}</p> }))
+vi.mock('@/components/activity/rich-comment', () => ({ ActivityComment: ({ body }: { body: string }) => <p>{body}</p> }))
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
