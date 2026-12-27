@@ -46,7 +46,11 @@ func (s *server) listReviews(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	if err == nil {
+	if err == nil && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+	} else if err == nil {
 		err = s.validateReadCredential(r)
 	}
 	if err != nil {

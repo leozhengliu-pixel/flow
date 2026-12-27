@@ -1721,8 +1721,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return err == nil && visible
 		}
 	}
-	if r.URL.Path == "/api/workspace/preferences" && r.Context().Value(issueReadSnapshotKey{}) != nil {
-		return true // The snapshot already checked active membership for these settings.
+	if (r.URL.Path == "/api/workspace/preferences" || r.URL.Path == "/api/reviews") && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		return true // The snapshot already checked active membership for these reads.
 	}
 	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.

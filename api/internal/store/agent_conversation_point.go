@@ -115,11 +115,24 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession)) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
+	tx, held := heldWorkspaceReader(ctx, s, workspace)
+	if !held || !issueRecordSQLSnapshot(ctx) {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
+	finish := func(items []domain.AgentSession) error {
+		if !held {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+		}
+		use(items)
+		return nil
+	}
 	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
 		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
 	var size, count int
@@ -127,11 +140,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		return err
 	}
 	if count == 0 {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		use([]domain.AgentSession{})
-		return nil
+		return finish([]domain.AgentSession{})
 	}
 	if count > metadataWorkBytes()/4096 {
 		return ErrMetadataWorkBudget
@@ -164,11 +173,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	use(sessions)
-	return nil
+	return finish(sessions)
 }
 
 func admitAgentSessionBodies(ctx context.Context, owner *ResourceRead, session domain.AgentSession) error {
