@@ -114,8 +114,19 @@ func TestBatchVersionsAtomic(t *testing.T) {
 				}
 			}
 			f.exec(t, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' AND resource_id=?`, ws, last)
+			// Model an issue with no field checkpoint and complete journal coverage.
+			repairFixtureJournal(t, f.repository)
 			seen[last]--
-			batchConflictRows(t, send(map[string]any{"title": "Next"}, seen), last)
+			current := batchConflictRows(t, send(map[string]any{"title": "Next"}, seen), last)[0]
+			w = f.patch(s, viewer, nil, last, map[string]any{"title": "Next", "expectedVersion": seen[last]}, false)
+			var single struct {
+				Code    string
+				Current domain.Issue
+			}
+			if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &single) != nil || single.Code != "VERSION_CONFLICT" ||
+				single.Current.ID != last || single.Current.Version != current.Version {
+				t.Fatalf("single edit without field history: status=%d: %.300s", w.Code, w.Body.String())
+			}
 			if w := send(map[string]any{"title": "Next"}, nil); w.Code != 200 {
 				t.Fatalf("unchecked status=%d", w.Code)
 			}
