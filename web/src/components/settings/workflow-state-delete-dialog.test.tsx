@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TeamWorkflowSettings } from './team-workflow-settings'
@@ -142,6 +142,23 @@ describe('first workflow reorder', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete status' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Delete status' }))
     expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
+  })
+
+  it('shows a move at once and keeps the newer of two moves', async () => {
+    const answers: Array<(states: typeof shared) => void> = []
+    vi.mocked(reorderWorkflowStates).mockImplementation(() => new Promise(resolve => { answers.push(resolve as (states: typeof shared) => void) }))
+    const stagedFirst = () => Boolean(screen.getByText('Staged').compareDocumentPosition(screen.getByText('In progress')) & Node.DOCUMENT_POSITION_FOLLOWING)
+    await moveUp()
+    expect(stagedFirst()).toBe(true)
+    fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowDown', altKey: true })
+    expect(stagedFirst()).toBe(false)
+    const save = (states: typeof shared) => states.map((state, position) => ({ ...state, position, teamId: 'team-1', id: 'team-1_' + state.id }))
+    await act(async () => answers[0](save(order) as unknown as typeof shared))
+    expect(stagedFirst()).toBe(false)
+    await act(async () => answers[1](save(shared) as unknown as typeof shared))
+    expect(stagedFirst()).toBe(false)
+    expect(screen.getByText(/75675/).closest('a')?.href).toContain('team-1_' + staged.id)
+    vi.mocked(reorderWorkflowStates).mockReset()
   })
 
   const refusal = 'This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.'

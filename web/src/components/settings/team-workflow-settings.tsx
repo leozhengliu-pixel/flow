@@ -2753,6 +2753,7 @@ function StatusesSettings({
   const [createType, setCreateType] = useState<WorkflowStateType | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const lastReorder = useRef(0);
   const [deleteTarget, setDeleting] = useState<WorkflowState | null>(null);
   const deleting = deleteTarget && (states.find(state => state.id === deleteTarget.id ||
     (!deleteTarget.teamId && state.id === `${team.id}_${deleteTarget.id}`)) ?? deleteTarget);
@@ -2801,11 +2802,21 @@ function StatusesSettings({
       toast.error(t(message(error)));
     }
   };
-  const reorder = (next: WorkflowState[]) => void run(async () => {
-    const saved = await reorderWorkflowStates(team.id, next.map(item => item.id));
-    setStates(saved);
-    setCounts(current => Object.fromEntries(saved.map((state, i) => [state.id, current[next[i].id]])));
-  });
+  const reorder = (next: WorkflowState[]) => {
+    const attempt = ++lastReorder.current;
+    setStates(next);
+    void run(async () => {
+      try {
+        const saved = await reorderWorkflowStates(team.id, next.map(item => item.id));
+        if (attempt !== lastReorder.current) return;
+        setStates(saved);
+        setCounts(current => Object.fromEntries(saved.map((state, i) => [state.id, current[next[i].id] ?? current[state.id]])));
+      } catch (error) {
+        if (attempt === lastReorder.current) setStates(states);
+        throw error;
+      }
+    });
+  };
   const move = (state: WorkflowState, delta: number) => {
     const group = states.filter(
       (item) => item.type === state.type && !item.reserved,
