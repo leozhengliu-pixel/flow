@@ -324,6 +324,9 @@ func (s *server) initiativeUpdateDiffPreview(w http.ResponseWriter, r *http.Requ
 func (s *server) pulseSourceRead(w http.ResponseWriter, r *http.Request) (*store.PulseRead, bool) {
 	read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), !s.store.BoundedMetadataEnabled())
 	if err != nil {
+		if s.retryBrowserRead(w, r, err, nil) {
+			return nil, false
+		}
 		issueRecordsError(w, err)
 		return nil, false
 	}

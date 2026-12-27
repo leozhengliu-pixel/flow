@@ -52,6 +52,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
   const probes = useRef(0)
+  const failures = useRef(0)
   const ranked = query.view === 'popular' || query.view === 'following'
   const abortRef = useRef<AbortController | undefined>(undefined)
   const filter = useMemo(() => pulseFilterParam(query.config), [query.config])
@@ -64,6 +65,8 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     cursor,
     limit,
   }, signal), [filter, query.view, query.viewId])
+
+  const loaded = useRef(request)
 
   useEffect(() => FeedStableLastSeen.subscribe(() => bump(value => value + 1)), [])
 
@@ -80,12 +83,19 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       if (run !== generation.current) return
       // The stable cursor survives tab switches; the first response of a visit publishes it.
       if (FeedStableLastSeen.published == null) FeedStableLastSeen.publish(page.lastSeenAt ? new Date(page.lastSeenAt).getTime() : 0)
+      loaded.current = request
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))
       setNextCursor(page.nextCursor)
       setUnreadCount(page.unreadCount ?? 0)
       setNewIds([])
     } catch (cause) {
-      if (run === generation.current) setError(cause instanceof Error ? cause.message : 'Could not load Pulse')
+      if (run !== generation.current) return
+      setError(cause instanceof Error ? cause.message : 'Could not load Pulse')
+      if (loaded.current === request) return
+      // The cards belong to another tab or filter. Show the error instead of continuing them.
+      setItems([])
+      setNextCursor(undefined)
+      setNewIds([])
     } finally {
       if (run === generation.current) setLoading(false)
     }
@@ -106,27 +116,31 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     setLoadingMore(true)
     try {
       const seen = new Set(itemsRef.current.map(item => item.id))
+      const head = itemsRef.current[0] ? new Date(itemsRef.current[0].update.createdAt).getTime() : Infinity
       for (let step = 1; step <= 2; step++) {
         const limit = ranked ? windowSize(seen.size + step * PULSE_FEED_PAGE_SIZE) : PULSE_FEED_PAGE_SIZE
         const page = await request(ranked ? undefined : cursor, undefined, limit)
         if (run !== generation.current) return
-        const added = [...new Map(page.items.map(item => [item.id, item])).values()].filter(item => !seen.has(item.id))
+        const unseen = [...new Map(page.items.map(item => [item.id, item])).values()].filter(item => !seen.has(item.id))
+        // For me runs from new to old: what arrived above its head waits behind the pill.
+        const added = unseen.filter(item => query.view !== 'following' || new Date(item.update.createdAt).getTime() <= head)
         if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
         setItems(current => [...current, ...added.filter(item => !current.some(shown => shown.id === item.id))].slice(0, PULSE_FEED_MAX_ITEMS))
         // Arrivals that no longer fit stay counted, also those a realtime read found meanwhile.
         if (ranked) setNewIds(current => {
           const shown = new Set(added.slice(0, PULSE_FEED_MAX_ITEMS - seen.size).map(item => item.id))
-          return [...new Set([...current, ...added.map(item => item.id)])].filter(id => !shown.has(id))
+          return [...new Set([...current, ...unseen.map(item => item.id)])].filter(id => !shown.has(id))
         })
         setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
+        failures.current = 0
         break
       }
     } catch {
       // Keep what is shown. The sentinel asks again as soon as loading ends, so wait before that.
-      await new Promise(resolve => setTimeout(resolve, 5000))
+      await new Promise(resolve => setTimeout(resolve, Math.min(60_000, 5000 * 2 ** failures.current++)))
     }
     finally { if (run === generation.current) setLoadingMore(false) }
-  }, [loading, loadingMore, request, cursorRef, itemsRef, ranked])
+  }, [loading, loadingMore, query.view, request, cursorRef, itemsRef, ranked])
 
   /** Realtime: re-read the loaded range, refresh shown cards, count (not insert) new ones. */
   const probe = useCallback(async () => {

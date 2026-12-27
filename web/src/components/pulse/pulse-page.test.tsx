@@ -307,6 +307,26 @@ describe('Pulse page', () => {
     expect(result.current.items).toEqual(items)
   })
 
+  it('shows the error instead of the previous tab when a tab cannot load', async () => {
+    const items = updates(30)
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items, { nextCursor: 'recent' })).mockRejectedValueOnce(new Error('busy'))
+    const { result, rerender } = await renderFeed('all')
+    rerender('popular')
+    await waitFor(() => expect(result.current.error).toBe('busy'))
+    expect(result.current).toMatchObject({ items: [], hasMore: false })
+  })
+
+  it('leaves arrivals above the head of For me behind the pill while scrolling', async () => {
+    const items = updates(40)
+    const arrivals = Array.from({ length: 5 }, (_, i) => pulseItem(`new-${i}`, new Date(Date.now() + 60_000 - i * 1000).toISOString()))
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' }))
+      .mockResolvedValue(page([...arrivals, ...items]))
+    const { result } = await renderFeed('following')
+    await act(() => result.current.loadMore())
+    expect(result.current.items).toEqual(items)
+    expect(result.current.newItemsCount).toBe(5)
+  })
+
   it('removes an update deleted by someone else from For me while more pages exist', async () => {
     const items = updates(31)
     vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' }))

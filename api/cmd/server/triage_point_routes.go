@@ -256,7 +256,7 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 			}
 			cancel()
 		}
-		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed, attempt >= maxTriagePointRereads) {
+		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed, attempt > 0) {
 			return
 		}
 		// Close the stale point read first so work reservations never overlap.
@@ -365,8 +365,8 @@ func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request
 	} else if same, err := point.TriageCurrent(ctx); err != nil {
 		issueRecordsErrorFor(w, r, err)
 	} else if !same && !last {
-		// Another edit moved the revision. Constant edits must not refuse a poll
-		// whose authority is still valid, so the last attempt answers.
+		// Another edit moved the revision. One reread catches a finished run.
+		// Constant edits must neither refuse nor repeat a poll with valid authority.
 		return true
 	} else {
 		writeJSON(w, http.StatusOK, response)
