@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,48 +119,57 @@ func TestAgentHistoryPages(t *testing.T) {
 	data := repo.Bootstrap()
 	handler := newTestHandler(t, &server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
 	db := openOutageVerificationDB(t, config)
-	tx, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	values := "(?, 'agentSessions', ?, ?, ?)"
-	if config.Driver == "postgres" {
-		values = "($1, 'agentSessions', $2, $3, $4)"
-	}
-	stmt, err := tx.PrepareContext(t.Context(), "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES "+values)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stmt.Close()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	id := func(i int) string { return fmt.Sprintf("session_%05d", i) }
 	const n = 8919
-	for i := 1; i <= n+2; i++ {
-		session := domain.AgentSession{ID: id(i), SlugID: id(i), UserID: data.Viewer.ID, UpdatedAt: at.Add(time.Duration(i/100) * time.Nanosecond), Messages: []domain.AgentMessage{{Role: "user", Content: strings.Repeat("x", 4096)}}}
-		if i == n+1 {
-			session.UserID = "someone-else"
-		}
-		if i == n+2 {
-			session.DeletedAt = &at
-		}
-		raw, err := json.Marshal(session)
+	var want []domain.AgentSession
+	seed := func(lo, hi int) {
+		t.Helper()
+		tx, err := db.BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := stmt.ExecContext(t.Context(), data.Workspace.URLKey, session.ID, i, raw); err != nil {
+		defer tx.Rollback()
+		values := "(?, 'agentSessions', ?, ?, ?)"
+		if config.Driver == "postgres" {
+			values = "($1, 'agentSessions', $2, $3, $4)"
+		}
+		stmt, err := tx.PrepareContext(t.Context(), "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES "+values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stmt.Close()
+		for i := lo; i <= hi; i++ {
+			session := domain.AgentSession{ID: id(i), SlugID: id(i), UserID: data.Viewer.ID, UpdatedAt: at.Add(time.Duration(i/100) * time.Nanosecond), Messages: []domain.AgentMessage{{Role: "user", Content: strings.Repeat("x", 4096)}}}
+			if i == n+1 {
+				session.UserID = "someone-else"
+			}
+			if i == n+2 {
+				session.DeletedAt = &at
+			}
+			if i <= 60 {
+				want = append(want, session)
+			}
+			raw, err := json.Marshal(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stmt.ExecContext(t.Context(), data.Workspace.URLKey, session.ID, i, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	defer repo.SetMetadataWorkLimitForTesting(64 << 20)()
 	const path = "/api/agent/sessions"
-	first := requestJSON[[]domain.AgentSession](t, handler, http.MethodGet, path, nil, 200)
-	if len(first) != 50 || first[0].ID != id(n) || len(first[0].Messages) != 1 {
-		t.Fatal("legacy first page")
+	seed(1, 60)
+	legacy := requestJSON[[]domain.AgentSession](t, handler, http.MethodGet, path, nil, 200)
+	if !reflect.DeepEqual(legacy, want) {
+		t.Fatalf("legacy history differs in content or order, got %d chats", len(legacy))
 	}
+	seed(61, n+2)
+	defer repo.SetMetadataWorkLimitForTesting(64 << 20)()
 	type page struct {
 		Items      []domain.AgentSession
 		NextCursor string

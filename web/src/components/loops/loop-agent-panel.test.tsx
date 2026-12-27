@@ -42,12 +42,13 @@ const session = (messages: AgentMessage[], title = 'Triage agent') => ({ id: 'se
 
 function renderPanel(props: Partial<Parameters<typeof LoopAgentPanel>[0]> = {}) {
   const callbacks = { onLoopSaved: vi.fn(), onPublished: vi.fn(), onNavigateLoop: vi.fn() }
-  render(
+  const panel = (changes = props) => (
     <I18nProvider>
-      <LoopAgentPanel data={makeBootstrap()} loopId="loop-9" title="Triage agent" visual={{ templateId: 'triage-agent', icon: 'Triage' }} open onClose={vi.fn()} {...callbacks} {...props} />
-    </I18nProvider>,
+      <LoopAgentPanel data={makeBootstrap()} loopId="loop-9" title="Triage agent" visual={{ templateId: 'triage-agent', icon: 'Triage' }} open onClose={vi.fn()} {...callbacks} {...changes} />
+    </I18nProvider>
   )
-  return callbacks
+  const view = render(panel())
+  return { ...callbacks, update: (changes: typeof props) => view.rerender(panel(changes)) }
 }
 
 describe('LoopAgentPanel', () => {
@@ -65,6 +66,27 @@ describe('LoopAgentPanel', () => {
     renderPanel()
     await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledWith('session-1'))
     expect(api.listAgentSessions).toHaveBeenLastCalledWith('older')
+  })
+
+  it('stops on a repeated history cursor', async () => {
+    for (const nextCursor of ['one', 'two', 'one', '']) api.listAgentSessions.mockResolvedValueOnce({ items: [], nextCursor })
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    expect(api.listAgentSessions).toHaveBeenCalledTimes(3)
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('stops paging when the loop changes or closes', async () => {
+    const finish: (() => void)[] = []
+    api.listAgentSessions.mockImplementation(() => new Promise(resolve => {
+      finish.push(() => resolve({ items: [], nextCursor: 'older' }))
+    }))
+    const { update } = renderPanel()
+    update({ loopId: 'loop-10' })
+    await act(async () => finish[0]())
+    update({ open: false })
+    await act(async () => finish[1]())
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['']])
   })
 
   it('shows a failed history read without starting a second conversation', async () => {

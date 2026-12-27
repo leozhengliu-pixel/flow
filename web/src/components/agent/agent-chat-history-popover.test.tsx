@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRef } from 'react'
@@ -38,13 +38,14 @@ function renderPopover(props: Partial<Parameters<typeof AgentChatHistoryPopover>
   const onSelect = vi.fn()
   const onClose = vi.fn()
   const anchorRef = createRef<HTMLButtonElement>()
-  const view = render(
+  const dialog = (changes = props) => (
     <I18nProvider>
       <button aria-label="Chat history" ref={anchorRef} type="button" />
-      <AgentChatHistoryPopover anchorRef={anchorRef} onClose={onClose} onSelect={onSelect} open sessions={sessions} {...props} />
-    </I18nProvider>,
+      <AgentChatHistoryPopover anchorRef={anchorRef} onClose={onClose} onSelect={onSelect} open sessions={sessions} {...changes} />
+    </I18nProvider>
   )
-  return { onSelect, onClose, anchorRef, ...view }
+  const view = render(dialog())
+  return { onSelect, onClose, anchorRef, ...view, update: (changes: typeof props) => view.rerender(dialog(changes)) }
 }
 
 describe('chat history grouping', () => {
@@ -217,17 +218,63 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
   })
 
-  it('continues on scroll and keeps earlier chats when a page fails', async () => {
+  it('searches all 60 chats automatically and waits for the oldest before showing no matches', async () => {
+    const chats = Array.from({ length: 60 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
+    let finish!: () => void
+    api.listAgentSessions.mockResolvedValueOnce({ items: chats.slice(0, 50), nextCursor: 'older' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: chats.slice(50), nextCursor: '' }) }))
+    renderPopover({ sessions: [] })
+    expect(await screen.findByText('History 0')).toBeVisible()
+    expect(screen.queryByText('Load more')).toBeNull()
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'History 59' } })
+    expect(screen.queryByText('No matching history')).toBeNull()
+    await act(async () => finish())
+    expect(screen.getByText('History 59')).toBeVisible()
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older']])
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } })
+    expect(screen.getAllByRole('option')).toHaveLength(60)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'no match' } })
+    expect(screen.getByText('No matching history')).toBeVisible()
+  })
+
+  it('keeps live edits and deletions when a stale page arrives', async () => {
+    let finish!: () => void
     api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
-      .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[2]], nextCursor: '' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: sessions.slice(0, 3), nextCursor: '' }) }))
+    const { update } = renderPopover({ sessions: sessions.slice(0, 2) })
+    expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    const edited = session('a', 'Renamed', MINUTE)
+    update({ sessions: [edited] })
+    await act(async () => finish())
+    expect(screen.getByText('Renamed')).toBeVisible()
+    expect(screen.getByText(sessions[2].title)).toBeVisible()
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+  })
+
+  it('drops a deleted page-only chat and stops on close', async () => {
+    let finish!: () => void
+    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: [], nextCursor: 'oldest' }) }))
+    const { update } = renderPopover({ sessions: [] })
+    expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    update({ sessions: [], removed: new Set([sessions[0].id]) })
+    expect(screen.queryByText(sessions[0].title)).toBeNull()
+    update({ open: false })
+    await act(async () => finish())
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older']])
+  })
+
+  it('retries only the failed page and keeps earlier chats once', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
+      .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[0], sessions[2]], nextCursor: '' })
     renderPopover({ sessions: [] })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
-    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
     expect(screen.getByText(sessions[0].title)).toBeVisible()
     fireEvent.click(screen.getByText('Retry'))
     expect(await screen.findByText(sessions[2].title)).toBeVisible()
-    expect(api.listAgentSessions).toHaveBeenLastCalledWith('older')
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older'], ['older']])
     expect(screen.queryByRole('alert')).toBeNull()
   })
 

@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Chat history loads older conversations as you scroll and shows when a page could not be read.
+- Chat history loads older conversations automatically and lets you retry a failed page.
 - Project and document tasks load the people named in the task so large workspaces can deliver prompts to apps and workers.
 - Agent chats and loops report unreadable saved content. Scheduled loops recheck the schedule before retrying a delayed start.
 - Restoring an issue respects current customer request assignments and parent links, and removing an old relation keeps the current parent.

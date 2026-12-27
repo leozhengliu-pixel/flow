@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { fetchAgentStatus, getAgentSession, listAgentSessions } from "@/lib/api";
+import { agentHistoryPages } from "@/lib/agent-history";
+import { fetchAgentStatus, getAgentSession } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
 import { AgentPanel } from "@/components/agent/agent-panel";
 import { EntityAgentThread } from "@/components/agent/entity-agent-thread";
@@ -98,13 +99,10 @@ export function LoopAgentPanel({
     if (!open) return;
     let active = true;
     void (async () => {
-      let cursor = "";
-      while (active) {
-        const page = await listAgentSessions(cursor);
+      for await (const { items, nextCursor } of agentHistoryPages()) {
         if (!active) return;
-        const match = (Array.isArray(page) ? page : page.items).find(item => item.loopIds?.includes(loopId));
-        cursor = Array.isArray(page) ? "" : page.nextCursor;
-        if (!match && cursor) continue;
+        const match = items.find(item => item.loopIds?.includes(loopId));
+        if (!match && nextCursor) continue;
         const full = !match || match.messages?.length ? match : await getAgentSession(match.id);
         if (!active) return;
         setSession(full);

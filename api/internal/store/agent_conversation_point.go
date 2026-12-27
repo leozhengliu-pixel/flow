@@ -115,7 +115,7 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 }
 
 // ReadAgentHistory selects summaries and one lookahead row. A nil cursor
-// keeps the original first page with inline messages.
+// keeps the full history in stored order with inline messages.
 func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, after *domain.AgentSession, use func([]domain.AgentSession)) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
@@ -126,19 +126,19 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	defer tx.Rollback()
 	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
 		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
-	stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
 	args := []any{workspace, ownerID}
-	projection, limit := "data", AgentHistoryPageSize
+	projection, order := "data", " ORDER BY collection_order,record_key"
 	if after != nil {
 		projection = recordWithoutFieldsSQL(s.dialect, []string{"messages", "feedback"})
-		limit++
+		stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
 		if after.ID != "" {
 			where += " AND (" + stamp + ",record_key)<(?,?)"
 			args = append(args, formatStoredTime(after.UpdatedAt), after.ID)
 		}
+		where += " ORDER BY " + stamp + " DESC,record_key DESC LIMIT ?"
+		args = append(args, AgentHistoryPageSize+1)
+		order = ""
 	}
-	where += " ORDER BY " + stamp + " DESC,record_key DESC LIMIT ?"
-	args = append(args, limit)
 	var size, count int
 	sizes := "SELECT " + work.byteLength(projection) + " AS bytes_used" + where
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes_used),0),COUNT(*) FROM ("+sizes+") page_sizes", args...).Scan(&size, &count); err != nil {
@@ -160,7 +160,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := work.reserve(ctx, uint64(count)*4096); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+projection+where, args...)
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+where+order, args...)
 	if err != nil {
 		return err
 	}
