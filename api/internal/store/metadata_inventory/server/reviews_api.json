@@ -5,56 +5,34 @@
     "commentOnReview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "workspaceDataWithError"
-      ],
+      "accessors": ["reviewActionData", "MutateWorkspaceScoped"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "POST /api/reviews/{id}/comments (server/main.go:746)"
-      ]
+      "temperatureReason": "The review reader retains a field fallback for slugs and large reviews.",
+      "callers": ["POST /api/reviews/{id}/comments (server/main.go:896)"]
     },
     "getReview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
+      "accessors": ["ReviewEditMetadata"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "GET /api/reviews/{id} (server/main.go:742)"
-      ]
+      "temperatureReason": "The review reader retains a field fallback for slugs and large reviews.",
+      "callers": ["GET /api/reviews/{id} (server/main.go:892)"]
     },
     "resolveReviewThread": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "workspaceDataWithError"
-      ],
+      "accessors": ["reviewActionData", "MutateWorkspaceScoped"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "PATCH /api/reviews/{id}/comments/{commentId} (server/main.go:749)"
-      ]
+      "temperatureReason": "The review reader retains a field fallback for slugs and large reviews.",
+      "callers": ["PATCH /api/reviews/{id}/comments/{commentId} (server/main.go:899)"]
     },
     "submitReview": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "workspaceDataWithError"
-      ],
+      "accessors": ["reviewActionData", "WorkspaceMetadataFieldsScoped", "MutateWorkspace", "MutateWorkspaceScoped"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "POST /api/reviews/{id}/submit (server/main.go:745)"
-      ]
+      "temperatureReason": "The submission handler keeps a full write fallback for large reviews. TestReviewLargeApprovalSavedOnce checks this path.",
+      "callers": ["POST /api/reviews/{id}/submit (server/main.go:895)"]
     },
     "updateReview": {
       "owner": "P21",
@@ -62,13 +40,20 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "workspaceDataWithError"
+        "ReviewEditMetadata"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "PATCH /api/reviews/{id} (server/main.go:743)"
-      ]
+      "callers": ["PATCH /api/reviews/{id} (server/main.go:893)"]
+    },
+    "reviewActionData": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "TestReviewEditSkipsUnrelatedIssues and TestReviewSyncAndPreviewSkipUnrelatedIssues check the selected review reads. TestReviewCommentWithManyConnections checks the field fallback for connections.",
+      "accessors": ["ReviewEditMetadata", "ProjectScopedMetadata", "WorkspaceMetadataFieldsContext"],
+      "temperature": "cold",
+      "temperatureReason": "Shared by review submission, comments and thread resolution.",
+      "callers": ["server/server.submitReview", "server/server.commentOnReview", "server/server.resolveReviewThread", "server/server.syncReviewFromCodeHost", "server/server.putReviewPreview"]
     }
   }
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Write-back: comments, replies and thread resolution made in Flow are sent
@@ -386,7 +387,11 @@ func applyReviewPushResults(review *domain.CodeReview, provider string, results 
 // writeBackReviewChange pushes the given local events (just committed with
 // Sync pending) and records the outcome; it returns the updated review.
 func (s *server) writeBackReviewChange(ctx context.Context, workspace string, remote reviewRemote, reviewID string, eventIDs ...string) (domain.CodeReview, error) {
-	data, ok := s.store.WorkspaceMetadata(workspace)
+	scope := reviewWriteScope(reviewID)
+	data, ok, err := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, scope, "reviews")
+	if err != nil {
+		return domain.CodeReview{}, err
+	}
 	if !ok {
 		return domain.CodeReview{}, errNotFound
 	}
@@ -406,7 +411,7 @@ func (s *server) writeBackReviewChange(ctx context.Context, workspace string, re
 	defer cancel()
 	results := pushPendingReviewChanges(pushCtx, sameReviewWriter(remote), pending)
 	var updated domain.CodeReview
-	err = s.store.MutateWorkspace(ctx, workspace, "review.written_back", review.ID, map[string]any{"events": eventIDs}, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "review.written_back", review.ID, map[string]any{"events": eventIDs}, scope, func(data *domain.Bootstrap) error {
 		index := reviewIndex(*data, review.ID)
 		if index < 0 {
 			return errNotFound

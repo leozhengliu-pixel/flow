@@ -464,6 +464,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 	const loopRunPath = "/api/loops/loop_outage/runs/run_outage"
 	db := openOutageVerificationDB(t, config)
 	const roleRead = outageRoleRead
+	const reviewPrincipalRead = "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id"
 	const teamIDsRead = "SELECT team_id FROM team_memberships "
 	const teamMembersRead = "SELECT m.team_id,m.user_id,m.role,m.joined_at,"
 	const membersRead = "SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,"
@@ -482,10 +483,12 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"issue-edit", "UpdateIssueRecord", roleRead, outageRequest{http.MethodPatch, "/api/issue-records/" + issue.ID, `{"title":"Outage edit"}`, cookie}},
 		{"issue-permissions", "mutateIssueScope", roleRead, outageRequest{http.MethodPut, "/api/issues/" + issue.ID + "/permissions", `{"permissions":[]}`, cookie}},
 		{"private-export", "createExport", roleRead, outageRequest{http.MethodPost, "/api/exports", `{"includePrivate":true}`, cookie}},
-		{"review-edit", "updateReview", roleRead, outageRequest{http.MethodPatch, reviewPath, `{"title":"Outage edit"}`, cookie}},
-		{"review-submit", "submitReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
-		{"review-comment", "commentOnReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
-		{"review-resolve", "resolveReviewThread", roleRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
+		{"review-edit", "updateReview", reviewPrincipalRead, outageRequest{http.MethodPatch, reviewPath, `{"title":"Outage edit"}`, cookie}},
+		{"review-submit", "submitReview", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
+		{"review-comment", "commentOnReview", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
+		{"review-resolve", "resolveReviewThread", reviewPrincipalRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
+		{"review-sync", "syncReviewFromCodeHost", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/sync", `{"force":false}`, cookie}},
+		{"review-preview", "putReviewPreview", reviewPrincipalRead, outageRequest{http.MethodPut, reviewPath + "/previews", `{"state":"building"}`, cookie}},
 		{"project-record", "writeProjectSummary", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
 		{"scoped-workflow-state", "mutateScoped", roleRead, outageRequest{http.MethodPost, teamPath + "/states", `{"name":"Outage state","type":"started"}`, cookie}},
 		{"team-create", "CreateTeamRecords", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},

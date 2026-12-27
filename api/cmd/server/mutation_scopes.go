@@ -418,14 +418,22 @@ func identifierCandidates(text string) []string {
 	return result
 }
 
-// reviewActivityScope loads the activity threads of the matching reviews'
-// linked issues (deploy previews append to them) and no issue records.
-func reviewActivityScope(ctx context.Context, match func(domain.CodeReview) bool) context.Context {
+// Previews need only activity threads. Edits also need the linked issues
+// and any requested replacements. Resolve current links on each attempt.
+func reviewActivityScope(ctx context.Context, edit *reviewInput, match func(domain.CodeReview) bool) context.Context {
 	return store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 		scope := store.MutationScope{}
+		if edit != nil && edit.IssueIDs != nil {
+			scope.IssueIDs = normalizedStrings(*edit.IssueIDs)
+		}
 		for _, review := range data.Reviews {
 			if match(review) {
 				scope.Resources = append(scope.Resources, review.IssueIDs...)
+				if edit != nil {
+					scope.Retires = retiredRecords("reviews", review.ID)
+					scope.IssueIDs = append(scope.IssueIDs, review.IssueIDs...)
+					break
+				}
 			}
 		}
 		return scope

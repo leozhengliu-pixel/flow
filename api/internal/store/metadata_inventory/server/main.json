@@ -944,10 +944,6 @@
         "server/server.findIssueForPermissions",
         "server/server.developerTokenApplication",
         "server/server.createExport",
-        "server/server.updateReview",
-        "server/server.submitReview",
-        "server/server.commentOnReview",
-        "server/server.resolveReviewThread",
         "server/server.listMeetings",
         "server/server.listFeedItems"
       ]
@@ -1066,9 +1062,7 @@
         "server/server.getRelease",
         "server/server.listReleasePipelines",
         "server/server.getReleasePipeline",
-        "server/server.syncReviewFromCodeHost",
         "server/server.listReviews",
-        "server/server.getReview",
         "server/server.listWorkspaceLabels",
         "server/server.listWorkspaceIssueTemplates",
         "server/server.listAPIKeys",

@@ -205,7 +205,7 @@ type gitHubReviewFixture struct {
 	host    string
 }
 
-func newGitHubReviewFixture(t *testing.T) *gitHubReviewFixture {
+func reviewDecisionHost(t *testing.T) (*fakeGitHubReviews, string) {
 	t.Helper()
 	enableConnectorSecrets(t)
 	github := newFakeGitHubReviews(t)
@@ -215,6 +215,12 @@ func newGitHubReviewFixture(t *testing.T) *gitHubReviewFixture {
 	t.Setenv("FLOW_INTEGRATION_GITHUB_AUTHORIZATION_URL", github.URL+"/login/oauth/authorize")
 	t.Setenv("FLOW_INTEGRATION_GITHUB_TOKEN_URL", github.URL+"/login/oauth/access_token")
 	t.Setenv("FLOW_INTEGRATION_GITHUB_API_URL", github.URL)
+	return github, host
+}
+
+func newGitHubReviewFixture(t *testing.T) *gitHubReviewFixture {
+	t.Helper()
+	github, host := reviewDecisionHost(t)
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +246,7 @@ func newGitHubReviewFixture(t *testing.T) *gitHubReviewFixture {
 
 func (f *gitHubReviewFixture) link(token string) {
 	f.t.Helper()
-	account, err := f.repo.UpsertCodeHostAccount(f.t.Context(), domain.CodeHostAccount{ID: "cha_gh_member", UserID: f.viewer.ID, CodeHost: domain.CodeHostGitHub, HostName: f.host, BaseURL: f.github.URL, ExternalUserID: "7", Login: "alice", AuthType: domain.CodeHostAuthOAuth})
+	account, err := f.repo.UpsertCodeHostAccount(f.t.Context(), domain.CodeHostAccount{ID: "cha_" + f.viewer.ID, UserID: f.viewer.ID, CodeHost: domain.CodeHostGitHub, HostName: f.host, BaseURL: f.github.URL, ExternalUserID: "7", Login: "alice", AuthType: domain.CodeHostAuthOAuth})
 	if err != nil {
 		f.t.Fatal(err)
 	}

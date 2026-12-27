@@ -12,6 +12,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
 - Agent tasks on projects, documents and coding environments skip unrelated issue details and report a busy server when read capacity runs out.
+- Syncing a review and reporting a deploy preview skip unrelated issues and comments.
+- Opening a review, posting a comment, and resolving a thread skip unrelated issues and comments. Submitting a review does the same when the review fits the record budget.
+- Editing a review no longer loads unrelated issues and comments.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
 - Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.

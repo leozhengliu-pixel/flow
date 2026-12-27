@@ -23,7 +23,7 @@ BeginCycleScheduleRead MutateAgentSessionLifecycle CreateChatRequestAsk BeginLoo
 UpdatePortfolioProject CreatePortfolioDocument DeletePortfolioDocument
 BeginWorkflowRunPage BeginWorkflowScheduleRead MutateWorkflowRun BeginIntegrationDeliveryRead MutateIntegrationDelivery BeginAdvancedScheduleRead maintainAdvancedSchedulesAt MutateUserSettings
 BeginAPIKeySettingsRead BeginWebhookSettingsRead BeginApplicationWebhookSettingsRead ApplicationWebhookWorkspaceCount WebhookVisibleTeams beginSettingsReadSource AccountSettings BeginSavedSettingsRead
-BeginPulseUnreadRead`)
+BeginPulseUnreadRead ReviewEditMetadata reviewActionData`)
 
 func scaleRouteBinding(set *token.FileSet, call *ast.CallExpr) (string, error) {
 	var handler bytes.Buffer
@@ -348,6 +348,8 @@ func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 		`package probe; func request() { _ = s.BeginTeamMaintenanceRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginPulseRead(ctx, key, true) }`,
 		`package probe; func request() { _ = s.BeginPulseUnreadRead(ctx, key) }`,
+		`package probe; func request() { _, _ = s.ReviewEditMetadata(ctx, key, ref, user, credential, false, false) }`,
+		`package probe; func request() { _, _ = s.reviewActionData(w, r, false) }`,
 		`package probe; func request() { _ = s.BeginPulseScheduleRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginNotificationVisibilityRead(ctx, access) }`,
 		`package probe; func request() { _ = s.BeginMemberDirectoryRead(ctx, key, true) }`,

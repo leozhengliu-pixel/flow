@@ -393,10 +393,26 @@ var errReviewNotSynced = errors.New("review has no reachable code host")
 // syncReview pushes local changes still waiting for the code host, then
 // fetches the pull/merge request and merges it into the review.
 func (s *server) syncReview(ctx context.Context, workspace, reviewID string, force bool) (domain.CodeReview, error) {
-	data, ok := s.store.WorkspaceMetadata(workspace)
+	// Sync uses the stored review, including pending changes by other members.
+	// The request's viewer projection is only for admission and local reviews.
+	selection := store.MetadataRecordScope{
+		Read:   []store.RecordKey{{Kind: "reviews", ID: reviewID}},
+		Fields: []string{"integrationConnections", "users"},
+	}
+	data, ok, err := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, selection, "reviews", "integrationConnections", "users")
+	if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery) || err == nil && ok && len(data.Reviews) == 0 {
+		data, ok, err = s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "reviews", "integrationConnections", "users")
+	}
+	if err != nil {
+		return domain.CodeReview{}, err
+	}
 	if !ok {
 		return domain.CodeReview{}, errNotFound
 	}
+	return s.syncStoredReview(ctx, workspace, data, reviewID, force)
+}
+
+func (s *server) syncStoredReview(ctx context.Context, workspace string, data domain.Bootstrap, reviewID string, force bool) (domain.CodeReview, error) {
 	review, err := reviewByID(data, reviewID)
 	if err != nil {
 		return review, err
@@ -466,12 +482,8 @@ func (s *server) syncReviewFromCodeHost(w http.ResponseWriter, r *http.Request) 
 	force := input.Force == nil || *input.Force
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	data, err := s.workspaceDataWithError(r)
-	if err != nil {
-		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
-		return
-	}
-	if !reviewMemberCanAct(w, data) {
+	data, ok := s.reviewActionData(w, r, false)
+	if !ok || !reviewMemberCanAct(w, data) {
 		return
 	}
 	review, err := reviewByID(data, r.PathValue("id"))
