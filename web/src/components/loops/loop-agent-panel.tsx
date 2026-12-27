@@ -7,7 +7,7 @@ import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgen
 import { AgentPanel } from "@/components/agent/agent-panel";
 import { EntityAgentThread } from "@/components/agent/entity-agent-thread";
 import { clearEntityThreadDraft } from "@/components/agent/entity-thread-draft";
-import { agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from "@/components/agent/use-agent-reply-follow";
+import { AGENT_SESSION_PUSHED_EVENT, agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from "@/components/agent/use-agent-reply-follow";
 import { useI18n } from "@/i18n/i18n";
 import type { AgentMessage, AgentMessagePart, AgentSession, AgentStatus, BootstrapData } from "@/types/flow";
 import { isPublishCall, isPublishedResult, loopToolResult, type LoopToolResult } from "./loop-data";
@@ -98,14 +98,23 @@ export function LoopAgentPanel({
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const pushed = (event: Event) => {
+      const chat = (event as CustomEvent<AgentSession>).detail;
+      if (!active || !chat.loopIds?.includes(loopId)) return;
+      active = false;
+      setSession(chat); setMessages(chat.messages); setHydrated(true);
+    };
+    window.addEventListener(AGENT_SESSION_PUSHED_EVENT, pushed);
     readAgentHistory(items => active && !items.some(item => item.loopIds?.includes(loopId)))
       .then(async (sessions) => {
+        if (active && !sessions.length) sessions = await readAgentHistory(() => false);
         const match = (Array.isArray(sessions) ? sessions : [])
           .filter((item) => item.loopIds?.includes(loopId))
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
         if (!active) return;
         const full = !match || match.messages?.length ? match : await getAgentSession(match.id);
         if (!active) return;
+        active = false;
         setSession(full);
         setMessages(full?.messages ?? []);
         setHydrated(true);
@@ -113,6 +122,7 @@ export function LoopAgentPanel({
       .catch(() => active && setHistoryFailed(true));
     return () => {
       active = false;
+      window.removeEventListener(AGENT_SESSION_PUSHED_EVENT, pushed);
     };
   }, [loopId, open]);
 
