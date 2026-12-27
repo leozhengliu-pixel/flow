@@ -153,7 +153,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
     {!isReset&&!isForgot&&providers.providers.map(provider=><a className="auth-google auth-provider" href={provider.startUrl} key={provider.id} onClick={(event) => {
       if (provider.id !== 'google' && provider.id !== 'oidc') return
       event.preventDefault()
-      const state = createGoogleLoginState()
+      const state = createGoogleLoginState({ returnTo })
       window.location.assign(withClientKey(provider.startUrl, state.key))
     }}><span>{provider.id==='google'?'G':provider.id==='saml'?'S':'O'}</span>Continue with <b>{provider.name}</b></a>)}
     {!isReset && !isForgot && providers.email&&providers.providers.length>0&&<div className="auth-divider"><span>or</span></div>}

@@ -5,6 +5,7 @@ export const GOOGLE_LOGIN_STATE_KEY = 'GOOGLE_LOGIN_STATE_KEY'
 export type GoogleLoginState = {
   key: string
   inviteLink?: string
+  returnTo?: string
   mobileRedirectUri?: string
   isMobileAppLogin?: boolean
 }
@@ -26,7 +27,8 @@ export function createGoogleLoginState(extra: Partial<GoogleLoginState> = {}): G
   const store = storage()
   store?.setItem(GOOGLE_LOGIN_STATE_KEY, raw)
   try {
-    localStorage.setItem(GOOGLE_LOGIN_STATE_KEY, raw)
+    // The destination belongs to the tab that started sign-in.
+    localStorage.setItem(GOOGLE_LOGIN_STATE_KEY, JSON.stringify({ ...state, returnTo: undefined }))
   } catch {
     /* ignore */
   }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import {
@@ -24,6 +24,7 @@ type Props = {
 export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
   const location = useLocation()
   const navigate = useNavigate()
+  const mirrored = useMemo(() => readGoogleLoginState(), [location.search])
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
@@ -35,7 +36,6 @@ export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
     }
 
     const clientKey = params.get('client_key') ?? ''
-    const mirrored = readGoogleLoginState()
     clearGoogleLoginState()
 
     if (clientKey) {
@@ -69,7 +69,7 @@ export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
           else navigate(`/mobile-auth${search}`, { replace: true })
           return
         }
-        if (onAuthenticated) onAuthenticated(session, '/')
+        if (onAuthenticated) onAuthenticated(session, (clientKey && mirrored?.returnTo) || '/')
         else navigate('/', { replace: true })
       } catch (err) {
         if (cancelled) return
@@ -84,7 +84,7 @@ export function AuthGoogleCallbackPage({ onAuthenticated }: Props) {
     return () => {
       cancelled = true
     }
-  }, [location.search, navigate, onAuthenticated])
+  }, [location.search, mirrored, navigate, onAuthenticated])
 
   return (
     <main className="auth-page">
