@@ -24,6 +24,25 @@ func migrationByID(data *domain.Bootstrap, id string) (*domain.MigrationJob, err
 
 func publicMigration(job domain.MigrationJob) domain.MigrationJob { job.Bundle = nil; return job }
 
+func migrationReadFailed(w http.ResponseWriter, data domain.Bootstrap, err error) bool {
+	if err == nil && data.Workspace.ID != "" {
+		return false
+	}
+	if !writeStoreReadUnavailable(w, err) {
+		writeError(w, http.StatusInternalServerError, "Could not read migration data")
+	}
+	return true
+}
+
+// Invitations and remote changes may already be committed. Keep their IDs in the response.
+func writeMigrationResult(w http.ResponseWriter, job domain.MigrationJob, status int, err error) {
+	if err != nil {
+		job.Errors = append(job.Errors, "Could not confirm saved mappings. Keep this result and check the destination before repeating any changes.")
+		status = http.StatusMultiStatus
+	}
+	writeJSON(w, status, publicMigration(job))
+}
+
 func (s *server) listMigrations(w http.ResponseWriter, r *http.Request) {
 	data := s.workspaceData(r)
 	result := make([]domain.MigrationJob, 0, len(data.MigrationJobs))
@@ -89,8 +108,7 @@ func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	normalizedRaw, _ := json.Marshal(bundle)
 	data, err := s.workspaceDataWithError(r)
-	if err != nil || data.Workspace.ID == "" && s.store.HasWorkspace(workspaceKey(r)) {
-		writeProjectionBusy(w, busyDeadlineRetryAfter)
+	if migrationReadFailed(w, data, err) {
 		return
 	}
 	now := time.Now().UTC()
@@ -241,7 +259,10 @@ func (s *server) updateMigrationMappings(w http.ResponseWriter, r *http.Request)
 
 func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	data := s.workspaceData(r)
+	data, readErr := s.workspaceDataWithError(r)
+	if migrationReadFailed(w, data, readErr) {
+		return
+	}
 	job, err := migrationByID(&data, id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "migration not found")
@@ -263,7 +284,7 @@ func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 		teamIDs = []string{data.Teams[0].ID}
 	}
 	updatedMappings := []domain.MigrationEntityMapping{}
-	for _, mapping := range job.Mappings {
+	for i, mapping := range job.Mappings {
 		if mapping.EntityType != "user" || mapping.Action != "invite" || mapping.Status == "invited" {
 			continue
 		}
@@ -271,6 +292,7 @@ func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(source.Email) == "" {
 			mapping.Status = "failed"
 			mapping.Error = "source user has no email"
+			job.Mappings[i] = mapping
 			updatedMappings = append(updatedMappings, mapping)
 			continue
 		}
@@ -288,10 +310,11 @@ func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		job.Mappings[i] = mapping
 		updatedMappings = append(updatedMappings, mapping)
 	}
 	if len(updatedMappings) > 0 {
-		_ = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "migration.users_invited", id, nil, func(next *domain.Bootstrap) error {
+		err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "migration.users_invited", id, nil, func(next *domain.Bootstrap) error {
 			current, findErr := migrationByID(next, id)
 			if findErr != nil {
 				return findErr
@@ -305,12 +328,11 @@ func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			current.UpdatedAt = time.Now().UTC()
+			*job = *current
 			return nil
 		})
 	}
-	fresh := s.workspaceData(r)
-	current, _ := migrationByID(&fresh, id)
-	writeJSON(w, http.StatusOK, publicMigration(*current))
+	writeMigrationResult(w, *job, http.StatusOK, err)
 }
 
 func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +345,10 @@ func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	data := s.workspaceData(r)
+	data, readErr := s.workspaceDataWithError(r)
+	if migrationReadFailed(w, data, readErr) {
+		return
+	}
 	job, err := migrationByID(&data, id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "migration not found")
@@ -871,7 +896,10 @@ func uniqueMigratedTeamKey(data *domain.Bootstrap, key string) string {
 }
 func (s *server) rollbackMigration(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	snapshot := s.workspaceData(r)
+	snapshot, readErr := s.workspaceDataWithError(r)
+	if migrationReadFailed(w, snapshot, readErr) {
+		return
+	}
 	existing, findErr := migrationByID(&snapshot, id)
 	if findErr != nil {
 		writeError(w, http.StatusNotFound, "migration not found")
@@ -964,7 +992,10 @@ func (s *server) rollbackMigration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) downloadMigrationBundle(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, readErr := s.workspaceDataWithError(r)
+	if migrationReadFailed(w, data, readErr) {
+		return
+	}
 	s.filterCycleResources(r, &data)
 	bundle := domain.MigrationBundle{Version: 1, Source: "flow", ExportedAt: time.Now().UTC(), Workspace: data.Workspace, Users: data.Users, Teams: data.Teams, States: data.States, Labels: data.Labels, LabelGroups: data.LabelGroups, Projects: data.Projects, ProjectUpdates: data.ProjectUpdates, Cycles: data.Cycles, Initiatives: data.Initiatives, InitiativeUpdates: data.InitiativeUpdates, Issues: data.Issues, Comments: data.Comments, Activities: data.Activities, Releases: data.Releases, ReleasePipelines: data.ReleasePipelines, Customers: data.Customers, CustomerRequests: data.CustomerRequests, SLARules: data.SLARules, IssueSLAs: data.IssueSLAs, SLAEvents: data.SLAEvents, Subscriptions: data.Subscriptions}
 	s.recordAudit(r.Context(), data.Workspace.URLKey, newAuditEntry(requestActor(s, r), "downloaded", "migration_bundle", data.Workspace.ID, map[string]any{"issues": len(data.Issues), "users": len(data.Users)}))

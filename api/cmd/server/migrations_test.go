@@ -200,6 +200,14 @@ func TestLinearMigrationScanBuildsInteractiveMappings(t *testing.T) {
 }
 
 func TestLinearMigrationExecutesIssueAndMetadataPhases(t *testing.T) {
+	testMigrationResult(t, false)
+}
+
+func TestMigrationReportsMissingMappingDestination(t *testing.T) {
+	testMigrationResult(t, true)
+}
+
+func testMigrationResult(t *testing.T, removeJob bool) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +237,14 @@ func TestLinearMigrationExecutesIssueAndMetadataPhases(t *testing.T) {
 		case strings.Contains(query, "MigrationTarget"):
 			data = map[string]any{"viewer": map[string]any{"id": "linear_viewer"}, "team": map[string]any{"id": "linear_team", "name": "Linear team", "key": "LIN", "members": map[string]any{"nodes": []map[string]any{{"id": "linear_user", "name": bootstrap.Viewer.DisplayName, "email": bootstrap.Viewer.Email}}}, "states": map[string]any{"nodes": []map[string]any{{"id": "linear_state", "name": "Todo", "type": "unstarted"}}}, "labels": map[string]any{"nodes": []any{}}, "projects": map[string]any{"nodes": []any{}}}}
 		case strings.Contains(query, "CreateIssue"):
+			if removeJob {
+				if err := repository.MutateWorkspace(workspaceFixtureContext(r.Context()), "test-workspace", "test.remove", "", nil, func(data *domain.Bootstrap) error {
+					data.MigrationJobs = nil
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			}
 			data = map[string]any{"issueCreate": map[string]any{"success": true, "issue": map[string]any{"id": "linear_issue", "identifier": "LIN-1"}}}
 		case strings.Contains(query, "commentCreate"):
 			data = map[string]any{"commentCreate": map[string]any{"success": true, "comment": map[string]any{"id": "linear_comment"}}}
@@ -239,11 +255,21 @@ func TestLinearMigrationExecutesIssueAndMetadataPhases(t *testing.T) {
 	}))
 	defer fakeLinear.Close()
 	t.Setenv("FLOW_LINEAR_API_URL", fakeLinear.URL)
-	job = requestJSON[domain.MigrationJob](t, handler, http.MethodPost, "/api/migrations/"+job.ID+"/execute", map[string]any{"target": "linear", "targetTeamId": "linear_team", "apiToken": "temporary"}, http.StatusOK)
+	want := http.StatusOK
+	if removeJob {
+		want = http.StatusMultiStatus
+	}
+	job = requestJSON[domain.MigrationJob](t, handler, http.MethodPost, "/api/migrations/"+job.ID+"/execute", map[string]any{"target": "linear", "targetTeamId": "linear_team", "apiToken": "temporary"}, want)
 	if job.Status != "completed" || !slices.ContainsFunc(job.Mappings, func(item domain.MigrationEntityMapping) bool {
 		return item.EntityType == "issue" && item.TargetID == "linear_issue"
 	}) {
 		t.Fatalf("Linear migration failed: %#v", job)
+	}
+	if removeJob {
+		if len(job.Errors) == 0 {
+			t.Fatal("expected a mapping save warning")
+		}
+		return
 	}
 	persisted := requestJSON[domain.MigrationJob](t, handler, http.MethodGet, "/api/migrations/"+job.ID, nil, http.StatusOK)
 	if persisted.Bundle != nil {

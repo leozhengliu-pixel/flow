@@ -1016,6 +1016,8 @@ dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
+dialect	./cmd/server	TestMigrationReadsBeforeDelivery
+dialect	./cmd/server	TestMigrationReportsMissingMappingDestination
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
@@ -1096,6 +1098,7 @@ dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPeriodicApplicationWebhookRetry
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
+dialect	./cmd/server	TestPersonalArchiveRequiresCompleteReads
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalDataExportCleanup

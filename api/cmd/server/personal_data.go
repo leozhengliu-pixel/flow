@@ -341,7 +341,10 @@ func (s *server) writePersonalData(ctx context.Context, userID string, archive *
 	if err != nil {
 		return err
 	}
-	created, _ := s.store.AccountCreatedAt(ctx, userID)
+	created, err := s.store.AccountCreatedAt(ctx, userID)
+	if err != nil {
+		return err
+	}
 	workspaces := []map[string]any{}
 	for _, membership := range account.Workspaces {
 		workspaces = append(workspaces, map[string]any{"urlKey": membership.Workspace.URLKey, "name": membership.Workspace.Name, "role": membership.Role, "joinedAt": membership.JoinedAt})
@@ -430,10 +433,14 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		if session.UserID != userID {
 			continue
 		}
-		if loaded, err := s.store.LoadAgentSessionBodies(readCtx, key, session); err == nil {
-			session = loaded
+		loaded, err := s.store.LoadAgentSessionBodies(readCtx, key, session)
+		if err != nil {
+			return err
 		}
-		sessions = append(sessions, session)
+		if store.AgentSessionHasOffloaded(loaded) {
+			return errors.New("chat body unavailable")
+		}
+		sessions = append(sessions, loaded)
 	}
 	if err := out.add(dir+"agent-chats.json", map[string]any{
 		"conversations":   sessions,
@@ -469,10 +476,11 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		var item struct {
 			RecipientID string `json:"recipientId"`
 		}
-		if json.Unmarshal(raw, &item) == nil && item.RecipientID == userID {
+		err := json.Unmarshal(raw, &item)
+		if err == nil && item.RecipientID == userID {
 			notifications = append(notifications, slices.Clone(raw))
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return err
@@ -535,10 +543,14 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		var item struct {
 			User domain.User `json:"user"`
 		}
-		if visible[resource] && json.Unmarshal(raw, &item) == nil && item.User.ID == userID {
+		if !visible[resource] {
+			return nil
+		}
+		err := json.Unmarshal(raw, &item)
+		if err == nil && item.User.ID == userID {
 			comments = append(comments, slices.Clone(raw))
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return err
