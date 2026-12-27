@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project progress charts refresh once when the same event is announced on arrival and again when applied.
 - Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.
-- Copying issue descriptions, Markdown content or prompts from a paged list now includes the full descriptions and leaves the clipboard unchanged if a read fails.
+- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts, even in browsers that require copying to start during the click. A failed read leaves the clipboard unchanged.
 - Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
