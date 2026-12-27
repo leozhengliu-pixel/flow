@@ -1,3 +1,5 @@
+import { fetchIssueRecord } from '@/lib/api'
+import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesBulkAction, MyIssuesBulkActionOption } from '@/components/my-issues/my-issues-bulk-action-bar'
@@ -760,8 +762,9 @@ export function withoutMapKey(map: Map<string, string>, key: string) { const nex
 export function withMapKey(map: Map<string, string>, key: string, value: string) { const next = new Map(map); next.set(key, value); return next }
 
 async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById: Map<string, Issue>, workspaceSlug: string) {
-  const issues = ids.map(id => issuesById.get(id)).filter(Boolean) as Issue[]
-  const lines = issues.map(issue => {
+  const rows = ids.map(id => issuesById.get(id))
+  const complete = (issue?: Issue): issue is Issue => !!issue && !issue.isSummary && !issue.needsDetailRefresh
+  const text = (issues: Issue[]) => issues.map(issue => {
     const url = `${location.origin}/${workspaceSlug}/issue/${issue.identifier}`
     if (action === 'copyId') return issue.identifier
     if (action === 'copyUrl') return url
@@ -771,8 +774,32 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
     if (action === 'copyBranch') return `${issue.identifier.toLowerCase()}-${slug(issue.title)}`
     if (action === 'copyPrompt') return `${issue.identifier}: ${issue.title}\n\n${issue.description}`
     return `# ${issue.identifier}: ${issue.title}\n\n${issue.description}\n\n${url}`
-  })
-  await navigator.clipboard.writeText(lines.join('\n\n'))
+  }).join('\n\n')
+  const needsBody = action === 'copyDescriptionMarkdown' || action === 'copyContentMarkdown' || action === 'copyPrompt'
+  if (!needsBody || rows.every(complete)) return navigator.clipboard.writeText(text(rows.filter(issue => issue !== undefined)))
+
+  let readFailed = false
+  const load = async () => {
+    const issues: Issue[] = []
+    try {
+      for (let i = 0; i < ids.length; i += 6) {
+        const batch = rows.slice(i, i + 6).map((issue, offset) =>
+          complete(issue) ? issue : fetchIssueRecord(ids[i + offset], undefined, workspaceSlug))
+        issues.push(...await Promise.all(batch))
+      }
+    } catch (error) {
+      readFailed = true
+      toast.error('Could not load issue')
+      throw error
+    }
+    return text(issues)
+  }
+  try {
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return navigator.clipboard.writeText(await load())
+    const blob = load().then(value => new Blob([value], { type: 'text/plain' }))
+    void blob.catch(() => {}) // A refused write may never consume the item.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+  } catch (error) { if (!readFailed) throw error }
 }
 
 function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }

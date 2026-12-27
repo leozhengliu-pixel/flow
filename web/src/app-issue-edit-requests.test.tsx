@@ -334,12 +334,16 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   const revoke = () => act(() => {
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, force: true, issueId: issue.id } }))
   })
+  const changeDates = (dates: Partial<Pick<typeof cycle, 'startsAt' | 'endsAt'>>) => {
+    data.cycles[0] = { ...data.cycles[0], ...dates }
+    send('team.settings_updated', {}, cycle.teamId)
+  }
   const estimation = (estimateCountUnestimated: boolean) => {
     const settings = { teamId: cycle.teamId, timezone: 'Asia/Tokyo', estimateType: 'fibonacci', estimateCountUnestimated } as BootstrapData['teamSettings'][string]
     data.teamSettings[cycle.teamId] = settings
     send('team.settings_updated', { timezone: settings.timezone }, cycle.teamId)
   }
-  return { retainedView: () => stream.localStore?.issueView, probe, estimation, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -658,6 +662,19 @@ it.each(['issue', 'list'] as const)('honors an own edit merged with another acto
   await advance(80)
   await advance(80)
   expect(reads(page === 'issue' ? history : groups)).toBe(2)
+})
+
+it('refreshes the cycle graph when only the start or end date changes', async () => {
+  const { reads, graph, changeDates } = await openPage({ page: 'cycle', local: false, inbox: 'none' })
+  const dates = () => document.querySelector('.cycle-panel-dates')?.textContent
+  for (const [index, change] of [{ startsAt: '2026-08-02T00:00:00Z' }, { endsAt: '2026-08-15T00:00:00Z' }].entries()) {
+    const before = dates()
+    changeDates(change)
+    await advance(1080)
+    expect(dates()).not.toBe(before)
+    await advance(250)
+    expect(reads(graph)).toBe(index + 1)
+  }
 })
 
 it('refreshes the cycle graph on estimate settings changes', async () => {

@@ -63,7 +63,7 @@ export function CycleDetailPage({cycle,team,data,onBack,onUpdateCycle,onStartCyc
     issue.assignee?.id, issue.project?.id, issue.labels.map(label=>label.id)])).sort().join('|'),[allCycleIssues])
   const {timezone,estimateType,estimateAllowZero,estimateCountUnestimated}=resolvedTeamSettings(data.teamSettings,team.id)??{}
   const day=recurrenceDate(undefined,timezone||'UTC').getTime()
-  const {graph}=useCycleGraph(panel && !loading && !error ? cycle.id : undefined,JSON.stringify([day,timezone,estimateType,estimateAllowZero,estimateCountUnestimated])+graphKey)
+  const {graph}=useCycleGraph(panel && !loading && !error ? cycle.id : undefined,JSON.stringify([cycle.startsAt,cycle.endsAt,day,timezone,estimateType,estimateAllowZero,estimateCountUnestimated])+graphKey)
   const teamStates=useMemo(()=>teamWorkflowStates(data,team.id),[data,team.id])
   const estimateSettingsFor=useCallback((teamId:string)=>resolvedTeamSettings(data.teamSettings,teamId),[data.teamSettings])
   const rows=useMemo(()=>cycleIssues.map(issue=>issueToExplorerRow(issue,data.workspace.urlKey,allCycleIssues,data)),[allCycleIssues,cycleIssues,data])
