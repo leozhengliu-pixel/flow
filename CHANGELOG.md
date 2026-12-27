@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Sub-issues keep their indentation in long project lists with grouping turned off.
 - Copying or updating issues grouped by label includes each selected issue once.
 - Choosing a label with Enter applies just the highlighted label in its group.
 - Project, assignee and status pickers wait for another choice when the highlighted option disappears.
