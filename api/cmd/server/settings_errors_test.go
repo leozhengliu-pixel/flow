@@ -170,3 +170,68 @@ func TestSettingsWebhookConfirmationFailure(t *testing.T) {
 		original = winner.ID
 	}
 }
+
+func TestSettingsDeveloperTokenReadFailure(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	owner := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
+	handler := f.host.Config.Handler
+	app := outageResponse[domain.OAuthApplication](t, handler, outageRequest{"POST", "/api/oauth-applications", `{"name":"Settings","scopes":["read"]}`, owner}, 201)
+	path := "/api/oauth-applications/" + app.ID + "/developer-token"
+	const input = `{"actor":"app","scopes":["read"]}`
+	get := outageRequest{"GET", path, "", owner}
+	checkSettingsFailure(t, get.serve(t.Context(), handler), 404, "No active app developer token")
+	issued := outageResponse[applicationTokenResponse](t, handler, outageRequest{"POST", path, input, owner}, 200)
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws, issued.Subject})
+	if issued.Token == "" {
+		t.Fatal("missing fixture token")
+	}
+	for _, method := range []string{"GET", "POST"} {
+		for _, read := range []string{".ApplicationDeveloperToken", ".LookupAPIKey"} {
+			for _, test := range []struct {
+				name    string
+				cause   error
+				status  int
+				message string
+			}{
+				{"outage", syscall.ECONNRESET, 503, databaseUnavailableMessage},
+				{"cancel", context.Canceled, 408, "Request canceled"},
+			} {
+				t.Run(method+"/"+read+"/"+test.name, func(t *testing.T) {
+					r := oauthClientLookupRequest(f.service, method, path, strings.NewReader(input), ws, f.data.Viewer)
+					r.SetPathValue("id", app.ID)
+					fault := failSettingsRead(r.Context(), read, test.cause)
+					var issuing atomic.Bool
+					ctx := store.WithSQLStatementObserver(fault, func(string) {
+						if calledFrom(".IssueApplicationCredential") {
+							issuing.Store(true)
+						}
+					})
+					serve := f.service.getApplicationDeveloperToken
+					if method == "POST" {
+						serve = f.service.createApplicationDeveloperToken
+					}
+					w := oauthClientLookupServe(r.WithContext(ctx), serve)
+					if !fault.fired.Load() || issuing.Load() {
+						t.Errorf("read failure observed=%t, issuance attempted=%t", fault.fired.Load(), issuing.Load())
+					}
+					checkSettingsFailure(t, w, test.status, test.message)
+					if (w.Header().Get("Retry-After") != "") != (test.status == 503) || strings.Contains(w.Body.String(), issued.Token) {
+						t.Error("unexpected retry policy or credential in error response")
+					}
+					if current := outageResponse[applicationTokenResponse](t, handler, get, 200); current.Token != issued.Token {
+						t.Error("remembered token changed after failed read")
+					}
+				})
+			}
+		}
+	}
+	if err := repo.SetWebhookSigningSecret(t.Context(), "devtoken:"+ws+":"+app.ClientID, ws, "invalid"); err != nil {
+		t.Fatal("could not store malformed token fixture")
+	}
+	for _, req := range []outageRequest{get, {"POST", path, input, owner}} {
+		checkSettingsFailure(t, req.serve(t.Context(), handler), 500, internalErrorMessage)
+	}
+}

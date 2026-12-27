@@ -326,7 +326,7 @@ func (s *SQLiteStore) ApplicationDeveloperToken(ctx context.Context, workspace, 
 	}
 	keyID, token, found := strings.Cut(stored, " ")
 	if !found || keyID == "" || token == "" {
-		return "", "", false, nil
+		return "", "", false, errSecretUnreadable
 	}
 	return keyID, token, true, nil
 }

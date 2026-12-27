@@ -1652,6 +1652,7 @@ dialect	./cmd/server	TestSessionDurationAcrossWorkspaces
 dialect	./cmd/server	TestSessionDurationAtSignIn
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
+dialect	./cmd/server	TestSettingsDeveloperTokenReadFailure
 dialect	./cmd/server	TestSettingsFenceHTTP
 dialect	./cmd/server	TestSettingsFenceSeenTime
 dialect	./cmd/server	TestSettingsPatchKeyCase
