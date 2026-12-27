@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A triage refresh on another server now invalidates suggestion polls only for the issue it refreshed.
 - SLA checks retire overdue duplicate clocks from imports so later issues get checked on the next pass.
 - Text typed while a project post is sending stays in its tab when you switch between Comment and Update, even if the post fails.
 - Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
