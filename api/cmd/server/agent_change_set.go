@@ -124,6 +124,7 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentIssueReplayKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -867,12 +868,18 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
 	var replay *agentViewReplay
+	var normalized bool
 	if change.EntityType == "view" {
 		replay = &agentViewReplay{fields: written, expected: expected}
 		ctx = context.WithValue(ctx, agentViewReplayKey{}, replay)
+	} else if change.EntityType == "issue" {
+		ctx = context.WithValue(ctx, agentIssueReplayKey{}, &normalized)
 	}
 	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
 		// The internal PATCH returns only the public error message.
+		if normalized {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(written, ", "))}
+		}
 		if replay != nil && replay.conflict != "" {
 			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
 		}
