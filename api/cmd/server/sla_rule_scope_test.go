@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,6 +191,45 @@ func TestSLARuleWritesSkipUnrelatedRows(t *testing.T) {
 	save(http.MethodPatch, "/"+remove, `{"filters":{}}`, 200, true)
 	save(http.MethodPatch, "/"+remove, `{"action":"add"}`, 200, true)
 	check(remove, "active", matching+unrelated)
+}
+
+func TestSLARuleWriteRenamedLabel(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	label := domain.IssueLabel{ID: "sla-label", Name: "Escalated", ResourceType: "issue", CreatedAt: now}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.sla_scope", "", nil, func(data *domain.Bootstrap) error {
+		data.Settings["sla"] = map[string]any{"enabled": true}
+		data.Labels = append(data.Labels, label)
+		data.SLARules = []domain.SLARule{{ID: "urgent", Name: "Urgent", Enabled: true, Filters: map[string]any{"priority": 1}, TargetMinutes: 60}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	label.Name = "Former name"
+	issue := domain.Issue{ID: "sla-import", Identifier: "SLA-1", Number: 1, Title: "Imported", Priority: 3, Labels: []domain.IssueLabel{label},
+		Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, Version: 1, CreatedAt: now, UpdatedAt: now}
+	if err := repo.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
+	request := outageRequest{http.MethodPost, "/api/sla-rules", `{"name":"Review","filters":{"label":"Escalated"}}`, cookie}
+	var indexed atomic.Bool
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "SELECT l.issue_id FROM issue_label_records") {
+			indexed.Store(true)
+		}
+	})
+	w := request.serve(ctx, f.host.Config.Handler)
+	var rule domain.SLARule
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &rule) != nil || rule.ID == "" || !indexed.Load() {
+		t.Fatalf("rule save returned %d, label index used=%t", w.Code, indexed.Load())
+	}
+	data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+	if !ok || !slices.Equal(activeSLARules(data, issue.ID), []string{rule.ID}) {
+		t.Fatal("expected an active SLA for the current label name")
+	}
 }
 
 // The extra rule never matches this fixture. Its noncanonical priority

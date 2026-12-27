@@ -1286,6 +1286,7 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSLARuleWriteDifferential
+dialect	./cmd/server	TestSLARuleWriteRenamedLabel
 dialect	./cmd/server	TestSLARuleWritesSkipUnrelatedRows
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
 dialect	./cmd/server	TestSQLiteBusyCommitResponse
