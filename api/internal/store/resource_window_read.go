@@ -260,7 +260,7 @@ func (r *ResourceWindowRead) readWindowFields(ctx context.Context, userID string
 				item = reflect.ValueOf(entry)
 			}
 			if err != nil {
-				if name == "trash" && userID != "" && (errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrMetadataWorkBudget)) {
+				if name == "trash" && userID != "" && errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrMetadataWorkBudget) {
 					return nil
 				}
 				return err

@@ -425,12 +425,13 @@ func (rules *pulseRules) pulseUnread(r *http.Request, read *store.PulseRead, vie
 		if entry.AuthorID == viewer.ID || !rules.sourceShown(viewer, entry) {
 			continue
 		}
-		if entry.Mentions == nil && !rules.pulseIsFollowing(viewer, entry.Kind, entry.SourceID) {
+		follows := rules.pulseIsFollowing(viewer, entry.Kind, entry.SourceID)
+		if !follows && entry.Mentions == nil {
 			if err := read.LoadMentions(r.Context(), entry); err != nil {
 				return 0, nil, err
 			}
 		}
-		if reasons, _ := rules.forMeReasons(viewer, entry); len(reasons) == 0 {
+		if !follows && !slices.Contains(entry.Mentions, viewer.ID) {
 			continue
 		}
 		if latest == nil {
