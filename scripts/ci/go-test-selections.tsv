@@ -376,6 +376,7 @@ dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
+dialect	./cmd/server	TestCodingAnchorRetriesDeliveryRead
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
 dialect	./cmd/server	TestCodingArtifactUploadCommit
@@ -2036,7 +2037,9 @@ dialect	./cmd/server	TestWorkerChatReplacementCancelsResume
 dialect	./cmd/server	TestWorkerChatReplyReadRetries
 dialect	./cmd/server	TestWorkerChatResumeCopiesHistoryOnce
 dialect	./cmd/server	TestWorkerChatResumeRequiresAwaitingParent
+dialect	./cmd/server	TestWorkerChatRetriesAnswerReads
 dialect	./cmd/server	TestWorkerChatRetriesChangeRead
+dialect	./cmd/server	TestWorkerChatRetriesOffloadedDraft
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
 dialect	./cmd/server	TestWorkerChatRetryKeepsBatchBeforeApproval
@@ -2046,6 +2049,7 @@ dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
+dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
@@ -2064,6 +2068,9 @@ dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopReplyRestartBeforeClaim
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
 dialect	./cmd/server	TestWorkerLoopRestartChecksQueuedAttempt
+dialect	./cmd/server	TestWorkerLoopRetriesRunLookup
+dialect	./cmd/server	TestWorkerLoopRetriesStateRead
+dialect	./cmd/server	TestWorkerLoopRetriesUnreadableFinish
 dialect	./cmd/server	TestWorkerLoopRetryClearsEmptyResponse
 dialect	./cmd/server	TestWorkerLoopToolBudgetChecksHeldAttempt
 dialect	./cmd/server	TestWorkerMCPChecksAttempt
@@ -2072,6 +2079,7 @@ dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
+dialect	./cmd/server	TestWorkerThreadRetriesRunLookup
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
