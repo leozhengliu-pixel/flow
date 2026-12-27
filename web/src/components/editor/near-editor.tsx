@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
-type Slot = { timer?: number; element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
+type Slot = { direct?: boolean; timer?: number; element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
 const slots = new Map<Element, Slot>()
 let observer: IntersectionObserver | undefined
 let printing = false
@@ -14,6 +14,37 @@ function activate(slot: Slot) {
   slot.setLive(true)
 }
 
+// Editable entries need native pointer selection from the start of the gesture.
+// Keep the first screen ready and fill in the rest without replacing a mounted editor.
+export function prepareDiaryFields(page: HTMLElement) {
+  const fields = Array.from(page.querySelectorAll('.diary-entry__editor'), el => slots.get(el))
+    .filter((slot): slot is Slot => !!slot)
+  const host = page.parentElement ?? page
+  let frame = 0
+  const prepare = () => {
+    cancelAnimationFrame(frame)
+    const pending = fields.filter(slot => !slot.live).map(slot => {
+      const rect = slot.element.getBoundingClientRect()
+      return { slot, height: rect.height, distance: Math.max(-rect.bottom, rect.top - window.innerHeight) }
+    }).filter(item => item.height && !selected(item.slot.element)).sort((a, b) => a.distance - b.distance)
+    if (!pending.length) return
+    flushSync(() => {
+      for (const item of pending) {
+        if (item !== pending[0] && item.distance > 0) break
+        activate(item.slot)
+      }
+    })
+    if (pending.some(({ slot }) => !slot.live)) frame = requestAnimationFrame(prepare)
+  }
+  for (const slot of fields) slot.direct = !!slot.element.getBoundingClientRect().height
+  frame = requestAnimationFrame(prepare)
+  host.addEventListener('scroll', prepare, true)
+  return () => {
+    cancelAnimationFrame(frame)
+    host.removeEventListener('scroll', prepare, true)
+  }
+}
+
 function selected(element: Element) {
   const selection = document.getSelection()
   return selection && !selection.isCollapsed && selection.rangeCount && selection.getRangeAt(0).intersectsNode(element)
@@ -21,7 +52,7 @@ function selected(element: Element) {
 
 function trim() {
   if (printing) return
-  const live = Array.from(slots.values()).filter(slot => slot.live)
+  const live = Array.from(slots.values()).filter(slot => slot.live && !slot.direct)
   if (live.length <= 60) return
   const idle = live.filter(({ element, near }) => {
     const card = element.closest('article') ?? element
@@ -63,7 +94,7 @@ function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) 
         if (!current) continue
         current.near = entry.isIntersecting
         clearTimeout(current.timer)
-        if (!current.near || current.live) continue
+        if (!current.near || current.live || current.direct) continue
         // Let plain previews pass through during a fling. Focus and print still mount immediately.
         if (current.element.hasAttribute('data-plain-field')) {
           current.timer = window.setTimeout(() => { activate(current); trim() }, delay)

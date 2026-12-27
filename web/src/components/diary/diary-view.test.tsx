@@ -99,6 +99,34 @@ describe('DiaryView', () => {
     } finally { mounts.mockRestore() }
   })
 
+  it('prepares distant fields nearest first and makes a scroll target editable before pointer input', async () => {
+    editorViewport()
+    const docs = Array.from({ length: 12 }, (_, i) => ({ ...entry(`Note ${i}`), id: String(i) }))
+    vi.mocked(listDocuments).mockResolvedValue(docs)
+    let top = 0
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const index = Number(this.textContent?.match(/^Note (\d+)$/)?.[1] ?? 0)
+      return new DOMRect(0, index * 1000 - top, 500, 100)
+    })
+    vi.useFakeTimers()
+    try {
+      const { container } = render(view(...docs))
+      await act(async () => {})
+      const rows = container.querySelectorAll('.diary-entry__editor')
+      act(() => vi.advanceTimersToNextFrame())
+      expect(rows[1].querySelector('[contenteditable=true]')).toBeInTheDocument()
+      expect(rows[11].querySelector('[contenteditable=true]')).toBeNull()
+      top = 11000
+      act(() => container.querySelector('.diary-page')!.dispatchEvent(new Event('scroll')))
+      expect(rows[11].querySelector('[contenteditable=true]')).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(500))
+      expect(container.querySelectorAll('[contenteditable=true]')).toHaveLength(12)
+    } finally {
+      bounds.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('starts editing on the first click or keyboard focus on a plain preview', async () => {
     editorViewport()
     const docs = Array.from({ length: 12 }, (_, i) => ({ ...entry(`Note ${i}`), id: String(i) }))

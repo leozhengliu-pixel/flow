@@ -3,8 +3,9 @@
  */
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
+import { prepareDiaryFields } from '@/components/editor/near-editor'
 import { NearTextField } from '@/components/activity/rich-comment'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { createDocument, deleteDocument, getDocument, listDocuments, updateDocument } from '@/lib/api'
@@ -34,6 +35,8 @@ export function DiaryView({
   const [entries, setEntries] = useState<DiaryEntry[]>(() =>
     data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
   )
+  const page = useRef<HTMLElement>(null)
+  useLayoutEffect(() => prepareDiaryFields(page.current!), [entries])
   const [busy, setBusy] = useState(false)
   type Draft = { base: DiaryEntry; content: string; replacing?: { key: string; content: string }; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
@@ -143,7 +146,7 @@ export function DiaryView({
   }
 
   return (
-    <section aria-label={t('My diary')} className="diary-page">
+    <section ref={page} aria-label={t('My diary')} className="diary-page">
       <header className="diary-page__header">
         <div>
           <h2>{t('My diary')}</h2>
@@ -189,6 +192,7 @@ export function DiaryView({
                     {drafts[entry.id]?.state === 'conflict' && <span className="document-save-state error">{t('Could not save')}</span>}
                     {refreshed && <div><strong>{t('Current version')}</strong><div>{entry.content}</div></div>}
                     <MentionTextField
+                      immediatelyRender
                       autoFocus={focus}
                       loadingFallback={preview}
                       ariaLabel={t('Diary entry')}
