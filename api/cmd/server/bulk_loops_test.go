@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -271,6 +272,7 @@ func TestBulkLoopsRetryDecision(t *testing.T) {
 			}
 		}
 	})
+	before := e.size()
 	ctx, _ := s.store.WithMetadataReadDemand(t.Context())
 	err := s.routeEvent(ctx, e, false)
 	if release == nil {
@@ -280,6 +282,17 @@ func TestBulkLoopsRetryDecision(t *testing.T) {
 	s.store.SetWebhookSink(nil)
 	if !store.MetadataWorkContended(err) {
 		t.Fatalf("expected a pending match: %v", err)
+	}
+	if len(e.bulkRetry) != 1 {
+		t.Fatalf("pending starts: %d", len(e.bulkRetry))
+	}
+	pending := e.bulkRetry[0]
+	trigger := pending.trigger
+	minimum := int(reflect.TypeFor[waitingLoopStart]().Size()) + len(pending.loopID) + len(trigger.bulkRunID) +
+		len(trigger.Kind) + len(trigger.EventType) + len(trigger.EntityType) + len(trigger.EntityID) +
+		len(trigger.Label) + len(trigger.Reason.Code) + len(trigger.Reason.Value)
+	if charged := e.size() - before; charged < minimum {
+		t.Fatalf("charged %d bytes for pending start, want at least %d", charged, minimum)
 	}
 	bulkLoopRuns(t, s, ws, priority, 1)
 	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.loop_filters", all, nil, func(data *domain.Bootstrap) error {
