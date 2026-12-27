@@ -42,7 +42,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			return result
 		}
 	}
-	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
 	for attempt := 0; ; attempt++ {
 		switch {
@@ -66,6 +66,10 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			} else if result.err == nil {
 				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(ctx, result.access, kind, ref)
 			}
+		}
+		if pinned && kind == "projects" && result.err == nil && !result.owner.Allowed {
+			live, err := read.End()
+			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(live), result.access))
 		}
 		if result.err == nil {
 			result.released = false

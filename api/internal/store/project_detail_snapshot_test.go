@@ -40,11 +40,17 @@ func TestProjectDetailSnapshotByID(t *testing.T) {
 			return
 		}
 		if strings.Contains(query, "field='projects'") || len(args) >= 2 && args[1] == "projects" {
-			if len(args) < 2 || !strings.Contains(query, "record_key=") {
+			typedPair := false
+			if f.dialect == "sqlite" && strings.Contains(query, "record_key IN (?,?)") && len(args) == 3 {
+				textKey, text := args[1].(string)
+				blobKey, blob := args[2].([]byte)
+				typedPair = text && blob && textKey == string(blobKey)
+			}
+			if len(args) < 2 || !strings.Contains(query, "record_key=") && !typedPair {
 				t.Errorf("expected a project key lookup: %s", query)
 				return
 			}
-			keys = append(keys, fmt.Sprint(args[len(args)-1]))
+			keys = append(keys, captureString(args[len(args)-1]))
 		}
 	})
 	snapshot, err := view.BeginIssueReadSnapshot(ctx, ws)
