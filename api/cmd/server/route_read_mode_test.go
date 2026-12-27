@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 41,
+		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 40,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -75,6 +75,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"integrations",
 		"push-subscriptions",
 		"resource-windows/trash",
+		"application-installations",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -117,6 +118,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/integrations",
 		"GET /api/push-subscriptions",
 		"GET /api/resource-windows/trash",
+		"GET /api/application-installations",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -353,6 +355,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/trash?collection=trash&limit=50&cursor=abc", snapshotOnly},
 		{"/api/resource-windows/trash?resourceId=d", installedWait},
 		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
+		{"/api/application-installations", snapshotOnly},
+		{"/api/application-installations?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

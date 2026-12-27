@@ -33,6 +33,7 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 		pattern, path, want string
 		handle              func(*server, http.ResponseWriter, *http.Request)
 	}{
+		{"/api/application-installations", "/api/application-installations", "Current installation", (*server).listApplicationInstallations},
 		{"/api/webhooks", "/api/webhooks", "panel-hook", (*server).listWebhooks},
 		{"/api/webhooks/{id}/deliveries", "/api/webhooks/panel-hook/deliveries", "panel-delivery", (*server).listWebhookDeliveries},
 		{"/api/webhooks/{id}/deliveries", "/api/webhooks/panel-hook/deliveries?status=failed", "panel-delivery", (*server).listWebhookDeliveries},
@@ -43,6 +44,14 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 			clients, _ := peerReaders(t, p)
 			admin, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", p.data.Teams[0].ID)
 			seedAdminPanels(t, p)
+			if tc.path == "/api/application-installations" {
+				key := p.data.Workspace.URLKey
+				app, err := p.repository.InstallApplication(workspaceFixtureContext(t.Context()), key, domain.ApplicationInstallation{ClientID: idgen.New("panel-"), Name: tc.want, InstalledBy: p.data.Viewer.ID, Active: true, AllPublicTeams: true, Scopes: []string{"read"}}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.resources.appUsers = append(p.resources.appUsers, struct{ workspace, id string }{key, app.UserID})
+			}
 			handler := holdBrowserPeer(t, p)
 			checkBrowserPeerPage(t, p, handler, admin, tc.path, tc.want)
 			comparePeerDetails(t, p, handler, append(clients, admin), tc.path)
