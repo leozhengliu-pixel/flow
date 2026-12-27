@@ -33,6 +33,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Webhook tests and redeliveries report delivery lookup failures. Developer token requests stop on database read errors and can replace an unreadable saved token.
 - Workspace, identity provider, integration, OAuth application and webhook settings now skip unrelated issues and comments during lookups.
 - Reopening a comment or update draft keeps edits while a save or retry is pending and shows newer saved text when the editor is clean.
+- Deleting a parent removes links to its deleted sub-issues from related issues. These links do not count toward the family limit. Restoring the family from trash brings the links back.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.

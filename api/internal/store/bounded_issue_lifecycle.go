@@ -167,9 +167,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil
 	}
 	p.deleting[p.selection.ID] = true
-	// Match the legacy issue-record preimage: explicit targets, their
-	// parent and relation rows, the indexed children of explicit targets
-	// and, unless children are kept, their descendants.
+	// Discover the explicit targets and their links before walking the family.
 	var linked []string
 	for _, id := range scope.IssueIDs {
 		if record, ok := records[id]; ok {
@@ -177,7 +175,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 				linked = append(linked, *record.issue.ParentID)
 			}
 			for _, relation := range record.issue.Relations {
-				linked = append(linked, relation.RelatedIssueID)
+				linked = append(linked, relation.IssueID, relation.RelatedIssueID)
 			}
 		}
 	}
@@ -207,11 +205,12 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	if len(records) > 1000 {
 		return nil, errIssueDeleteFamily
 	}
+	// A relation endpoint does not count as a discovered child on recheck.
+	seen := map[string]bool{}
+	for _, id := range append(slices.Clone(scope.IssueIDs), children...) {
+		seen[id] = true
+	}
 	if !p.selection.KeepChildren {
-		seen := map[string]bool{}
-		for _, id := range append(slices.Clone(scope.IssueIDs), children...) {
-			seen[id] = true
-		}
 		for level := children; len(level) > 0; {
 			parents = append(parents, level...)
 			found, err := issueDeleteChildren(ctx, tx, workspace, level, 1001, false)
@@ -249,8 +248,30 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 		p.family = queue[1:]
+		// The family limit has already been checked. Read descendant links
+		// in batches and lock their endpoints with the family in one sorted pass.
+		endpoints := map[string]bool{}
+		for _, id := range p.family {
+			for _, relation := range records[id].issue.Relations {
+				for _, target := range []string{relation.IssueID, relation.RelatedIssueID} {
+					if _, loaded := records[target]; target != "" && !loaded {
+						endpoints[target] = true
+						if len(endpoints) == issueMutationRowsBatchSize {
+							if err := add(sortedKeys(endpoints), false); err != nil {
+								return nil, err
+							}
+							clear(endpoints)
+						}
+					}
+				}
+			}
+		}
+		if err := add(sortedKeys(endpoints), false); err != nil {
+			return nil, err
+		}
 	}
 	if !simple && tx.dialect != "sqlite" {
+		maps.DeleteFunc(seen, func(id string, _ bool) bool { _, loaded := records[id]; return !loaded })
 		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array'"}
 		if slices.ContainsFunc(sortedKeys(p.deleting), func(id string) bool { return records[id].issue.Project != nil }) {
 			probe.inline += " OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
@@ -267,7 +288,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			return nil, err
 		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
 			return nil, err
-		} else if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
+		} else if err := checkDeleteChildren(ctx, tx, workspace, parents, seen); err != nil {
 			return nil, err
 		}
 	}
