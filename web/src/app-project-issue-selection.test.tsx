@@ -32,6 +32,7 @@ vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
   MyIssuesBulkActionBar: ({ selectedIssues, onAction }: MyIssuesBulkActionBarProps) => selectedIssues.length ? <>
     <button onClick={() => onAction('priority', selectedIssues, '1')}>Prioritize</button>
     <button onClick={() => onAction('subscribers', selectedIssues, teammate.id)}>Subscribe</button>
+    <button onClick={() => onAction('removeSubscribers', selectedIssues)}>Remove all subscribers</button>
     <button onClick={() => onAction('labels', selectedIssues, 'extra')}>Label</button>
   </> : null,
 }))
@@ -144,13 +145,13 @@ it.each([
     ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))
 })
 
-it('reports a failed full record read and keeps the selection', async () => {
+it.each(['Subscribe', 'Label', 'Remove all subscribers'])('reports a failed full record read for %s and keeps the selection', async action => {
   const { patches } = await openProject(true)
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
-  fireEvent.click(screen.getByText('Subscribe'))
+  fireEvent.click(screen.getByText(action))
   await flush()
   expect(error.mock.calls.map(([message]) => message)).toContain('Could not load issue')
   expect(patches).toHaveLength(0)
-  expect(screen.getByText('Subscribe')).toBeVisible()
+  expect(screen.getByText(action)).toBeVisible()
 })
