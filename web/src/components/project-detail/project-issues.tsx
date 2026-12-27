@@ -709,7 +709,11 @@ export function ProjectIssues({
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
-              onDeleteIssues: targets => latestSelection.current === selected && !session.aborted ? onDeleteIssues(targets) : Promise.resolve(),
+              onDeleteIssues: async targets => {
+                if (session.aborted) return;
+                if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
+                await onDeleteIssues(targets);
+              },
             }).then(result => { if (result !== null && !session.aborted) setSelected(current => current === selectionAtWrite ? new Set() : current) }, () => {})
               .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}

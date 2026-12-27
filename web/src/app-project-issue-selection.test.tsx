@@ -459,6 +459,7 @@ it.each(['update', 'matching update', 'deletion', 'refresh', 'ID-only update', '
 
 it('checks the selection again after confirming deletion', async () => {
   const { deletes } = await openProject()
+  const error = vi.spyOn(toast, 'error')
   const gate = deferred()
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockReturnValue(gate.promise.then(() => true))
   await selectRow(1)
@@ -470,6 +471,7 @@ it('checks the selection again after confirming deletion', async () => {
   await flush()
   expect(deletes).toEqual([])
   expect(screen.getByText('1 selected')).toBeVisible()
+  expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
 })
 
 function filterHighPriority() {
