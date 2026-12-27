@@ -68,8 +68,13 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 		// The account selection already supplies the workspace identity.
 		rule = routeReadRule{mode: snapshotOnly}
 	}
-	if pattern == "GET /api/sync/changes" && scaleSyncRequest(r) {
-		rule = windowChangesSnapshot
+	if pattern == "GET /api/sync/changes" {
+		args := r.URL.Query()
+		if args.Get("surface") == "resource-window" {
+			rule = windowChangesSnapshot
+		} else if args.Get("surface") == "local-store" && args.Get("mode") == "issues" {
+			rule = localIssueChangesSnapshot
+		}
 	}
 	if (rule.early || rule.cookie) && !s.peerSnapshot(r, workspace) {
 		return routeReadRule{mode: installedWait, probe: true, reason: "no workspace refresh in progress"}
@@ -214,7 +219,7 @@ var (
 	issueSnapshot   = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason}
 	projectSnapshot = routeReadRule{mode: snapshotOnly, waitIf: projectListWaitReason}
 
-	syncSnapshot             = routeReadRule{mode: snapshotOnly, waitIf: syncChangesWaitReason}
+	syncSnapshot             = routeReadRule{mode: snapshotOnly}
 	documentListSnapshotRule = routeReadRule{mode: snapshotOnly, waitIf: documentListWaitReason}
 	directorySnapshotRule    = routeReadRule{mode: snapshotOnly, waitIf: directoryWaitReason}
 	waitBootstrap            = waitForInstall("R6: bootstrap needs revision coverage and a matching cursor")
@@ -430,14 +435,7 @@ var routeReadModes = map[string]routeReadRule{
 }
 
 var windowChangesSnapshot = browserPeerSnapshot(`^surface=resource-window&after=[0-9]+&settings=1$`)
-
-func syncChangesWaitReason(_ *server, r *http.Request) string {
-	args := r.URL.Query()
-	if args.Get("surface") == "local-store" && args.Get("mode") == "issues" {
-		return "local issue pages have separate authorization and cursors"
-	}
-	return ""
-}
+var localIssueChangesSnapshot = browserPeerSnapshot(`^surface=local-store&mode=issues&workspaceId=[A-Za-z0-9_.-]+&after=[0-9]+&authzEpoch=[A-Za-z0-9_.-]+(%3A[0-9]+)?$`)
 
 func documentListWaitReason(s *server, r *http.Request) string {
 	if s.authDisabled || r.URL.Path != "/api/documents" {

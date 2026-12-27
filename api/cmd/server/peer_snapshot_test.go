@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +76,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/pulse/unread", "", s.getPulseUnread},
 		{"GET /api/sync/manifest", "", s.syncManifest},
 		{"GET /api/sync/changes", "/api/sync/changes?surface=resource-window&after=0&settings=1", s.syncChanges},
+		{"GET /api/sync/changes", "/api/sync/changes?surface=local-store&mode=issues&workspaceId=" + f.data.Workspace.ID + "&after=0&authzEpoch=" + url.QueryEscape(f.epoch(t)), s.syncChanges},
 		{"GET /api/viewer", "", s.getViewer},
 		{"GET /api/agent/status", "", s.agentStatus},
 		{"GET /api/api-keys", "", s.listAPIKeys},
@@ -105,6 +107,10 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 			if target == "" {
 				target = path
 			}
+			local := strings.HasPrefix(target, "/api/sync/changes?surface=local-store")
+			if local {
+				enableLocalStoreShadowTest(t)
+			}
 			checkPeerRouteModes(t, s, f.key, tc.pattern, method, target)
 			run := func(control bool) []string {
 				t.Helper()
@@ -131,6 +137,9 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				}
 				if path != "/api/realtime/events" {
 					req.Header.Set("X-Workspace-Key", f.key)
+				}
+				if local {
+					req.Header.Set(localStoreHeader, f.data.Viewer.ID)
 				}
 				if path == "/api/issue-records/bootstrap" {
 					req.Header.Set("X-Flow-Projection", "issue-detail")
@@ -245,6 +254,8 @@ func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target s
 		retry = context.WithValue(ctx, writeRestartKey{}, &writeRestart{count: 1})
 	case "GET /api/realtime/events":
 		retry = context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{})
+	case "GET /api/sync/changes":
+		check("after checkpoint", req.WithContext(context.WithValue(ctx, checkpointReadAttemptKey{}, "original")), true)
 	case "GET /api/search/semantic":
 		check("after checkpoint", req.WithContext(context.WithValue(ctx, searchCheckpointAttemptKey{}, "original")), true)
 	}

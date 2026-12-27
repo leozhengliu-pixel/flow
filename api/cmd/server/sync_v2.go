@@ -248,6 +248,11 @@ func (s *server) syncChanges(w http.ResponseWriter, r *http.Request) {
 	s.syncChangesWithJournal(w, r, journal)
 }
 
+func (s *server) resolvePinnedSyncAccess(r *http.Request) (*http.Request, store.EventAccess, error) {
+	ctx, access, err := s.store.ResolveSyncChangesAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+	return r.WithContext(ctx), access, err
+}
+
 func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, journal committedChangeReader) {
 	after := r.URL.Query().Get("after")
 	if _, err := strconv.ParseUint(after, 10, 64); err != nil {
@@ -261,11 +266,7 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 	encoding := s.syncPageEncoding(r.Context())
 	defer encoding.close()
 	if pinnedSyncChanges(r.Context()) {
-		var key *domain.APIKey
-		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-			key = &credential
-		}
-		ctx, access, err := s.store.ResolveSyncChangesAccess(r.Context(), workspaceKey(r), authUser(r).ID, key)
+		pageRequest, access, err := s.resolvePinnedSyncAccess(r)
 		if errors.Is(err, store.ErrEventSourceBudget) {
 			writeSyncChangesUnavailable(w, r, err)
 			return
@@ -284,7 +285,7 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 		}
 		// Repeating a projection inside the same transaction cannot repair
 		// it. A policy change at delivery reauthorizes the entire request.
-		result, err := s.collectSyncChanges(r.WithContext(ctx), access, journal, after, limit, &encoding)
+		result, err := s.collectSyncChanges(pageRequest, access, journal, after, limit, &encoding)
 		if err != nil {
 			writeSyncChangesUnavailable(w, r, err)
 			return
