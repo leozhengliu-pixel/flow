@@ -108,6 +108,22 @@ describe('new issue: create from a template', () => {
     expect(api.updateDraft.mock.calls[0][1].metadata.formValues).toEqual({ 'f-steps': 'Open again', 'f-platform': 'Web' })
   })
 
+  it('saves a new answer alongside an unopened team draft', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+    const original = JSON.stringify({ teamId: 'team-1', templateId: teamForm.id, formValues: { 'f-steps': 'First' } })
+    localStorage.setItem(prefix + 'team-1', original)
+    const view = mount([teamForm])
+    await settle()
+    await user.click(screen.getByRole('combobox', { name: 'Choose a template' }))
+    await user.click(await screen.findByRole('option', { name: /Support request/, hidden: true }))
+    await user.type(screen.getByLabelText(/Repro steps/), 'Second')
+    view.unmount()
+    expect(localStorage.getItem(prefix + 'team-1')).toBe(original)
+    const extra = Object.keys(localStorage).find(key => key.startsWith(prefix + 'extra:'))
+    expect(localStorage.getItem(extra!)).toContain('Second')
+  })
+
   it('saves answers without a title', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const view = mount([teamForm])

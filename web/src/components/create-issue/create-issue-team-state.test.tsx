@@ -318,7 +318,9 @@ it('saves a new issue while you type although the team has an older local draft'
   await settle()
   const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
   act(() => { title.editor.commands.insertContent('Newer text') })
-  await waitFor(() => expect(localStorage.getItem(key)).toContain('Newer text'))
+  const extra = key.replace(/team-custom$/, 'extra:')
+  await waitFor(() => expect(Object.keys(localStorage).filter(id => id.startsWith(extra)).map(id => localStorage.getItem(id))).toEqual([expect.stringContaining('Newer text')]))
+  expect(localStorage.getItem(key)).toContain('Older draft')
 })
 
 it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
