@@ -9,6 +9,7 @@ import { pulseUnread } from './pulse-unread'
 /** The reference app shows the first 100 feed items. */
 export const PULSE_FEED_MAX_ITEMS = 100
 export const PULSE_FEED_PAGE_SIZE = 30
+const windowSize = (count: number) => Math.min(PULSE_FEED_MAX_ITEMS, Math.max(1, Math.ceil(count / PULSE_FEED_PAGE_SIZE)) * PULSE_FEED_PAGE_SIZE)
 
 export type PulseFeedQueryState = {
   view: Exclude<PulseFeedView, 'created'>
@@ -50,16 +51,18 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const itemsRef = useLatestRef(items)
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
+  const revision = useRef(0)
+  const ranked = query.view === 'popular' || query.view === 'following'
   const abortRef = useRef<AbortController | undefined>(undefined)
   const filter = useMemo(() => pulseFilterParam(query.config), [query.config])
   const filterKey = JSON.stringify(filter ?? null)
   const enabled = options.enabled !== false
-  const request = useCallback((cursor?: string, signal?: AbortSignal) => fetchPulseFeed({
+  const request = useCallback((cursor?: string, signal?: AbortSignal, limit = PULSE_FEED_PAGE_SIZE) => fetchPulseFeed({
     view: query.view,
     viewId: query.viewId,
     filter,
     cursor,
-    limit: PULSE_FEED_PAGE_SIZE,
+    limit,
   }, signal), [filter, query.view, query.viewId])
 
   useEffect(() => FeedStableLastSeen.subscribe(() => bump(value => value + 1)), [])
@@ -70,6 +73,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     const controller = new AbortController()
     abortRef.current = controller
     setLoading(true)
+    setLoadingMore(false)
     setError(undefined)
     try {
       const page = await request(undefined, controller.signal)
@@ -97,42 +101,45 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
 
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
-    if (!cursor || loadingMore || itemsRef.current.length >= PULSE_FEED_MAX_ITEMS) return
-    const run = generation.current
+    if (!cursor || loading || loadingMore || itemsRef.current.length >= PULSE_FEED_MAX_ITEMS) return
+    const run = generation.current, turn = ++revision.current
     setLoadingMore(true)
     try {
-      const page = await request(cursor)
-      if (run !== generation.current) return
-      setItems(current => {
-        const seen = new Set(current.map(item => item.id))
-        return [...current, ...page.items.filter(item => !seen.has(item.id))].slice(0, PULSE_FEED_MAX_ITEMS)
-      })
-      setNextCursor(page.nextCursor)
-    } catch { /* keep what is shown; the sentinel retries on the next scroll */ }
+      const seen = new Set(itemsRef.current.map(item => item.id))
+      for (let step = 1; step <= 2; step++) {
+        const limit = ranked ? windowSize(seen.size + step * PULSE_FEED_PAGE_SIZE) : PULSE_FEED_PAGE_SIZE
+        const page = await request(ranked ? undefined : cursor, undefined, limit)
+        if (run !== generation.current || turn !== revision.current) return
+        const added = [...new Map(page.items.map(item => [item.id, item])).values()].filter(item => !seen.has(item.id))
+        if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
+        setItems(current => [...current, ...added].slice(0, PULSE_FEED_MAX_ITEMS))
+        if (ranked) setNewIds(added.slice(PULSE_FEED_MAX_ITEMS - seen.size).map(item => item.id))
+        setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
+        break
+      }
+    } catch { if (ranked && run === generation.current && turn === revision.current) setNextCursor(undefined) }
     finally { if (run === generation.current) setLoadingMore(false) }
-  }, [loadingMore, request, cursorRef, itemsRef])
+  }, [loading, loadingMore, request, cursorRef, itemsRef, ranked])
 
-  /** Realtime: re-read the first page, refresh shown cards, count (not insert) new ones. */
   const probe = useCallback(async () => {
-    const run = generation.current
+    const run = generation.current, turn = ++revision.current
     try {
-      const page = await request()
-      if (run !== generation.current) return
+      const page = await request(undefined, undefined, ranked ? windowSize(itemsRef.current.length) : PULSE_FEED_PAGE_SIZE)
+      if (run !== generation.current || turn !== revision.current) return
       const fresh = new Map(page.items.map(item => [item.id, item]))
       const current = itemsRef.current
       const known = new Set(current.map(item => item.id))
       const newest = current[0] ? new Date(current[0].update.createdAt).getTime() : 0
       const oldestFresh = page.items.length ? new Date(page.items[page.items.length - 1].update.createdAt).getTime() : Infinity
-      const chronological = query.view !== 'popular'
       const next = current
         // Keep cards the reader just unsubscribed from (they turn into the "Unsubscribed" note).
-        .filter(item => fresh.has(item.id) || !item.subscribed || !chronological || (page.nextCursor !== undefined && new Date(item.update.createdAt).getTime() < oldestFresh))
+        .filter(item => fresh.has(item.id) || !item.subscribed || (page.nextCursor !== undefined && (ranked || new Date(item.update.createdAt).getTime() < oldestFresh)))
         .map(item => fresh.get(item.id) ?? item)
       if (!sameIds(next, current) || next.some((item, index) => item !== current[index])) setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
-      setNewIds(page.items.filter(item => !known.has(item.id) && (!chronological || new Date(item.update.createdAt).getTime() > newest)).map(item => item.id))
+      setNewIds(page.items.filter(item => !known.has(item.id) && (ranked || new Date(item.update.createdAt).getTime() > newest)).map(item => item.id))
     } catch { /* the next event retries */ }
-  }, [query.view, request, itemsRef])
+  }, [ranked, request, itemsRef])
 
   useEffect(() => {
     if (!enabled) return

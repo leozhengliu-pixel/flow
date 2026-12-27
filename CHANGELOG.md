@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- As you scroll through up to 100 updates in Pulse, Popular and For me append newly ranked updates without moving open threads or clearing drafts.
 - While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
 - During a workspace refresh, Pulse can load For me, Recent, Popular, saved views, filtered feeds and subscription menus. Large project changes can still make them wait.
 - During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. Flow rechecks access before returning similar issues.

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -10,7 +10,7 @@ import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, PulseFeedPage, PulseItem, SavedView } from '@/types/flow'
 import { FeedStableLastSeen } from './feed-stable-last-seen'
 import { PulsePage } from './pulse-page'
-import { recordPulseSeen, resetPulseSeenForTests } from './use-pulse-feed'
+import { recordPulseSeen, resetPulseSeenForTests, usePulseFeed } from './use-pulse-feed'
 
 vi.mock('@/lib/api', async original => ({
   ...(await original<typeof import('@/lib/api')>()),
@@ -61,6 +61,42 @@ function renderPage(props: Partial<Parameters<typeof PulsePage>[0]> = {}) {
   }
   const result = render(<TooltipProvider><I18nProvider><PulsePage data={data()} view="following" {...handlers} {...props}/></I18nProvider></TooltipProvider>)
   return { ...result, handlers: { ...handlers, ...props } }
+}
+
+function observePaging() {
+  let scroll: () => void
+  vi.stubGlobal('IntersectionObserver', class {
+    callback: (entries: { isIntersecting: boolean }[]) => void
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) { this.callback = callback }
+    observe(element: Element) {
+      if (element.closest('.pulse-feed-sentinel')) scroll = () => this.callback([{ isIntersecting: true }])
+    }
+    disconnect() {}
+  })
+  return () => act(async () => scroll())
+}
+
+function updates(count: number) {
+  return Array.from({ length: count }, (_, i) => pulseItem(String(i + 1), new Date(Date.now() - i * 1000).toISOString()))
+}
+
+function pendingPage() {
+  let finish!: (result: PulseFeedPage) => void
+  const promise = new Promise<PulseFeedPage>(resolve => { finish = resolve })
+  return { promise, finish: (result: PulseFeedPage) => act(async () => finish(result)) }
+}
+
+async function renderFeed(view: 'following' | 'popular' | 'all') {
+  const feed = renderHook(tab => usePulseFeed({ view: tab, config: { filters: [], match: 'all' } }, { workspaceKey: 'workspace' }), { initialProps: view })
+  await waitFor(() => expect(feed.result.current.loading).toBe(false))
+  return feed
+}
+
+async function probeFeed(event = 'flow:pulse-activity') {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  act(() => { window.dispatchEvent(new CustomEvent(event)) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+  vi.useRealTimers()
 }
 
 beforeEach(() => {
@@ -171,6 +207,161 @@ describe('Pulse page', () => {
     renderPage()
     expect(await screen.findByText('Updates from initiatives and projects that you’re a part of or subscribed to will show here.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New update' })).toBeInTheDocument()
+  })
+
+  it('appends a promoted Popular update once and keeps the draft on card 30', async () => {
+    const scroll = observePaging()
+    const items = updates(31)
+    items[30].update.reactions = { like: [viewer.id] }
+    const more = pendingPage()
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' })).mockReturnValueOnce(more.promise)
+    renderPage({ view: 'popular' })
+    await screen.findByText('Body of 1')
+    await scroll()
+    await scroll()
+    await scroll()
+    const card = screen.getByText('Body of 30').closest<HTMLElement>('[data-pulse-item]')!
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { box.editor.commands.insertContent('Unsent reply') })
+    await more.finish(page([items[30], ...items.slice(0, 30)]))
+    await scroll()
+    expect(fetch.mock.calls[1][0]).toMatchObject({ limit: 60, cursor: undefined })
+    expect([...document.querySelectorAll<HTMLElement>('[data-pulse-item]')].map(node => node.dataset.pulseItem)).toEqual(items.map(item => item.id))
+    fetch.mockResolvedValueOnce(page(items.slice(1)))
+    await probeFeed()
+    expect(screen.queryByText('Body of 1')).not.toBeInTheDocument()
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Unsent reply')
+    expect(within(card).getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
+  it('keeps For me notes and appends newly followed updates after a deletion', async () => {
+    const items = updates(59)
+    const older = pulseItem('followed', items[10].update.createdAt)
+    const fetch = vi.mocked(fetchPulseFeed)
+      .mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' }))
+      .mockResolvedValueOnce(page([...items.slice(0, 10), older, ...items.slice(10, 29)], { nextCursor: 'more' }))
+      .mockResolvedValueOnce(page([...items.slice(0, 10), older, ...items.slice(10, 31), ...items.slice(32)]))
+    const { result } = await renderFeed('following')
+    await probeFeed('flow:pulse-subscriptions-changed')
+    expect(result.current.newItemsCount).toBe(1)
+    act(() => result.current.setSubscribed(project.id, false))
+    await act(() => result.current.loadMore())
+    expect(fetch.mock.calls.at(-1)?.[0]).toMatchObject({ limit: 60, cursor: undefined })
+    expect(result.current.items.map(item => item.id)).toEqual([...items.slice(0, 30), older, items[30], ...items.slice(32)].map(item => item.id))
+    expect(result.current.items[0].subscribed).toBe(false)
+    expect(result.current.newItemsCount).toBe(0)
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('grows ranked windows through 100 and probes the loaded range', async () => {
+    const items = updates(101)
+    const fetch = vi.mocked(fetchPulseFeed).mockImplementation(async ({ limit }) => page(items.slice(0, limit), { nextCursor: 'more' }))
+    const { result } = await renderFeed('following')
+    for (let i = 0; i < 3; i++) await act(() => result.current.loadMore())
+    expect(result.current.items).toHaveLength(100)
+    expect(result.current.hasMore).toBe(false)
+    items.splice(72, 1, pulseItem('followed', items[72].update.createdAt))
+    await probeFeed('flow:pulse-subscriptions-changed')
+    expect(fetch.mock.calls.map(([query]) => query.limit)).toEqual([30, 60, 90, 100, 100])
+    expect(result.current.newItemsCount).toBe(1)
+  })
+
+  it('counts new arrivals beyond the remaining room at the 100 card cap', async () => {
+    const items = updates(90)
+    const arrivals = updates(20).map(item => ({ ...item, id: 'new-' + item.id }))
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'more' }))
+      .mockResolvedValueOnce(page(items.slice(0, 60), { nextCursor: 'more' }))
+      .mockResolvedValueOnce(page(items, { nextCursor: 'more' }))
+      .mockResolvedValueOnce(page([...arrivals, ...items.slice(0, 80)], { nextCursor: 'more' }))
+    const { result } = await renderFeed('popular')
+    for (let i = 0; i < 3; i++) await act(() => result.current.loadMore())
+    expect(result.current.items).toEqual([...items, ...arrivals.slice(0, 10)])
+    expect(result.current.newItemsCount).toBe(10)
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('appends unseen entries from the second attempt without repeating the first page', async () => {
+    const items = updates(32)
+    const first = page(items.slice(0, 30), { nextCursor: 'more' })
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(first).mockResolvedValueOnce(first).mockResolvedValueOnce(page([items[30], ...items]))
+    const { result } = await renderFeed('following')
+    await act(() => result.current.loadMore())
+    expect(result.current.items).toEqual(items)
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('tries one larger ranked window then stops when nothing is new', async () => {
+    const items = updates(30)
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValue(page(items, { nextCursor: 'more' }))
+    const { result } = await renderFeed('popular')
+    await act(() => result.current.loadMore())
+    await act(() => result.current.loadMore())
+    expect(fetch.mock.calls.map(([query]) => query.limit)).toEqual([30, 60, 90])
+    expect(result.current.items).toHaveLength(30)
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('keeps Recent on its cursor and ignores a pending continuation after a tab switch', async () => {
+    const items = updates(31)
+    const pending = pendingPage()
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' }))
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([items[30]], { nextCursor: 'recent' })).mockResolvedValueOnce(page([items[0]]))
+    const { result, rerender } = await renderFeed('popular')
+    act(() => { void result.current.loadMore() })
+    rerender('all')
+    await waitFor(() => expect(result.current.items).toEqual([items[30]]))
+    await pending.finish(page(items))
+    expect(result.current.loadingMore).toBe(false)
+    await act(() => result.current.loadMore())
+    expect(fetch.mock.calls.at(-1)?.[0]).toMatchObject({ view: 'all', cursor: 'recent', limit: 30 })
+    expect(result.current.items).toEqual([items[30], items[0]])
+  })
+
+  it.each(['probe', 'continuation'])('ignores an older %s response during ranked paging', async older => {
+    const items = updates(31)
+    const pending = pendingPage()
+    const fresh = pulseItem('fresh', new Date().toISOString())
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items.slice(0, 30), { nextCursor: 'old' }))
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page([fresh, ...items]))
+    const { result } = await renderFeed('popular')
+    if (older === 'probe') {
+      await probeFeed()
+      await act(() => result.current.loadMore())
+    } else {
+      act(() => { void result.current.loadMore() })
+      await probeFeed()
+    }
+    await pending.finish(page([pulseItem('stale', new Date().toISOString())]))
+    expect(result.current.items.some(item => item.id === 'stale')).toBe(false)
+    expect(result.current.newItemsCount).toBe(older === 'probe' ? 0 : 2)
+    expect(result.current.loadingMore).toBe(false)
+  })
+
+  it('keeps later For me cards tied at the realtime page boundary', async () => {
+    const timestamp = new Date().toISOString()
+    const first = page([pulseItem('b', timestamp)], { nextCursor: 'next' })
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(page([pulseItem('a', timestamp)])).mockResolvedValue(first)
+    const scroll = observePaging()
+    renderPage()
+    await screen.findByText('Body of b')
+    await scroll()
+    expect(screen.getByText('Body of a')).toBeInTheDocument()
+    await probeFeed()
+    expect(screen.getByText('Body of a')).toBeInTheDocument()
+  })
+
+  it('offers older updates from a newly followed project', async () => {
+    const first = pulseItem('a', new Date().toISOString())
+    const older = pulseItem('b', new Date(Date.now() - 60_000).toISOString())
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([first])).mockResolvedValue(page([first, older]))
+    renderPage()
+    await screen.findByText('Body of a')
+    await probeFeed('flow:pulse-subscriptions-changed')
+    fireEvent.click(screen.getByRole('button', { name: /New update available/ }))
+    expect(await screen.findByText('Body of b')).toBeInTheDocument()
   })
 
   it('counts realtime arrivals in a "New update available" pill instead of inserting them', async () => {

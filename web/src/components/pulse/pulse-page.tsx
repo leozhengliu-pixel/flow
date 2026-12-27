@@ -320,7 +320,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   const { t } = useI18n()
   const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER)
   const sentinelRef = useRef<HTMLDivElement>(null)
-  const firstId = feed.items[0]?.id
+  const firstId = tab === 'all' ? feed.items[0]?.id : undefined
   useResetOnChange([tab, firstId], () => setRenderLimit(INITIAL_RENDER))
   const weekStartsOn = weekStartsOnFromSetting(data.userSettings[data.viewer.id]?.firstDay)
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
