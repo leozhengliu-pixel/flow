@@ -435,7 +435,7 @@ it('ends stalled detail reads after thirty seconds and allows another action', a
   expect(patches.map(patch => patch.change)).toEqual([{ priority: 1, expectedVersion: 2 }])
 })
 
-it.each(['update', 'deletion', 'refresh'])('omits an evicted row after a remote %s in a filtered project', async kind => {
+it.each(['update', 'deletion', 'refresh', 'ID-only update', 'removal', 'batch'])('omits an evicted row after a remote %s in a filtered project', async kind => {
   filterHighPriority()
   const { issues, stream, patches, cache } = await openProject()
   for (const number of [1, 2, 3]) await selectRow(number)
@@ -445,8 +445,10 @@ it.each(['update', 'deletion', 'refresh'])('omits an evicted row after a remote 
     act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace' } })) })
   } else {
     const entity = { ...issues[1], version: 4, priority: 4, priorityLabel: 'Low' }
-    const event = { id: '43', type: kind === 'update' ? 'issue.updated' : 'issue.deleted', aggregateId: entity.id,
-      actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+    const type = kind === 'deletion' ? 'issue.deleted' : kind === 'batch' ? 'issue.batch_updated' : 'issue.updated'
+    const payload = kind === 'batch' ? { issueIds: [entity.id] } : kind === 'removal' ? { removedIssueIds: [entity.id] }
+      : kind === 'ID-only update' ? {} : { entity }
+    const event = { id: '43', type, aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload }
     act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
   }
   await act(async () => { await vi.advanceTimersByTimeAsync(kind === 'refresh' ? 500 : 100) })

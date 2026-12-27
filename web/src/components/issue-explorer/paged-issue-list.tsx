@@ -306,6 +306,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
       if (detail.force) edits.current.cancel()
+      else if (detail.issueIds) detail.issueIds.forEach(invalidateSelection.current)
       else if (!detail.labelIds?.length || queryUsesLabels(queryRef.current)) invalidateSelection.current(detail.issueId ?? detail.issue?.id)
       if (detail.labelIds?.length) {
         const deleted = new Set(detail.labelIds)
@@ -355,11 +356,14 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (oldRecord === issue) continue
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       const previous = cache.update(issue)
-      const changed = previous && issueQueryChanged(previous, issue, queryRef.current)
-      if (!previous || changed || (issue.needsDetailRefresh && issue.version > previous.version)) invalidateSelection.current(issue.id)
+      const before = previous ?? oldRecord
+      const changed = !before || issueQueryChanged(before, issue, queryRef.current)
+      const stale = previous ? issue.needsDetailRefresh && issue.version > previous.version
+        : !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh
+      if (changed || stale) invalidateSelection.current(issue.id)
       if (previous) updated = true
       if (((previous ?? oldRecord)?.estimate !== issue.estimate || (previous?.pendingEstimate || oldRecord?.pendingEstimate) && !issue.pendingEstimate) && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
-      if (previous ? changed : (!oldRecord || issueQueryChanged(oldRecord, issue, queryRef.current)) && (issueMayMatchQuery(issue, queryRef.current, dataRef.current) || Boolean(oldRecord && issueMayMatchQuery(oldRecord, queryRef.current, dataRef.current)))) refresh = true
+      if (changed && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current) || (oldRecord && issueMayMatchQuery(oldRecord, queryRef.current, dataRef.current)))) refresh = true
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
