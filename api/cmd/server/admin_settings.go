@@ -146,17 +146,6 @@ func (s *server) readWebhookSettingsPoint(w http.ResponseWriter, r *http.Request
 	return read
 }
 
-func (s *server) manageableWebhook(r *http.Request) (domain.Webhook, bool) {
-	data := s.workspaceData(r)
-	actor := requestActor(s, r)
-	id := r.PathValue("id")
-	index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == id })
-	if index < 0 || !webhookActorCanManage(&data, actor, data.Webhooks[index]) {
-		return domain.Webhook{}, false
-	}
-	return data.Webhooks[index], true
-}
-
 func (s *server) getWebhook(w http.ResponseWriter, r *http.Request) {
 	read := s.readWebhookSettingsPoint(w, r, false)
 	if read == nil {
@@ -648,11 +637,12 @@ func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 // delivery (with a new id, timestamp and signature) and waits for the first
 // attempt.
 func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "webhook not found")
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
 		return
 	}
+	defer read.Close()
+	webhook := read.Data.Webhooks[0]
 	original, err := s.store.WebhookDelivery(r.Context(), workspaceKey(r), r.PathValue("deliveryId"))
 	if err != nil || original.WebhookID != webhook.ID {
 		writeError(w, http.StatusNotFound, "delivery not found")
@@ -700,12 +690,17 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 
 // testWebhook sends a test event and returns the result of the attempt.
 func (s *server) testWebhook(w http.ResponseWriter, r *http.Request) {
-	webhook, ok := s.manageableWebhook(r)
+	read := s.readWebhookSettingsPoint(w, r, false)
+	if read == nil {
+		return
+	}
+	defer read.Close()
+	webhook := read.Data.Webhooks[0]
+	data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "webhook not found")
 		return
 	}
-	data := s.workspaceData(r)
 	actor := requestActor(s, r)
 	now := time.Now().UTC()
 	eventID := idgen.New("evt_test_")

@@ -964,8 +964,6 @@
       "temperature": "hot",
       "temperatureReason": "Reachable from GET /api/realtime/presence",
       "callers": [
-        "server/server.manageableWebhook",
-        "server/server.testWebhook",
         "server/server.listDocuments",
         "server/server.checkAgentMentions",
         "server/server.listAgentSessions",

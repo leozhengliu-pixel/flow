@@ -805,7 +805,7 @@ var scaleRouteTemperature = map[string]string{
 	"POST /api/views":                                                            "hot",
 	"POST /api/views/{id}/share":                                                 "cold: server/server.shareSavedView",
 	"POST /api/webhooks":                                                         "cold: server/server.createWebhook",
-	"POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver":                  "cold: server/server.manageableWebhook",
+	"POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver":                  "hot",
 	"POST /api/webhooks/{id}/revoke-secret":                                      "cold: server/server.revokeWebhookSecret",
 	"POST /api/webhooks/{id}/rotate-secret":                                      "cold: server/server.rotateWebhookSecret",
 	"POST /api/webhooks/{id}/test":                                               "cold: server/server.testWebhook",
