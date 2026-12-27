@@ -1,4 +1,5 @@
 import * as Popover from '@radix-ui/react-popover'
+import { useExitPresence } from '@/components/ui/motion'
 import { FolderKanban, Search, UsersRound } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Avatar } from '@/components/issue/issue-row'
@@ -46,7 +47,8 @@ export function InitiativeProperties({ initiative, users, teams = [], onUpdate, 
 }) {
   const { t } = useI18n()
   const [ownerOpen, setOwnerOpen] = useState(false)
-  const ownerOptions = useMemo(() => ownerOpen ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.map((user, index) => ({ id: user.id, label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, end: user.active ? undefined : 'Invited', i18nIgnore: true }))] : [], [ownerOpen, users])
+  const ownerPresent = useExitPresence(ownerOpen)
+  const ownerOptions = useMemo(() => ownerPresent ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.map((user, index) => ({ id: user.id, label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, end: user.active ? undefined : 'Invited', i18nIgnore: true }))] : [], [ownerPresent, users])
   const teamOptions = useMemo(() => [{ id: '', label: 'No lead team', icon: <TeamIcon size={15}/>, shortcut: '0' }, ...teams.map(team => ({ id: team.id, label: team.name, icon: <TeamIcon team={team} size={15}/>, groupLabel: 'Your teams', end: team.key, i18nIgnore: true }))], [teams])
   const leadTeam = teams.find(team => team.id === initiative.leadTeamId)
   const creating = initiative.id === 'draft'

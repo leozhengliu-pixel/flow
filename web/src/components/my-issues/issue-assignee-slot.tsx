@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useExitPresence } from '@/components/ui/motion'
 import { NoAssigneeIcon } from '@/components/issue/issue-icons'
 import { AgentHoverCard } from '@/components/agent/agent-hover-card'
 import { AGENT_HOVER_CLASS, agentHandle } from '@/components/agent/agent-hover-class'
@@ -39,7 +40,9 @@ export function IssueAssigneeSlot({ issue, options, onChange, triggerClassName, 
   const assigneeUser = assignee ? toUser(assignee, users) : undefined
   const delegateUser = delegate ? { ...toUser(delegate, users), app: true } : undefined
   const [open, setOpen] = useState(false)
-  const people = open ? options.filter(option => option.id).map(option => {
+  // The rows stay while the menu fades out.
+  const present = useExitPresence(open)
+  const people = present ? options.filter(option => option.id).map(option => {
     const known = directoryPerson(users, option.id)
     return { ...(known ?? { id: option.id, name: option.handle ?? option.label, email: '', active: true }), displayName: option.label, avatarUrl: option.avatarUrl ?? known?.avatarUrl, app: Boolean(option.agent) } as User
   }) : []
