@@ -171,7 +171,10 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const sendQueued = async (message: QueuedMessage) => {
     const failed = (error: unknown) => {
       const delay = retryAfter(error)
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500 &&
+      // A pending receipt can outlive the session. The request already retried with this key.
+      const pending = error instanceof ApiError && error.status === 503 &&
+        error.message === 'This create is still running or its result is unavailable. Retry with the same idempotency key.'
+      if (pending || error instanceof ApiError && error.status >= 400 && error.status < 500 &&
           ![408, 425, 429].includes(error.status) && !(error.status === 409 && delay > 0)) {
         queue.refuse(message.id)
         return
