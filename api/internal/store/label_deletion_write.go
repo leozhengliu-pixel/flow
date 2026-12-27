@@ -192,18 +192,18 @@ func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.Domai
 func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, base copyStamp, changes map[string]map[string]json.RawMessage) (*metadataLogicalSource, error) {
 	exact := source.Stamp() == base && !source.behind.Load()
 	var patches []metadataLogicalRecordPatch
-	var overlays int
+	var overlays bool
 	total := 0
 	for _, field := range sortedKeys(changes) {
 		for _, key := range sortedKeys(changes[field]) {
 			raw := changes[field][key]
 			total += len(key) + len(raw)
-			// Keep the original aggregate page limits across both passes.
-			if len(patches)+overlays >= MetadataRecordBatchMaxKeys || total > MetadataRecordPageMaxBytes {
+			// All patch pages and the complete project and initiative overlays share one byte budget.
+			if total > MetadataRecordPageMaxBytes {
 				return nil, ErrMetadataPageBudget
 			}
 			if exact && (field == "projects" || field == "initiatives") {
-				overlays++
+				overlays = true
 				continue
 			}
 			if len(raw) == 0 {
@@ -212,8 +212,16 @@ func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, 
 			patches = append(patches, metadataLogicalRecordPatch{key: metadataRecordKey{field, key}, raw: raw})
 		}
 	}
-	patched, err := metadataLogicalPatchRecords(ctx, source, patches)
-	if err != nil || overlays == 0 {
+	// Only the final candidate is published. Each successful page owns its source.
+	end := min(len(patches), MetadataRecordBatchMaxKeys)
+	patched, err := metadataLogicalPatchRecords(ctx, source, patches[:end])
+	for err == nil && end < len(patches) {
+		previous, start := patched, end
+		end = min(start+MetadataRecordBatchMaxKeys, len(patches))
+		patched, err = metadataLogicalPatchRecords(ctx, previous, patches[start:end])
+		previous.Release()
+	}
+	if err != nil || !overlays {
 		return patched, err
 	}
 	defer patched.Release()
