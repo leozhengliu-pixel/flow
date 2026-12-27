@@ -61,8 +61,7 @@ export function useInboxController(options: InboxControllerOptions) {
     commit(optimistic(latestRef.current))
 
     const attempt = async () => {
-      if ((kind === 'delete' || kind === 'snooze') && previousSelected === id) onSelectedIdChange(null)
-      // Serialize writes per row. Only the latest action can publish a response or roll back.
+      if ((kind === 'delete' || kind === 'snooze') && selection.current === id) onSelectedIdChange(null)
       const prior = writes.current.get(id)
       const write = prior ? prior.then(persist, persist) : persist()
       writes.current.set(id, write)
@@ -89,10 +88,7 @@ export function useInboxController(options: InboxControllerOptions) {
         }
         throw cause
       } finally {
-        if (writes.current.get(id) === write) {
-          writes.current.delete(id)
-          setPendingFor(id)
-        }
+        if (writes.current.get(id) === write) { writes.current.delete(id); setPendingFor(id) }
       }
     }
     await attempt()
