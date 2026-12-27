@@ -592,5 +592,5 @@ func (r *issueRowInputs) recipientsConfigured(ctx context.Context) (bool, error)
 }
 
 func connectedChatReceiver(provider, status string) bool {
-	return (provider == "feishu" || provider == "lark") && status == "connected"
+	return (provider == "slack" || provider == "feishu" || provider == "lark") && status == "connected"
 }

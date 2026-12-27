@@ -82,21 +82,18 @@ func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource
 				}
 				needed = !schedule
 			case "integrationConnections":
-				feishu, err := equal("Provider", "feishu")
-				if err != nil {
+				connected, err := equal("Status", "connected")
+				if err != nil || !connected {
 					return err
 				}
-				if !feishu {
-					lark, err := equal("Provider", "lark")
-					if err != nil || !lark {
-						return err
+				for _, provider := range []string{"slack", "feishu", "lark"} {
+					if needed, err = equal("Provider", provider); err != nil || needed {
+						break
 					}
 				}
-				connected, err := equal("Status", "connected")
 				if err != nil {
 					return err
 				}
-				needed = connected
 			}
 			if needed {
 				return errMetadataAggregateStop
