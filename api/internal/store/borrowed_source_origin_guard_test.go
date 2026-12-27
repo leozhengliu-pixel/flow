@@ -251,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "539d524faf334dc75f18eb82a9025fa72b529f85f4bc4a3099c59f5dd2e8c126",
+		"../../cmd/server/issue_record_authorization_read.go": "67c91ee9aec3b1b518daa7fbdc41da3cbe63aa4ff06fb48e14fce4c66cfe8a2b",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "20ffb057ec787d1e981b96912db4fb155b81f52cbae17c7f8754334ce00ccf80",

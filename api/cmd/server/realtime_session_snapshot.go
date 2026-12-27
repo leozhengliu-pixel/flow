@@ -297,7 +297,11 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			}
 			return store.EventSourceVersion{WorkspaceID: id}, epoch, err
 		}
-		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+		version, epoch, err := s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+		if errors.Is(err, store.ErrEventAccessStale) {
+			s.startWorkspacePeerRefresh(workspaceKey(r))
+		}
+		return version, epoch, err
 	}
 	// A concurrent write can move the revision during projection. Recheck
 	// access and rebuild the event before returning anything to the stream.

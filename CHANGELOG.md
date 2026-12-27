@@ -9,8 +9,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Public MCP database reads now report a retryable timeout after one minute. Waiting for a tool slot takes at most one minute and leaves running writes alone.
 - MCP issue lists and issue details skip unrelated workspace catalogs.
-- Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh.
-- Browsers can open paged realtime connections and resume them from a numeric workspace cursor while a server installs workspace changes. Older event IDs still wait for installation. Project lists, issue details and sync manifests can also load during installation.
+- Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
+- Browsers can open paged realtime connections and resume them from a numeric workspace cursor while a server installs workspace changes. Replaying a workspace preferences update starts a refresh when the server is behind. Older event IDs still wait for installation. Project lists, issue details and sync manifests can also load during installation.
 - Inbox and its unread badge, Pulse unread counts and capabilities, draft lists, presence, recent items, issue visibility, project summaries, issue tasks and coding sessions, agent status, viewer details, API keys and workspace access can continue loading while another server’s changes are installed.
 - On coordinated servers, other edits can proceed while Flow prepares to delete an issue with links or sub-issues. Flow checks for cancellation before writing the deletion.
 - Other members can keep working on issues while chat connections are saved or linked account activity is recorded.

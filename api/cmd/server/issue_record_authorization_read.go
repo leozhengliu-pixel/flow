@@ -87,6 +87,9 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			createWorkspaceID = retry.createWorkspaceID
 			clear(w.Header())
 			maps.Copy(w.Header(), header)
+			if retry.read.rate != nil {
+				retry.read.rate.write(w)
+			}
 			if err := r.Context().Err(); err != nil {
 				writeAuthorizationReadFailure(w, r, err)
 				return
