@@ -326,8 +326,6 @@ func decodeArrayFields(fields map[string]reflect.Value, arrays map[string][]json
 	}
 }
 
-// The workspace row already protects collection membership. Lock each settings
-// field in key order, sharing one hydration budget across batches and points.
 // Restore collection order before decoding the callback's stored preimage.
 func (s *SQLiteStore) loadSettingsWriteRows(ctx context.Context, workspace string, reader metadataReader, collections map[string]string, scope MetadataRecordScope, budget *metadataHydrationBudget, owner *ResourceRead) ([]metadataCacheRow, error) {
 	if err := validateMetadataRecordScope(scope); err != nil {
@@ -337,7 +335,7 @@ func (s *SQLiteStore) loadSettingsWriteRows(ctx context.Context, workspace strin
 	slices.Sort(fields)
 	var result []metadataCacheRow
 	table, order := metadataRowLockOrder(s.dialect)
-	query := `SELECT record_key,collection_order,CASE WHEN LENGTH(data)<=? THEN data END FROM ` + table + ` WHERE workspace_key=? AND field=? ORDER BY ` + order + " LIMIT ? OFFSET ?" + s.lockClause()
+	query := `SELECT record_key,collection_order,CASE WHEN LENGTH(data)<=? THEN data END FROM ` + table + ` WHERE workspace_key=? AND field=?`
 	for _, field := range fields {
 		shape, split := collections[field]
 		if !split {
@@ -351,8 +349,8 @@ func (s *SQLiteStore) loadSettingsWriteRows(ctx context.Context, workspace strin
 			result = append(result, rows...)
 			continue
 		}
-		for offset := 0; ; offset += MetadataRecordBatchMaxKeys {
-			rows, err := reader.QueryContext(ctx, query, budget.bytes, workspace, field, MetadataRecordBatchMaxKeys+1, offset)
+		for seek, args := "", []any{workspace, field}; ; {
+			rows, err := reader.QueryContext(ctx, query+seek+" ORDER BY "+order+" LIMIT 50"+s.lockClause(), append([]any{budget.bytes}, args...)...)
 			if err != nil {
 				return nil, err
 			}
@@ -369,13 +367,13 @@ func (s *SQLiteStore) loadSettingsWriteRows(ctx context.Context, workspace strin
 				}
 				result = append(result, row)
 			}
-			more := n == MetadataRecordBatchMaxKeys && rows.Next()
 			if err := legacyMetadataDeltaRowsError(rows); err != nil {
 				return nil, err
 			}
-			if !more {
+			if n < MetadataRecordBatchMaxKeys {
 				break
 			}
+			seek, args = " AND "+order+">?", []any{workspace, field, result[len(result)-1].Key}
 		}
 	}
 	sortMetadataRecordRows(result)
