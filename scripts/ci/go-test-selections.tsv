@@ -789,6 +789,7 @@ dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
 dialect	./cmd/server	TestGeneralBootstrapHTTP
+dialect	./cmd/server	TestGitHubAppWebhookSyncsReviewsAndSessionPullRequests
 dialect	./cmd/server	TestGitHubIdentityDifferential
 dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceOutcomes
@@ -1104,6 +1105,7 @@ dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
 dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
+dialect	./cmd/server	TestMemberTokenRefreshIsSerializedAcrossReplicas
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential

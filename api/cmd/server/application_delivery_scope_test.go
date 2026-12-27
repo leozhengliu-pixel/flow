@@ -34,17 +34,22 @@ type applicationDeliveryFixture struct {
 // test fixture.
 func selectedFixtureStore(t *testing.T) *store.SQLiteStore {
 	t.Helper()
-	config := metadataPrepareDatabase(t)
-	config.FixtureProfile, config.FixturePassword = "test", "test-password"
-	if config.Driver == "sqlite" {
-		config.MaxOpenConns = 1
-	}
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabase(selectedFixtureConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
 	return repo
+}
+
+func selectedFixtureConfig(t *testing.T) store.DatabaseConfig {
+	t.Helper()
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+	}
+	return config
 }
 
 // newApplicationDeliveryFixture installs an application on one team, in a fresh

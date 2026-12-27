@@ -170,28 +170,24 @@ func (f *memberGitLab) postsSnapshot() []string {
 }
 
 type memberAccountsFixture struct {
-	t       *testing.T
-	repo    *store.SQLiteStore
-	server  *server
-	handler http.Handler
-	gitlab  *memberGitLab
-	viewer  domain.User
-	conn    string
-	dbPath  string
+	t        *testing.T
+	repo     *store.SQLiteStore
+	server   *server
+	handler  http.Handler
+	gitlab   *memberGitLab
+	viewer   domain.User
+	conn     string
+	dbConfig store.DatabaseConfig
 }
 
 func newMemberAccountsFixture(t *testing.T) *memberAccountsFixture {
 	t.Helper()
 	enableConnectorSecrets(t)
 	t.Setenv("FLOW_APP_URL", "https://flow.example")
-	dbPath := filepath.Join(t.TempDir(), "flow.db")
-	repository, err := store.OpenSQLiteTestFixture(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repository.Close() })
+	dbConfig := selectedFixtureConfig(t)
+	repository := openScaleServerTestStore(t, dbConfig)
 	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
-	f := &memberAccountsFixture{t: t, repo: repository, server: s, handler: newHandler(s), gitlab: newMemberGitLab(t), viewer: repository.Account().Viewer, dbPath: dbPath}
+	f := &memberAccountsFixture{t: t, repo: repository, server: s, handler: newHandler(s), gitlab: newMemberGitLab(t), viewer: repository.Account().Viewer, dbConfig: dbConfig}
 	connection := requestJSON[domain.IntegrationConnection](t, f.handler, http.MethodPut, "/api/integrations/gitlab?workspace=test-workspace", map[string]any{"name": "GitLab", "config": map[string]string{"apiToken": testWorkspaceToken, "host": f.gitlab.URL}}, http.StatusOK)
 	f.conn = connection.ID
 	return f
