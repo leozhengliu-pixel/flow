@@ -111,9 +111,8 @@ function ChatHistoryDialog({
     const byId = new Map((sessions ?? []).map((item) => [item.id, item]));
     for (const item of listed ?? []) {
       const known = byId.get(item.id);
-      if (known ? Date.parse(item.updatedAt) > Date.parse(known.updatedAt) : !observed.has(item.id)) byId.set(item.id, item);
+      if (known ? Date.parse(item.updatedAt) > Date.parse(known.updatedAt) : !observed.has(item.id) && !removed?.has(item.id)) byId.set(item.id, item);
     }
-    removed?.forEach(id => byId.delete(id));
     return chatHistorySessions([...byId.values()]);
   }, [sessions, listed, observed, removed]);
   const newChat = t("New chat");
@@ -171,6 +170,7 @@ function ChatHistoryDialog({
   }, []);
 
   const rows = history.rows;
+  if (query.trim() && !focusedId && rows.length) setFocusedId(rows[0].id);
   const move = (step: 1 | -1) => {
     if (!rows.length) return;
     const index = rows.findIndex((session) => session.id === focusedId);
@@ -184,7 +184,7 @@ function ChatHistoryDialog({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || (status === "failed" && (event.key === "Tab" || event.target instanceof HTMLButtonElement && event.key === "Enter"))) return;
     switch (event.key) {
       case "Escape":
         event.preventDefault();
@@ -200,7 +200,6 @@ function ChatHistoryDialog({
         move(-1);
         break;
       case "Tab":
-        // Focus stays in the search field; Tab walks the list like the arrow keys.
         event.preventDefault();
         move(event.shiftKey ? -1 : 1);
         break;
@@ -314,7 +313,7 @@ function ChatHistoryDialog({
               </div>
             ))}
           </div>
-          {status === "failed" && <div role="alert">{t("Couldn't load chat history.")} <button onClick={() => setStatus("loading")}>{t("Retry")}</button></div>}
+          {status === "failed" && <div role="alert">{t("Couldn't load chat history.")} <button onClick={() => { inputRef.current?.focus(); setStatus("loading"); }}>{t("Retry")}</button></div>}
           <div aria-hidden="true" className={styles.fadeBottom} data-visible={fade.bottom} />
         </div>
       </div>

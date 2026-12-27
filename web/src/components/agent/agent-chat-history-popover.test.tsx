@@ -223,13 +223,16 @@ describe('AgentChatHistoryPopover', () => {
     let finish!: () => void
     api.listAgentSessions.mockResolvedValueOnce({ items: chats.slice(0, 50), nextCursor: 'older' })
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: chats.slice(50), nextCursor: '' }) }))
-    renderPopover({ sessions: [] })
+    const { onSelect } = renderPopover({ sessions: [] })
     expect(await screen.findByText('History 0')).toBeVisible()
     expect(screen.queryByText('Load more')).toBeNull()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'History 59' } })
     expect(screen.queryByText('No matching history')).toBeNull()
     await act(async () => finish())
     expect(screen.getByText('History 59')).toBeVisible()
+    expect(screen.getByRole('option')).toHaveAttribute('data-focused', 'true')
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith(chats[59])
     expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older']])
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } })
     expect(screen.getAllByRole('option')).toHaveLength(60)
@@ -276,6 +279,39 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getAllByRole('option')).toHaveLength(2)
     expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older'], ['older']])
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('reaches Retry with Tab and activates it with Enter after a page fails', async () => {
+    const user = userEvent.setup()
+    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'more' })
+      .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[1]], nextCursor: '' })
+    const { onSelect } = renderPopover({ sessions: [] })
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    await user.keyboard('{ArrowDown}{Tab}')
+    expect(retry).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByText(sessions[1].title)).toBeVisible()
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole('combobox')).toHaveFocus()
+  })
+
+  it('shows a restored chat again when a live copy replaces a removed page result', async () => {
+    const removed = new Set([sessions[0].id])
+    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0], sessions[1]], nextCursor: '' })
+    const { update } = renderPopover({ sessions: [], removed })
+    expect(await screen.findByText(sessions[1].title)).toBeVisible()
+    expect(screen.queryByText(sessions[0].title)).toBeNull()
+    update({ sessions: [sessions[0]], removed })
+    expect(screen.getByText(sessions[0].title)).toBeVisible()
+  })
+
+  it('opens an inline interrupted reply with its history label and messages', async () => {
+    const chat = { ...sessions[0], messages: [{ id: 'reply', role: 'assistant', createdAt: sessions[0].updatedAt,
+      content: 'Part of the reply', outcome: { status: 'interrupted' } }] }
+    api.listAgentSessions.mockResolvedValueOnce({ items: [chat], nextCursor: '' })
+    const { onSelect } = renderPopover({ sessions: [] })
+    fireEvent.click(await screen.findByText('Stopped responding'))
+    expect(onSelect).toHaveBeenCalledWith(chat)
   })
 
   it('shows a failed first read instead of an empty list', async () => {

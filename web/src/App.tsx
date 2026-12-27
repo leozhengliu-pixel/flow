@@ -843,6 +843,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Agent chats and skills are the viewer's own small records: refresh just the
   // changed chat (or the skill list) instead of the whole workspace bootstrap.
   const [historyRemoved, setHistoryRemoved] = useState<Set<string>>();
+  const rememberChat = (id: string) => setHistoryRemoved(ids => ids?.has(id) ? new Set([...ids].filter(other => other !== id)) : ids);
   const forgetChat = (id: string) => setHistoryRemoved(ids => ids && new Set(ids).add(id));
   const reloadAgentRecords = useCallback(async (workspaceKey: string, viewerId: string, event: { type: string; aggregateId?: string }) => {
     const applies = (current: BootstrapData | null) => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId;
@@ -874,7 +875,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Reads of two quick events can land out of order: the older never replaces the newer.
     setData(current => applies(current) ? withAgentSession(current!, id, session && mergeAgentSession(current!.agentSessions?.find(item => item.id === id), session)) : current);
     // Chat surfaces that hold their own copy (the floating chat, entity and loop panels) follow the reply from it.
-    if (session) pushAgentSession(session);
+    if (session && applies(dataRef.current)) { rememberChat(id); pushAgentSession(session); }
     else if (applies(dataRef.current)) forgetChat(id);
   }, [setData]);
   const bootstrapRequest = useRef<(BootstrapRequest & { settingsBefore: SettingsAnswers; projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
@@ -1946,6 +1947,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(current => current ? withAgentSession(current, id) : current);
   };
   const restoreAgentSessionInUi = (session: AgentSession) => {
+    rememberChat(session.id);
     setData(current => current ? withAgentSession(current, session.id, session) : current);
     setClosedAgentSessionIds(current => new Set(current).add(session.id));
     setFloatingAgentRequest(undefined);
