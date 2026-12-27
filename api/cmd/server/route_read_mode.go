@@ -347,6 +347,8 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/status":                                           browserPeerSnapshot(`^$`),
 	"GET /api/coding/usage":                                            browserPeerSnapshot(`^(since=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}%3A[0-9]{2}%3A[0-9]{2}(\.[0-9]{3})?Z)?$`),
 	"GET /api/files/sign":                                              waitSettings,
+	"GET /api/integrations":                                            browserPeerSnapshot(`^$`),
+	"GET /api/push-subscriptions":                                      browserPeerSnapshot(`^$`),
 	"GET /api/integrations/github-app":                                 waitSettings,
 	"GET /api/integrations/github-app/available-installations":         waitSettings,
 	"GET /api/integrations/link-preview":                               waitSettings,

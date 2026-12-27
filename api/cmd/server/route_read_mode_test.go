@@ -23,6 +23,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
+		"GET /api/integrations":                            "cold: server/server.listIntegrations",
+		"GET /api/push-subscriptions":                      "cold: server/server.listPushSubscriptions",
 		"POST /api/issue-records/visibility":               "hot",
 		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
 	}
@@ -70,6 +72,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"webhooks",
 		"webhooks/{id}/deliveries",
 		"workspace/audit-log",
+		"integrations",
+		"push-subscriptions",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -109,6 +113,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/webhooks",
 		"GET /api/webhooks/{id}/deliveries",
 		"GET /api/workspace/audit-log",
+		"GET /api/integrations",
+		"GET /api/push-subscriptions",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -337,6 +343,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/workspace/audit-log", snapshotOnly},
 		{"/api/workspace/audit-log?format=csv", installedWait},
 		{"/api/workspace/audit-log?first=10", installedWait},
+		{"/api/integrations", snapshotOnly},
+		{"/api/integrations?extra=1", installedWait},
+		{"/api/push-subscriptions", snapshotOnly},
+		{"/api/push-subscriptions?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

@@ -187,6 +187,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/webhooks", p.peer.listWebhooks)
 	mux.HandleFunc("GET /api/webhooks/{id}/deliveries", p.peer.listWebhookDeliveries)
 	mux.HandleFunc("GET /api/workspace/audit-log", p.peer.listAuditLog)
+	mux.HandleFunc("GET /api/integrations", p.peer.listIntegrations)
+	mux.HandleFunc("GET /api/push-subscriptions", p.peer.listPushSubscriptions)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -239,6 +241,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/webhooks/panel-hook/deliveries",
 		"/api/webhooks/panel-hook/deliveries?status=failed",
 		"/api/workspace/audit-log",
+		"/api/integrations",
+		"/api/push-subscriptions",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
@@ -277,7 +281,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 				routed.ServeHTTP(w, r)
 			})
 		}
-		if path == "/api/resource-preferences" {
+		if path == "/api/resource-preferences" || path == "/api/integrations" || path == "/api/push-subscriptions" {
 			// The baseline has no routing mux to supply the legacy read scope.
 			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx, scope := store.WithColdScope(r.Context(), "GET "+path)

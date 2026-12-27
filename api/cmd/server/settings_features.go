@@ -1899,12 +1899,23 @@ func (s *server) exchangeOAuthToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listIntegrations(w http.ResponseWriter, r *http.Request) {
 	connections := []domain.IntegrationConnection{}
-	for _, connection := range s.workspaceData(r).IntegrationConnections {
+	var items []domain.IntegrationConnection
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+		var err error
+		items, err = read.IntegrationList(r.Context(), workspaceKey(r))
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	} else {
+		items = s.workspaceData(r).IntegrationConnections
+	}
+	for _, connection := range items {
 		if supportedIntegration(connection.Provider) {
 			connections = append(connections, redactIntegrationConnection(connection))
 		}
 	}
-	writeJSON(w, http.StatusOK, connections)
+	s.writeIssueRead(w, r, connections)
 }
 
 func (s *server) connectIntegration(w http.ResponseWriter, r *http.Request) {

@@ -434,6 +434,7 @@ dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential
 dialect	./cmd/server	TestConcurrentWorkers
+dialect	./cmd/server	TestConnectionListsDuringPeerLag
 dialect	./cmd/server	TestConnectorRegistrationReplay
 dialect	./cmd/server	TestConnectorRegistrationWithHeadersRollsBack
 dialect	./cmd/server	TestConsentWireMatrix

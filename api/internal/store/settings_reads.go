@@ -315,3 +315,29 @@ func (r *IssueReadSnapshot) CodingConnectionActive(ctx context.Context, workspac
 	})
 	return err == nil && active
 }
+
+func (r *IssueReadSnapshot) IntegrationList(ctx context.Context, workspace string) ([]domain.IntegrationConnection, error) {
+	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
+	if !ok || r.tx == nil {
+		return nil, ErrPeerSnapshotRequired
+	}
+	if err := r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "integrationConnections"}); err != nil {
+		return nil, err
+	}
+	var data domain.Bootstrap
+	err := portfolioReadFields(ctx, r.work, r.work.source, &data, "integrationConnections")
+	return data.IntegrationConnections, err
+}
+
+func (r *IssueReadSnapshot) ViewerPushSubscriptions(ctx context.Context, workspace, userID string) ([]domain.PushSubscription, error) {
+	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
+	if !ok || r.tx == nil || !r.state.matchesBrowserActor(userID) {
+		return nil, ErrPeerSnapshotRequired
+	}
+	if err := r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "pushSubscriptions"}); err != nil {
+		return nil, err
+	}
+	var items []domain.PushSubscription
+	err := portfolioSelectRows(ctx, r.work, r.work.source, "pushSubscriptions", "UserID", []string{userID}, &items, nil)
+	return items, err
+}
