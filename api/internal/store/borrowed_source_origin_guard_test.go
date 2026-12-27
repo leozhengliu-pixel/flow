@@ -444,7 +444,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// The shared query copies the team scope. Only decoded reviews outlive the request.
-		"review_list.go": "490a0e34c9e7f3b4f666da822eb535a8b81932eb271f7aca6cc64a8c443db024",
+		"review_list.go": "995c6b5604564b1734c4dcc199a85257ec7bad007d5457e488ad73708f204b12",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",

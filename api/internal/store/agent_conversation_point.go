@@ -115,8 +115,9 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession)) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
-	tx, held := heldWorkspaceReader(ctx, s, workspace)
-	if !held || !issueRecordSQLSnapshot(ctx) {
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	pinned = pinned && issueRecordSQLSnapshot(ctx)
+	if !pinned {
 		var err error
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
@@ -125,7 +126,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		defer tx.Rollback()
 	}
 	finish := func(items []domain.AgentSession) error {
-		if !held {
+		if !pinned {
 			if err := tx.Commit(); err != nil {
 				return err
 			}

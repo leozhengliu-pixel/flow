@@ -54,8 +54,9 @@ func (s *SQLiteStore) readReviewListPage(ctx context.Context, workspace, princip
 	}
 	var err error
 	snapshot := ctx
-	tx, held := heldWorkspaceReader(ctx, s, workspace)
-	if !held || !issueRecordSQLSnapshot(ctx) {
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	pinned = pinned && issueRecordSQLSnapshot(ctx)
+	if !pinned {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
 			return ReviewPage{}, err
@@ -87,7 +88,7 @@ func (s *SQLiteStore) readReviewListPage(ctx context.Context, workspace, princip
 			return ReviewPage{}, err
 		}
 	}
-	if held {
+	if pinned {
 		// The browser ends its authorization snapshot and verifies delivery.
 		return page, nil
 	}
