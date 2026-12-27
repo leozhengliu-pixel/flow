@@ -44,7 +44,7 @@ type Connection[T any] struct {
 	TotalCount *int64 `json:"totalCount,omitempty"`
 }
 
-// MaxIssuePageSize is the largest page of the issue query API.
+// MaxIssuePageSize is the largest page of an issue connection.
 const MaxIssuePageSize = 100
 
 // Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format.
