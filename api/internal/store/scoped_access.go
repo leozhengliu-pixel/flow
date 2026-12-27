@@ -753,6 +753,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				if err != nil {
 					return err
 				}
+			} else if tx.dialect != "sqlite" && len(scope.Write) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event) {
+				if _, err := lockRecordRows(ctx, tx, workspace, scope.Write[:1], true); err != nil {
+					return err
+				}
 			}
 			if before.Workspace.ID != workspaceID {
 				return ErrResourceAccessChanged
