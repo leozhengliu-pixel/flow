@@ -219,7 +219,8 @@ func (s *server) workerLoopRecorder(ctx context.Context, run store.AgentRun, inf
 	for _, call := range *calls {
 		rec.order = max(rec.order, call.Order)
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state, err := s.readWorkerLoopState(ctx, run.ID)
+	rec.workerState, rec.stateErr = &state, err
 	rec.replySummary = state.Summary
 	if state.EndReason != "" {
 		rec.ending = &loopRunEnding{reason: state.EndReason, message: state.EndMessage}
@@ -531,7 +532,7 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, info workerLoopRunInfo, status, failure string) {
 	ctx = context.WithoutCancel(ctx)
 	rec, err := s.workerLoopRecorder(ctx, run, info)
-	if err != nil || !workerLoopRecorderRunning(rec) {
+	if err != nil || rec.stateErr != nil || !workerLoopRecorderRunning(rec) {
 		return
 	}
 	// Finalization uses the persisted run; finishLoopRun does not read loop
@@ -548,7 +549,7 @@ func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, in
 	if loop == nil {
 		loop = &domain.Loop{ID: info.LoopID}
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state := rec.workerState
 	runCtx := ctx
 	var runErr error
 	cancelWith := func(cause error) {
@@ -638,7 +639,7 @@ func (s *server) workerLoopRunPending(ctx context.Context, item store.RunningLoo
 	}
 	run, err := s.store.AgentRun(ctx, agentRunID)
 	if err != nil {
-		return false
+		return !errors.Is(err, store.ErrAgentRunNotFound)
 	}
 	info, ok := workerLoopInfo(run)
 	if !ok {

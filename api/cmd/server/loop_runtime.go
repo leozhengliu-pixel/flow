@@ -425,6 +425,8 @@ type loopRunRecorder struct {
 	lastPublish time.Time
 	dirty       bool
 	events      []store.LoopRunEvent
+	workerState *workerLoopState
+	stateErr    error
 }
 
 // parts is where the agent's steps, tool calls and output are recorded.
