@@ -1167,7 +1167,9 @@ dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeErasureSignals
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
+dialect	./cmd/server	TestRealtimeHubNotificationQueues
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
+dialect	./cmd/server	TestRealtimeNotificationPeerQueues
 dialect	./cmd/server	TestRealtimePersonalStreamReconnect
 dialect	./cmd/server	TestRealtimePersonalWorkspaceIdentity
 dialect	./cmd/server	TestRealtimeRegistrationProjectJournal

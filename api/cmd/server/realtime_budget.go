@@ -216,6 +216,7 @@ func (hold subscriberEventHold) leave() {
 }
 
 type realtimeSubscriber struct {
+	userID      string
 	mu          sync.Mutex
 	channel     chan domain.RealtimeEvent
 	budget      *realtimeBudget
@@ -367,7 +368,7 @@ func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, d
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, workspaceID, since, true, false, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, "", true, false, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps

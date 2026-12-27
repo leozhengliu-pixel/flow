@@ -15,6 +15,7 @@ import (
 	redisserver "github.com/alicebob/miniredis/v2/server"
 
 	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
 
@@ -124,5 +125,67 @@ func TestScaleCompactHeadAndMixedReaderEnvelope(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("Redis did not deliver the peer envelope")
 		}
+	}
+}
+
+func TestRealtimeNotificationPeerQueues(t *testing.T) {
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
+			f := scaleNewFixture(t, 1)
+			cleanupTestServer(t, f.service)
+			cfg := coordination.Config{Mode: "standalone", Addrs: []string{f.redis.Addr()}, Prefix: idgen.New("notify-"), ConnectTimeout: time.Second}
+			sender, err := coordination.Open(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sender.Close()
+			listener, err := coordination.Open(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			writer := &server{store: f.writer, coordinator: sender, realtime: newRealtimeHub()}
+			local := notificationQueue(t, writer.realtime, f.workspace, f.owner.ID, "")
+			peer := notificationQueue(t, f.service.realtime, f.workspace, f.owner.ID, "")
+			other := notificationQueue(t, f.service.realtime, f.workspace, "another", "")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			ready, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = listener.Listen(ctx, f.service.receiveRemoteEvent, func(again bool) {
+					if !again {
+						close(ready)
+					}
+				})
+			}()
+			defer func() { cancel(); <-done }()
+			select {
+			case <-ready:
+			case <-done:
+				t.Fatal("peer subscription ended")
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			// Acknowledge each signal on both servers before sending the next.
+			for n := range 100 {
+				id := strconv.Itoa(n)
+				signal := domain.RealtimeEvent{ID: "signal-" + id, Type: "notification.created", AggregateID: id, Payload: mustJSON(t, map[string]string{"id": id, "recipientId": f.owner.ID})}
+				writer.publishRealtime(f.workspace, signal)
+				for _, ch := range []<-chan domain.RealtimeEvent{local, peer} {
+					select {
+					case e := <-ch:
+						if e.ID != signal.ID || e.Type != signal.Type || !bytes.Equal(e.Payload, signal.Payload) {
+							t.Fatalf("signal %d: %+v", n, e)
+						}
+					case <-ctx.Done():
+						t.Fatalf("signal %d: %v", n, ctx.Err())
+					}
+				}
+			}
+			if len(other) != 0 {
+				t.Fatal("unexpected peer notification or reload")
+			}
+		})
 	}
 }
