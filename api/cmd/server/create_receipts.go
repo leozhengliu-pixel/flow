@@ -389,7 +389,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 		}
 		responseTiming := telemetry.Begin(r.Context(), telemetry.ResponseGenerate)
 		header := make(http.Header)
-		for _, name := range []string{"Content-Type", "Cache-Control", "Location"} {
+		for _, name := range []string{"Content-Type", "Cache-Control", "Location", "Warning"} {
 			if values := w.Header().Values(name); len(values) > 0 {
 				header[name] = values
 			}

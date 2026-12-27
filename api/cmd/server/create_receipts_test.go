@@ -182,6 +182,29 @@ func TestHTTPAgentSessionRetryAfterCommit(t *testing.T) {
 	}
 }
 
+func TestHTTPCreateManifestWarningReplay(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t), authDisabled: true}
+	const path = "/api/oauth-applications/manifest"
+	const warning = `199 Flow "Manifest saved. Retry the update to confirm webhook signing."`
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Warning", warning)
+		writeJSON(w, http.StatusCreated, map[string]string{"id": "app"})
+	})
+	handler := s.withHTTPCreateReceipts(mux, mux)
+	for attempt := 1; attempt <= 2; attempt++ {
+		r := oauthClientLookupRequest(s, http.MethodPost, path, strings.NewReader("{}"), "test-workspace", s.store.DefaultViewer())
+		r.Header.Set("Idempotency-Key", "manifest-warning")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated || w.Header().Get("Warning") != warning || calls != 1 {
+			t.Fatalf("attempt %d: status %d, warning %q, calls %d", attempt, w.Code, w.Header().Get("Warning"), calls)
+		}
+	}
+}
+
 func TestHTTPCreateRetryAfter503(t *testing.T) {
 	f := newCreateReceiptFixture(t)
 	for _, tc := range []struct {
