@@ -254,3 +254,17 @@ func TestNotificationMentionCollectorsIgnoreResourceMentions(t *testing.T) {
 		t.Fatalf("mentionedUserIDs = %v", got)
 	}
 }
+
+func TestMentionTeamLabelLink(t *testing.T) {
+	data := domain.Bootstrap{Labels: []domain.IssueLabel{
+		{ID: "first", Scope: "a", Name: "Stage"},
+		{ID: "second", Scope: "b", Name: "Stage"},
+	}}
+	data.Workspace.URLKey = "work"
+	resolver := newMentionResolver(&data, nil)
+	address := resolver.labelAttrs(data.Labels[1]).Href
+	got, ok := resolver.urlTarget(address, "", true)
+	if !ok || got.ID != "second" {
+		t.Fatalf("label link %s selected %s", address, got.ID)
+	}
+}

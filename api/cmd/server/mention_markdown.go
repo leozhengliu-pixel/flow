@@ -657,19 +657,21 @@ func (m *mentionResolver) urlTarget(raw, text string, link bool) (mentionAttrs, 
 			return view(fourth)
 		}
 	case "issue-label", "project-label", "initiative-label":
-		if third == "" || count != 3 {
-			break
-		}
 		resourceType := strings.TrimSuffix(section, "-label")
 		var found *domain.IssueLabel
 		for index := range m.data.Labels {
 			label := &m.data.Labels[index]
-			if !strings.EqualFold(label.Name, third) {
+			if firstNonEmpty(label.ResourceType, "issue") != resourceType {
 				continue
 			}
-			if firstNonEmpty(label.ResourceType, "issue") == resourceType {
-				found = label
-				break
+			if count == 4 && third == "id" && fourth == label.ID {
+				return m.labelAttrs(*label), true
+			}
+			if count != 3 || third == "" || !strings.EqualFold(label.Name, third) {
+				continue
+			}
+			if label.Scope == "" || label.Scope == "workspace" {
+				return m.labelAttrs(*label), true
 			}
 			if found == nil {
 				found = label
@@ -731,7 +733,11 @@ func (m *mentionResolver) labelAttrs(label domain.IssueLabel) mentionAttrs {
 	if label.ResourceType == "project" || label.ResourceType == "initiative" {
 		resourceType = label.ResourceType
 	}
-	return mentionAttrs{Kind: "label", ID: label.ID, Label: label.Name, Href: m.root() + "/" + resourceType + "-label/" + encodeURIComponent(label.Name)}
+	ref := encodeURIComponent(label.Name)
+	if label.Scope != "" && label.Scope != "workspace" || label.Name == "." || label.Name == ".." {
+		ref = "id/" + encodeURIComponent(label.ID)
+	}
+	return mentionAttrs{Kind: "label", ID: label.ID, Label: label.Name, Href: m.root() + "/" + resourceType + "-label/" + ref}
 }
 
 func (m *mentionResolver) releaseAttrs(release domain.Release) mentionAttrs {
