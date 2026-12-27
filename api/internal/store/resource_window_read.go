@@ -182,6 +182,24 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		index, field, _ := metadataLogicalField(name)
 		node := r.owner.source.fields[index]
 		value := target.Field(field.Index[0])
+		if r.peopleOnly && (name == "userSettings" || name == "settings") {
+			id := map[string]string{"userSettings": userID, "settings": "calendarAvailability"}[name]
+			if err := node.MapEntries(ctx, func(key, child metadataLogicalNode) error {
+				match, err := key.StringEqual(ctx, id)
+				if err != nil || !match {
+					return err
+				}
+				item, err := r.windowField(ctx, name, child)
+				if err == nil {
+					value.Set(reflect.MakeMapWithSize(value.Type(), 1))
+					value.SetMapIndex(reflect.ValueOf(id), item)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			continue
+		}
 		if name == "threadSubscriptions" && userID != "" {
 			r.Data.ThreadSubscriptions = []domain.ThreadSubscription{}
 			if err := r.visitViewerThreads(ctx, node, userID, func(child metadataLogicalNode) error {
