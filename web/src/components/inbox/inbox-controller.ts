@@ -110,7 +110,7 @@ export function useInboxController(options: InboxControllerOptions) {
       await persistence.snooze(notification.id, preset)
     }),
     setFavorite: (notification: InboxNotificationRowData, favorite: boolean) => run(notification.id, 'favorite', items => patchItem(items, notification.id, { favorite }), items => patchItem(items, notification.id, { favorite: notification.favorite }), () => persistence.setFavorite(notification.id, favorite)),
-  }), [notifications, onSelectedIdChange, persistence, run, selectedId])
+  }), [notifications, onSelectedIdChange, persistence, run])
 
   return {
     actions,

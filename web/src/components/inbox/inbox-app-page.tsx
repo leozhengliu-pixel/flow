@@ -210,7 +210,15 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     if (filters.length) url.searchParams.set('filter', encodeInboxFilters(filters))
     else url.searchParams.delete('filter')
     window.history.replaceState(window.history.state, '', url)
-  }, [filters])
+    const restore = () => {
+      const id = new URL(window.location.href).searchParams.get('notification')
+      linkedSession.current = Boolean(id)
+      setLinkedId(paged ? id : null)
+      setSelectedId(paged ? null : id)
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [filters, paged])
 
   useEffect(() => {
     if (linkedId) return
@@ -259,10 +267,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       if (paged) { refreshAfterConfirmedWrite(reloadPaged) }
     }
     return {
-    setRead: async (id, read) => {
-      const updated = await updateInboxNotification(id, { read })
-      return () => applied(updated)
-    },
+    setRead: (id, read) => updateInboxNotification(id, { read }).then(updated => () => applied(updated)),
     delete: async id => {
       applied(await updateInboxNotification(id, { deleted: true }))
     },

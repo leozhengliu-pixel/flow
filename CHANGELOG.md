@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.
-- Inbox links follow navigation and retain the notification on reload after a failed lookup or deletion.
+- Inbox links follow Back and Forward and retain the notification on reload after a failed lookup or deletion.
 - Inbox keeps the order of opened notifications as read receipts arrive.
 - Inbox keeps navigation available and queues row actions while read receipts are pending.
 - Inbox shortcuts follow the focused notification and leave keys to open menus, dialogs and editors.
