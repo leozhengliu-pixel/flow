@@ -142,3 +142,14 @@ it('builds row labels on shortcut opening and keeps the choices on exit', () => 
     expect(rows[1]).toBeInTheDocument()
   } finally { styles.mockRestore() }
 })
+
+it.each(['Labels', 'Priority', 'Status'])('converts %s choices once per opening', async propertyLabel => {
+  const items = [{ id: '1', label: 'First' }, { id: '2', label: 'Second' }]
+  const maps = vi.spyOn(items, 'map')
+  render(<I18nProvider><RowCommandPicker propertyLabel={propertyLabel} label={propertyLabel} multi={propertyLabel === 'Labels'}
+    selectedIds={['1']} options={items} searchLabel="Search" trigger={propertyLabel} onSelect={vi.fn()}/></I18nProvider>)
+  expect(maps).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('combobox'))
+  expect(await screen.findAllByRole('option')).toHaveLength(2)
+  expect(maps).toHaveBeenCalledTimes(1)
+})
