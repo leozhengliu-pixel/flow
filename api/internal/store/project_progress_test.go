@@ -50,3 +50,64 @@ func TestProjectProgressHistoryReplaysStateTransitions(t *testing.T) {
 }
 
 func stringPtr(value string) *string { return &value }
+
+func TestProjectProgressEstimateReplay(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	event := func(day int, before string) domain.ActivityEvent {
+		return domain.ActivityEvent{Type: "issue.updated", CreatedAt: start.AddDate(0, 0, day), Metadata: domain.ActivityMetadata{"estimateBefore": before}}
+	}
+	unrelated := event(1, "")
+	unrelated.Metadata = domain.ActivityMetadata{"title": "Renamed"}
+	for _, tc := range []struct {
+		name    string
+		current *float64
+		events  []domain.ActivityEvent
+		want    [3]float64
+	}{
+		{"separate", new(5.0), []domain.ActivityEvent{unrelated, event(7, ""), event(14, "0")}, [3]float64{1, 0, 5}},
+		{"same day", new(5.0), []domain.ActivityEvent{event(7, ""), event(7, "0")}, [3]float64{1, 5, 5}},
+		{"cleared", nil, []domain.ActivityEvent{event(7, " 5 ")}, [3]float64{5, 1, 1}},
+		{"zero", new(0.0), []domain.ActivityEvent{event(7, "")}, [3]float64{1, 0, 0}},
+		{"malformed", new(5.0), []domain.ActivityEvent{unrelated, event(6, "bad"), event(7, " "), event(14, "-3")}, [3]float64{0, 0, 5}},
+		{"absent", new(5.0), []domain.ActivityEvent{unrelated}, [3]float64{5, 5, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, compact := range []bool{false, true} {
+				issues := []progressIssue{{id: "issue", created: start, estimate: tc.current, teamID: "child"}}
+				events := map[string][]domain.ActivityEvent{"issue": tc.events}
+				settings := map[string]domain.TeamSettings{
+					"child":  {ParentTeamID: "parent", InheritIssueEstimation: true, EstimateCountUnestimated: new(false)},
+					"parent": {EstimateCountUnestimated: new(true)},
+				}
+				var project domain.Project
+				refreshProjectProgressForm(&project, issues, nil, events, settings, start.AddDate(0, 0, 14), compact)
+				for i, want := range tc.want {
+					if got := progressSampleAt(project.ProgressHistory, start.AddDate(0, 0, 7*i)).ScopeEstimate; got != want {
+						t.Errorf("compact=%t week=%d got %v want %v", compact, i, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestProjectProgressUnestimatedSettings(t *testing.T) {
+	settings := map[string]domain.TeamSettings{
+		"child":   {ParentTeamID: "middle", InheritIssueEstimation: true},
+		"middle":  {ParentTeamID: "parent", InheritIssueEstimation: true},
+		"parent":  {EstimateCountUnestimated: new(false)},
+		"own":     {ParentTeamID: "parent", EstimateCountUnestimated: new(true)},
+		"missing": {ParentTeamID: "unknown", InheritIssueEstimation: true, EstimateCountUnestimated: new(false)},
+		"cycle":   {ParentTeamID: "loop", InheritIssueEstimation: true, EstimateCountUnestimated: new(false)},
+		"loop":    {ParentTeamID: "cycle", InheritIssueEstimation: true},
+	}
+	for id, want := range map[string]float64{"child": 0, "own": 1, "missing": 0, "unknown": 1, "cycle": 0, "loop": 1} {
+		if got := unestimatedPoints(settings, id); got != want {
+			t.Errorf("%s got %v want %v", id, got, want)
+		}
+	}
+	settings["parent"] = domain.TeamSettings{EstimateCountUnestimated: new(true)}
+	if got := unestimatedPoints(settings, "child"); got != 1 {
+		t.Errorf("after parent change got %v want 1", got)
+	}
+}

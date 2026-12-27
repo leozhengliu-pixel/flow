@@ -123,7 +123,8 @@ func progressActivities(ctx context.Context, reader progressReader, workspace st
 				rows.Close()
 				return nil, err
 			}
-			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && activity.Metadata["estimateBefore"] == "" {
+			_, estimate := activity.Metadata["estimateBefore"]
+			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && !estimate {
 				continue
 			}
 			metadata := map[string]string{}
