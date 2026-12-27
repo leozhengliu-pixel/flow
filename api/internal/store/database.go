@@ -1429,6 +1429,7 @@ var conflictIgnoreClause = regexp.MustCompile(`(?i)\s+ON\s+CONFLICT(?:\s*\([^)]*
 func rewriteSQL(query, dialect string) string {
 	query = strings.TrimSpace(query)
 	if dialect == "mysql" {
+		query = strings.ReplaceAll(query, sharedIssueChildJoin, mysqlSharedIssueChildJoin)
 		if index := conflictIgnoreClause.FindStringIndex(query); index != nil {
 			query = query[:index[0]]
 			query = strings.Replace(query, "INSERT INTO ", "INSERT IGNORE INTO ", 1)

@@ -312,6 +312,11 @@ func sharedLookupStatements(t *testing.T, f *SQLiteStore, product string) [2]str
 	if strings.Count(product, sharedLookupStep) != 1 {
 		t.Fatalf("expected one shared child lookup in %s", product)
 	}
+	if f.dialect == "mysql" {
+		// The observer captures SQL before dialect rewriting. Keep the
+		// unhinted statement as the control for the deployed query.
+		return [2]string{rewriteSQL(product, f.dialect), product}
+	}
 	change := "CROSS JOIN " + f.issueParentIndex("child") + " WHERE child.workspace_key=? AND child.parent_id=parent.id"
 	if f.dialect == "postgres" {
 		change = sharedLookupStep + " AND child.parent_id<>''"
@@ -364,6 +369,10 @@ func insertLookupIssues(t *testing.T, f *SQLiteStore, key string, issues []domai
 
 // Read raw ordered columns so the two arms compare every returned value.
 func sharedLookupRows(ctx context.Context, f *SQLiteStore, statement string, args []any) ([]string, error) {
+	if f.dialect == "mysql" {
+		// Run the two forms verbatim so the control stays unhinted.
+		return sharedLookupRead(ctx, f.db.DB, statement, args)
+	}
 	return sharedLookupRead(ctx, f.db, statement, args)
 }
 
