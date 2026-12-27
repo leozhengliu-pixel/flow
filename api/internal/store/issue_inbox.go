@@ -13,6 +13,7 @@ import (
 
 type sqlitePromotionRetryKey struct{}
 type issueContentPageKey struct{}
+type inboxGroupLockKey struct{}
 
 // After SQLite rejects a read snapshot's promotion, acquire the journal's
 // writer reservation before reading on the next attempt.
@@ -93,17 +94,22 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	keys := slices.SortedFunc(maps.Keys(changes), func(a, b contentRecordKey) int {
 		return cmp.Or(cmp.Compare(a.resource, b.resource), cmp.Compare(a.id, b.id))
 	})
-	for len(keys) > 0 {
+	for groupAt := len(keys); len(keys) > 0; {
 		end := 1
 		for end < min(len(keys), recordFenceBatch) && (keys[end].resource == keys[end-1].resource ||
-			tx.batchIssueJournal && (changes[keys[end]] < 0) == (changes[keys[0]] < 0)) {
+			tx.batchIssueJournal && len(keys) <= groupAt && (changes[keys[end]] < 0) == (changes[keys[0]] < 0)) {
 			end++
 		}
 		// Keep each resource in one SQL lock order unless it fills a page alone.
 		for end < len(keys) && keys[end].resource != keys[0].resource && keys[end].resource == keys[end-1].resource {
 			end--
 		}
+		writes, signals := tx.metadataWrites, len(tx.signals)
 		if err := writeInboxPart(ctx, tx, workspace, kind, keys[:end], base, changes, items); err != nil {
+			if keys[0].resource != keys[end-1].resource && tx.metadataWrites == writes && len(tx.signals) == signals && (err == ErrMetadataWorkBudget || MetadataWorkContended(err)) {
+				groupAt = len(keys) - end
+				continue
+			}
 			return err
 		}
 		keys = keys[end:]
@@ -141,7 +147,7 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 		args = append(args, key.id)
 	}
 	keep := func(key contentRecordKey, row lockedContentRow) { locked[key] = row }
-	if err := readInboxLocks(ctx, tx, where, args, resource, base, owner, keep); err != nil {
+	if err := readInboxLocks(context.WithValue(ctx, inboxGroupLockKey{}, resource == nil), tx, where, args, resource, base, owner, keep); err != nil {
 		return err
 	}
 	deletePage := tx.batchIssueJournal && !slices.ContainsFunc(part, func(k contentRecordKey) bool { return changes[k] >= 0 })
