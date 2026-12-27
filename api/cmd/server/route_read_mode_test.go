@@ -79,7 +79,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
-		"POST /api/realtime/presence", "POST /api/recent",
+		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
 		"GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
@@ -235,6 +235,14 @@ func TestRouteReadModeVariants(t *testing.T) {
 		req.URL.RawQuery = "other=1"
 		if svc.routeWriteRule(req) != nil {
 			t.Errorf("%s admitted outside the point route", path)
+		}
+	}
+	stream := inbox.Clone(session)
+	stream.URL.Path = "/api/realtime/events"
+	for _, query := range []string{"workspace=workspace&issues=paged", "workspace=workspace", "workspace=other&issues=paged", "workspace=workspace&issues=paged&since=1", "workspace=workspace&issues=paged&sync=2", "workspace=workspace&issues=paged&issues=paged"} {
+		stream.URL.RawQuery = query
+		if svc.realtimeSessionRead(stream, "workspace") != (query == "workspace=workspace&issues=paged") {
+			t.Errorf("unexpected stream admission for %q", query)
 		}
 	}
 	state := inbox.Clone(session)

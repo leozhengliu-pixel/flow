@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -23,10 +24,18 @@ type realtimeSession struct {
 }
 
 func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" ||
-		r.URL.RawQuery != "" || r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
-		r.Header.Get("Authorization") != "" || workspace == "" || r.Header.Get("X-Workspace-Key") != workspace ||
+	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" || workspace == "" ||
+		r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
 		s.authDisabled || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
+		return false
+	}
+	// EventSource puts the workspace in the URL. Replay and sync have separate cursors.
+	header := r.Header.Get("X-Workspace-Key")
+	if r.URL.RawQuery == "" {
+		if header != workspace {
+			return false
+		}
+	} else if header != "" || r.URL.RawQuery != "workspace="+url.QueryEscape(workspace)+"&issues=paged" {
 		return false
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
@@ -37,12 +46,8 @@ func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
 	if pattern != "GET /api/realtime/events" {
 		return false
 	}
-	user := authUser(r)
-	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	cookie, err := r.Cookie(sessionCookieName)
-	_, chat := chatIdentityFromRequest(r)
-	return err == nil && !chat && user.ID != "" && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
-		credential.apiKey == nil && credential.userID == user.ID && credential.sessionToken != "" && credential.sessionToken == cookie.Value
+	_, run := agentRunFrom(r.Context())
+	return !run && (&writeAdmission{rule: personalPointWrite}).bindCredential(r)
 }
 
 // End the SQL snapshot before Redis, registration or any network write.

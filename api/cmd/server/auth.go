@@ -957,7 +957,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
-		if _, tool := w.(*toolRecorder); rule.early && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+		if _, tool := w.(*toolRecorder); (rule.early || streamRead) && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
 			limiter := s.apiRateLimits()
 			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) && !limiter.check(r.Context(), r, subject).write(w) {
 				return false

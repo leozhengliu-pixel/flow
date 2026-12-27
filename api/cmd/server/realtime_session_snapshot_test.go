@@ -183,7 +183,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	var queued string
 	var showPrivate bool
 	var live *domain.RealtimeEvent
-	var roster, documents bool
+	var roster, documents, paged bool
 	connect := func(t *testing.T, want int, preceding ...domain.RealtimeEvent) string {
 		t.Helper()
 		before := reloads.Load()
@@ -212,8 +212,16 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 				op()
 			}
 		})
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/realtime/events", nil)
-		req.Header.Set("X-Workspace-Key", ws)
+		target := f.host.URL + "/api/realtime/events"
+		if paged {
+			target += "?workspace=" + ws + "&issues=paged"
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if paged {
+			req.Header.Set("Accept", "text/event-stream")
+		} else {
+			req.Header.Set("X-Workspace-Key", ws)
+		}
 		for _, cookie := range member.Jar.Cookies(req.URL) {
 			req.AddCookie(cookie)
 		}
@@ -314,6 +322,11 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	}
 	roster = true
 	t.Run("lagging-roster", func(t *testing.T) { connect(t, http.StatusOK) })
+	t.Run("paged-browser", func(t *testing.T) {
+		paged = true
+		defer func() { paged = false }()
+		connect(t, http.StatusOK)
+	})
 	lag()
 	t.Run("single-viewer-project", func(t *testing.T) {
 		live = &domain.RealtimeEvent{ID: "session-live-project", Type: "project.updated", AggregateID: "scope-allowed-project", Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
