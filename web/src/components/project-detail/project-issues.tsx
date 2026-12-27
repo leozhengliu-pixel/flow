@@ -355,6 +355,7 @@ export function ProjectIssues({
   onGroupSummariesChange,
   onOpenIssue,
   onUpdateIssue,
+  onUpdateIssues,
   project,
   projects,
   projectIssues,
@@ -501,7 +502,12 @@ export function ProjectIssues({
     else if (action === "copyTitle") void navigator.clipboard.writeText(issue.title);
     else if (action === "openIn") onOpenIssue(issue);
   };
-  const selectedRows = useMemo(() => groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [groups, selected]);
+  const selectedRows = useMemo(() => {
+    const rows = usesPagedList && issueData
+      ? loadedIssues.filter(issue => selected.has(issue.id)).map(issue => issueToExplorerRow(issue, issueData.workspace.urlKey, loadedIssues, issueData))
+      : groups.flatMap(group => group.issues).filter(row => selected.has(row.id));
+    return [...new Map(rows.map(row => [row.id, row])).values()];
+  }, [groups, issueData, loadedIssues, selected, usesPagedList]);
   const select = (issueId: string, isSelected: boolean) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -644,9 +650,9 @@ export function ProjectIssues({
               data: issueData,
               issuesById: rowIssues,
               onUpdateIssue,
-              onUpdateIssues: (ids, input) => Promise.all(ids.map((id) => onUpdateIssue(id, input))),
+              onUpdateIssues: (ids, input) => onUpdateIssues(ids, input, rowIssues),
               onDeleteIssues,
-            }).then(() => setSelected(new Set()));
+            }).then(() => setSelected(new Set()), () => {});
           }}
           onClear={() => setSelected(new Set())}
         />

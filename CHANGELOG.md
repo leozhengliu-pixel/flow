@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and cycle pages now send compatible edits for selected issues in batches. Project edits include selected issues from additional loaded pages.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.

@@ -3,6 +3,7 @@ import { mergeAgentSessions } from '@/lib/agent-session-merge'
 import { mergeProjectSummaries, retiredProjectRead } from './project-journal'
 import { cacheStringBytes, ISSUE_DETAIL_CACHE_MAX_BYTES } from '@/lib/realtime-cache-limits'
 
+export const pendingBulkIssues = new WeakSet<Issue>()
 const detailBytes = new WeakMap<Issue, number>()
 const openDetails = new Map<string, number>()
 

@@ -1,3 +1,4 @@
+import { pendingBulkIssues } from '@/lib/issue-detail-cache'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useReducer, useState } from 'react'
@@ -89,7 +90,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
     return (result?.issues ?? []).map(issue => {
       const local = cached.get(issue.id)
-      return local && local.version > issue.version ? local : issue
+      return local && (local.version > issue.version || (local.version === issue.version && pendingBulkIssues.has(local))) ? local : issue
     }).filter(predicate)
   }, [localIssues, enabled, paged, predicate, result])
   const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
