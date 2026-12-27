@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+const deleteSelectionPath = "/api/issues/batch/delete"
+
+func selectionFixture(t *testing.T) parentRelationFixture {
+	t.Helper()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	return parentRelationFixture{initiativeLinkFixture: initiativeLinkFixture{scalePlatformFixture: f, key: f.data.Workspace.URLKey, public: f.data.Teams[0].ID}}
+}
+
+func TestIssueDeleteSelectionAtomic(t *testing.T) {
+	f := selectionFixture(t)
+	repo := f.resources.repo
+	a, b, c := f.issue(t, f.admin, "First", nil), f.issue(t, f.admin, "Second", nil), f.issue(t, f.admin, "Third", nil)
+	ids := []string{c, b, a, c}
+	seen := domain.IssueVersions{a: f.stored(t, a).Version, b: f.stored(t, b).Version, c: f.stored(t, c).Version}
+	body := map[string]any{"issueIds": ids}
+	send := func(want int) map[string]json.RawMessage {
+		t.Helper()
+		return authRequest[map[string]json.RawMessage](t, f.admin, http.MethodPost, f.host.URL+deleteSelectionPath, body, f.key, want)
+	}
+	for _, invalid := range []any{nil, "bad", map[string]int{}, map[string]int{a: 1, b: 1, c: 0}, map[string]int{a: 1, b: 1, c: 1, "other": 1}} {
+		body["expectedVersions"] = invalid
+		send(400)
+	}
+	body["expectedVersions"] = seen
+	seen[a]++
+	seen[c]++
+	before := issueGoldenHead(t, repo, f.key)
+	var hooks, live []string
+	repo.SetWebhookSink(func(_ string, e domain.DomainEvent) {
+		if e.Type == "issue.deleted" {
+			hooks = append(hooks, e.AggregateID)
+			if string(withoutRealtimeOnlyFields(e.Type, e.Payload)) != `{"id":"`+e.AggregateID+`"}` {
+				t.Errorf("unexpected deletion webhook for %s", e.AggregateID)
+			}
+		}
+	})
+	repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+		if e.Type == "issue.deleted" {
+			live = append(live, e.AggregateID)
+		}
+	})
+	got := send(409)
+	var stale []string
+	if string(got["code"]) != `"VERSION_CONFLICT"` || json.Unmarshal(got["staleIds"], &stale) != nil || !slices.Equal(stale, []string{c, a}) {
+		t.Fatal("expected both stale IDs in selection order")
+	}
+	if issueGoldenHead(t, repo, f.key) != before || len(hooks)+len(live) != 0 {
+		t.Fatal("conflict produced side effects")
+	}
+	seen[a]--
+	seen[c]--
+	send(204)
+	send(404)
+	if !slices.Equal(hooks, ids[:3]) || !slices.Equal(live, ids[:3]) {
+		t.Fatalf("webhooks %v, realtime %v", hooks, live)
+	}
+	for _, id := range ids[:3] {
+		entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: id})
+		if err != nil || len(slices.DeleteFunc(entries, func(e domain.AuditLogEntry) bool { return e.Action != "deleted" })) != 1 {
+			t.Fatalf("delete audit for %s: %v", id, err)
+		}
+	}
+}
+
+func TestIssueDeleteSelectionFamily(t *testing.T) {
+	f := selectionFixture(t)
+	for _, keep := range []bool{false, true} {
+		parent := f.issue(t, f.admin, "Parent", nil)
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+		grandchild := f.issue(t, f.admin, "Grandchild", map[string]any{"parentId": child})
+		other := f.issue(t, f.admin, "Other", nil)
+		repo := f.resources.repo
+		var roots []string
+		repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+			if e.Type == "issue.deleted" {
+				roots = append(roots, e.AggregateID)
+			}
+		})
+		body := map[string]any{"issueIds": []string{child, parent, other}, "keepSubIssues": keep}
+		authRequest[any](t, f.admin, "POST", f.host.URL+"/api/issue-records/batch/delete", body, f.key, 204)
+		want := []string{parent, other}
+		if keep {
+			want = []string{child, parent, other}
+		}
+		if !slices.Equal(roots, want) {
+			t.Fatalf("keep=%t roots=%v", keep, roots)
+		}
+		if err := repo.ReloadWorkspace(t.Context(), f.key); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := repo.BootstrapFor(f.key)
+		var entry string
+		for _, item := range data.Trash {
+			if item.ResourceID == parent {
+				entry = item.ID
+			}
+			if !keep && (item.ResourceID == child || item.ResourceID == grandchild) && (item.Links == nil || item.Links.DeletedWithIssueID != parent) {
+				t.Fatal("missing family link")
+			}
+		}
+		if keep {
+			if f.stored(t, grandchild).ParentID != nil {
+				t.Fatal("child still attached")
+			}
+		} else {
+			if issueIndexByID(&data, grandchild) >= 0 {
+				t.Fatal("grandchild still present")
+			}
+			authRequest[any](t, f.admin, "POST", f.host.URL+"/api/trash/"+entry+"/restore", nil, f.key, 200)
+			for id, wantParent := range map[string]string{child: parent, grandchild: child} {
+				if p := f.stored(t, id).ParentID; p == nil || *p != wantParent {
+					t.Fatal("family not restored")
+				}
+			}
+		}
+	}
+}
+
+func TestIssueDeleteSelectionOverlap(t *testing.T) {
+	f := selectionFixture(t)
+	a, b, c := f.issue(t, f.admin, "A", nil), f.issue(t, f.admin, "B", nil), f.issue(t, f.admin, "C", nil)
+	start := make(chan struct{})
+	var result [2]chan int
+	for i, ids := range [][]string{{a, b}, {b, c}} {
+		result[i] = make(chan int, 1)
+		go func() {
+			<-start
+			result[i] <- authRequestStatus(t, f.admin, "POST", f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids, "expectedVersions": domain.IssueVersions{ids[0]: 1, ids[1]: 1}}, f.key)
+		}()
+	}
+	close(start)
+	left, right := <-result[0], <-result[1]
+	if left != 204 {
+		left, right = right, left
+		a, c = c, a
+	}
+	if left != 204 || right != 404 && right != 409 {
+		t.Fatalf("overlap returned %d and %d", left, right)
+	}
+	f.stored(t, c)
+	for _, id := range []string{a, b} {
+		authRequest[any](t, f.admin, "GET", f.host.URL+"/api/issue-records/"+id, nil, f.key, 404)
+	}
+}
+
+func TestIssueDeleteSelectionPeer(t *testing.T) {
+	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
+	a, b := f.issue(t, f.admin, "A", nil), f.issue(t, f.admin, "B", nil)
+	body := map[string]any{"issueIds": []string{a, b}, "expectedVersions": domain.IssueVersions{a: f.stored(t, a).Version, b: f.stored(t, b).Version}}
+	f.peers.stopListening(0)
+	repo := f.peers.stores[0]
+	changed := false
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		if !changed {
+			changed = true
+			authRequest[any](t, f.admin, "PATCH", f.peers.second.URL+"/api/issue-records/"+b, map[string]any{"title": "Peer edit"}, f.key, 200)
+		}
+		return apply()
+	}))
+	defer repo.SetWorkspaceCoordinator(nil)
+	raw, _ := json.Marshal(body)
+	r := httptest.NewRequest("POST", deleteSelectionPath, bytes.NewReader(raw))
+	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, deleteSelectionPath).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	if !changed || w.Code != 409 || !strings.Contains(w.Body.String(), `"staleIds":["`+b+`"]`) {
+		t.Fatalf("peer edit status=%d changed=%t", w.Code, changed)
+	}
+	f.stored(t, a)
+}
+
+func TestIssueDeleteSelectionRevoked(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	s := f.reset(t, "warm")
+	viewer, id := f.principals[4].user, f.hidden.ID
+	ids := []string{f.visible.ID, id}
+	r := f.literalRequest(viewer, nil, map[string]any{"issueIds": ids, "expectedVersions": domain.IssueVersions{ids[0]: 99, id: 99}})
+	r.URL.Path = "/api/issue-records/batch/delete"
+	r, release := beginRequestResourceReads(r)
+	defer release()
+	if _, err := s.issueRecordAuthorizationData(r); err != nil {
+		t.Fatal(err)
+	}
+	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	w := httptest.NewRecorder()
+	s.issueRecordAlias(s.deleteIssue)(w, r)
+	if w.Code != 403 || strings.Contains(w.Body.String(), id) || strings.Contains(w.Body.String(), "staleIds") {
+		t.Fatalf("revoked selection status=%d", w.Code)
+	}
+}
+
+func selectionRows(t *testing.T, f parentRelationFixture, n int) []string {
+	t.Helper()
+	issues := make([]domain.Issue, n)
+	ids := make([]string, n)
+	at := time.Now().UTC().Add(-time.Hour)
+	for i := range issues {
+		ids[i] = fmt.Sprintf("issue_%s_%05d", f.key, i+1)
+		issues[i] = domain.Issue{ID: ids[i], Number: i + 1, Identifier: fmt.Sprintf("%s-%d", f.data.Teams[0].Key, i+1), Title: "Selection", Version: 1, Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+	}
+	for chunk := range slices.Chunk(issues, 1000) {
+		if err := f.repository.ImportIssues(t.Context(), f.key, chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ids
+}
+
+func TestIssueDeleteSelectionLimit(t *testing.T) {
+	f := selectionFixture(t)
+	ids := selectionRows(t, f, 1001)
+	body := map[string]any{"issueIds": ids}
+	url := f.host.URL + deleteSelectionPath
+	authRequest[any](t, f.admin, "POST", url, body, f.key, 413)
+	f.stored(t, ids[0])
+	body["issueIds"] = ids[:1000]
+	authRequest[any](t, f.admin, "POST", url, body, f.key, 204)
+	f.stored(t, ids[1000])
+}
+
+func TestIssueDeleteSelectionStatements(t *testing.T) {
+	count := func(checked, single bool) (int64, int64) {
+		t.Helper()
+		f := selectionFixture(t)
+		ids := selectionRows(t, f, 100)
+		var total atomic.Int64
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { total.Add(1) })
+		do := func(r *http.Request) {
+			t.Helper()
+			r.Header = scaleSmallReadRequest(f.scalePlatformFixture, r.URL.Path).Header
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			if w.Code != 204 {
+				t.Fatalf("delete status=%d: %.200s", w.Code, w.Body.String())
+			}
+		}
+		if single {
+			base := "/api/issues/"
+			if checked {
+				base = "/api/issue-records/"
+			}
+			do(httptest.NewRequest("DELETE", base+ids[0], nil))
+			first := total.Load()
+			if !checked {
+				for _, id := range ids[1:] {
+					do(httptest.NewRequest("DELETE", base+id, nil))
+				}
+			}
+			return total.Load(), first
+		}
+		body := map[string]any{"issueIds": ids}
+		if checked {
+			versions := domain.IssueVersions{}
+			for _, id := range ids {
+				versions[id] = 1
+			}
+			body["expectedVersions"] = versions
+		}
+		raw, _ := json.Marshal(body)
+		do(httptest.NewRequest("POST", deleteSelectionPath, bytes.NewReader(raw)))
+		return total.Load(), 0
+	}
+	singles, first := count(false, true)
+	_, alias := count(true, true)
+	checked, _ := count(true, false)
+	unchecked, _ := count(false, false)
+	t.Logf("SQL single=%d alias=%d 100 singles=%d selection=%d unchecked=%d", first, alias, singles, checked, unchecked)
+	if first == 0 || first != alias || checked == 0 || checked != unchecked || checked >= singles {
+		t.Fatal("unexpected delete statement counts")
+	}
+}
