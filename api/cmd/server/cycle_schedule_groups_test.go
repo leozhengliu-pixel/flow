@@ -199,6 +199,39 @@ func TestCycleScheduleStopsOnWriteError(t *testing.T) {
 	}
 }
 
+func TestCycleScheduleOversizedTeam(t *testing.T) {
+	f := automationCycleScheduleSetup(t)
+	now := time.Now().UTC()
+	ids := seedCycleGroups(t, f, now, 17, 16, false)
+	key := f.data.Workspace.URLKey
+	// Sixteen teams halve to the first one, which is refused alone. The
+	// other fifteen then finish in groups of one, two, four and eight.
+	var attempts atomic.Int64
+	f.repository.SetWriteCommitForTesting(t, true, func() error {
+		if attempts.Add(1) <= 5 {
+			return store.ErrMetadataWorkBudget
+		}
+		return nil
+	}, nil, false)
+	err := (&server{store: f.repository}).maintainCycleSchedule(t.Context(), key, now)
+	if !errors.Is(err, store.ErrMetadataWorkBudget) || attempts.Load() != 9 {
+		t.Fatalf("attempts=%d, error=%v", attempts.Load(), err)
+	}
+	data, ok := f.repository.WorkspaceMetadataFields(key, "cycles")
+	if !ok {
+		t.Fatal("missing cycles")
+	}
+	advanced := 0
+	for _, id := range ids {
+		if current := currentCycle(&data, id); current != nil && current.Number == 2 {
+			advanced++
+		}
+	}
+	if advanced != 15 {
+		t.Fatalf("advanced %d of 15 teams", advanced)
+	}
+}
+
 func TestCycleScheduleTwoServers(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	now := time.Now().UTC()

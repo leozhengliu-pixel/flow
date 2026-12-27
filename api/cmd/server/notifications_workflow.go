@@ -2415,18 +2415,22 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	}
 
 	// Split only when the group exceeds the work budget even on an idle server.
+	// A team that does so alone must not hold up the teams after it.
+	tooLarge := func(err error) bool {
+		return errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) && !store.MayHaveCommitted(err)
+	}
 	var run func([]string) error
 	run = func(group []string) error {
 		due, err := write(group)
-		if !bounded || len(due) < 2 || ctx.Err() != nil || !errors.Is(err, store.ErrMetadataWorkBudget) ||
-			store.MetadataWorkContended(err) || store.MayHaveCommitted(err) {
+		if !bounded || len(due) < 2 || ctx.Err() != nil || !tooLarge(err) {
 			return err
 		}
 		mid := len(due) / 2
-		if err := run(due[:mid]); err != nil {
-			return err
+		left := run(due[:mid])
+		if left != nil && !tooLarge(left) {
+			return left
 		}
-		return run(due[mid:])
+		return errors.Join(left, run(due[mid:]))
 	}
 	return run(nil)
 }

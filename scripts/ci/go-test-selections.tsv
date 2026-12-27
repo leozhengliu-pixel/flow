@@ -551,6 +551,7 @@ dialect	./cmd/server	TestCycleScheduleFirstWeekday
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleInlineConversion
 dialect	./cmd/server	TestCycleScheduleManyDueTeams
+dialect	./cmd/server	TestCycleScheduleOversizedTeam
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
 dialect	./cmd/server	TestCycleScheduleSmallGroupStatements
 dialect	./cmd/server	TestCycleScheduleStopsOnWriteError

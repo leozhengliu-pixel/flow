@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow retries skip notifications for removed issues and continue with the remaining actions.
 - Restoring an older Trash entry keeps the current project and its updates intact.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
-- When many team cycles end together, automatic rollover can advance teams in smaller groups.
+- When many team cycles end together, automatic rollover can advance teams in smaller groups. A team that exceeds the limit alone no longer holds up the others.
 - A team’s first automatic cycle starts on its chosen weekday.
 - SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
