@@ -224,3 +224,104 @@ func TestIssueBatchNotificationRetry(t *testing.T) {
 		t.Fatalf("rows=%d signals=%d err=%v", rows, len(published), err)
 	}
 }
+
+// The same notification ID can occur under different issues. Mix removals,
+// existing rows and inserts, including a value larger than a whole page.
+func TestIssueBatchInboxPages(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	at := time.Now().UTC()
+	compare := func(grouped bool) ([][]string, []notificationSignal) {
+		tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		tx.beginIssueInbox()
+		var data domain.Bootstrap
+		var seed []contentRecordRow
+		for i := range 12 {
+			n := domain.Notification{IssueID: fmt.Sprintf("issue-%02d", i), ID: "shared", RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at, OccurrenceCount: 1}
+			row, err := contentRecordRowFor(ws, "notification", n.IssueID, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed = append(seed, row)
+			tx.recordInboxRow(row.kind, row.resource, row.id, row.raw)
+			data.Notifications = append(data.Notifications, n)
+		}
+		if err := writeContentRecordRows(t.Context(), tx, seed); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
+			t.Fatal(err)
+		}
+		data.Notifications = data.Notifications[4:]
+		for i := range data.Notifications {
+			data.Notifications[i].OccurrenceCount++
+		}
+		for i := range 203 {
+			n := domain.Notification{IssueID: fmt.Sprintf("other-%03d", i), ID: fmt.Sprintf("new-%03d", i), RecipientID: f.data.Viewer.ID, CreatedAt: at, UpdatedAt: at}
+			switch i {
+			case 0, 1:
+				n.Text = strings.Repeat("a", 550<<10)
+			case 2:
+				n.Text = strings.Repeat("b", 1<<20)
+			}
+			data.Notifications = append(data.Notifications, n)
+		}
+		slices.Reverse(data.Notifications)
+		var written []string
+		var locks, deletes, updates int
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			switch {
+			case strings.HasPrefix(q, "SELECT id,data,record_version"):
+				if grouped && tx.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+					t.Fatal("expected locking read")
+				}
+				locks++
+			case strings.HasPrefix(q, "DELETE FROM workspace_content_records"):
+				if strings.Contains(q, "FOR UPDATE") {
+					t.Fatal("unexpected locking delete")
+				}
+				deletes++
+			case strings.HasPrefix(q, contentRecordUpsertPrefix):
+				if strings.Contains(q, "ON CONFLICT") {
+					updates++
+				}
+				size := len(q)
+				for _, arg := range args {
+					switch v := arg.(type) {
+					case []byte:
+						size += len(v)
+					case string:
+						size += len(v)
+					}
+				}
+				if len(args) > 2000 || tx.dialect == "sqlite" && len(args) > 999 || size > 1<<20 && len(args) > 10 {
+					t.Fatalf("binds=%d bytes=%d", len(args), size)
+				}
+				for i := 0; i < len(args); i += 10 {
+					written = append(written, args[i+2].(string)+"/"+args[i+3].(string))
+				}
+			}
+		})
+		tx.batchIssueJournal = grouped
+		used := f.MetadataWorkUsedForTesting()
+		if err := tx.writeIssueInbox(context.WithValue(ctx, legacyContentWriteBudgetKey{}, f.SQLiteStore), ws, data); err != nil {
+			t.Fatal(err)
+		}
+		if used != f.MetadataWorkUsedForTesting() || !slices.IsSorted(written) || len(written) != 211 || len(tx.signals) != 211 {
+			t.Fatal("unexpected page ownership, write order or signals")
+		}
+		if grouped && (locks > 3 || deletes != 1 || updates != 1) {
+			t.Fatalf("locks=%d deletes=%d updates=%d", locks, deletes, updates)
+		}
+		return noticeResultRows(t, tx, ws, "SELECT resource_id,id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' ORDER BY resource_id,id"), tx.signals
+	}
+	before, oldSignals := compare(false)
+	after, newSignals := compare(true)
+	if !reflect.DeepEqual(before, after) || !slices.Equal(oldSignals, newSignals) {
+		t.Fatal("inbox rows or signals differ")
+	}
+}

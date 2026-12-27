@@ -2698,6 +2698,7 @@ dialect	./internal/store	TestIssueAutomationNumbering
 dialect	./internal/store	TestIssueBatchContentDifferential
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership
+dialect	./internal/store	TestIssueBatchInboxPages
 dialect	./internal/store	TestIssueBatchNotificationRetry
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
