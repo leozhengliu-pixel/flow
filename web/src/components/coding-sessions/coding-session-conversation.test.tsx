@@ -357,7 +357,7 @@ describe('composer', () => {
     announceSessionChange(viewer.id)
     clearSessionCaches(teammate.id)
     const back = renderConversation(idle)
-    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Next', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) }))
+    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Next', undefined, [], { workspace: 'workspace', idempotencyKey: expect.stringMatching(/^q-/) }))
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull())
     back.unmount()
     renderConversation(idle)
@@ -442,20 +442,27 @@ describe('composer', () => {
     const key = JSON.stringify([data.workspace.urlKey, viewer.id])
     writeQueuedMessages(key, 'cs-1', [{ id: 'q-stable', text: 'Earlier', createdAt: '' }])
     const keys: (string | null)[] = []
+    const workspaces: (string | null)[] = []
+    const oldPath = window.location.href
+    onTestFinished(() => window.history.replaceState(null, '', oldPath))
+    window.history.replaceState(null, '', '/' + data.workspace.urlKey)
     const replies = [408, 409, 425, 429, 503, 200]
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      workspaces.push(new Headers(init.headers).get('X-Workspace-Key'))
       keys.push(new Headers(init.headers).get('Idempotency-Key'))
       const status = replies.shift()
       return Response.json(status === 200 ? makeSession() : {}, { status, headers: { 'Retry-After': '31' } })
     }))
     renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    window.history.replaceState(null, '', '/other')
     for (let i = 1; i <= 5; i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
       expect(keys).toHaveLength(i)
       await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     }
     expect(keys).toEqual(Array(6).fill('q-stable'))
+    expect(workspaces).toEqual(Array(6).fill(data.workspace.urlKey))
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
@@ -482,7 +489,7 @@ describe('composer', () => {
     expect(queue).toHaveTextContent(message.text)
     await act(async () => within(queue).getByRole('button', { name: 'Send' }).click())
     expect(api.promptCodingSession).toHaveBeenCalledTimes(2)
-    expect(api.promptCodingSession).toHaveBeenLastCalledWith('cs-1', message.text, undefined, files, { idempotencyKey: message.id })
+    expect(api.promptCodingSession).toHaveBeenLastCalledWith('cs-1', message.text, undefined, files, { workspace: data.workspace.urlKey, idempotencyKey: message.id })
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
@@ -548,7 +555,7 @@ describe('composer', () => {
     expect(within(screen.getByRole('list', { name: 'Queued messages' })).getByText('Also update the docs')).toBeVisible()
     expect(api.promptCodingSession).not.toHaveBeenCalled()
     view.rerender(<I18nProvider><CodingSessionConversation session={makeSession({ state: 'complete', phase: 'idle', version: 2 })} data={data} onChange={vi.fn()}/></I18nProvider>)
-    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Also update the docs', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) }))
+    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Also update the docs', undefined, [], { workspace: 'workspace', idempotencyKey: expect.stringMatching(/^q-/) }))
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull())
   })
 
@@ -575,7 +582,7 @@ describe('composer', () => {
     await user.click(within(list).getAllByRole('button', { name: 'Remove from queue' })[0])
     expect(within(list).queryByText('one')).toBeNull()
     await user.click(within(list).getByRole('button', { name: 'Send' }))
-    expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'two', undefined, [], { idempotencyKey: expect.stringMatching(/^q-/) })
+    expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'two', undefined, [], { workspace: 'workspace', idempotencyKey: expect.stringMatching(/^q-/) })
   })
 
   it('sends immediately with ⌘⇧Enter while the agent works', async () => {

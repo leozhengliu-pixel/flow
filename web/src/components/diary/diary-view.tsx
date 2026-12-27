@@ -102,7 +102,7 @@ export function DiaryView({
     if (isEmptyDiaryContent(content)) {
       try {
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
-        await deleteDocument(entry.id)
+        await deleteDocument(entry.id, data.workspace.urlKey)
         setEntries(current => current.filter(item => item.id !== entry.id))
         setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
@@ -117,7 +117,7 @@ export function DiaryView({
         expectedVersion: entry.document.version ?? 0,
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
-      })
+      }, data.workspace.urlKey)
       setEntries(current => current.map(item => (item.id === entry.id ? toDiaryEntry(updated) : item)))
       const next = latest.current[id]
       setDraft(id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })

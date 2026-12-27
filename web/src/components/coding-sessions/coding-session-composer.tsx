@@ -116,7 +116,7 @@ export type CodingComposerProps = {
   busy: boolean
   request?: ComposerRequest
   /** Sends a message (with its files); false when it failed and should stay. Flow infers the turn's write scope from the text. */
-  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void, turn?: { idempotencyKey: string }) => Promise<boolean>
+  onSend: (text: string, files: AgentMessageAttachment[], onFailure?: (error: unknown) => void, turn?: { idempotencyKey: string; workspace: string }) => Promise<boolean>
   onStop: () => void
   onApprove: (reject: boolean) => Promise<void>
 }
@@ -175,7 +175,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
       }
       setPause({ message, delay: Math.max(5000, delay) })
     }
-    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id })) queue.remove(message.id)
+    if (localViewer === data.viewer.id && await onSend(message.text, message.files ?? [], failed, { idempotencyKey: message.id, workspace: data.workspace.urlKey })) queue.remove(message.id)
   }
   // Queued messages go out one at a time once the agent is idle.
   useEffect(() => {
