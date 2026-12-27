@@ -15,7 +15,8 @@ export const positionMigration = () => ({
         const singleRun = ({_start: item}) =>
           item && !item.right && !item.deleted && item.content instanceof Y.ContentString ? item : null;
         const getPositionContent = (fragment, doc, step)`)
-      .replace('getPositionContent(binding.type, transaction.before)', 'getPositionContent(binding.type, transaction.before, transaction.steps.length === 1 && transaction.steps[0])')
+      .replace('getPositionContent(binding.type, transaction.before)', `getPositionContent(binding.type, transaction.before,
+        !transaction.getMeta("appendedTransaction") && transaction.steps.length === 1 && transaction.steps[0])`)
       // A single insertion maps every code unit outside its paragraph by the same delta.
       .replace('const text = getTextCharacters(shared, offset);', `
         const item = singleRun(shared);
@@ -49,7 +50,11 @@ export const positionMigration = () => ({
                 block.length !== 1 || node.childCount !== 1 || !node.firstChild.isText) return;
             blocks.set(pos + 1, [block.get(0), node.firstChild.text]);
           });
+          // Earlier unsynchronized edits can leave other source characters needing the same destinations.
+          let end = 0;
           const valid = plan.characters.every(c => {
+            if (c.position === null || c.position < end) return false;
+            end = c.position + (c.run?.length ?? 1);
             if (!c.run) return true;
             const [text, value] = blocks.get(c.position) || [];
             if (!(text instanceof Y.XmlText) || text._item.id !== c.type || value !== c.run) return false;
