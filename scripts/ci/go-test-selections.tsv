@@ -920,6 +920,7 @@ dialect	./cmd/server	TestMCPIssueCatalogRows
 dialect	./cmd/server	TestMCPIssueListsAdmitWrite
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
+dialect	./cmd/server	TestMCPRunProjectRetryWarning
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
@@ -1049,6 +1050,7 @@ dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
+dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
@@ -1119,6 +1121,7 @@ dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
 dialect	./cmd/server	TestPublicMCPReadDeadline
 dialect	./cmd/server	TestPublicMCPSlotDeadline
+dialect	./cmd/server	TestPublicMCPWorkflowDeadline
 dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
@@ -2814,6 +2817,7 @@ dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueSettingsAuditSingleConnection
 dialect	./internal/store	TestIssueSettingsInlineConnection
 dialect	./internal/store	TestIssueSettingsPeerChange
+dialect	./internal/store	TestIssueSettingsPublication
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention

@@ -142,3 +142,25 @@ func TestPublicMCPDeadlineScope(t *testing.T) {
 		}
 	})
 }
+
+func TestPublicMCPWorkflowDeadline(t *testing.T) {
+	s, actor := publicToolLimitFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		s.toolCallLimiter = newToolCallLimiter(1)
+		release := s.store.HoldLegacyViewLaneForTesting()
+		timer := time.AfterFunc(61*time.Second, release)
+		defer func() {
+			if timer.Stop() {
+				release()
+			}
+		}()
+		start := time.Now()
+		reply := publicLimitCall(t, t.Context(), s, actor, "list_issues", map[string]any{"state": "Todo"})
+		if elapsed := time.Since(start); elapsed != time.Minute || len(s.toolCalls().slots) != 0 || s.store.LegacyViewWaitingForTesting() != 0 {
+			t.Fatalf("workflow lookup released its slot after %v", elapsed)
+		}
+		if got := mcpToolErrorText(t, reply); got != "The tool timed out. Please retry." {
+			t.Fatal(got)
+		}
+	})
+}

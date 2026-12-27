@@ -131,3 +131,72 @@ func TestIssueSettingsPeerChange(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueSettingsPublication(t *testing.T) {
+	for _, mode := range []string{"audit", "current", "reloaded", "replaced", "behind"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			ctx := ContextWithActor(t.Context(), f.data.Viewer)
+			before, err := view.retainMetadataLogicalSource(ctx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer before.Release()
+			installed := before
+			if mode == "audit" {
+				if err := writeAccountAudit343(ctx, view, ws, "cha_only"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				seen := false
+				prior := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+					capture := tx.metadataCommitStamps[ws]
+					if capture == nil || seen {
+						return
+					}
+					seen = true
+					if capture.recordFenced || capture.base == nil || *capture.base != before.Stamp() {
+						t.Error("connection write needs the strict base stamp")
+					}
+					switch mode {
+					case "behind":
+						before.behind.Store(true)
+					case "reloaded", "replaced":
+						data, stamp := f.data, before.Stamp()
+						if mode == "replaced" {
+							data.Workspace.ID, stamp.workspaceID = "replacement", "replacement"
+						}
+						next, err := captureMetadataLogicalSource(ctx, data, stamp)
+						if err != nil {
+							t.Fatal(err)
+						}
+						view.installMetadataLogicalSource(ws, next)
+						installed = next
+					}
+				}})
+				defer f.db.commitHooks.Store(prior)
+				if err := writeConnection343(ctx, view, ws); err != nil || !seen {
+					t.Fatalf("connection commit observed=%t err=%v", seen, err)
+				}
+			}
+			got, err := view.retainMetadataLogicalSource(ctx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Release()
+			if mode == "current" {
+				if got == before || got.Stamp().workspaceID != before.Stamp().workspaceID || got.Stamp().revision <= before.Stamp().revision || got.behind.Load() {
+					t.Fatal("expected an exact connection update")
+				}
+			} else if got != installed {
+				t.Error("unexpected logical publication")
+			} else if mode == "audit" {
+				if got.behind.Load() {
+					t.Error("audit changed the metadata generation")
+				}
+			} else if mode != "replaced" && (!got.behind.Load() || !view.WorkspaceUnpublished(ws)) {
+				t.Error("missing catch-up after the install was declined")
+			}
+		})
+	}
+}

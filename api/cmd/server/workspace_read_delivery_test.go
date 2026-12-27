@@ -65,7 +65,7 @@ func TestWorkspaceReadAdmission(t *testing.T) {
 		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
 		for i, path := range []string{
 			"/api/viewer", "/api/agent/status", "/api/api-keys", "/api/workspaces/" + f.key + "/access-status",
-			"/api/pulse/unread", "/api/pulse/capabilities",
+			"/api/pulse/unread", "/api/pulse/capabilities", "/api/projects/" + project,
 			"/api/issue-records/visibility", "/api/agent-tasks?issueId=" + issue, "/api/issue-records/project-summary?projectId=" + project,
 		} {
 			method := http.MethodGet
@@ -283,4 +283,75 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 			}
 		}, 2, http.StatusForbidden)
 	})
+}
+
+func TestProjectDetailAdmissionRetry(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	path := "/api/projects/" + f.project(t, "Read admission", f.public)
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil)
+	previous := s.apiRateLimits()
+	defer func() { s.apiRateLimiter = previous }()
+	limits := defaultAPIRateLimitConfig()
+	limits.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 1}
+	buckets := &workspaceReadBuckets{}
+	s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+	passes := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
+		passes++
+		if r.Context().Value(issueReadSnapshotKey{}) == nil {
+			t.Error("expected a pinned detail")
+		}
+		if passes == 1 {
+			writeAuthorizationReadFailure(w, r, store.ErrResourceAccessChanged)
+			return
+		}
+		s.getProjectRecord(w, r)
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	req.Header.Set("X-Workspace-Key", f.key)
+	signedByKey(key)(req)
+	w := httptest.NewRecorder()
+	s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+	if passes != 2 || w.Code != http.StatusOK || buckets.pinned || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
+		t.Fatalf("passes=%d status=%d charged inside snapshot=%t charges=%d", passes, w.Code, buckets.pinned, len(buckets.keys))
+	}
+}
+
+func TestMCPRunProjectRetryWarning(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s, handler := f.peers.servers[0], f.host.Config.Handler
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WorkerSecret = true, true, testWorkerSecret
+	project := f.project(t, "Issue filter", f.public)
+	move := f.policyMoves(t)
+	_, token := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: f.key, SessionID: idgen.New("chat-"), Kind: store.AgentRunKindChat}, agentRunPrincipal{Mode: agentRunModeUser, UserID: f.data.Viewer.ID})
+	for _, changes := range []int{1, 2} {
+		logs := captureServerLogs(t)
+		checks := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "workspace_authz_epochs") && strings.Contains(query, "WHERE w.workspace_id=") && checks < changes {
+				checks++
+				move()
+			}
+		})
+		reply := callMCPReceipt(t, ctx, handler, token, "", "list_issues", map[string]any{"project": project})
+		if checks != changes {
+			t.Fatalf("expected %d policy moves, got %d", changes, checks)
+		}
+		if changes == 1 {
+			mcpSuccessfulReceipt(t, reply)
+		} else {
+			mcpToolErrorText(t, reply)
+		}
+		got := logs.String()
+		if strings.Count(got, "tool=list_issues") != changes-1 || strings.Count(got, "cause=access_changed") != changes-1 || strings.Contains(got, "mcp request failed") {
+			t.Errorf("unexpected warnings after %d policy moves", changes)
+		}
+	}
+	for _, err := range []error{store.ErrResourceAccessChanged, store.ErrAccessPolicyMoved} {
+		if got := requestErrorCode(err); got != "access_changed" {
+			t.Errorf("policy change category %q", got)
+		}
+	}
 }
