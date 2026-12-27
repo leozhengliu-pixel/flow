@@ -50,11 +50,13 @@ import { FlowGlyph } from '@/components/ui/menu-glyphs'
 export function ProjectActivity({ activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
   const workspaceId = issueData?.workspace.id
   const [linked] = useState(() => linkedDraft(drafts, project.id, workspaceId, 'comment', 'project_update'))
-  const parentDrafts = useMemo(() => ({
+  const availableDrafts = useMemo(() => ({
     comment: drafts.find(item => item.type === 'comment' && item.resourceId === project.id && (item.metadata?.resourceType ?? 'issue') === 'project' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', project.id, workspaceId),
     project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id, workspaceId),
     ...(linked && !wasDiscardedDraft(serverDraftId(linked)) && { [linked.type]: linked }),
   }), [drafts, linked, project.id, workspaceId])
+  // Bind autosave to the draft shown on open or tab selection, even when the list refreshes.
+  const [parentDrafts, setParentDrafts] = useState(availableDrafts)
   const selectedDraft = linked ?? parentDrafts.comment ?? parentDrafts.project_update
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => selectedDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
@@ -183,7 +185,8 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
-    const saved = parentDrafts[nextType]
+    const saved = availableDrafts[nextType]
+    setParentDrafts(current => ({ ...current, [nextType]: saved }))
     const nextDraft = draftAutosaves[nextType].latest ?? (wasDiscardedDraft(serverDraftId(saved)) ? undefined : saved)
     setComposerMode(next)
     setEditorKey(key => key + 1)
