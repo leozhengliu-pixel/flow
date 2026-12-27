@@ -53,6 +53,8 @@ import (
 // migrated writer it selects explicitly, or a bounded projection; running it
 // COLD would turn its bounded reads into whole-workspace legacy views.
 var reviewed = map[string]string{
+	"server/server.validateIssueRead -> server/server.retryIssueRead: unknown selector read.detached": "endRealtimeSessionRead saves the live request context returned by IssueReadSnapshot.End. " +
+		"BeginIssueReadSnapshot captured r.Context() before the transaction. The synchronous retry retains request cancellation and the route's COLD scope, if any.",
 	"server/main -> server/server.runRecurringIssueScheduler: background context.Background()": "HOT ticker on shutdownSignal. " +
 		"Its only store needs are createRecurringOccurrence (issue.created with store.ContextWithRecurringOccurrenceWrite: mutateBoundedRecurringOccurrence) " +
 		"and normalizeRecurringIssueTiming (issue.updated with store.ContextWithIssueRecurrenceTimingMutation: mutateBoundedIssueRecurrenceTiming), " +
@@ -93,6 +95,8 @@ const openStage = "Startup stages hold the schema lock. Pending data migrations 
 // (runCoding), and store sinks run on the context of the write that fires
 // them.
 var backgroundCOLDContextCallbacks = map[string]string{
+	"store/SQLiteStore.WorkspaceAccessStatus": "server.workspaceAccessStatus calls lookup synchronously with r.Context(). " +
+		"withColdMetadataRouteMux wraps GET /api/workspaces/{workspaceKey}/access-status in store.WithColdScope through delivery. Pinned reads use IssueReadSnapshot.WorkspaceAccessStatus.",
 	"store/SQLiteStore.migrateIssueCollections":         openStage,
 	"store/SQLiteStore.migrateWorkspaceMetadataRecords": openStage,
 	"store/SQLiteStore.migrateIssueListProjection":      openStage,
