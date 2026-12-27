@@ -1,5 +1,5 @@
 import { currentWriteSession } from '@/lib/api-client'
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Flag, MessageCircle, MoreHorizontal, Paperclip, SmilePlus, Trash2, X } from 'lucide-react'
@@ -289,7 +289,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     {phone && composerMode === 'update' && <div className="project-activity__tools"><button className="project-activity__agent" onClick={() => setAgentOpen(true)} type="button"><AgentWriteIcon size={14}/>{t('Write with Agent')}</button></div>}
 
     <Dialog.Root onOpenChange={open => { if (!open) setDeleteTarget(undefined) }} open={Boolean(deleteTarget)}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__delete-dialog project-activity__delete-dialog"><Dialog.Title>Delete this project update?</Dialog.Title><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button autoFocus className="is-danger" onClick={() => deleteTarget && void onDeleteUpdate(project.id, deleteTarget.id).then(() => setDeleteTarget(undefined))} type="button">Delete</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
-    <EditUpdateDialog key={editing?.id ?? 'edit-closed'} onOpenChange={open => { if (!open) setEditing(undefined) }} open={Boolean(editing)} update={editing} onSave={async (updateId, input) => { await onUpdateProjectUpdate(project.id, updateId, input); setEditing(undefined) }}/>
+    <EditUpdateDialog key={editing?.id ?? 'edit-closed'} onOpenChange={open => { if (!open) setEditing(undefined) }} open={Boolean(editing)} update={editing} onSave={async (updateId, input) => { await onUpdateProjectUpdate(project.id, updateId, input) }}/>
   </div>
   </ActivityPage>
 }
@@ -519,7 +519,16 @@ function activityLabel(event: ProjectDetailProps['activities'][number], t: (text
 function EditUpdateDialog({ onOpenChange, onSave, open, update }: { onOpenChange: (open: boolean) => void; onSave: (id: string, input: { body?: string; health?: Project['health'] }) => Promise<void>; open: boolean; update?: ProjectUpdate }) {
   const [body, setBody] = useState(update?.body ?? '')
   const [health, setHealth] = useState<Project['health']>(update?.health ?? 'onTrack')
-  const save = () => { if (update && body.trim()) void onSave(update.id, { body: body.trim(), health }) }
+  const pending = useRef<symbol | undefined>(undefined)
+  useLayoutEffect(() => () => { pending.current = undefined }, [body, health])
+  const save = () => {
+    if (!update || !body.trim()) return
+    const attempt = Symbol()
+    pending.current = attempt
+    void onSave(update.id, { body: body.trim(), health }).then(() => {
+      if (pending.current === attempt) onOpenChange(false)
+    })
+  }
   return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__form-dialog project-activity__edit-dialog" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}><Dialog.Title>Edit update</Dialog.Title><div className="project-activity__edit-health">{PROJECT_HEALTHS.slice(0,3).map(option => <button className={health === option.id ? 'is-active' : ''} key={option.id} onClick={() => setHealth(option.id)} type="button">{option.label}</button>)}</div><MentionTextField autoFocus ariaLabel="Edit project update" className="project-activity__edit-body" onChange={setBody} onSubmit={save} value={body}/><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button className="is-primary" disabled={!body.trim()} onClick={save} type="button">Save update</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 

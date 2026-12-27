@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving a project update leaves the editor open if you make another edit or reopen it before the save finishes.
 - Posting a comment on a project update keeps the next comment you type while the first one sends.
 - Initiative comments and updates open the latest draft even when two saves land in the same millisecond.
 - Switching between Comment and Update on an initiative keeps the draft you opened from Drafts, even when another draft is newer.
