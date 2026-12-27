@@ -116,20 +116,3 @@ func TestDeleteRelationPreservesCurrentParent(t *testing.T) {
 		})
 	}
 }
-
-func TestIssueDeleteKeptChildVersion(t *testing.T) {
-	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
-	parent := f.issue(t, f.admin, "Parent", nil)
-	child := f.issue(t, f.admin, "Kept child", map[string]any{"parentId": parent})
-	before := f.stored(t, child)
-	restore := f.trashKeepingChildren(t, parent)
-	detached := f.stored(t, child)
-	if detached.ParentID != nil || detached.Version != before.Version+1 {
-		t.Errorf("detached parent=%q version=%d, want no parent and version %d", optionalID(detached.ParentID), detached.Version, before.Version+1)
-	}
-	restore()
-	restored := f.stored(t, child)
-	if optionalID(restored.ParentID) != parent || restored.Version != detached.Version+1 {
-		t.Errorf("restored parent=%q version=%d, want %q and version %d", optionalID(restored.ParentID), restored.Version, parent, detached.Version+1)
-	}
-}

@@ -7,12 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Agent issue lists follow the workspace customer request setting.
-- Keeping sub-issues when deleting a parent updates their versions on both deletion and restore.
-- Agent issue lists return the same milestone details when the projectMilestone field is requested.
-- Agent issue details show the milestone name and ID from the linked project.
-- Issue lists requested by agents count each active customer request, including multiple requests from one customer.
 - Recents keeps the latest visit when two tabs open the same project.
+- Agents get the milestone and the number of active customer requests with an issue, in lists and details.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.
