@@ -30,13 +30,12 @@ import (
 // the workspace the creation fails: a workspace a restart would refuse is
 // never served.
 func (s *SQLiteStore) createResidentWorkspace(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed) (domain.Bootstrap, error) {
-	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+	if err := s.writeMu.LockContext(ctx); err != nil {
 		return domain.Bootstrap{}, err
 	}
+	defer s.writeMu.Unlock()
 	persisted := false
 	data, err := s.createWorkspaceLocked(ctx, name, urlKey, region, seed, &persisted)
-	s.mu.Unlock()
-	defer s.writeMu.Unlock()
 	// Install committed metadata even when a later membership write fails.
 	// A creation refused before the commit installs nothing.
 	if !persisted {

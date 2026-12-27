@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue reads can finish while workspace creation waits for a database connection.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
 - Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
