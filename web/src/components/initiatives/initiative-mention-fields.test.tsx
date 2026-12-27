@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Editor } from '@tiptap/core'
+import { editorViewport } from '@/test/editor-viewport'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
 import { announceSessionChange } from '@/lib/local-store-db'
 import { clearComposerDraft, writeComposerDraft } from '@/lib/composer-drafts'
@@ -370,6 +372,28 @@ describe('initiative description', () => {
 })
 
 describe('updates floating panel', () => {
+  it('opens only the nearby update editors and keeps distant text available', () => {
+    const show = editorViewport()
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    const updates = Array.from({ length: 20 }, (_, i) => ({
+      id: String(i), initiativeId: initiative.id, body: `**Status ${i}**`, health: 'onTrack' as const,
+      createdAt: '2026-10-01T00:00:00Z', user: viewer, comments: [], reactions: {}, attachments: [],
+    }))
+    try {
+      render(<MentionShell data={data}><UpdatesFloatingPanel initiative={initiative} viewer={viewer} updates={updates}
+        open onClose={vi.fn()} onOpenActivity={vi.fn()} onCreateUpdate={vi.fn()} onUpdate={vi.fn()}/></MentionShell>)
+      const first = screen.getByText('Status 0').closest('article')!
+      const last = screen.getByText('Status 19').closest('article')!
+      expect(mounts).not.toHaveBeenCalled()
+      show([first])
+      expect(mounts).toHaveBeenCalledTimes(1)
+      expect(last.querySelector('p strong')).toHaveTextContent('Status 19')
+      show([last])
+      show([first])
+      expect(mounts).toHaveBeenCalledTimes(2)
+    } finally { mounts.mockRestore() }
+  })
+
   it('posts a new update with mentions as markdown links, and lists posted updates with chips', async () => {
     const user = userEvent.setup()
     const onCreateUpdate = vi.fn().mockResolvedValue({})

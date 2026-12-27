@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The floating initiative updates panel opens faster with long lists.
 - Opening updates from the initiative list keeps distant text available without starting every editor.
 - Long document comment threads open faster while keeping all replies searchable.
 - Project update previews open faster, including updates with long comment threads.
