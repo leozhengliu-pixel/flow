@@ -237,3 +237,52 @@ it('resets the five-page allowance on new visible rows and waits on failure', as
     vi.restoreAllMocks()
   }
 })
+
+const displayKey = 'flow.inbox.display-options'
+function otherTab(priorityInbox: boolean) {
+  const newValue = JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), priorityInbox })
+  localStorage.setItem(displayKey, newValue)
+  fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue }))
+}
+
+async function renderSettings(values = {}) {
+  const { PersonalSettings } = await import('../settings/personal-settings')
+  const data = makeBootstrap({ userSettings: {}, integrationConnections: [] })
+  const setValue = vi.fn()
+  const view = render(<I18nProvider><PersonalSettings page="notifications" data={data} values={values} setValue={setValue} onNavigate={vi.fn()} onReload={vi.fn()} onBack={vi.fn()} onCustomizeSidebar={vi.fn()}/></I18nProvider>)
+  return { ...view, setValue, toggle: screen.getByRole('checkbox', { name: 'Priority inbox' }) }
+}
+
+it('shares the Notifications switch with Inbox and follows another tab without changing read options', async () => {
+  const settings = await renderSettings()
+  await userEvent.click(settings.toggle)
+  expect(settings.setValue).not.toHaveBeenCalled()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ showRead: false, priorityInbox: true })
+  settings.unmount()
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([unread[0], other, { ...unread[1], readAt: READ_AT }]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  otherTab(false)
+  expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+})
+
+it('reflects Inbox changes and storage events in Notifications', async () => {
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  fireEvent.keyDown(window, { key: 'V', shiftKey: true })
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'Enable priority inbox' }))
+  view.unmount()
+  const { toggle } = await renderSettings()
+  expect(toggle).toBeChecked()
+  otherTab(false)
+  expect(toggle).not.toBeChecked()
+})
+
+it('keeps an existing Settings choice when there is no saved Inbox switch', async () => {
+  localStorage.removeItem(displayKey)
+  const { toggle } = await renderSettings({ priorityInbox: true })
+  expect(toggle).toBeChecked()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true })
+})
