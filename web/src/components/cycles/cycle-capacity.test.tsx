@@ -8,10 +8,11 @@ import type { Cycle, Issue, Team, TeamSettings } from '@/types/flow'
 import { cycleStats } from './cycle-model'
 import { CyclePlanning } from './cycle-planning'
 import { cyclePlanningDays, cyclePlanningRows } from './cycle-planning-model'
+import { useCycleGraph } from './use-cycle-graph'
 import { CyclesPage } from './cycles-page'
 
 const graphState = vi.hoisted(() => ({ graph: undefined as unknown }))
-vi.mock('./use-cycle-graph', () => ({ useCycleGraph: () => ({ graph: graphState.graph }) }))
+vi.mock('./use-cycle-graph', () => ({ useCycleGraph: vi.fn(() => ({ graph: graphState.graph })) }))
 
 const team = { id: 'team-1', key: 'TST', name: 'Test team', color: '#5e6ad2' } as Team
 const fibonacci = { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings
@@ -25,6 +26,27 @@ function page(estimateSettings?: TeamSettings) {
 }
 
 describe('cycle capacity and scope', () => {
+  it('refreshes the card graph when dates or estimate settings change with identical totals', () => {
+    const current = { ...cycle1, status: 'current' as const }
+    const card = (cycle: Cycle, estimateSettings = fibonacci) =>
+      <I18nProvider><CyclesPage cycles={[cycle]} issues={[]} team={team} estimateSettings={estimateSettings} settings={{ enabled: true, durationWeeks: 2, cooldownWeeks: 2, upcomingCount: 1 }} onOpen={vi.fn()} onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onUpdateSettings={vi.fn()} onReload={vi.fn()} onOpenSidebar={vi.fn()}/></I18nProvider>
+    const view = render(card(current))
+    const key = () => vi.mocked(useCycleGraph).mock.lastCall?.[1]
+    const initial = key()
+    for (const next of [
+      card({ ...current, startsAt: '2026-11-03T00:00:00Z' }),
+      card({ ...current, endsAt: '2026-11-16T00:00:00Z' }),
+      card(current, { ...fibonacci, estimateType: 'notUsed' }),
+      card(current, { ...fibonacci, estimateAllowZero: true }),
+      card(current, { ...fibonacci, estimateCountUnestimated: false }),
+    ]) {
+      view.rerender(next)
+      expect.soft(key()).not.toEqual(initial)
+    }
+    view.rerender(card(current, { ...fibonacci }))
+    expect(key()).toEqual(initial)
+  })
+
   it('keeps completed cycle phone charts, metrics and navigation data-driven', async () => {
     const onOpen = vi.fn(), completed = { ...cycle1, status: 'completed' as const }
     render(<I18nProvider><CyclesPage cycles={[completed, cycle2]} issues={issues} team={team} estimateSettings={fibonacci} settings={{ enabled: true, durationWeeks: 2, cooldownWeeks: 2, upcomingCount: 1 }} onOpen={onOpen} onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onUpdateSettings={vi.fn()} onReload={vi.fn()} onOpenSidebar={vi.fn()}/></I18nProvider>)
