@@ -104,6 +104,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         const selected = new Map(rows.map(row => [row.id, row]))
         const changes = teamEstimateChanges(data, [...selected.values()], value)
         const versions = rows.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined)
+          .map(({ id, version }) => ({ id, version: Math.max(version, issuesById.get(id)?.version ?? 0) }))
         const results = await Promise.allSettled(changes.map(({ ids, estimate }) => onUpdateIssues(ids, { estimate }, versions)))
         for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
         if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', () => String(selected.size)))
