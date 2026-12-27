@@ -399,7 +399,9 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 		}
 	}
 	for _, notification := range links.Notifications {
-		if !slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == notification.ID }) {
+		if !slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
+			return item.ID == notification.ID && issueDeleteNotificationKey(item) == issueDeleteNotificationKey(notification)
+		}) {
 			data.Notifications = append(data.Notifications, notification)
 		}
 	}

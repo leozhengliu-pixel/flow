@@ -552,3 +552,64 @@ func TestIssueDeleteDescendantScope(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueDeleteDescendantEndpointBudget(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	ws, id := f.data.Workspace.URLKey, f.selection.ID
+	if err := f.store.MutateWorkspace(WithColdWork(t.Context(), "family fixture"), ws, "test.links", id, nil, func(d *domain.Bootstrap) error {
+		child, other := d.Issues[0], d.Issues[0]
+		child.ID, child.Identifier, child.Number, child.ParentID = "child", "CH-2", child.Number+1, &id
+		other.ID, other.Identifier, other.Number = "outside", "CH-3", other.Number+2
+		child.Relations = []domain.IssueRelation{{ID: "link", IssueID: child.ID, RelatedIssueID: other.ID, Type: "related"}}
+		other.Relations = []domain.IssueRelation{{ID: "link", IssueID: other.ID, RelatedIssueID: child.ID, Type: "related"}}
+		d.Issues = append(d.Issues, child, other)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.store)
+	now := time.Now().UTC()
+	old := domain.ActivityEvent{ID: "old", CreatedAt: now, Metadata: domain.ActivityMetadata{"description": strings.Repeat("x", 6<<20)}}
+	if err := writeContentRecord(t.Context(), tx, ws, "activity", "outside", old); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.SetMetadataWorkLimitForTesting(16 << 20)()
+	// Confirm that selecting this history alone exceeds the deletion budget.
+	read := beginFenceTx(t, f.store)
+	rows := f.store.newIssueChildContentRows(read, ws)
+	_, err := rows.loadMutationScope(t.Context(), []string{"outside"})
+	rows.Close()
+	read.Rollback()
+	if !errors.Is(err, ErrMetadataWorkBudget) {
+		t.Fatalf("outside history admission: %v", err)
+	}
+	ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), f.data.Viewer), id)
+	owner := &ResourceRead{store: f.store}
+	defer owner.Close()
+	err = f.store.DeleteIssueScoped(owner.metadataOutputContext(ctx), ws, f.selection, map[string]string{"id": id},
+		func(domain.Bootstrap, domain.Issue) bool { return true },
+		func(d *domain.Bootstrap, children []string) error {
+			if !slices.Equal(children, []string{"child"}) || len(d.Issues) != 3 || len(d.Activities["outside"]) != 0 {
+				return errors.New("unexpected deletion inputs")
+			}
+			for _, removed := range []string{"child", id} {
+				d.Trash = append(d.Trash, domain.TrashEntry{ID: "trash_" + removed, ResourceType: "issue", ResourceID: removed, DeletedAt: now})
+				delete(d.Activities, removed)
+			}
+			d.Issues = slices.DeleteFunc(d.Issues, func(issue domain.Issue) bool { return issue.ID != "outside" })
+			d.Issues[0].Relations = nil
+			d.Activities = map[string][]domain.ActivityEvent{"outside": {{ID: "new", CreatedAt: now.Add(time.Second)}}}
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := beginFenceTx(t, f.store)
+	history, err := scopedContent[domain.ActivityEvent](t.Context(), verify, ws, "activity", []string{"outside"})
+	if got := history["outside"]; err != nil || len(got) != 2 || got[0].ID != "old" || got[1].ID != "new" {
+		t.Fatalf("outside history length=%d, err=%v", len(got), err)
+	}
+}

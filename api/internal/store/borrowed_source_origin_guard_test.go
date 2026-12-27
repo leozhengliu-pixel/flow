@@ -197,7 +197,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
-		"issue_field_history.go": "c6b538a753b2fa4abb3885260af09cad914c71a540fd455b2d97c7dce2ed5b1c",
+		"issue_field_history.go": "3d9ec76b71f78059d68047f140a3e5bdca26833881740ead502df5135a39a2ac",
 		"issue_query.go":         "41c424dae73ce88b3d2c5dbe2e39058bfc1e429f110ce1d2cb76c1f09813836e",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
@@ -274,7 +274,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "ec7bbf443614e809ccdb1db7e59c0e8e0d88ef4e9a3a42e02cb79c5f4f9e4ef4",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "45e67c80ed543f8519cd03c82f6cf5d748f5fd03d9382ff4fc6d27e4a72a5ff5",
-		"database.go":                                         "dd12a26de5241498c28b71866d5c90026607a338ba5bd03302c1c150fa216a0f",
+		"database.go":                                         "a377dd818ac07ff043ba84da2739b445095065b175734473ae780d534514ba10",
 		"issue_access_metadata.go":                            "719a52bbd06adb8e2f3c050c489162df0434afc678ee3d690bc5f07edb2f95f7",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
@@ -322,7 +322,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "c0045ab4efd52a85f19ed4d2c698e58cd0a36acb050054cf9c9fcc384381ea1d",
+		"cycle_schedule_write.go":        "245353647ae4008e4989e95a77baa8fcccbdb11777002db4335eeaea91abc530",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

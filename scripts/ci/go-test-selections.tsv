@@ -818,6 +818,7 @@ dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
 dialect	./cmd/server	TestIssueDeleteCoordinatedFamily
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointBatches
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointEdit
+dialect	./cmd/server	TestIssueDeleteDescendantEndpointNotifications
 dialect	./cmd/server	TestIssueDeleteDescendantRelations
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
@@ -2813,6 +2814,7 @@ dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCanceledBeforeWrite
 dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
+dialect	./internal/store	TestIssueDeleteDescendantEndpointBudget
 dialect	./internal/store	TestIssueDeleteDescendantScope
 dialect	./internal/store	TestIssueDeleteFamilyRetryReservation
 dialect	./internal/store	TestIssueDeleteHeaderDifferential

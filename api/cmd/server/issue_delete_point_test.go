@@ -245,3 +245,106 @@ func TestIssueDeletePreparedSessionRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueDeleteDescendantEndpointNotifications(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			base := resourceAccessScaleFixture(t, repo)
+			ws := base.data.Workspace.URLKey
+			f := parentRelationFixture{initiativeLinkFixture: initiativeLinkFixture{
+				scalePlatformFixture: base, key: ws, public: base.data.Teams[0].ID,
+			}}
+			parent := f.issue(t, f.admin, "Parent", nil)
+			child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+			other := f.issue(t, f.admin, "Outside", nil)
+			f.relate(t, child, "related", other)
+			ctx := workspaceFixtureContext(t.Context())
+			const notice = "shared-notice"
+			if err := repo.MutateWorkspace(ctx, ws, "test.links", child, nil, func(d *domain.Bootstrap) error {
+				for _, id := range []string{child, other} {
+					d.Notifications = append(d.Notifications, domain.Notification{ID: notice, IssueID: id,
+						SourceType: "issue", SourceID: id, RecipientID: d.Viewer.ID, Actor: d.Viewer, CreatedAt: time.Now().UTC()})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want ...string) domain.Bootstrap {
+				t.Helper()
+				d, ok := repo.BootstrapForContext(ctx, ws)
+				var got []string
+				for _, item := range d.Notifications {
+					if item.ID == notice {
+						got = append(got, item.IssueID)
+					}
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !ok || !slices.Equal(got, want) {
+					t.Fatalf("notification resources %v, want %v", got, want)
+				}
+				return d
+			}
+			check(child, other)
+			seen := false
+			request := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if !strings.Contains(q, "workspace_content_records") {
+					return
+				}
+				for _, arg := range args {
+					if b, ok := arg.([]byte); ok {
+						arg = string(b)
+					}
+					if arg == other {
+						t.Errorf("outside issue in content statement %s", q)
+					}
+					seen = seen || arg == child
+				}
+			})
+			r := scaleSmallReadRequest(base, "/api/issue-records/"+parent).WithContext(request)
+			r.Method = http.MethodDelete
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if w.Code != http.StatusNoContent || !seen {
+				t.Fatalf("delete status=%d observed child content=%t", w.Code, seen)
+			}
+			d := check(other)
+			var root string
+			saved := false
+			for _, entry := range d.Trash {
+				switch entry.ResourceID {
+				case parent:
+					root = entry.ID
+				case child:
+					saved = entry.Links != nil && slices.ContainsFunc(entry.Links.Notifications, func(n domain.Notification) bool {
+						return n.ID == notice && n.IssueID == child
+					})
+				}
+			}
+			if root == "" || !saved {
+				t.Fatal("missing family trash or child notification")
+			}
+			authRequest[any](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+root+"/restore", nil, ws, http.StatusOK)
+			check(child, other)
+
+			// Detaching a kept child changes its parentId checkpoint.
+			checkpoint := false
+			request = store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "workspace_content_records") && slices.Contains(args, any(child)) {
+					if !slices.Contains(args, any("issue_field_history")) {
+						t.Errorf("kept child in content statement %s", q)
+					}
+					checkpoint = checkpoint || strings.HasPrefix(q, "INSERT INTO workspace_content_records")
+				}
+			})
+			r = scaleSmallReadRequest(base, "/api/issue-records/"+parent+"?subIssues=keep").WithContext(request)
+			r.Method = http.MethodDelete
+			w = httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if w.Code != http.StatusNoContent || !checkpoint {
+				t.Fatalf("keep status=%d parent checkpoint=%t", w.Code, checkpoint)
+			}
+			check(child, other)
+		})
+	}
+}

@@ -232,6 +232,11 @@ func (s *SQLiteStore) recordIssueFieldHistory(ctx context.Context, tx *sqlTx, wo
 		for id, record := range records {
 			previous[id] = record.raw
 		}
+		if gone := tx.deletedParents; gone != nil {
+			skip := func(id string) bool { return !gone[optionalString(records[id].issue.ParentID)] }
+			ids = slices.DeleteFunc(ids, skip)
+			issues = slices.DeleteFunc(slices.Clone(issues), func(i domain.Issue) bool { return skip(i.ID) })
+		}
 	}
 	histories, err := scopedContentChunked[issueFieldHistory](ctx, tx, workspace, issueFieldHistoryKind, ids)
 	if err != nil {

@@ -656,6 +656,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			attempt.data.Issues = append(attempt.data.Issues, record.issue)
 		}
 		keys := scopedResourceKeys(scope.Resources, loaded)
+		if deleting {
+			keys, tx.deletedParents = sortedKeys(deletion.deleting), deletion.deleting
+		}
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
 		tx.beginIssueInbox()
 		content, err := attempt.content.loadMutationScope(ctx, keys)

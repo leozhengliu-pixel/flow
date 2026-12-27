@@ -177,6 +177,7 @@ type sqlTx struct {
 	signals             []notificationSignal
 	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
+	deletedParents      map[string]bool
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
