@@ -21,6 +21,7 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 		f := setupPolicyDifferential(t, repo)
 		ws := f.data.Workspace.URLKey
 		guest, author, outsider := f.principals[3].user, f.principals[2].user, f.principals[4].user
+		authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/workspaces/"+ws+"/teams/"+f.public+"/members/"+author.ID, map[string]any{"member": true, "role": "owner"}, "", http.StatusNoContent)
 		app := domain.User{ID: idgen.New("app_"), App: true, Active: true, AppTeamIDs: []string{f.public}}
 		id := idgen.New("mention_")
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "scale_p21.task_access", "", nil, func(data *domain.Bootstrap) error {
@@ -62,6 +63,11 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 			if allowed {
 				if err != nil || len(data.Projects) != 1 || data.Projects[0].IssueCount != 0 || data.ViewerRole != "guest" {
 					t.Fatalf("guest access count or role: %v", err)
+				}
+				if !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool {
+					return member.TeamID == f.public && member.UserID == author.ID && member.Role == "owner"
+				}) {
+					t.Fatal("missing comment author's team role")
 				}
 				project := &data.Projects[0]
 				comments := agentProjectComments(&data, store.ChildrenOf(project).Comments())
