@@ -63,7 +63,8 @@ type PostCommitPlan struct {
 	BatchLoops              bool
 	BatchID, BatchWorkspace string
 	DeleteRoot              string
-	ExtraDeletes            []*domain.DomainEvent
+	ExtraDeletes            []*issueDeleteEvent
+	encodeDelete            func(*issueDeleteEvent, any) error
 	Revocations             []domain.WebhookDelivery
 	projectDisplay          projectDisplayReceipt
 	event                   string

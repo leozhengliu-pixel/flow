@@ -557,7 +557,50 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 	return data, nil
 }
 
+type issueDeleteEvent struct {
+	domain.DomainEvent
+	realtime json.RawMessage
+}
+
+func (p *PostCommitPlan) AddIssueDelete(id string, payload any) error {
+	event := &issueDeleteEvent{DomainEvent: domain.DomainEvent{Type: "issue.deleted", AggregateID: id}}
+	var err error
+	if p.encodeDelete != nil {
+		err = p.encodeDelete(event, payload)
+	} else {
+		event.Payload, err = json.Marshal(payload)
+		event.realtime = enrichRealtimePayload(event.Payload, nil, event.Type)
+	}
+	if err == nil {
+		p.ExtraDeletes = append(p.ExtraDeletes, event)
+	}
+	return err
+}
+
+func (r *ResourceRead) issueDeleteRealtime(ctx context.Context, id string, raw json.RawMessage) (json.RawMessage, error) {
+	// A deleted issue has no postimage. The callback supplies its audience.
+	publication, err := r.store.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) { return nil, ctx.Err() }, id, false, raw, "issue.deleted", true)
+	if err != nil {
+		return nil, err
+	}
+	r.release = append(r.release, publication.Close)
+	return publication.RealtimePayload, nil
+}
+
 func (*issueDeleteImage) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
+	if plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan); plan != nil {
+		plan.encodeDelete = func(event *issueDeleteEvent, payload any) error {
+			raw, release, err := owner.store.encodeMetadataMutationPayload(ctx, payload)
+			if err != nil {
+				return err
+			}
+			owner.release = append(owner.release, release)
+			event.Payload = raw
+			event.realtime, err = owner.issueDeleteRealtime(ctx, event.AggregateID, raw)
+			return err
+		}
+		owner.release = append(owner.release, func() { plan.encodeDelete, plan.ExtraDeletes = nil, nil })
+	}
 	// The callback retains encoded issue preimages and captured links as trash.
 	return (&boundedDiscussionAttempt{owner: owner}).reserveCallback(ctx, data, payload)
 }

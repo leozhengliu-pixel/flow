@@ -404,8 +404,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		transferred := false
 		defer func() {
 			// The next attempt must not wait for room this lost one still holds.
-			rebind := deleting && errors.Is(err, ErrResourceAccessChanged)
-			if !transferred || !written && (rebind || errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
+			if !transferred || !written && (deleting || errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
 				attempt.Close()
 			}
 		}()
@@ -904,15 +903,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		// Large checkpoint events are projected from the authorized document
 		// by the realtime reader. The raw Yjs update has already been sent.
 		if deleting {
-			// The deletion callback stores the audience and deleted IDs in the
-			// payload. Its issue has no postimage, so never look for a matching
-			// nested ID in the rest of the workspace.
-			publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) { return nil, ctx.Err() }, aggregate, false, payloadRaw, eventType, true)
+			nextRealtime, err = attempt.owner.issueDeleteRealtime(ctx, aggregate, payloadRaw)
 			if err != nil {
 				return fmt.Errorf("issue delete publication: %w", err)
 			}
-			attempt.owner.release = append(attempt.owner.release, publication.Close)
-			nextRealtime = publication.RealtimePayload
 		} else if attemptWebhook || !largeDocumentInput && (fold == nil || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin) {
 			var eventPublication *metadataAggregatePublication
 			if createFence != nil {

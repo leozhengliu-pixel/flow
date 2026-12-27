@@ -310,6 +310,39 @@ func selectionWork(t *testing.T, f parentRelationFixture, ids []string) *httptes
 	return w
 }
 
+func TestIssueDeleteSelectionEventWork(t *testing.T) {
+	f := selectionFixture(t)
+	ids := selectionRows(t, f, 64)
+	repo := f.repository
+	before := repo.MetadataWorkUsedForTesting()
+	var live []string
+	repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+		if e.Type == "issue.deleted" {
+			if !bytes.Contains(e.Payload, []byte(`"deleted":true`)) {
+				t.Errorf("missing deletion marker for %s", e.AggregateID)
+			}
+			live = append(live, e.AggregateID)
+		}
+	})
+	// Each short event retains one page each for durable and live JSON.
+	retained := 0
+	stop := repo.ObserveMetadataWorkForTesting(func(_, bytes int, denied bool) {
+		if !denied && bytes == 8192+64 {
+			retained++
+		}
+	})
+	raw, _ := json.Marshal(map[string]any{"issueIds": ids})
+	r := httptest.NewRequest("POST", deleteSelectionPath, bytes.NewReader(raw))
+	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, deleteSelectionPath).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	stop()
+	if w.Code != 204 || !slices.Equal(live, ids) || retained < 2*len(ids) || repo.MetadataWorkUsedForTesting() != before {
+		t.Fatalf("status=%d live=%d retained=%d outstanding=%d", w.Code, len(live), retained, repo.MetadataWorkUsedForTesting()-before)
+	}
+}
+
 func TestIssueDeleteSelectionWork(t *testing.T) {
 	for _, n := range []int{100, 500, 1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {

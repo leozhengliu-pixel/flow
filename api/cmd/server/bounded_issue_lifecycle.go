@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -104,9 +103,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		postCommit.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: documentIDs, Before: time.Now().UTC()})
 		stageSuggestionPrune(postCommit, workspace, "issue", trashed)
 		if postCommit.DeleteRoot != "" {
-			raw, err := json.Marshal(map[string]any{"id": id, "issueIds": trashed, "issueAccess": access})
-			postCommit.ExtraDeletes = append(postCommit.ExtraDeletes, &domain.DomainEvent{Type: "issue.deleted", AggregateID: id, Payload: raw})
-			return err
+			return postCommit.AddIssueDelete(id, map[string]any{"id": id, "issueIds": trashed, "issueAccess": access})
 		}
 		postCommit.DeleteRoot = id
 		payload["id"], payload["issueIds"], payload["issueAccess"] = id, trashed, access

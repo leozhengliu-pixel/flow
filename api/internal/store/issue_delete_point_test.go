@@ -384,6 +384,39 @@ func TestIssueDeleteSessionInstallFailure(t *testing.T) {
 	f.check(t, 1, 1)
 }
 
+func TestIssueDeleteEventAttemptRelease(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	ctx, plan := WithPostCommitPlan(f.ctx, "issue.deleted")
+	stop := errors.New("stop after preparing output")
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		before := f.store.MetadataWorkUsedForTesting()
+		err := run()
+		if held := f.store.MetadataWorkUsedForTesting(); held != before || len(plan.ExtraDeletes) != 0 {
+			t.Errorf("failed attempt retained %d bytes and %d events", held-before, len(plan.ExtraDeletes))
+		}
+		return err
+	}))
+	err := f.remove(ctx, func(*domain.Bootstrap) error {
+		plan.Reset()
+		plan.DeleteRoot = f.selection.ID
+		before := f.store.MetadataWorkUsedForTesting()
+		if err := plan.AddIssueDelete("second", map[string]any{"id": "second", "issueAccess": strings.Repeat("a", 64<<10)}); err != nil {
+			return err
+		}
+		if held := f.store.MetadataWorkUsedForTesting() - before; held < 2*(64<<10) {
+			t.Fatalf("event retained only %d bytes", held)
+		}
+		if f.callbacks == 1 {
+			return ErrConcurrentWrite
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	f.check(t, 2, 0)
+}
+
 func TestIssueDeleteScopedReleaseFailure(t *testing.T) {
 	f := newIssueDeleteFixture(t, nil)
 	ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), f.data.Viewer), f.selection.ID)
