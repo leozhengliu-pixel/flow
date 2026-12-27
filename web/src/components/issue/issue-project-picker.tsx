@@ -54,7 +54,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
     for (const item of data.projects) if (!map.has(item.id)) map.set(item.id, item)
     return map
   }, [createdProjects, data.projects])
-  const project = byId.get(issue.project?.id)
+  const project = issue.project ? byId.get(issue.project.id) : undefined
   const [rankedAt, setRankedAt] = useState(Date.now)
   const { projects, expires } = useMemo(() => {
     const eligible = [...byId.values()].filter(item => !item.archivedAt && (!item.teamIds.length || item.teamIds.includes(issue.team.id))).map(relevanceInputFromProject)
