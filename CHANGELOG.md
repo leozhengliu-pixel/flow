@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- When an issue joins an open cycle, the list loads only that issue instead of the whole cycle.
+- When an issue joins an open cycle, the list loads only that issue. If changes to more than 2,000 issues are pending, the list refreshes the cycle once.
 - The OpenAPI document and the TypeScript SDK list the `releaseId` filter for issue queries.
 - Coding session and agent task lists can load loops with long instructions.
 - Document sharing in development mode and application session events for documents now handle larger user profiles and team settings.

@@ -6,6 +6,7 @@ import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const PAGE_SIZE = 250
+const MAX_PENDING_ISSUES = 2000
 const allIssues = () => true
 const EMPTY_ISSUES: Issue[] = []
 
@@ -90,7 +91,9 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     let members: Issue[] | undefined
     let reading = false
     const schedule = (ids: string[]) => {
-      for (const id of ids) pending.add(id)
+      // Beyond the detail cache capacity, one cycle refresh covers the backlog.
+      if (ids.length && pending.size > MAX_PENDING_ISSUES) return
+      for (const id of ids) if (pending.add(id).size > MAX_PENDING_ISSUES) break
       if (reading || !pending.size || controller.signal.aborted) return
       window.clearTimeout(timer)
       timer = window.setTimeout(load, 300)
@@ -98,6 +101,8 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     if (request.filter?.field === 'cycle' && !request.sort && !request.direction && !includeHierarchy) cycleArrival.current = schedule
     function load() {
       reading = true
+      if (pending.size > MAX_PENDING_ISSUES) members = undefined
+      if (!members) pending.clear()
       const values = [...pending].slice(0, 100)
       for (const id of values) pending.delete(id)
       const filter = { and: [request.filter, { field: 'id', operator: 'in', values }] }
