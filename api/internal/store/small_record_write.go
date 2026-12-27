@@ -207,6 +207,7 @@ type smallRecordAttempt struct {
 	viewerPolicy       *fencedViewerPolicy
 	fenceRecipients    bool
 	webhookHealth      bool
+	webhookIDs         []string
 	metadataRecipients bool
 	receiversHeld      *bool // An earlier attempt met a locked receiver row.
 	afterInstall       func()
@@ -514,6 +515,10 @@ func (a *smallRecordAttempt) lockAuthorizationEpoch(ctx context.Context, expecte
 }
 
 func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any) error {
+	return a.persistEvent(ctx, candidate, eventType, aggregate, payload, nil)
+}
+
+func (a *smallRecordAttempt) persistEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any, persist func() error) error {
 	ref := eventAggregateRef(eventType, aggregate)
 	return a.commitResolvedEvent(ctx, candidate, eventType, aggregate, payload, func(prior bool) (metadataAggregateNode, error) {
 		source := candidate
@@ -521,7 +526,7 @@ func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadat
 			source = a.source
 		}
 		return metadataAggregateResolveRef(ctx, metadataAggregateImage{Source: source}, ref)
-	}, nil, nil)
+	}, persist, nil)
 }
 
 func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any, resolve func(bool) (metadataAggregateNode, error), persist, check func() error) error {

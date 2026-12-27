@@ -210,7 +210,6 @@
         "server/server.retryExport",
         "server/server.updateApplicationWebhook",
         "server/server.storeApplicationWebhookSecret",
-        "server/server.reconcileApplicationWebhooksWith",
         "server/server.createAttachmentFromURL",
         "server/server.saveLinkAttachment",
         "server/server.updateLinkAttachment",

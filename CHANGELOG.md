@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On coordinated servers, other edits can proceed while Flow prepares to delete an issue with links or sub-issues. Flow checks for cancellation before writing the deletion.
 - Other members can keep working on issues while chat connections are saved or linked account activity is recorded.
 - Simple issue creation with a personal API key uses the same record locks as browser creation. Requests with a creation key check for an existing issue before reporting an unknown status.
+- Startup now updates changed application webhooks in small batches without taking the workspace write lock when the hooks are stored as journaled records.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.

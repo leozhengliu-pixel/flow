@@ -13,20 +13,20 @@ import (
 	"flow/api/internal/store"
 )
 
-// Run the rename on entry to the first workspace read, after WorkspaceKeys
-// returned and before the store takes its read lock.
+// Run the rename on entry to the chosen store operation, before it reads the workspace.
 type webhookIndexContext struct {
 	context.Context
-	rename func()
+	operation string
+	rename    func()
 }
 
 func (c *webhookIndexContext) Err() error {
 	if c.rename != nil {
-		var pcs [16]uintptr
+		var pcs [48]uintptr
 		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
 		for {
 			frame, more := frames.Next()
-			if strings.HasSuffix(frame.Function, ".BeginInstalledMetadataRead") {
+			if strings.HasSuffix(frame.Function, "."+c.operation) {
 				rename := c.rename
 				c.rename = nil
 				rename()
@@ -69,7 +69,7 @@ func TestApplicationWebhookOwnerRename(t *testing.T) {
 	}
 	next := owner.Workspace
 	next.URLKey = idgen.New("moved-")
-	ctx := &webhookIndexContext{Context: t.Context(), rename: func() {
+	ctx := &webhookIndexContext{Context: t.Context(), operation: "BeginInstalledMetadataRead", rename: func() {
 		if _, err := s.store.UpdateWorkspace(workspaceFixtureContext(t.Context()), from, next); err != nil {
 			t.Fatal(err)
 		}
