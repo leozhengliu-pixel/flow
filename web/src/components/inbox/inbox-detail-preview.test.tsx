@@ -44,3 +44,18 @@ it('leaves out sub-issues that the viewer cannot edit', async () => {
   expect(screen.queryByText('Other issue')).not.toBeInTheDocument()
   vi.unstubAllGlobals()
 })
+
+it('uses the selected branch format and starts work from the inbox', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const data = makeBootstrap()
+  const issue = makeIssue({ state: data.states.find(state => state.type === 'backlog')! })
+  data.userSettings = { [data.viewer.id]: { branchFormat: 'identifier', gitBranchMoveStarted: true } as typeof data.userSettings[string] }
+  const notification: InboxNotificationRowData = { id: 'notification', actor: 'Teammate', kind: 'comment', identifier: issue.identifier, title: issue.title, body: '', timeLabel: '', timestamp: '', read: true }
+  const update = vi.fn().mockResolvedValue(undefined)
+  render(<InboxDetailPreview notification={notification} issue={issue} data={data} onUpdateIssue={update} onBack={vi.fn()} onOpenIssue={vi.fn()} onFavoriteChange={vi.fn()} onReadChange={vi.fn()} onSnooze={vi.fn()} onDelete={vi.fn()}><div>Issue</div></InboxDetailPreview>)
+  await user.click(screen.getByRole('button', { name: 'Copy branch name' }))
+  expect(copy).toHaveBeenCalledWith(issue.identifier.toLowerCase())
+  expect(update).toHaveBeenCalledExactlyOnceWith({ stateId: data.states.find(state => state.type === 'started')!.id })
+  copy.mockRestore()
+})
