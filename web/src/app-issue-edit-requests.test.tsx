@@ -23,6 +23,7 @@ import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
+import * as workspaceStore from '@/store/workspace-store'
 import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
@@ -1175,6 +1176,22 @@ async function pickOption(name: string) {
   fireEvent.click(option!)
   await advance(200)
 }
+
+it('keeps a late issue edit out of a paged list after switching workspaces', async () => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  let release!: (response: Response) => void
+  const edit = vi.fn(() => new Promise<Response>(resolve => { release = resolve }))
+  const { workspace } = await openPage({ page: 'list', local: false, inbox: 'none' }, { edit })
+  fireEvent.click(issueRow().querySelector('[data-property="status"]')!)
+  await pickOption('Todo')
+  expect(edit).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByText('Switch workspace'))
+  await advance(1000)
+  expect(workspace()).toBe('other')
+  release(Response.json(makeIssue({ id: 'issue-1', version: 2 })))
+  await advance(1000)
+  expect(stores.mock.lastCall?.[0]).toMatchObject({ workspace: { id: 'other-id' }, issueCollectionPaged: true, issues: [] })
+})
 
 async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
   const board = mode === 'drag'
