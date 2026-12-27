@@ -114,7 +114,7 @@ describe('first workflow reorder', () => {
     setup(shared)
     await screen.findByText(/75675/)
     fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowUp', altKey: true })
-    expect(reorderWorkflowStates).toHaveBeenCalledWith('team-1', order.map(state => state.id))
+    expect(reorderWorkflowStates).toHaveBeenCalledWith('team-1', order.map(state => state.id), 'workspace')
   }
 
   const copied = (states: WorkflowState[]) => states.map((state, position) => ({ ...state, position, teamId: 'team-1', id: 'team-1_' + state.id }))
@@ -219,6 +219,34 @@ describe('first workflow reorder', () => {
     expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
   })
 
+  it('posts both moves to the original workspace across navigation', async () => {
+    const api = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+    vi.mocked(reorderWorkflowStates).mockImplementation(api.reorderWorkflowStates)
+    const first = pendingStates()
+    const workspaces: (string | null)[] = []
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url !== '/api/teams/team-1/states/reorder') return Response.json([])
+      workspaces.push(new Headers(init?.headers).get('X-Workspace-Key'))
+      return Response.json(workspaces.length === 1 ? await first.promise : copied(shared))
+    })
+    const path = window.location.href
+    try {
+      window.history.replaceState(null, '', '/workspace')
+      vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(shared)
+      setup(shared)
+      await screen.findByText(/75675/)
+      fireEvent.keyDown(screen.getByText('Staged').closest('.issue-state-row')!, { key: 'ArrowUp', altKey: true })
+      moveDown()
+      expect(workspaces).toEqual(['workspace'])
+      window.history.replaceState(null, '', '/other')
+      await act(async () => first.resolve(copied(order)))
+      expect(workspaces).toEqual(['workspace', 'workspace'])
+    } finally {
+      window.history.replaceState(null, '', path)
+      post.mockRestore()
+    }
+  })
+
   it('shows a move at once and keeps the newer of two moves', async () => {
     const answers: Array<(states: WorkflowState[]) => void> = []
     vi.mocked(reorderWorkflowStates).mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
@@ -229,7 +257,7 @@ describe('first workflow reorder', () => {
     expect(reorderWorkflowStates).toHaveBeenCalledTimes(1)
     await act(async () => answers[0](copied(order)))
     expect(stagedFirst()).toBe(false)
-    expect(reorderWorkflowStates).toHaveBeenLastCalledWith('team-1', copied(shared).map(state => state.id))
+    expect(reorderWorkflowStates).toHaveBeenLastCalledWith('team-1', copied(shared).map(state => state.id), 'workspace')
     expect(fetchWorkflowStates).toHaveBeenCalledTimes(1)
     await act(async () => answers[1](copied(shared)))
     expect(stagedFirst()).toBe(false)

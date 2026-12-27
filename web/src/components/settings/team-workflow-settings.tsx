@@ -2814,7 +2814,7 @@ function StatusesSettings({
     for (const move of pending.current) {
       try {
         const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
-        confirmed = await reorderWorkflowStates(team.id, ids);
+        confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);
       } catch (error) {
         toast.error(t(message(error)));
         if (error instanceof ApiError && error.status === 409) break;

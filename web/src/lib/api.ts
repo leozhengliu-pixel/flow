@@ -3909,15 +3909,10 @@ export function deleteWorkflowState(
     body: JSON.stringify({ replacementStateId }),
   });
 }
-export function reorderWorkflowStates(
-  teamId: string,
-  stateIds: string[],
-): Promise<WorkflowState[]> {
-  return request(
+export const reorderWorkflowStates = (teamId: string, stateIds: string[], workspace: string) => workspaceRequest(workspace)<WorkflowState[]>(
     `/api/teams/${teamId}/states/reorder`,
     jsonRequest("POST", { stateIds }),
   );
-}
 export function fetchTeamSettings(teamId: string): Promise<TeamSettings> {
   return request(`/api/teams/${teamId}/settings`);
 }
