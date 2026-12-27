@@ -78,8 +78,11 @@ func logToolName(ctx context.Context, name string) string {
 	}
 	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)
 	name = agentToolBaseName(firstNonEmpty(name, fallback))
-	if _, known := agentChangeToolAccess()[name]; known {
-		return name
+	// Return the table's own name: what a caller sent never reaches the log.
+	for known := range agentChangeToolAccess() {
+		if known == name {
+			return known
+		}
 	}
 	return "other"
 }

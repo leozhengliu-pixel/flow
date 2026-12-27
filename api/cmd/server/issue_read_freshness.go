@@ -18,9 +18,11 @@ type issueReadRetryKey struct{}
 type installedAnchorKey struct{}
 
 type issueReadRetry struct {
-	workspaceID string
-	anchorRetry bool
-	rate        *apiRateDecision
+	workspaceID    string
+	anchorRetry    bool
+	projectRetried bool
+	rate           *apiRateDecision
+	rateSubject    apiRateSubject
 }
 
 type issueReadAttempt struct {

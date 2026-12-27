@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -988,11 +989,12 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			limiter := s.apiRateLimits()
 			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) {
 				retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
-				if !retry.charge(w, r, limiter, subject) {
+				state := cmp.Or(installed, &retry)
+				if !state.charge(w, r, limiter, subject) {
 					return false
 				}
 				if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil {
-					outer.read.rate = retry.rate
+					outer.read.rate, outer.read.rateSubject = state.rate, state.rateSubject
 				}
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
@@ -1008,6 +1010,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	} else if !editorSave {
 		if projectDetailRequest(r) {
 			*r = *r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+			if installed == nil {
+				installed = &issueReadRetry{}
+				*r = *r.WithContext(context.WithValue(r.Context(), installedReadKey{}, installed))
+			}
 		}
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be

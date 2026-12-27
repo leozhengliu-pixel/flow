@@ -729,6 +729,9 @@ dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
+dialect	./cmd/server	TestInstalledProjectRetryBudget
+dialect	./cmd/server	TestInstalledReadRetryRate
+dialect	./cmd/server	TestInstalledReadRetryWorkspace
 dialect	./cmd/server	TestIntegrationDeliveryRecovery
 dialect	./cmd/server	TestIntegrationEnvelopeDifferential
 dialect	./cmd/server	TestIntegrationEnvelopeFallbacksAndOwnership
@@ -1780,6 +1783,7 @@ dialect	./cmd/server	TestSyncChangesSnapshotUndeliverableEdit
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestSyncLocalIssueChangesDuringPeerLag
 dialect	./cmd/server	TestSyncManifestDuringPeerLag
+dialect	./cmd/server	TestSyncManifestStatusSnapshot
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncProjectIssueSummaries

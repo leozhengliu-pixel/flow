@@ -66,6 +66,24 @@ func (s *SQLiteStore) ReadRecordStatus(ctx context.Context, access AccessContext
 	return status, err
 }
 
+func (s *SQLiteStore) ReadManifestStatuses(ctx context.Context, access AccessContext) (projects, initiatives MetadataCatalogStatus, err error) {
+	if err = access.checkBinding(s); err != nil {
+		return
+	}
+	if _, held := heldWorkspaceReader(ctx, s, access.policy.workspace); !held {
+		var tx *sqlTx
+		if tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect)); err != nil {
+			return
+		}
+		defer tx.Rollback()
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: access.policy.workspace, reader: tx})
+	}
+	if projects, err = s.ReadRecordStatus(ctx, access, "projects"); err == nil {
+		initiatives, err = s.ReadRecordStatus(ctx, access, "initiatives")
+	}
+	return
+}
+
 func (s *SQLiteStore) recordReadStatus(ctx context.Context, access AccessContext, kind string) (MetadataCatalogStatus, error) {
 	status, err := s.ReadRecordStatus(ctx, access, kind)
 	if err == nil && !status.Ready {

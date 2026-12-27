@@ -188,7 +188,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "c9b7a0516255490a0ed25a61e4a1f61f2aef511620d58238493fcaac90afa175",
+		"issue_query.go": "13b5c70fea6f9516ebb9f7271d1b6325c8431c43221c2aaaf656eeae8989659c",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -255,7 +255,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "64bcf58b44a19ba907d882ee908650e922ec40dd4598c4da5d47794e1d36c839",
+		"../../cmd/server/issue_record_authorization_read.go": "18ed71ebc4af56655344dc15e0879a9aba11af67608db4f44c74258c26d25c31",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "c360bd6388e29c52ee80502ff78ce943ed8eac1f290f9e9ff27b1f94bdc4fe35",
@@ -449,7 +449,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",
 		// Role lookup rejects a conflicting snapshot and returns owned JSON
 		// for up to two workspace users without retaining a reader.
-		"record_reads.go": "8654b951e1f080621124dbf0329c330691897e86e7257d2b36cb141fd9e85182",
+		// Manifest statuses share the workspace reader or a local read-only
+		// transaction. Only the two catalog statuses leave that snapshot.
+		"record_reads.go": "11971bf333dd06d98de040ade56c2cc94335a560d75bc3208fa13bd5653f9af3",
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
 		"project_progress_read.go": "d30cc8a0eb24cbb822ffb1fea52ca720f37f539116ba02f7bfc5e9cb387446a5",
@@ -538,6 +540,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
+		"record_reads.go:ReadManifestStatuses:sql":                          1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
 		"review_list.go:readReviewListPage:sql":                             1,
 		"sync_requests.go:visitRequest:sql":                                 1,

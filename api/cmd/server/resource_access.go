@@ -27,6 +27,15 @@ func projectDetailRequest(r *http.Request) bool {
 	return ok && kind == "projects"
 }
 
+func takeInstalledProjectRetry(r *http.Request) bool {
+	retry, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry)
+	if retry == nil || retry.workspaceID == "" || retry.projectRetried {
+		return false
+	}
+	retry.projectRetried = true
+	return true
+}
+
 func (s *server) requestResourceRead(r *http.Request, workspace, userID string) *resourceReadHandoff {
 	kind, ref, _ := recordAccessRoute(r)
 	var key *domain.APIKey
@@ -68,6 +77,10 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(ctx, result.access, kind, ref)
 			}
 		}
+		if installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry); installed != nil && !pinned && kind == "projects" &&
+			result.err == nil && result.access.WorkspaceID != installed.workspaceID {
+			result.err = store.ErrAuthForbidden
+		}
 		if pinned && kind == "projects" && result.err == nil && !result.owner.Allowed {
 			live, err := read.End()
 			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(context.WithValue(live, credentialInPolicyKey{}, true)), result.access))
@@ -85,7 +98,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			break
 		}
 		result.release()
-		if pinned || !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
+		if pinned || !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 || kind == "projects" && !takeInstalledProjectRetry(r) {
 			break
 		}
 		if err := s.validateResourceReadCredential(r); err != nil {
@@ -143,7 +156,7 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			if kind == "projects" && !authenticated && errors.Is(err, store.ErrAuthForbidden) {
 				err = store.ErrAuthForbidden
 			}
-			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
+			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) && (kind != "projects" || pinned || takeInstalledProjectRetry(r)) {
 				result.release()
 				if pinned && kind == "projects" {
 					// Delivery spends the same retry as preparation.
