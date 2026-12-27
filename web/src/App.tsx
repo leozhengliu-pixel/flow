@@ -2854,9 +2854,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
-  const replaceIssue = (issue: Issue) => setData(current => current?.issueCollectionPaged
-    ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, [issue]) })
-    : current && mergeRefreshedIssues(current, [issue]));
+  // An answer that arrives after a workspace or account switch belongs to neither list.
+  const replaceIssue = (issue: Issue) => setData(current => !current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id
+    ? current
+    : current.issueCollectionPaged
+      ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, [issue]) })
+      : mergeRefreshedIssues(current, [issue]));
   const updateIssueAttachments = (issueId: string, update: (attachments: Issue['attachments']) => Issue['attachments']) =>
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, issues: current.issues.map(issue => issue.id === issueId ? { ...issue, attachments: update(issue.attachments ?? []) } : issue) }
