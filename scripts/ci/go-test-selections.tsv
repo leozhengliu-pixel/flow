@@ -215,6 +215,7 @@ dialect	./cmd/server	TestApplicationWebhookReplacementDuringRevocation
 dialect	./cmd/server	TestApplicationWebhookReusedWorkspaceKey
 dialect	./cmd/server	TestApplicationWebhookRevocationCommit
 dialect	./cmd/server	TestApplicationWebhookRevocationQueue
+dialect	./cmd/server	TestApplicationWebhookStartup
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAppliedVersionRetirement
