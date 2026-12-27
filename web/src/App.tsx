@@ -4466,7 +4466,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const refreshMissingHistory = (id: string) => {
     const current = dataRef.current;
-    if (sameWorkspace(current) && current.issueCollectionPaged && !current.projectUpdates?.[id]) requestEntityUpdates("project", [id], true);
+    if (sameWorkspace(current) && current.issueCollectionPaged && !current.projectUpdates?.[id]) requestEntityUpdates("project", [id], "refresh");
   };
   const addProjectUpdate = async (
     id: string,

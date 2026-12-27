@@ -17,22 +17,22 @@ import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } fr
 export type EntityUpdatesKind = 'project' | 'initiative'
 const FAILURE_EVENT = 'flow:project-history-failed'
 const REQUEST_EVENT = 'flow:entity-updates-request'
-type Request = { kind: EntityUpdatesKind; ids: string[]; refresh?: boolean }
+type Request = { kind: EntityUpdatesKind; ids: string[]; mode?: 'refresh' | 'team' }
 
 /** Asks the app to load updates for these entities (no-op outside paged mode). */
-export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], refresh = false) {
+export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], mode?: Request['mode']) {
   const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))]
   for (let i = 0; i < unique.length; i += MAX_PER_REQUEST) {
-    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, refresh, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
+    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, mode, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
   }
 }
 
 /** Requests updates for the given entities whenever the id list changes. */
-export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[]) {
+export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], mode?: 'team') {
   const key = ids.filter(Boolean).join(',')
   useEffect(() => {
-    if (key) requestEntityUpdates(kind, key.split(','))
-  }, [key, kind])
+    if (key) requestEntityUpdates(kind, key.split(','), mode)
+  }, [key, kind, mode])
 }
 
 export function useProjectHistory(id?: string) {
@@ -128,7 +128,22 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     if (!paged || !workspaceKey || !viewerId) return
     const controller = new AbortController()
     const loaded = new Set<string>()
-    const inflight = new Set<string>()
+    const inflight = new Map<string, Request['mode']>()
+    const ready = new Map<string, (current: BootstrapData) => BootstrapData>()
+    let timer: number | undefined
+    function flush(key?: string) {
+      const changes = key ? [ready.get(key)!] : [...ready.values()]
+      if (key) ready.delete(key)
+      else {
+        ready.clear()
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+      if (changes.length) setData(current => {
+        if (controller.signal.aborted || !current || current.workspace.urlKey !== workspaceKey || current.viewer.id !== viewerId) return current
+        return changes.reduce((data, apply) => apply(data), current)
+      })
+    }
     const superseded = new Set<string>()
     const queue: { kind: EntityUpdatesKind; id: string }[] = []
     let active = 0
@@ -145,11 +160,12 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
         void load.then(updates => {
           if (controller.signal.aborted || superseded.has(key)) return
           loaded.add(key)
-          setData(current => {
-            if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== viewerId) return current
+          ready.set(key, current => {
             const rebased = rebaseEntityUpdates(before, entityUpdates(current, next.kind, next.id), Array.isArray(updates) ? updates : [])
             return mergeEntityUpdates(current, next.kind, next.id, rebased as ProjectUpdate[] | InitiativeUpdate[])
           })
+          if (inflight.get(key) === 'team') timer ??= window.setTimeout(flush, 100)
+          else flush(key)
         }).catch(() => {
           if (next.kind === 'project' && !controller.signal.aborted && !superseded.has(key)) {
             window.dispatchEvent(new CustomEvent(FAILURE_EVENT, { detail: next.id }))
@@ -158,21 +174,29 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
           if (superseded.delete(key)) queue.push(next)
           else inflight.delete(key)
           active -= 1
+          if (!active && !queue.length && timer !== undefined) flush()
           pump()
         })
       }
     }
-    const enqueue = (kind: EntityUpdatesKind, id: string, force = false) => {
+    const enqueue = (kind: EntityUpdatesKind, id: string, mode?: Request['mode']) => {
       const key = `${kind}:${id}`
-      if (force && inflight.has(key)) superseded.add(key)
-      if (inflight.has(key) || (!force && loaded.has(key))) return
-      inflight.add(key)
+      if (mode === 'refresh') {
+        ready.delete(key)
+        if (inflight.has(key)) superseded.add(key)
+      } else if (!mode && ready.has(key)) flush(key)
+      if (inflight.has(key)) {
+        if (mode !== 'team') inflight.set(key, mode)
+        return
+      }
+      if (mode !== 'refresh' && loaded.has(key)) return
+      inflight.set(key, mode)
       queue.push({ kind, id })
     }
     const onRequest = (event: Event) => {
       const detail = (event as CustomEvent<Request>).detail
       if (!detail) return
-      detail.ids.slice(0, MAX_PER_REQUEST).forEach(id => enqueue(detail.kind, id, detail.refresh))
+      detail.ids.slice(0, MAX_PER_REQUEST).forEach(id => enqueue(detail.kind, id, detail.mode))
       pump()
     }
     const onActivity = (event: Event) => {
@@ -181,13 +205,15 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       if (target.kind === 'project') dates.delete(target.id)
       const key = `${target.kind}:${target.id}`
       if (!loaded.has(key) && !inflight.has(key)) return
-      enqueue(target.kind, target.id, true)
+      enqueue(target.kind, target.id, 'refresh')
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
     window.addEventListener('flow:pulse-activity', onActivity)
     return () => {
       controller.abort()
+      window.clearTimeout(timer)
+      ready.clear()
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
