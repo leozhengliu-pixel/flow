@@ -39,7 +39,9 @@ func (s *server) accountCollections(ctx context.Context, workspace, userID strin
 	if err != nil || !found {
 		return nil, domain.UserSettings{}, false
 	}
-	defer read.Close()
+	if !registerRequestReadClose(ctx, read.Close) {
+		defer read.Close()
+	}
 	return read.Passkeys, read.Settings, true
 }
 
@@ -50,7 +52,9 @@ func (s *server) accountPanel(w http.ResponseWriter, r *http.Request, userID str
 			issueRequestAccessError(w, r, err)
 			return nil, domain.UserSettings{}, false
 		}
-		defer read.Close()
+		if !registerRequestReadClose(r.Context(), read.Close) {
+			defer read.Close()
+		}
 		return read.Passkeys, read.Settings, ok
 	}
 	items, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), userID, passkeys)

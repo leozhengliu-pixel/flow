@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -161,24 +162,75 @@ func TestAccountPanelsDuringPeerLag(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "/api/account/signing-key", "/api/account/passkeys":
-				if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.account", "", nil, func(data *domain.Bootstrap) error {
-					if data.UserSettings == nil {
-						data.UserSettings = map[string]domain.UserSettings{}
-					}
-					data.UserSettings[user.ID] = domain.UserSettings{UserID: user.ID, CommitSigningKey: &domain.CommitSigningKey{Name: "Reader signature"}}
-					data.Passkeys = append(data.Passkeys,
-						domain.Passkey{ID: idgen.New("device-"), UserID: user.ID, Name: "Reader device"},
-						domain.Passkey{ID: idgen.New("device-"), UserID: p.data.Viewer.ID, Name: "Other device"},
-					)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
+				seedAccountPanelKeys(t, p, user)
 			}
 			handler := holdBrowserPeer(t, p)
 			checkBrowserPeerPage(t, p, handler, clients[0], tc.path, tc.want, "Other device")
 			comparePeerDetails(t, p, handler, clients, tc.path)
 			revokeBrowserPeerRead(t, p, clients[0], user, tc.path, tc.path, func(w http.ResponseWriter, r *http.Request) { tc.handle(p.peer, w, r) }, tc.want)
 		})
+	}
+}
+
+func seedAccountPanelKeys(t *testing.T, p syncChangesPair, user domain.User) {
+	t.Helper()
+	key := p.data.Workspace.URLKey
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.account", "", nil, func(data *domain.Bootstrap) error {
+		if data.UserSettings == nil {
+			data.UserSettings = map[string]domain.UserSettings{}
+		}
+		data.UserSettings[user.ID] = domain.UserSettings{UserID: user.ID, CommitSigningKey: &domain.CommitSigningKey{Name: "Reader signature"}}
+		data.Passkeys = append(data.Passkeys,
+			domain.Passkey{ID: idgen.New("device-"), UserID: user.ID, Name: "Reader device"},
+			domain.Passkey{ID: idgen.New("device-"), UserID: p.data.Viewer.ID, Name: "Other device"},
+		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAccountPanelWorkThroughWrite(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	seedAccountPanelKeys(t, p, user)
+	installBrowserPrincipals(t, p)
+	repo := p.peer.store
+	for _, pinned := range []bool{false, true} {
+		if pinned {
+			holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
+		}
+		for _, tc := range []struct {
+			path, want string
+			handle     http.HandlerFunc
+		}{
+			{"/api/account/passkeys", "Reader device", p.peer.listPasskeys},
+			{"/api/account/signing-key", "Reader signature", p.peer.getCommitSigningKey},
+		} {
+			t.Run(fmt.Sprintf("%s/pinned=%t", tc.path, pinned), func(t *testing.T) {
+				mux := http.NewServeMux()
+				before, admitted, writing := repo.MetadataWorkUsedForTesting(), 0, 0
+				mux.HandleFunc("GET "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+					if (r.Context().Value(issueReadSnapshotKey{}) != nil) != pinned {
+						t.Fatal("unexpected account read mode")
+					}
+					admitted = repo.MetadataWorkUsedForTesting()
+					tc.handle(w, r)
+				})
+				handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+				w := browserPeerGET(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(&syncV2WriteObserver{
+						ResponseRecorder: w.(*httptest.ResponseRecorder),
+						observe:          func([]byte) { writing = repo.MetadataWorkUsedForTesting() },
+					}, r)
+				}), clients[0], tc.path)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "Other device") {
+					t.Fatalf("unexpected account response, status %d", w.Code)
+				}
+				if after := repo.MetadataWorkUsedForTesting(); writing <= admitted || after != before {
+					t.Fatalf("account work before=%d admitted=%d writing=%d after=%d", before, admitted, writing, after)
+				}
+			})
+		}
 	}
 }
