@@ -277,6 +277,7 @@ dialect	./cmd/server	TestBrowserPanelsWaitForInstallation
 dialect	./cmd/server	TestBrowserPeerIdleStatements
 dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
 dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
+dialect	./cmd/server	TestBrowserResourceAuthorizationRetry
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
@@ -558,6 +559,7 @@ dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentFavoriteWithSelectedTeamKey
 dialect	./cmd/server	TestDocumentHistoryCheckpointDuringPeerLag
 dialect	./cmd/server	TestDocumentHistoryDuringPeerLag
+dialect	./cmd/server	TestDocumentHistoryRetryWork
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
@@ -732,6 +734,7 @@ dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
 dialect	./cmd/server	TestInitiativeEditTeamAccessChange
 dialect	./cmd/server	TestInitiativeEditWithoutAccess
 dialect	./cmd/server	TestInitiativeHistoryDuringPeerLag
+dialect	./cmd/server	TestInitiativeHistorySlugDuringPeerLag
 dialect	./cmd/server	TestInitiativeLinkAccessChangeInsideWrite
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects

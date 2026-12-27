@@ -287,3 +287,108 @@ func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 		t.Fatalf("history status=%d installed=%t pending=%t err=%v", got.Code, installed, head.Receipt != "", err)
 	}
 }
+
+func TestDocumentHistoryRetryWork(t *testing.T) {
+	for _, tail := range []string{"?projection=summary&limit=200", "/panel-revision"} {
+		t.Run(tail, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			_, other := peerReaders(t, p)
+			seedDocumentPanels(t, p, p.data.Viewer.ID)
+			installBrowserPrincipals(t, p)
+			holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
+			mux := http.NewServeMux()
+			calls := 0
+			for pattern, handle := range map[string]http.HandlerFunc{
+				"GET /api/documents/{id}/history":              p.peer.documentContentHistory,
+				"GET /api/documents/{id}/history/{revisionId}": p.peer.scaleRevision,
+			} {
+				mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.Context().Value(issueReadSnapshotKey{}) == nil {
+						t.Fatal("expected pinned history")
+					}
+					handle(w, r)
+				})
+			}
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			var opened []int
+			moved := false
+			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+					// Compare the first stamp query of each attempt, before either selects a document.
+					if len(opened) == calls && (calls == 0 || moved) && strings.HasPrefix(q, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") && strings.Contains(q, "workspace_authz_epochs") {
+						opened = append(opened, p.peer.store.MetadataWorkUsedForTesting())
+					}
+					if calls == 1 && !moved && strings.HasPrefix(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+						moved = true
+						if err := p.repository.UpdateMemberRole(t.Context(), p.data.Workspace.ID, other.ID, "admin"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+				handler.ServeHTTP(w, r.WithContext(ctx))
+			})
+			w := browserPeerGET(t, p, observe, p.admin, historyList+tail)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "panel-revision") || calls != 2 || len(opened) != 2 || opened[1] != opened[0] {
+				t.Fatalf("status=%d calls=%d work at snapshot open=%v", w.Code, calls, opened)
+			}
+		})
+	}
+}
+
+func TestBrowserResourceAuthorizationRetry(t *testing.T) {
+	for _, path := range []string{"/api/documents/missing/history?limit=200", "/api/initiatives/missing/history?limit=200", "/api/initiatives/missing", "/api/initiatives/missing/updates"} {
+		t.Run(path, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			installBrowserPrincipals(t, p)
+			mux := http.NewServeMux()
+			for _, pattern := range []string{"GET /api/documents/{id}/history", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates"} {
+				mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
+			}
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			// Model the source error reported by the resource reader. The installed
+			// denial must be independent of the first attempt's failure.
+			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				noteAuthorizationError(r, store.ErrPeerSnapshotRequired)
+				handler.ServeHTTP(w, r)
+			})
+			w := browserInstallGET(t, p, observe, p.admin, path)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("installed authorization returned %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestInitiativeHistorySlugDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	seedForwardInitiative(t, p, p.data.Viewer)
+	const slug, former = "current-123456789abc", "former-abcdef123456"
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.slug", "panel-initiative", nil, func(data *domain.Bootstrap) error {
+		item, err := initiativeByID(data, "panel-initiative")
+		if err == nil {
+			item.SlugID, item.PreviousSlugIDs = slug, []string{former}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.repository.AppendAuditEntries(t.Context(), p.data.Workspace.ID, domain.AuditLogEntry{ID: idgen.New("audit-"), Actor: p.data.Viewer, Action: "updated", ResourceType: "initiative", ResourceID: "panel-initiative", Metadata: map[string]any{"title": "Earlier name"}, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	handler := holdBrowserPeer(t, p)
+	want := browserPeerGET(t, p, p.host.Config.Handler, p.admin, initiativeActivity)
+	if want.Code != 200 || !strings.Contains(want.Body.String(), "Earlier name") {
+		t.Fatal("missing initiative audit entry")
+	}
+	for _, ref := range []string{slug, former, "123456789abc"} {
+		path := strings.Replace(initiativeActivity, "panel-initiative", ref, 1)
+		for _, h := range []http.Handler{p.host.Config.Handler, handler} {
+			got := browserPeerGET(t, p, h, p.admin, path)
+			if got.Code != 200 || !sameBrowserPeerBody(t, got, want) {
+				t.Errorf("history for %s differs from ID, status=%d", ref, got.Code)
+			}
+		}
+	}
+	p.assertBehind(t)
+}
