@@ -6709,9 +6709,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     rememberResult("initiative", initiative.id);
     navigateTo(initiativePath(data.workspace.urlKey, initiative, tab));
   };
-  const openSearchResult = (result: SearchResult) => {
+  const openSearchResult = (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => {
     if (result.type !== "project") rememberResult(result.type, result.id);
-    const target = searchResultLink(data, result);
+    const target = searchResultLink(data, result, views);
     const originPath = location.pathname + location.search;
     startTransition(() => {
       if (result.type === 'document') {
@@ -6857,7 +6857,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           <WorkspaceSearchPage
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onOpenResult={openSearchResult}
-            getResultHref={result=>searchResultLink(data,result)}
+            getResultHref={(result, views) => searchResultLink(data, result, views)}
             users={data.users}
             fiscalMonthName={data.workspaceSettings.fiscalMonth ?? 'January'}
             teams={data.teams}

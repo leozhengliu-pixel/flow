@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest'
+import { buildEntityDirectory } from '@/store/entity-directory'
+import { navigationOptions } from '@/components/command/navigation-commands'
+import { expect, it, vi } from 'vitest'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { favoriteDescriptor } from '@/components/layout/sidebar'
 import { makeBootstrap, project } from '@/test/fixtures'
@@ -21,12 +23,18 @@ it.each([
 ] as [SavedView, Record<string, unknown>][])('opens $resource views from search, commands, favorites and agent chips', (saved, expected) => {
   const data = makeBootstrap({ projects: [project], savedViews: [saved], initiatives: [{ id: 'i1', slugId: 'i1' } as Initiative] })
   const result = { type: 'view' as const, title: saved.name, id: saved.id, score: 1 }
+  const views = buildEntityDirectory(data).savedView
+  const scan = vi.spyOn(data.savedViews, 'find')
+  const navigate = vi.fn()
+  navigationOptions(data, { id: 'viewOpen', label: 'Open view' }, [], navigate, vi.fn())[0].select?.()
   const links = [
-    searchResultLink(data, result),
-    searchResultLink(data, { ...result, url: '/workspace/view/filtered' }),
-    favoriteDescriptor(data, favorite, data.workspace.urlKey)?.href,
+    navigate.mock.lastCall?.[0],
+    searchResultLink(data, result, views),
+    searchResultLink(data, { ...result, url: '/workspace/view/filtered' }, views),
     agentEntityPath(data, { kind: 'view', view: saved }),
   ]
+  expect(scan).not.toHaveBeenCalled()
+  links.push(favoriteDescriptor(data, favorite, data.workspace.urlKey)?.href)
   for (const address of links) expect.soft(parseAppRoute(new URL(address!, location.origin).pathname)).toMatchObject(expected)
 })
 

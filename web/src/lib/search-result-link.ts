@@ -1,10 +1,10 @@
 import type { BootstrapData, SavedView, SearchResult } from '@/types/flow'
 import { customerPath, documentPath, initiativePath, issuePath, memberProfileHandle, memberProfilePath, projectPath, projectSavedViewPath, pulseViewPath, releasePath, releasePipelinesPath, savedViewPathId, teamProjectsSavedViewPath, teamSavedViewPath, projectsSavedViewPath, workspaceSavedViewPath } from './app-routes'
 
-export function searchResultLink(data: BootstrapData, result: SearchResult): string {
+export function searchResultLink(data: BootstrapData, result: SearchResult, views?: ReadonlyMap<string, SavedView>): string {
   const workspace=data.workspace.urlKey
   if (result.type === 'issue' && result.identifier && result.title.includes('.')) return issuePath(workspace, { identifier: result.identifier, title: result.title })
-  const saved = result.type === 'view' && data.savedViews.find(item => item.id === result.id)
+  const saved = result.type === 'view' && views?.get(result.id)
   if (saved) return savedViewLink(data, saved)
   if(result.url?.startsWith(`/${encodeURIComponent(workspace)}/`) && !result.url.includes('\\')) {
     const parsed = new URL(result.url, 'https://flow.invalid')
