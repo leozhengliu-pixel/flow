@@ -32,6 +32,11 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 		}
 	}
 	ctx = WithoutIssueRecordMutations(ctx)
+	if len(recordIDs) > 1 {
+		// An empty Trash has no existing order to prepend to. Write the
+		// new array in chunks instead of splitting a second complete image.
+		ctx = withLegacyMetadataStreamedOrder(ctx, "trash")
+	}
 	ctx = withMutationAggregateID(ctx, selection.ID)
 	ctx, _, callback := collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
 		return selection.ID, mutate(data, profile.family)
@@ -158,24 +163,27 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil, err
 	}
 	add := func(ids []string, raw bool) error {
-		if !raw {
-			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		missing := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		if len(missing) != 0 {
+			found, err := attempt.issueRecords(ctx, missing, false)
+			if err != nil {
+				return err
+			}
+			maps.Copy(records, found)
 		}
-		if len(ids) == 0 {
+		if !raw {
 			return nil
 		}
-		found, err := attempt.issueRecords(ctx, ids, false)
-		if err != nil {
-			return err
-		}
-		for id, record := range found {
-			if raw {
-				// The legacy scoped writer takes the child row as stored,
-				// even when it replaces an already selected issue.
-				record.issue = domain.Issue{}
-				if err := json.Unmarshal(record.raw, &record.issue); err != nil {
-					return err
-				}
+		// Use the stored child representation even for explicit targets.
+		// The sorted locking pass checks these same bytes before mutation.
+		for _, id := range ids {
+			record, ok := records[id]
+			if !ok {
+				continue
+			}
+			record.issue = domain.Issue{}
+			if err := json.Unmarshal(record.raw, &record.issue); err != nil {
+				return err
 			}
 			records[id] = record
 		}
