@@ -196,6 +196,14 @@ func issueAuthorizationReferences(r *http.Request, parts []string) ([]string, er
 		if input.ParentID != nil && *input.ParentID != "" {
 			return []string{*input.ParentID}, nil
 		}
+	case r.Method == http.MethodPost && len(parts) == 4 && parts[2] == "batch" && parts[3] == "delete":
+		var input issueDeleteInput
+		peekStrictRequestJSON(r, &input)
+		ids := uniqueStrings(input.IssueIDs)
+		if len(ids) > 1000 {
+			prepareAuthorizationBody(r).err = &http.MaxBytesError{Limit: 1000}
+		}
+		return ids, authorizationBodyError(r)
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "batch":
 		var input domain.BatchIssueUpdateInput
 		if !peekStrictRequestJSON(r, &input) {
