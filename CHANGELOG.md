@@ -11,7 +11,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening a project now retries once across preparation and delivery, then returns a retry delay if access keeps changing.
 - Bootstrap and resource window retries stop if the workspace address now belongs to a different workspace.
 - Sync manifests now report project and initiative revisions from the same snapshot.
-- Sync clients now receive a two-second retry delay when a response exceeds the page budget or a database read fails unexpectedly.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
 - Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
