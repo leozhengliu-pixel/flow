@@ -68,7 +68,7 @@ type scopedEventField struct {
 // A registered event can deliberately have no type, for example when an
 // imported integration ID also identifies a nested object.
 func storedAggregateField(ctx context.Context, row domainEventRow) any {
-	if ref := eventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
+	if ref := storedEventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
 		return ref.Kind
 	}
 	if selected, ok := ctx.Value(scopedEventFieldKey{}).(scopedEventField); ok && selected.eventID == row.ID {
