@@ -186,3 +186,13 @@ it('keeps delete pending until the server confirms it', async () => {
   await act(async () => finish())
   expect(props().selectedIssues).toHaveLength(0)
 })
+
+it('uses local calendar dates for My issues bulk actions late in the evening', () => {
+  vi.setSystemTime(new Date(2026, 11, 23, 20))
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  onTestFinished(() => { bar.mockRestore(); vi.useRealTimers() })
+  const data = makeBootstrap({ issueSlas: [] })
+  render(<MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  const choices = bar.mock.lastCall![0].actionOptions
+  expect(typeof choices === 'function' && choices('dueDate')?.map(option => option.id)).toEqual(['', '2026-12-23', '2026-12-24', '2026-12-30'])
+})
