@@ -25,6 +25,7 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	f := scaleCreateFixture(t, writer, peers.servers[0], peers.first)
 	key, owner := f.data.Workspace.URLKey, f.data.Viewer
 	member, user := resourceAccessScaleJoin(t, f, "Member", idgen.New("peer-")+"@example.test", "member", f.data.Teams[0].ID)
+	_, other := resourceAccessScaleJoin(t, f, "Other", idgen.New("other-")+"@example.test", "member", f.data.Teams[0].ID)
 	edit := func(change func(*domain.Bootstrap)) {
 		t.Helper()
 		if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.personal", "", nil, func(data *domain.Bootstrap) error {
@@ -35,6 +36,9 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 		}
 	}
 	edit(func(data *domain.Bootstrap) {
+		if data.WorkspaceSettings.FeatureFlags == nil {
+			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+		}
 		data.WorkspaceSettings.FeatureFlags["pulse"] = false
 		for i := range 2500 {
 			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("background-%d", i), Name: "Other", TeamIDs: []string{f.data.Teams[0].ID}, Description: strings.Repeat("x", 2048)})
@@ -53,6 +57,9 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 		data.WorkspaceSettings.FeatureFlags["pulse"] = true
 		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Current", TeamIDs: []string{f.data.Teams[0].ID}, MemberIDs: []string{owner.ID}})
 		data.Documents = append(data.Documents, domain.Document{ID: "current-document", Title: "Current", Creator: owner, TeamIDs: []string{f.data.Teams[0].ID}, CreatedAt: now, UpdatedAt: now})
+		if data.ProjectUpdates == nil {
+			data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		}
 		data.ProjectUpdates[project] = []domain.ProjectUpdate{{ID: "current-update", ProjectID: project, User: user, Body: "Posted", CreatedAt: now}}
 		data.Notifications = append(data.Notifications, domain.Notification{ID: notice, RecipientID: owner.ID, ProjectID: project, SourceType: "project", SourceID: project, CreatedAt: now, UpdatedAt: now})
 	})
@@ -81,9 +88,35 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	drafts := f.host.URL + "/api/drafts"
 	draft := authRequest[domain.Draft](t, f.admin, "POST", drafts, map[string]string{"type": "issue", "title": "First"}, key, 201)
 	authRequest[domain.Draft](t, f.admin, "PATCH", drafts+"/"+draft.ID, map[string]string{"title": "Saved"}, key, 200)
+	request := func(client *http.Client, method, path, body string) *http.Request {
+		req := httptest.NewRequestWithContext(t.Context(), method, peers.second.URL+path, strings.NewReader(body))
+		req.Header.Set("X-Workspace-Key", key)
+		req.Header.Set("Content-Type", "application/json")
+		for _, cookie := range client.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		return req
+	}
 	hold := time.After(4 * time.Second)
 	var group sync.WaitGroup
+	// Draft mutations still need the installed references and preimages.
+	for _, write := range []struct{ method, path, body string }{
+		{"POST", "/api/drafts", `{"type":"issue","title":"Another"}`},
+		{"PATCH", "/api/drafts/" + draft.ID, `{"title":"Edited"}`},
+		{"DELETE", "/api/drafts/" + draft.ID, ""},
+		{"DELETE", "/api/drafts", ""},
+	} {
+		req := request(f.admin, write.method, write.path, write.body)
+		group.Go(func() {
+			w := httptest.NewRecorder()
+			peers.second.Config.Handler.ServeHTTP(w, req)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Errorf("%s %s: status %d, expected retryable refusal", write.method, write.path, w.Code)
+			}
+		})
+	}
 	for _, route := range []struct{ path, body string }{
+		{"/api/notifications", ""},
 		{"/api/notifications?id=" + notice, ""},
 		{"/api/pulse/unread", ""},
 		{"/api/pulse/capabilities", ""},
@@ -97,12 +130,7 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 			if route.body != "" {
 				method = "POST"
 			}
-			req := httptest.NewRequestWithContext(t.Context(), method, peers.second.URL+route.path, strings.NewReader(route.body))
-			req.Header.Set("X-Workspace-Key", key)
-			req.Header.Set("Content-Type", "application/json")
-			for _, cookie := range client.Jar.Cookies(req.URL) {
-				req.AddCookie(cookie)
-			}
+			req := request(client, method, route.path, route.body)
 			group.Go(func() {
 				w := httptest.NewRecorder()
 				peers.second.Config.Handler.ServeHTTP(w, req)
@@ -139,10 +167,10 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 					} else if len(account.Workspaces) != 1 || account.Workspaces[0].Workspace.Name != name {
 						t.Error("bootstrap missed the new name")
 					}
-				case "/api/notifications?id=" + notice:
+				case "/api/notifications", "/api/notifications?id=" + notice:
 					var page store.NotificationPage
 					decode(&page)
-					if len(page.Notifications) != 1 || page.Notifications[0].ID != notice {
+					if !slices.ContainsFunc(page.Notifications, func(n domain.Notification) bool { return n.ID == notice }) || route.path != "/api/notifications" && len(page.Notifications) != 1 {
 						t.Error("missing notification for the new project")
 					}
 				case "/api/pulse/unread":
@@ -178,8 +206,35 @@ func TestPersonalRoutesDuringPeerLag(t *testing.T) {
 	if state, err := peer.store.WorkspacePeerState(t.Context(), key); err != nil || state.Current {
 		t.Fatalf("peer should still be behind: current=%t err=%v", state.Current, err)
 	}
+	// Change another member's role after workspace admission. The document
+	// stays visible, but both writes must check the admitted policy again.
+	for _, tc := range []struct {
+		path, role, body string
+		handle           http.HandlerFunc
+	}{
+		{"/api/recent", "admin", `{"type":"document","id":"current-document"}`, peer.recordRecentResource},
+		{"/api/realtime/presence", "member", `{"clientId":"later","documentId":"current-document"}`, peer.updatePresence},
+	} {
+		mux := http.NewServeMux()
+		dispatched := false
+		mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+			dispatched = true
+			if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, tc.role); err != nil {
+				t.Fatal(err)
+			}
+			tc.handle(w, r)
+		})
+		w := httptest.NewRecorder()
+		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, request(f.admin, "POST", tc.path, tc.body))
+		if !dispatched || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%s after policy change: dispatched=%t, status %d", tc.path, dispatched, w.Code)
+		}
+	}
 	for _, viewer := range []domain.User{owner, user} {
 		recent, err := writer.RecentResources(t.Context(), f.data.Workspace.ID, viewer.ID, 10)
+		if slices.ContainsFunc(recent, func(r domain.RecentResource) bool { return r.ResourceID == "current-document" }) {
+			t.Error("recent document committed across a policy change")
+		}
 		if err != nil || slices.ContainsFunc(recent, func(r domain.RecentResource) bool { return r.ResourceID == project }) != (viewer.ID == owner.ID) {
 			t.Errorf("unexpected recently viewed projects for %s: %v", viewer.ID, err)
 		}
