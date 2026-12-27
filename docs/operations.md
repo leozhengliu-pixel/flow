@@ -234,8 +234,8 @@ Restoring a project that already exists returns HTTP 409. The current project, i
 The audit log lives in its own append-only tables: `audit_events` (one row per
 entry, per workspace, numbered by `seq`) and `audit_chain_heads` (each
 workspace's last `seq` and hash, and the last entry retention removed).
-For some team membership changes, Flow writes the audit entry right after
-the change, in a separate transaction. Flow logs any failure to write the
+For some changes to members, roles, sign-in and app access, Flow writes the
+audit entry right after the change, in a separate transaction. Flow logs any failure to write the
 entry. Rows are never updated, except that erasing a person rewrites their
 personal details (see below). Include both tables in backups and keep backups
 at least as long as `FLOW_AUDIT_LOG_RETENTION_DAYS`.
