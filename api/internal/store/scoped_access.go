@@ -731,13 +731,18 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			usernameWrite := event == "user_settings.updated" || event == "workspace_member.username_updated"
-			if !streamedScoped && usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0 {
-				// Username checks use the complete directory, including derived
-				// settings. Keep the ordered locks without fitting the whole
-				// directory into one record page on input or output.
+			usernameDirectory := usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0
+			// Joins need the complete directory even when the members array
+			// is empty and split. The invite setting sorts after all its fields.
+			if !streamedScoped && (usernameDirectory || joining && slices.Contains(scope.Fields, "users")) {
 				if tx.dialect != "sqlite" {
 					if err := lockMetadataFields(ctx, tx, workspace, slices.Clone(scope.Fields)); err != nil {
 						return err
+					}
+					if joining {
+						if _, err := lockRecordRows(ctx, tx, workspace, scope.Read, true); err != nil {
+							return err
+						}
 					}
 				}
 				streamedScoped = true

@@ -75,6 +75,35 @@ func (f inviteJoinFixture) join(t *testing.T, wantFull bool) domain.WorkspaceMem
 }
 
 func TestInviteJoinLargeDirectory(t *testing.T) {
+	for _, n := range []int{44, 45} {
+		t.Run(fmt.Sprintf("empty members/%d", n), func(t *testing.T) {
+			f := newInviteJoinFixture(t, func(d *domain.Bootstrap, _ domain.User) {
+				d.Members = []domain.WorkspaceMember{}
+				d.TeamMembers = []domain.TeamMember{{TeamID: d.Teams[0].ID, UserID: d.Viewer.ID, Role: "member", JoinedAt: d.Workspace.CreatedAt}}
+				for len(d.Users) < n {
+					id := fmt.Sprintf("directory-%d", len(d.Users))
+					d.Users = append(d.Users, domain.User{ID: id, Name: id, Email: id + "@example.test"})
+				}
+			})
+			// The link has five properties and the join reads one settings key.
+			rows := f.db.query(t, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND
+				(field IN ('users','members','workspaceInviteLink') OR (field='workspaceSettings' AND record_key='inviteLinksEnabled'))`, f.db.key)
+			var count int
+			if !rows.Next() || rows.Scan(&count) != nil || count != n+6 {
+				rows.Close()
+				t.Fatalf("join records = %d, want %d", count, n+6)
+			}
+			rows.Close()
+			if loopRunStartRows(t, f.db, f.db.key).shapes["members"] != "array" {
+				t.Fatal("expected split members")
+			}
+			f.join(t, false)
+			data, ok, err := f.repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(t.Context()), f.db.key, "users", "members")
+			if err != nil || !ok || len(data.Users) != n+1 || len(data.Members) != n+1 || userByID(&data, f.user.ID) == nil {
+				t.Fatalf("joined directory: %d users, %d members, %v", len(data.Users), len(data.Members), err)
+			}
+		})
+	}
 	directory := func(n int) func(*domain.Bootstrap, domain.User) {
 		return func(d *domain.Bootstrap, _ domain.User) {
 			for i := range n {

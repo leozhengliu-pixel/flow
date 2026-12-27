@@ -304,7 +304,7 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				Read:   []store.RecordKey{{Kind: "workspaceSettings", ID: "inviteLinksEnabled"}},
 			}
 			if s.authDisabled || checkedID != "" {
-				// Members are inline. Email matching uses the current user directory.
+				// Email matching needs the current directory even with no members.
 				scope.Fields = append(scope.Fields, "members", "users")
 			}
 			count, full := -1, false
