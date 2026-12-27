@@ -214,6 +214,9 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, ordered
 		if !strings.Contains(query, "workspace_content_records") {
 			return
 		}
+		if starts.Load() != int64(expected.probes) {
+			t.Fatal("unexpected transaction count at inbox statement")
+		}
 		statements.observe(t, query)
 		if strings.Contains(query, inboxSizeProbe) {
 			return

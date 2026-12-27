@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Inbox pages load faster for people with long notification histories.
+- On PostgreSQL, Inbox pages can load recent notifications without sorting the full notification history.
 - Rapid edits to the same issue field stay in sequence when someone else changes another field. After a failed edit, the list and command menu use the newer confirmed row.
 - Issue lists and the command menu check the versions shown for selected issues when all versions are known and local storage has confirmed the edits. A conflict refreshes the affected rows, including nested issues, and keeps the selection for another try.
 - Bulk issue edits can include the versions the viewer saw. Changes to other fields merge, while a conflicting edit returns the current issues and leaves the whole selection unchanged.

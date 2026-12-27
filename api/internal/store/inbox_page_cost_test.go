@@ -387,7 +387,7 @@ func badgePostgresPlan(t *testing.T, f scaleFixture, statement string, args []an
 			indexes = append(indexes, n.Index)
 		}
 		if n.Table == "workspace_content_records" {
-			if strings.Contains(statement, inboxSizeProbe) && (n.Index != "content_owner_idx" || n.Rows*n.Loops > 1001) {
+			if strings.Contains(statement, inboxSizeProbe) && (n.Index != "content_owner_idx" || (n.Rows+n.Removed+n.Recheck)*n.Loops > 1001) {
 				t.Errorf("inbox probe: %s rows=%g loops=%g", name, n.Rows, n.Loops)
 			}
 			scans = append(scans, fmt.Sprintf("%s:%s rows=%.0f", n.Alias, n.Kind, (n.Rows+n.Removed+n.Recheck)*n.Loops))
