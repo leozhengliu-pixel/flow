@@ -1,13 +1,13 @@
 import { Children, isValidElement, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Virtuoso, type ListProps } from "react-virtuoso";
 
-type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode };
+type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string };
 
-export function SettingsRows<T>({ items, itemKey, height, children }: {
-  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode;
+export function SettingsRows<T>({ items, itemKey, height, children, fillViewport, target }: {
+  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
 }) {
   if (items.length <= 80) return items.map(children);
-  return <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} />;
+  return <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />;
 }
 
 // Keep the row owning focus or a portalled menu mounted under the same key.
@@ -24,7 +24,7 @@ function RowList({ context, children, style, ...props }: ListProps & { context: 
     if (isValidElement<{ "data-index": number }>(child)) rows.set(child.props["data-index"], child);
   });
   const index = anchor ? items.indexOf(anchor) : -1;
-  for (const i of [0, items.length - 1, index - 1, index, index + 1]) {
+  for (const i of [0, items.length - 1, index - 1, index, index + 1, context.target ? items.indexOf(context.target) : -1]) {
     const item = items[i];
     if (!item || rows.has(i)) continue;
     rows.set(i, (
@@ -53,6 +53,7 @@ function RowWindow(props: WindowProps) {
           data={props.items}
           context={props}
           components={rowComponents}
+          initialItemCount={props.fillViewport ? Math.ceil(window.innerHeight / props.height) : undefined}
           fixedItemHeight={props.height}
           increaseViewportBy={200}
           computeItemKey={(_, key) => key}
