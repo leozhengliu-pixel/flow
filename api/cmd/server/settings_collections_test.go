@@ -41,9 +41,12 @@ func seedSettingsCollections(t *testing.T, db *scaleDatabase, seed func(*domain.
 	return db, &server{store: repo, authDisabled: true}
 }
 
-func savedCollectionData(t *testing.T, db *scaleDatabase) domain.Bootstrap {
+func savedCollectionData(t *testing.T, repo *store.SQLiteStore, key string) domain.Bootstrap {
 	t.Helper()
-	data, ok := db.repo.BootstrapForContext(workspaceFixtureContext(t.Context()), db.key)
+	if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), key)
 	if !ok {
 		t.Fatal("missing workspace")
 	}
@@ -93,6 +96,11 @@ func TestLoopSettingsMemberDirectory(t *testing.T) {
 			t.Fatalf("missing source %d", i)
 		}
 	}
+	var saved loopConfigResponse
+	callCollectionHandler(t, db, s, (*server).updateLoopSettings, `{"externalLoopTriggers":true}`, 200, &saved)
+	if !saved.ExternalLoopTriggers || !slices.Equal(saved.TrustedSourceOptions, got.TrustedSourceOptions) {
+		t.Fatal("save changed the source directory")
+	}
 }
 
 func TestLoopSettingsSaveConnections(t *testing.T) {
@@ -110,10 +118,7 @@ func TestLoopSettingsSaveConnections(t *testing.T) {
 			t.Fatalf("missing %s", c.Provider)
 		}
 	}
-	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-		t.Fatal(err)
-	}
-	saved := savedCollectionData(t, db)
+	saved := savedCollectionData(t, s.store, db.key)
 	if !saved.WorkspaceSettings.ExternalLoopTriggers || len(saved.IntegrationConnections) != 60 {
 		t.Fatal("incomplete saved settings")
 	}
@@ -197,10 +202,7 @@ func TestAuditStreamCollectionWrites(t *testing.T) {
 				callCollectionHandler(t, db, s, (*server).deleteAuditStream, "", 204, nil)
 				want--
 			}
-			if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-				t.Fatal(err)
-			}
-			data := savedCollectionData(t, db)
+			data := savedCollectionData(t, s.store, db.key)
 			if len(data.Webhooks) != want || len(data.WebhookFailureEvents) != 1 || data.WebhookFailureEvents[0].ID != "other" {
 				t.Fatal("incorrect hook or failure count")
 			}
@@ -263,9 +265,9 @@ func TestApplicationDocumentGrantedTeams(t *testing.T) {
 			id := fmt.Sprintf("grant%02d", i)
 			grants = append(grants, id)
 			data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("G%02d", i), Name: id})
-			data.TeamSettings[id] = domain.TeamSettings{Access: "public"}
+			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
 		}
-		data.TeamSettings[grants[59]] = domain.TeamSettings{Access: "restricted"}
+		data.TeamSettings[grants[59]] = domain.TeamSettings{TeamID: grants[59], Access: "restricted"}
 	})
 	for i, id := range grants {
 		payload, err := json.Marshal(map[string]any{"agentSession": map[string]any{"document": domain.Document{InheritedTeamIDs: []string{"outside", id}}}})
@@ -328,7 +330,10 @@ func TestScopedCollectionWriteInputs(t *testing.T) {
 		{"cycleSettings", "cycle.settings_defaults_migrated", ""},
 	} {
 		t.Run(test.field, func(t *testing.T) {
-			ctx := store.WithMetadataFields(t.Context(), test.field)
+			ctx := t.Context()
+			if test.field != "integrationConnections" {
+				ctx = store.WithMetadataFields(ctx, test.field)
+			}
 			err := s.store.MutateWorkspaceScoped(ctx, db.key, test.event, test.aggregate, nil, store.MetadataRecordScope{Fields: []string{test.field}}, func(data *domain.Bootstrap) error {
 				switch test.field {
 				case "webhooks":
@@ -372,10 +377,7 @@ func TestScopedCollectionWriteInputs(t *testing.T) {
 			}
 		})
 	}
-	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-		t.Fatal(err)
-	}
-	saved := savedCollectionData(t, db)
+	saved := savedCollectionData(t, s.store, db.key)
 	if len(saved.Webhooks) != 60 || saved.Webhooks[59].Name != "updated" || len(saved.IntegrationConnections) != 59 || len(saved.CycleSettings) != 60 {
 		t.Fatal("missing collection change")
 	}
@@ -392,6 +394,7 @@ func manySettingKeys(t *testing.T, data *domain.Bootstrap) {
 	settings.AllowedMCPConnectors = "approved"
 	settings.FeatureFlags = map[string]bool{"triage-intelligence": false}
 	settings.HIPAACompliance = false
+	settings.SetMCPConnectors(true)
 	raw, err := json.Marshal(settings)
 	var keys map[string]json.RawMessage
 	if err != nil || json.Unmarshal(raw, &keys) != nil || len(keys) <= store.MetadataRecordBatchMaxKeys {
@@ -462,10 +465,7 @@ func TestCodingPolicySettingKeys(t *testing.T) {
 	s.initCodingCore(s.coding)
 	var got codingSettingsView
 	callCollectionHandler(t, db, s, (*server).updateCodingSettings, `{"enabled":true}`, 200, &got)
-	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-		t.Fatal(err)
-	}
-	saved := savedCollectionData(t, db).WorkspaceSettings
+	saved := savedCollectionData(t, s.store, db.key).WorkspaceSettings
 	if !got.Enabled || !codingSettingsFor(saved).Enabled || saved.AgentInstructions != "keep" {
 		t.Fatal("incomplete settings")
 	}
@@ -513,48 +513,54 @@ func TestProjectDisplayDefaultDirectory(t *testing.T) {
 	}
 	var got map[string]int
 	callCollectionHandler(t, db, s, (*server).updateProjectDisplayDefault, string(body), 200, &got)
-	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-		t.Fatal(err)
-	}
 	var saved map[string]int
-	if err := json.Unmarshal(savedCollectionData(t, db).ProjectDisplayDefault, &saved); err != nil || !maps.Equal(got, display) || !maps.Equal(saved, display) {
+	if err := json.Unmarshal(savedCollectionData(t, s.store, db.key).ProjectDisplayDefault, &saved); err != nil || !maps.Equal(got, display) || !maps.Equal(saved, display) {
 		t.Fatal("incomplete display defaults")
 	}
 }
 
 func TestUsernameDirectoryWrite(t *testing.T) {
-	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
-		data.Members = []domain.WorkspaceMember{}
-		if data.UserSettings == nil {
-			data.UserSettings = map[string]domain.UserSettings{}
-		}
-		for i := range 60 {
-			id := fmt.Sprintf("user%02d", i)
-			data.Users = append(data.Users, domain.User{ID: id, Name: id, Active: true})
-			data.UserSettings[id] = domain.UserSettings{UserID: id, Username: id}
-		}
-	})
-	user := db.users[0].ID
-	err := s.store.MutateMemberUsername(t.Context(), db.key, user, "updated", func(data *domain.Bootstrap) error {
-		for i := range 60 {
-			id := fmt.Sprintf("user%02d", i)
-			if data.UserSettings[id].Username != id || !slices.ContainsFunc(data.Users, func(u domain.User) bool { return u.ID == id }) {
-				return fmt.Errorf("missing %s", id)
+	for _, layout := range []string{"split", "inline"} {
+		t.Run(layout, func(t *testing.T) {
+			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+				data.Members = []domain.WorkspaceMember{}
+				if data.UserSettings == nil {
+					data.UserSettings = map[string]domain.UserSettings{}
+				}
+				for i := range 60 {
+					id := fmt.Sprintf("user%02d", i)
+					data.Users = append(data.Users, domain.User{ID: id, Name: id, Active: true})
+					if layout == "inline" {
+						data.Members = append(data.Members, domain.WorkspaceMember{User: data.Users[len(data.Users)-1], Role: "member", Status: "active"})
+					}
+					if i == 59 || layout == "inline" {
+						data.UserSettings[id] = domain.UserSettings{UserID: id, Username: id}
+					}
+				}
+			})
+			user := db.users[0].ID
+			err := s.store.MutateMemberUsername(t.Context(), db.key, user, "updated", func(data *domain.Bootstrap) error {
+				for i := range 60 {
+					id := fmt.Sprintf("user%02d", i)
+					if (i == 59 || layout == "inline") && data.UserSettings[id].Username != id {
+						return fmt.Errorf("missing username %s", id)
+					}
+					if !slices.ContainsFunc(data.Users, func(u domain.User) bool { return u.ID == id }) {
+						return fmt.Errorf("missing %s", id)
+					}
+				}
+				settings := data.UserSettings[user]
+				settings.UserID, settings.Username = user, "updated"
+				data.UserSettings[user] = settings
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		settings := data.UserSettings[user]
-		settings.UserID, settings.Username = user, "updated"
-		data.UserSettings[user] = settings
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
-		t.Fatal(err)
-	}
-	saved := savedCollectionData(t, db)
-	if saved.UserSettings[user].Username != "updated" || saved.UserSettings["user59"].Username != "user59" {
-		t.Fatal("incomplete usernames")
+			saved := savedCollectionData(t, s.store, db.key)
+			if saved.UserSettings[user].Username != "updated" || saved.UserSettings["user59"].Username != "user59" {
+				t.Fatal("incomplete usernames")
+			}
+		})
 	}
 }
