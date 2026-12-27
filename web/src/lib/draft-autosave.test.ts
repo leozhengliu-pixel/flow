@@ -59,6 +59,27 @@ describe.each([
     expect(kinds()).toEqual([])
   })
 
+  it('adopts the newer card after typing and undoing before leaving', async () => {
+    const draft = openMirror()
+    const original = draft.latest!
+    draft.schedule({ ...original, body: 'Typed' })
+    draft.schedule(original)
+    draft.flush()
+    expect(draft.idle).toBe(true)
+    expect(kinds()).toEqual([])
+
+    const card = reopen()
+    expect(card.latest?.body).toBe('Server')
+    const older = { ...server, body: 'Older', updatedAt: '2026-10-01' }
+    composerDraftAutosave(type, resourceType, resourceId, 'workspace', older, mode)
+    card.schedule({ ...card.latest!, body: card.latest!.body + ' edited' })
+    card.flush()
+    expect(api.calls).toMatchObject([{ kind: 'update', id: server.id, input: { body: 'Server edited' } }])
+    api.calls[0].resolve({ ...server, body: 'Server edited', updatedAt: '2026-10-03' })
+    await flush()
+    expect(reopen().latest?.body).toBe('Server edited')
+  })
+
   it.each(['pending', 'running', 'retrying', 'refused'])('keeps typed text while a save is %s', async state => {
     const draft = openMirror()
     draft.schedule({ ...draft.latest!, body: 'Typed' })

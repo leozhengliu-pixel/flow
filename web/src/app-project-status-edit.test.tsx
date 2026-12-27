@@ -15,7 +15,8 @@ import type { RealtimeEvent, TeamSettings } from '@/types/flow'
 
 vi.mock('@nivo/line', () => ({
   ResponsiveLine: ({ data }: { data: ProgressSeries[] }) =>
-    <output data-testid="completed">{data.find(series => series.id === 'Completed')?.data.at(-1)?.y}</output>,
+    <><output data-testid="completed">{data.find(series => series.id === 'Completed')?.data.at(-1)?.y}</output>
+      <output data-testid="scope">{data.find(series => series.id === 'Scope')?.data.at(-1)?.y}</output></>,
 }))
 
 // Keep the viewport on the first page of the first nonempty status group.
@@ -46,7 +47,7 @@ const stats = () => document.querySelector('.project-details-sidebar__stats')
 const chart = () => screen.getByTestId('completed')
 const inbox = () => screen.getByRole('link', { name: /^Inbox/ })
 
-async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, paged = true) {
+async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, paged = true, idle = 0) {
   await ProjectDetailPage.preload()
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -78,7 +79,7 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
     data.issues = rows.slice(0, 2)
     openProject.issueCount = 2
   }
-  const server = { total: openProject.issueCount, done: paged ? 100 : 0, historyDone: paged ? 100 : 0, unread: 0, extraPoints: 0 }
+  const server = { total: openProject.issueCount, done: paged ? 100 : 0, historyDone: paged ? 100 : 0, unread: 0, extraPoints: 0, excluded: 0 }
   const complete = () => {
     rows.shift()
     server.done++
@@ -110,12 +111,12 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
     if (path === records + '/' + edited.id) return Response.json(rows[0])
     const { total, done, historyDone } = server
     if (key === summary) {
-      const totals = { total, started: total - done, completed: done }
+      const totals = { total, started: total - done - idle, completed: done }
       return Response.json({ ...totals, labels: {}, assignees: { [viewer.id]: totals }, milestones: { '': totals } })
     }
     if (key === history) {
       const series = (value: number) => [{ date: '2026-08-03', value }]
-      return Response.json({ issueCountHistory: series(total), scopeHistory: series(total), completedScopeHistory: series(historyDone),
+      return Response.json({ issueCountHistory: series(total), scopeHistory: series(total + server.extraPoints - server.excluded), completedScopeHistory: series(historyDone),
         inProgressScopeHistory: series(total - historyDone), progressHistory: series(historyDone / total) })
     }
     if (key === triage) return Response.json({ groups: [] })
@@ -156,6 +157,23 @@ it('refreshes inline history when paged status totals change without a worker an
   expect(stats()).toHaveTextContent('Scope2000Started1899Completed101')
   expect(chart()).toHaveTextContent('101')
   expect(counts[history]).toBe(1)
+})
+
+it('refreshes inline chart scope on cancellation and restoration with unchanged totals', async () => {
+  const { rows, server, counts, history, deliver, issueEvent } = await openPage('overview', false, true, 1)
+  const scope = () => screen.getByTestId('scope')
+  expect(scope()).toHaveTextContent('2000')
+  for (const type of ['canceled', 'unstarted'] as const) {
+    server.excluded = type === 'canceled' ? 1 : 0
+    const state = { ...started, type, id: type, name: type }
+    const entity = { ...rows[0], version: rows[0].version + 1, state }
+    rows[0] = entity
+    await deliver({ ...issueEvent, id: type, payload: { entity } })
+    await advance(4000)
+    expect(stats()).toHaveTextContent('Scope2000Started1899Completed100')
+    expect(scope()).toHaveTextContent(String(2000 - server.excluded))
+    expect(counts[history]).toBe(type === 'canceled' ? 1 : 2)
+  }
 })
 
 it('refreshes the badge when the viewer edits the same issue before a notifying edit drains', async () => {
@@ -235,8 +253,10 @@ it.each(['title', 'priority', 'estimate'] as const)('shows a remote %s edit with
   if (field === 'title') expect(screen.getByText('Renamed')).toBeVisible()
   if (field === 'priority') expect(screen.getByRole('combobox', { name: 'Urgent Priority' })).toBeVisible()
   expect(screen.getByLabelText(field === 'estimate' ? '1904 estimate points' : '1900 estimate points')).toBeVisible()
-  await advance(4000)
   expect(counts[history]).toBeUndefined()
+  await advance(4000)
+  expect(counts[history]).toBe(field === 'estimate' ? 1 : undefined)
+  expect(screen.getByTestId('scope')).toHaveTextContent(field === 'estimate' ? '2004' : '2000')
 })
 
 it('updates totals after the viewer saves a status without waiting for an echo', async () => {

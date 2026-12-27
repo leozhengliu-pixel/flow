@@ -98,7 +98,7 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-type Probe = { holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
+type Probe = { deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -201,6 +201,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
     }
     if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(issue)
+    if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
     if (path === history) {
@@ -217,7 +218,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records || path === groups) {
       // No sub-issues. A positive hierarchy probe switches My issues to a tree.
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
-      const rows = [issue, ...rest].filter(item => !mine || item.assignee?.id === viewer.id)
+      const rows = [issue, ...rest].filter(item => item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
       const by = params.get('groupBy')
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
         : by === 'none' ? 'all' : item.state.id
@@ -233,6 +234,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
       <Link to={route}>Return to page</Link>
+      <Link to={issuePath(workspaceKey, issue)}>Open first issue</Link>
       <I18nProvider><App /></I18nProvider>
     </MemoryRouter>)
   })
@@ -323,6 +325,12 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, state, version: issue.version + 1, priority: issue.priority === 1 ? 2 : 1, updatedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue }, issue.id, actor)
   }
+  function editSecond() {
+    seq++
+    rest[0] = { ...rest[0], title: 'Second edit', priority: 2, priorityLabel: 'High', version: 2 }
+    send('issue.updated', { entity: rest[0] }, rest[0].id)
+    rest[0] = { ...rest[0], title: 'Second edit confirmed', version: 3 }
+  }
   const revoke = () => act(() => {
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, force: true, issueId: issue.id } }))
   })
@@ -331,9 +339,9 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     data.teamSettings[cycle.teamId] = settings
     send('team.settings_updated', { timezone: settings.timezone }, cycle.teamId)
   }
-  return { probe, estimation, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { retainedView: () => stream.localStore?.issueView, probe, estimation, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
-    workspace: () => stream.workspaceKey, edit, changeStatus: () => edit(teammate.id, todo), revoke, after,
+    workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
 
@@ -683,4 +691,43 @@ it('hides the previous cycle graph after a failed reopen', async () => {
   await advance(300)
   expect(reads(graph)).toBe(1)
   expect(document.querySelector('[data-cycle-progress]')).toBeNull()
+})
+
+it.each([true, false])('checks visibility and refreshes history once on retained list resync (visible=%s)', async visible => {
+  const { probe, send, reads, history, retainedView } = await openPage({ page: 'list', local: true, inbox: 'none' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(retainedView()).toBe(true)
+  expect(reads(history)).toBe(1)
+  probe.visible = visible
+  probe.visibilityChecks = 0
+  send('workspace.resync_required', {})
+  await advance(80)
+  await advance(1200)
+  expect(probe.visibilityChecks).toBe(1)
+  expect(reads(history)).toBe(visible ? 2 : 1)
+})
+
+it.each(['same', 'another pending', 'outside'] as const)('only replaces pending list reads covered by deletion (%s)', async kind => {
+  const { editSecond, send, reads, groups, probe } = await pendingReads('list')
+  if (kind === 'another pending') {
+    editSecond()
+    await advance(80)
+    await advance(120)
+  }
+  expect(reads(groups)).toBe(1)
+  if (kind === 'outside') {
+    const outside = makeIssue({ id: 'outside', team: { ...makeIssue().team, id: 'another-team' } })
+    send('issue.deleted', { issue: outside, deleted: true }, outside.id)
+  } else {
+    probe.deletedId = 'issue-1'
+    send('issue.deleted', { deleted: true }, probe.deletedId)
+  }
+  await advance(80)
+  await advance(80)
+  expect(reads(groups)).toBe(kind === 'outside' ? 1 : 2)
+  await advance(1200)
+  expect(reads(groups)).toBe(2)
+  if (kind !== 'outside') expect(document.body.textContent).not.toContain('Task 1')
+  if (kind === 'another pending') expect(document.body.textContent).toContain('Second edit confirmed')
 })

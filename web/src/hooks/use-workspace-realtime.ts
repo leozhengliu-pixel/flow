@@ -144,7 +144,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
             if (scope && issueView && detailRef.current && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
-              window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+              // Task panels also listen here. The forced invalidation already requested history with a visibility check.
+              window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }), { historyInvalidated: true }))
             }
             // Both local and paged lists read the same badge independently of row recovery.
             if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
@@ -256,8 +257,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       const notice = event.type === 'notification.created' ? event.payload?.entity as { issueId?: string; actor?: { id: string } } : undefined
       const actor = event.type === 'issue.updated' ? event.actorId : notice?.issueId && notice.actor?.id
       const worker = event.type === 'project.updated' && event.payload?.progressHistory === true && !event.actorId && !force && !event.payload.removedIssueIds?.length
-      if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor, worker)
-      else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
+      if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) {
+        if (worker) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor, true)
+        else journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor)
+      } else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
       else if (worker || actor && actor !== viewerId && !event.payload?.removedIssueIds?.length) journalRef.current?.(viewerId, workspaceKey, false, undefined, true)
       else journalRef.current?.(viewerId, workspaceKey)
       schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)

@@ -2087,7 +2087,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     const edits = accessReadWindow(910);
     const listener = (event: Event) => {
-      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId) return;
+      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId || 'historyInvalidated' in event) return;
       const read = () => { void refresh(historyIssueId).catch(() => undefined) };
       if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
       else { edits.cancel(); read(); }
