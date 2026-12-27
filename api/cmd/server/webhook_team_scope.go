@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -134,9 +135,23 @@ func (s *server) agentSessionResourceReadable(ctx context.Context, delivery doma
 		for _, id := range granted {
 			scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id}, store.RecordKey{Kind: "teamSettings", ID: id})
 		}
-		var err error
-		if data, _, err = s.store.WorkspaceMetadataFieldsScoped(ctx, delivery.WorkspaceKey, scope, "teams", "teamSettings"); err != nil {
-			return false, err
+		if s.store.BoundedMetadataEnabled() {
+			read, found, err := s.store.BeginInstalledMetadataRead(ctx, delivery.WorkspaceKey)
+			if err != nil || !found {
+				return false, err
+			}
+			defer read.Close()
+			data.TeamSettings = map[string]domain.TeamSettings{}
+			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
+				part, err := read.Select(ctx, store.MetadataRecordScope{Read: batch})
+				if err != nil {
+					return false, err
+				}
+				data.Teams = append(data.Teams, part.Data.Teams...)
+				maps.Copy(data.TeamSettings, part.Data.TeamSettings)
+			}
+		} else {
+			data, _ = s.store.WorkspaceMetadataFields(delivery.WorkspaceKey, "teams", "teamSettings")
 		}
 	}
 	return !apiKeyDocumentOutOfTeams(domain.APIKey{Actor: "app"}, allowed, apiKeyDocumentLinkScope(data, allowed), *document), nil

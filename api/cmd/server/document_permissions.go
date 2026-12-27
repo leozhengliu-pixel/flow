@@ -61,12 +61,24 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if len(scope.Read) > 0 {
-			data, _, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), scope)
+			read, found, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
+			if err == nil && !found {
+				err = errNotFound
+			}
 			if err != nil {
 				respondMutation(w, err, http.StatusOK, nil)
 				return
 			}
-			viewerData.Users = data.Users
+			defer read.Close()
+			viewerData.Users = nil
+			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
+				part, err := read.Select(r.Context(), store.MetadataRecordScope{Read: batch})
+				if err != nil {
+					respondMutation(w, err, http.StatusOK, nil)
+					return
+				}
+				viewerData.Users = append(viewerData.Users, part.Data.Users...)
+			}
 		}
 	}
 	var updated []domain.DocumentPermission
