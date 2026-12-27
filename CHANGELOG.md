@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- If a queued coding message still has an unconfirmed result after retries, it waits for you to check the conversation and press **Send**.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
 - Saving an issue draft from an older tab keeps answers for the same form.

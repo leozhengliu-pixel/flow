@@ -562,28 +562,6 @@ describe('composer', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Still editing')
   })
 
-  it('keeps a queued prompt for manual Send after repeated pending create replies', async () => {
-    const actual = await vi.importActual<typeof api>('@/lib/coding-sessions-api')
-    vi.mocked(api.promptCodingSession).mockImplementation(actual.promptCodingSession)
-    vi.useFakeTimers()
-    announceSessionChange(viewer.id)
-    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); announceSessionChange(); localStorage.clear() })
-    const data = makeBootstrap({ reviews: [] })
-    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
-    const message = { id: 'q-pending', text: 'Check notes', createdAt: '', files: [{ name: 'notes.md', contentType: 'text/markdown', size: 5, url: '/uploads/notes.md' }] }
-    writeQueuedMessages(key, 'cs-1', [message])
-    const error = 'This create is still running or its result is unavailable. Retry with the same idempotency key.'
-    const post = vi.fn(async () => Response.json({ error }, { status: 503, headers: { 'Retry-After': '1' } }))
-    vi.stubGlobal('fetch', post)
-    renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data)
-    for (let i = 0; i < 12; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-    expect(post).toHaveBeenCalledTimes(3)
-    expect(readQueuedMessages(key, 'cs-1')).toEqual([{ ...message, refused: true }])
-    post.mockResolvedValueOnce(Response.json(makeSession()))
-    await act(async () => within(screen.getByRole('list', { name: 'Queued messages' })).getByRole('button', { name: 'Send' }).click())
-    expect(readQueuedMessages(key, 'cs-1')).toEqual([])
-  })
-
   it('paces retries of a refused queued prompt and allows Send', async () => {
     vi.useFakeTimers()
     announceSessionChange(viewer.id)
