@@ -390,6 +390,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	// else the workspace integration).
 	postedAs, remoteRef, err := s.postReviewDecision(r.Context(), data, current, actor, input.Decision, input.Body)
 	if err != nil {
+		if input.Decision == "comment" && errors.As(err, new(unreadAccess)) {
+			markCreateReceiptRefused(w)
+		}
 		// The code host refusing the decision (for example approving your
 		// own pull request) is not an outage.
 		reviewActionFailed(w, r, err)
