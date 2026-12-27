@@ -23,7 +23,7 @@ func deleteHeaderDatabase(t *testing.T, variant string, count int) (scaleFixture
 			reflect.ValueOf(d).Elem().Field(index).SetZero()
 		}
 		d.Trash = []domain.TrashEntry{{ID: "previous", ResourceType: "issue", ResourceID: "prior", DeletedAt: time.Unix(50, 0).UTC()}}
-		if variant == "sequence" {
+		if strings.HasPrefix(variant, "sequence") {
 			at := time.Unix(90, 0).UTC()
 			for i, id := range []string{"plain1", "plain2", "parent", "child"} {
 				issue := domain.Issue{ID: id, Identifier: fmt.Sprintf("DEL-%d", i+1), Number: i + 1, Title: id, Version: 1,
@@ -37,7 +37,7 @@ func deleteHeaderDatabase(t *testing.T, variant string, count int) (scaleFixture
 		}
 		for i := range count {
 			key, link := fmt.Sprintf("link-%03d", i), "other"
-			if i == 2 {
+			if i == 2 || variant == "sequence-all" || variant == "sequence-63" && i < 63 {
 				link = "child"
 			}
 			if variant == "inline" && i == 1 {
@@ -354,9 +354,13 @@ func readDeleteHeaders(t *testing.T, f scaleFixture, repo *SQLiteStore, head, va
 	return out
 }
 
-func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
+func deleteHeaderSequence(t *testing.T, variant string, off, refuse bool) deleteHeaderResult {
 	t.Helper()
-	f, repo := deleteHeaderDatabase(t, "sequence", 6)
+	count := 6
+	if variant == "sequence-63" {
+		count = 70
+	}
+	f, repo := deleteHeaderDatabase(t, variant, count)
 	ws, actor := f.data.Workspace.URLKey, f.data.Viewer
 	_, token, err := f.createSession(t.Context(), actor)
 	if err != nil {
@@ -377,8 +381,24 @@ func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
 		defer owner.Close()
 		calls, reads := 0, 0
 		locked := false
+		denied := false
+		budget := repo.metadataResidency.work
+		preflight := "SELECT " + owner.byteLength("w.data") + " FROM workspace_states w WHERE w.workspace_key=?"
 		ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			locked = locked || q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"
+			if refuse && len(children) > 0 && calls == 1 && q == preflight && !denied {
+				// Leave one byte less than the key payload alone, then restore
+				// the normal allowance for the complete plan.
+				budget.mu.Lock()
+				limit, prior := budget.limit, budget.observeAdmission
+				budget.limit = budget.used + 7*count*191 - 1
+				observe := func(_ context.Context, bytes int, refused bool) {
+					budget.limit, budget.observeAdmission = limit, prior
+					denied = refused && bytes >= 7*count*191
+				}
+				budget.observeAdmission = &observe
+				budget.mu.Unlock()
+			}
 			if strings.HasPrefix(q, "SELECT r.field,r.record_key,r.collection_order,") {
 				reads++
 				want := []any{ws, "asks", "drafts", "favorites", "issueSlas", "issueSuggestions", "slaEvents", "subscriptions"}
@@ -401,8 +421,10 @@ func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
 				if len(family) != 0 {
 					d.Asks, d.Drafts, d.Favorites, d.Subscriptions = nil, nil, nil, nil
 					d.IssueSLAs, d.IssueSuggestions, d.SLAEvents = nil, nil, nil
-					d.CustomerRequests[0].IssueID, d.Documents[0].IssueID = "", ""
-					d.ProjectTemplates[0].IssueIDs, d.Releases[0].IssueIDs = []string{"keep"}, []string{"keep"}
+					if variant == "sequence" {
+						d.CustomerRequests[0].IssueID, d.Documents[0].IssueID = "", ""
+						d.ProjectTemplates[0].IssueIDs, d.Releases[0].IssueIDs = []string{"keep"}, []string{"keep"}
+					}
 				}
 				return nil
 			})
@@ -410,8 +432,11 @@ func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
 			t.Fatalf("delete %s: callbacks=%d err=%v", id, calls, err)
 		}
 		wantReads := 0
-		if !off && len(children) > 0 {
+		if !off && !refuse && variant == "sequence" && len(children) > 0 {
 			wantReads = 1
+		}
+		if denied != (refuse && len(children) > 0) {
+			t.Errorf("delete %s: unexpected key budget refusal=%t", id, denied)
 		}
 		if reads != wantReads {
 			t.Errorf("delete %s: read stored keys %d times, want %d", id, reads, wantReads)
@@ -421,9 +446,14 @@ func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
 	remove("plain2")
 	head, start := scaleHead(t, f), legacyMetadataPointPlans.Load()
 	remove("parent", "child")
+	if used := repo.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("deletion retained %d bytes", used)
+	}
 	want := int64(11)
-	if off {
+	if off || variant != "sequence" {
 		want = 0
+	} else if refuse {
+		want = 4 // In-place edits need no stored keys.
 	}
 	if got := legacyMetadataPointPlans.Load() - start; got != want {
 		t.Errorf("planned %d point fields after two plain deletions, want %d", got, want)
@@ -432,10 +462,17 @@ func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
 }
 
 func TestIssueDeleteHeaderSequence(t *testing.T) {
-	complete := deleteHeaderSequence(t, true)
-	point := deleteHeaderSequence(t, false)
-	if !reflect.DeepEqual(complete, point) {
-		t.Error("family rows, order, versions, journal or installed image differ after two plain deletions")
+	for _, variant := range []string{"sequence", "sequence-63", "sequence-all"} {
+		t.Run(variant, func(t *testing.T) {
+			complete := deleteHeaderSequence(t, variant, true, false)
+			point := deleteHeaderSequence(t, variant, false, false)
+			if !reflect.DeepEqual(complete, point) {
+				t.Error("family rows, order, versions, journal or installed image differ after two plain deletions")
+			}
+			if variant == "sequence" && !reflect.DeepEqual(complete, deleteHeaderSequence(t, variant, false, true)) {
+				t.Error("family deletion differs after key budget refusal")
+			}
+		})
 	}
 }
 
