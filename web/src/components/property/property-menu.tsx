@@ -4,7 +4,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, Layers3, Plus } from 'lucide-react'
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import './virtual-property-options.css'
 import { createPortal } from 'react-dom'
@@ -229,6 +229,46 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     ? <LabelGroupOption key={`group:${entry.group.id}`} group={entry.group} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
     : <CommandOption key={entry.option.id} option={entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} labelHover listboxId={listboxId} icon={iconFor(label)} multi onChoose={() => command.choose(entry.option)} onActive={() => { setOpenLabelGroupId(undefined); command.setActiveId(entry.option.id) }}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
+  const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
+  // The popover attaches its ref on mount. Search and live updates must not
+  // restart measurement on an already mounted surface.
+  const trackList = !phone && !embedded && (kind === 'project' || kind === 'labels') && options.length >= 200
+  const [opening, setOpening] = useState({ open, trackList })
+  if (opening.open !== open) setOpening({ open, trackList: open ? trackList : opening.trackList })
+  // Reserve a full viewport for the popover's initial style and size reads. Its ref
+  // supplies the surface before paint, so the rows mount only on the following render.
+  const measureList = longList && opening.trackList && !treeSurface && !embedded && !phone
+  // Live edits can move the focused button into a different block.
+  const focusedRow = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const previous = focusedRow.current
+    if (!previous || (open && previous.isConnected)) return
+    focusedRow.current = null
+    if (open && previous.id && document.activeElement === document.body) {
+      document.getElementById(previous.id)?.focus()
+    }
+  })
+  const rows = (items: ReactElement[]) => {
+    if (!longList || items.length <= 32) return items
+    // Keep the first five blocks in normal flow. Deferring paint closer to the
+    // top changes the antialiasing of project icons on the first scroll.
+    const blocks = kind === 'project' ? items.slice(0, 5 * 32) : []
+    const rowHeight = phone && !phonePopover && !embedded ? 46 : 32
+    for (let start = blocks.length; start < items.length;) {
+      // Keep group triggers in place so an open submenu retains its search.
+      if (items[start].type === LabelGroupOption) {
+        blocks.push(items[start++])
+        continue
+      }
+      let end = start + 1
+      while (end < items.length && end - start < 32 && items[end].type !== LabelGroupOption) end++
+      blocks.push(<div key={start} role="presentation" style={{ contentVisibility: 'auto', containIntrinsicBlockSize: `${(end - start) * rowHeight}px` }}>
+        {items.slice(start, end)}
+      </div>)
+      start = end
+    }
+    return blocks
+  }
   const noProject = projectOptions.filter(option => !option.id)
   const projects = projectOptions.filter(option => option.id)
   const selectedProjects = projects.filter(option => command.isSelected(option.id))
@@ -280,9 +320,12 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
             <input ref={commandInputRef} value={command.query} onFocus={() => setOpenLabelGroupId(undefined)} onChange={event => { command.onQueryChange(event.target.value); onSearchChange?.(event.target.value) }} aria-label={placeholder} aria-controls={listboxId} aria-activedescendant={command.activeId ? `${listboxId}-${command.activeId || 'none'}` : undefined} placeholder={placeholder} autoComplete="off" spellCheck={false}/>
             {(searchShortcut ?? (kind === 'labels' ? 'L' : kind === 'project' ? 'Shift P' : undefined)) && <SearchShortcut value={searchShortcut ?? (kind === 'labels' ? 'L' : 'Shift P')}/>}
           </div>
-          {kind === 'standard' && command.filteredOptions.length > 60 ? <VirtualStandardOptions options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} onWheel={event => event.stopPropagation()}>
-            {kind === 'labels' && <>{labelMenu.selected.length > 0 && <>{labelMenu.selected.map(entry => labelEntry(entry, true))}{!command.query && labelSections.length > 0 && <div className="property-command-separator" role="separator"/>}</>}{labelSections.map((section, index) => <Fragment key={section.id}>{index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings && <div className="property-command-separator" role="separator"/>}{showLabelHeadings && <div className="property-command-group">{t(section.heading)}</div>}{section.entries.map(entry => labelEntry(entry, false))}</Fragment>)}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
-            {kind === 'project' && <>{noProject.map(option => <CommandOption key="none" option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>) }{selectedProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{otherProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked={false} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>) }{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
+          {measureList ? <div className="property-command-options" style={{ height: 454 }}/> :
+            kind === 'standard' && command.filteredOptions.length > 60 ? <VirtualStandardOptions options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
+            onFocusCapture={event => { if ((kind === 'project' || kind === 'labels') && event.currentTarget.contains(event.target)) focusedRow.current = event.target }}
+            onBlurCapture={() => { focusedRow.current = null }} onWheel={event => event.stopPropagation()}>
+            {kind === 'labels' && <>{labelMenu.selected.length > 0 && <>{rows(labelMenu.selected.map(entry => labelEntry(entry, true)))}{!command.query && labelSections.length > 0 && <div className="property-command-separator" role="separator"/>}</>}{labelSections.map((section, index) => <Fragment key={section.id}>{index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings && <div className="property-command-separator" role="separator"/>}{showLabelHeadings && <div className="property-command-group">{t(section.heading)}</div>}{rows(section.entries.map(entry => labelEntry(entry, false)))}</Fragment>)}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
+            {kind === 'project' && <>{noProject.map(option => <CommandOption key="none" option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>) }{selectedProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{rows(otherProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked={false} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>))}{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
             {kind === 'milestone' && <>{command.filteredOptions.map(option => <CommandOption key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>)}{canCreateMilestone&&<><div className="property-command-group">{t('New project milestone')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new milestone…')} onClick={createMilestone}><Plus size={15}/><span>{t('Create new milestone…')}</span></button></>}</>}
             {kind === 'standard' && groupOptionSections(command.filteredOptions).map(section => { const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0)); return <div className="property-command-section" data-unlabelled={!section.label || undefined} key={section.id} style={{ '--property-option-count': section.options.length } as CSSProperties}>{section.label && <div className="property-command-group">{t(section.label)}</div>}{section.options.map((option, index) => <CommandOption rowIndex={index} treeThrough={guides[index]} key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} submenuOpen={openSubmenuId === option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? option.id : undefined)} onSubmenuChosen={() => setOpen(false)} onChoose={() => command.choose(option)} onActive={() => { if (openSubmenuId && openSubmenuId !== option.id) setOpenSubmenuId(undefined); command.setActiveId(option.id) }}/>)}</div> }) }
             {canCreateStandard && createOptionLabel && <button type="button" className="property-command-create" role="option" aria-label={createOptionLabel(createName)} onClick={createStandard}><Plus size={16}/><span data-i18n-ignore>{createOptionLabel(createName)}</span></button>}
@@ -300,7 +343,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   return <Tooltip.Provider delayDuration={450} skipDelayDuration={400}><Tooltip.Root open={Boolean(tooltipContent) && !open && hoverOpen} onOpenChange={setHoverOpen}><Popover.Root open={open} onOpenChange={next => { setOpen(next); if (next) setHoverOpen(false); else { setActiveTrigger(undefined); setOpenLabelGroupId(undefined); setOpenSubmenuId(undefined) } }}>
     {menuTrigger}
     <Popover.Portal>
-      <Popover.Content ref={tree || roundWidth ? setTreeSurface : undefined} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
+      <Popover.Content ref={tree || roundWidth || opening.trackList ? setTreeSurface : undefined} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
         {content}
       </Popover.Content>
     </Popover.Portal>
