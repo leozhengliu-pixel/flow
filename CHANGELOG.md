@@ -59,7 +59,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
 - Local and server drafts for the same team appear separately. Discarding one keeps the others.
 - Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.
-- Diary saves only edited text and keeps your draft visible when another device has saved a newer version.
+- Diary shows the newer version alongside your draft after a conflict. Your next edit saves against that version.
 - Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
 - Diary loads your entries and visible entries without a creator ID, then skips reloads for unrelated edits.
 - Cycle graphs use indexed activity history as soon as a workspace is created.
