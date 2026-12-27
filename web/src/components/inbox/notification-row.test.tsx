@@ -211,3 +211,18 @@ it('does not act on the old row when the adjacent row is still outside the windo
   expect(onOpen).toHaveBeenCalledWith(rows[links.length])
   expect(onDelete).not.toHaveBeenCalledWith(rows[links.length - 1])
 })
+
+it('keeps scroll and keyboard focus across page two and opens its first two rows', () => {
+  const { rows, onOpen, loadMore } = renderLongInbox(50)
+  const list = screen.getByRole('list')
+  list.scrollTop = 2500
+  screen.getAllByRole('link')[49].focus()
+  loadMore()
+  expect(screen.getByRole('list').scrollTop).toBe(2500)
+  expect(screen.getAllByRole('link')[49]).toHaveFocus()
+  press('ArrowDown')
+  expect(onOpen).toHaveBeenCalledWith(rows[50])
+  press('ArrowDown')
+  expect(onOpen).toHaveBeenLastCalledWith(rows[51])
+  expect(screen.getAllByRole('link')[51]).toHaveFocus()
+})
