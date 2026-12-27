@@ -94,7 +94,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const estimating = mode === 'cycle' || mode === 'points'
   if (nested) localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ nestedSubIssues: true, hiddenGroupIds: mode === 'nested-hidden' ? [started.id] : [] }))
   if (mode === 'cycle') await CycleDetailPage.preload()
-  const issues = Array.from({ length: mode === 'large' ? 300 : mode === 'hundred' ? 100 : mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
+  const issues = Array.from({ length: mode.startsWith('large') ? Number(mode.slice(5)) : mode === 'hundred' ? 100 : mode === 'many' ? 10 : mode === 'offscreen' ? 4 : 3 }, (_, i) => i + 1).map(number => makeIssue({
     ...(mode === 'cycle' && { cycleId: cycle.id }),
     ...(mode === 'offscreen' && { estimate: 3 }),
     ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
@@ -102,7 +102,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     id: `row-${number}`, identifier: `TST-${number}`, number, version: mode === 'versionless' && number === 2 ? 0 : number, title: `Task ${number}`, project,
   }))
   const data = makeBootstrap({
-    issues: mode === 'large' ? [] : [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    issues: mode.startsWith('large') ? [] : [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
     cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
     projects: [{ ...project, ...(filtered && { milestones: [milestone] }), issueCount: 3, createdAt, updatedAt: createdAt }],
     teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
@@ -163,7 +163,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (path === records) {
       const filter = JSON.parse(searchParams.get('filter') ?? 'null')
       if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
-      if (mode === 'large') return Response.json({ items: pages.map(row => ({ ...row, isSummary: true })), hasMore: false })
+      if (mode.startsWith('large')) return Response.json({ items: pages.map(row => ({ ...row, isSummary: true })), hasMore: false })
       if (mode === 'hundred') return Response.json({ items: pages, hasMore: false })
       const index = Number(searchParams.get('cursor'))
       if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
@@ -254,14 +254,18 @@ it.each([
     ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))
 })
 
-it.each(['Subscribe'])('reports a failed full record read for %s and keeps the selection', async action => {
-  const { patches } = await openProject(true)
+const unsupportedLabel = () => Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
+
+it.each(['Subscribe', 'Label'])('reports a failed full record read for %s and keeps the selection', async action => {
+  const { patches, reply, reads } = await openProject(true)
+  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel())
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  expect(error.mock.calls.map(([message]) => message)).toContain('Could not load issue')
-  expect(patches).toHaveLength(0)
+  expect(reads).toEqual(['row-2'])
+  expect(error.mock.calls.map(([message]) => message)).toContain(action === 'Label' ? 'Could not update selected issue labels' : 'Could not load issue')
+  expect(patches.map(item => item.change)).toEqual(action === 'Label' ? [{ addedLabelIds: ['extra'] }] : [])
   expect(screen.getByText(action)).toBeVisible()
 })
 
@@ -315,9 +319,10 @@ it.each(['read', 'write'])('respects the new selection during a pending %s', asy
   expect(patches.at(-1)?.id).toBe('row-3')
 })
 
-it.each(['Subscribe'])('checks the version that supplied the list for %s', async action => {
+it.each(['Label', 'Subscribe'])('checks the version that supplied the list for %s', async action => {
   const gate = deferred()
-  const { issues, stream, patches, reads } = await openProject(false, gate.promise)
+  const { issues, stream, patches, reads, reply } = await openProject(false, gate.promise)
+  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel())
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
@@ -329,7 +334,11 @@ it.each(['Subscribe'])('checks the version that supplied the list for %s', async
   await act(async () => { await vi.advanceTimersByTimeAsync(100) })
   gate.release()
   await flush()
-  expect(patches[0].change.expectedVersion).toBe(2)
+  expect(patches.at(-1)?.change.expectedVersion).toBe(2)
+  if (action === 'Label') {
+    expect(patches.map(item => item.change)).toEqual([{ addedLabelIds: ['extra'] }, { expectedVersion: 2, labelIds: [label.id, 'extra'] }])
+    expect(issues[1].labels).toEqual([])
+  }
   expect(error.mock.calls.map(([message]) => message)).toContain('Issue changed in another session')
   expect(screen.getByText('1 selected')).toBeVisible()
 })
@@ -345,7 +354,7 @@ it.each([
   fireEvent.click(screen.getByText(action))
   await flush()
   expect(reads).toEqual([])
-  expect(patches).toEqual([{ id: 'row-' + number, change: action.includes('abel') ? change : { ...change, expectedVersion: number } }])
+  expect(patches).toEqual([{ id: 'row-' + number, change: action === 'Label' || action === 'Remove all labels' ? change : { ...change, expectedVersion: number } }])
 })
 
 it('uses the labels already present on a page without a detail read', async () => {
@@ -582,6 +591,23 @@ it.each([
   expect(reads).toEqual(['row-2'])
   expect(patches.map(patch => patch.id)).toEqual(['row-1'])
   expect(error).toHaveBeenCalledWith('Issue changed in another session')
+})
+
+it.each(['team', 'priority'])('omits a filtered label target after its %s changes', async field => {
+  filterHighPriority()
+  const { issues, stream, patches, batches, reads } = await openProject()
+  for (const n of [1, 2, 3]) await selectRow(n)
+  const row = issues[1]
+  const change = field === 'team' ? { team: { ...row.team, id: 'other' } } : { priority: 4 as const }
+  const entity = issues[1] = { ...row, ...change, version: 4 }
+  const event = { id: '43', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  const start = reads.length
+  await pick('A')
+  expect(reads).toHaveLength(start)
+  expect(patches).toEqual([])
+  expect(batches).toEqual([{ issueIds: ['row-1', 'row-3'], update: add('A') }])
 })
 
 it.each([true, false])('keeps a failed copy selected until retry succeeds (clipboard item=%s)', async supported => {
@@ -1066,14 +1092,14 @@ it.each([
 })
 
 const separate = () => Response.json({ error: 'Separate edits', code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 })
-it.each(['row-1', 'row-2'])('keeps only %s selected after its first pick fails', async failed => {
+it.each([['row-1', true], ['row-2', false]] as const)('keeps only %s selected after its first pick fails (failure first=%s)', async (failed, first) => {
   const gate = deferred()
   const { issues, reply, batches, patches } = await openProject()
   reply.mockImplementation(async (id, change) => {
     if (id === 'batch') return separate()
     if (change.addedLabelIds?.includes('A')) {
+      if ((id === failed) !== first) await gate.promise
       if (id === failed) return Response.json({ error: 'Invalid' }, { status: 400 })
-      await gate.promise
     }
   })
   const error = vi.spyOn(toast, 'error')
@@ -1142,19 +1168,27 @@ it('does not start separate edits after sign-out', async () => {
   expect(patches).toEqual([])
 })
 
-it('sends one label request for 300 paged issues', async () => {
+it.each([300, 1000, 1001])('checks the label request limit for %i paged issues', async size => {
   const gate = deferred()
-  const { batches, issues, patches, reads } = await openProject(false, undefined, gate.promise, 'large')
+  const { batches, issues, patches, reads } = await openProject(false, undefined, gate.promise, 'large' + size)
   fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
   fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
   await flush()
-  expect(screen.getByText('300 selected')).toBeVisible()
+  expect(screen.getByText(size + ' selected')).toBeVisible()
+  const requests = vi.spyOn(globalThis, 'fetch')
   calls.bar.mockClear()
   calls.list.mockClear()
   await pick('A')
+  const sent = requests.mock.calls.map(([url, init]) => [url, init?.method])
   const counts = [reads.length, patches.length, batches.length, calls.bar.mock.calls.length, calls.list.mock.calls.length]
   gate.release()
   await flush()
+  if (size > 1000) {
+    expect(sent).toEqual([])
+    expect(screen.getByText(size + ' selected')).toBeVisible()
+    return
+  }
+  expect(sent).toEqual([['/api/issue-records/batch', 'POST']])
   expect(counts).toEqual([0, 0, 1, 0, 0])
   expect(batches).toEqual([{ issueIds: issues.map(issue => issue.id), update: add('A') }])
 })
@@ -1163,7 +1197,7 @@ it('reads the exact version only for an older peer naming the unsupported field'
   const { patches, reads, reply, issues } = await openProject()
   await selectRow(2)
   issues[1].version = 8
-  reply.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 }))
+  reply.mockResolvedValueOnce(unsupportedLabel())
   await pick('A')
   expect(reads).toEqual(['row-2'])
   expect(patches.map(item => item.change)).toEqual([add('A'), { labelIds: [label.id, 'A'], expectedVersion: 8 }])
