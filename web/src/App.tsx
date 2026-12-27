@@ -152,7 +152,6 @@ import type {
   Project,
   ProjectRelation,
   ThreadSubscriptionState,
-  ProjectMilestone,
   ProjectUpdate,
   Release,
   SavedView,
@@ -720,7 +719,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
     return () => { unsubscribe(); syncClient.dispose(); };
   }, [syncClient, recordSyncReset]);
-  const milestoneMoves = useRef(new Map<string, { pending: number; confirmed: ProjectMilestone[] }>());
+  const milestoneMoves = useRef(new Map<string, { pending: number; confirmed: string[] }>());
   // Issue edits still waiting for an answer, by issue (see updateIssueById).
   const issueEditBursts=useRef(new Map<string,{pending:number;latest:Issue;settled:Issue}>());
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
@@ -4803,32 +4802,31 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const original =
       data?.projects.find((project) => project.id === projectId)?.milestones ??
       [];
-    const byId = new Map(
-      original.map((milestone) => [milestone.id, milestone]),
-    );
-    const optimistic = ids.flatMap((id) => {
-      const milestone = byId.get(id);
-      return milestone ? [milestone] : [];
-    });
-    const setMilestones = (milestones: ProjectMilestone[]) =>
+    const setOrder = (order: string[]) => {
+      const rank = new Map(order.map((id, index) => [id, index]));
       setData((current) =>
         current
           ? {
               ...current,
-              projects: current.projects.map((project) =>
-                project.id === projectId ? { ...project, milestones } : project,
-              ),
+              projects: current.projects.map((project) => {
+                if (project.id !== projectId) return project;
+                const milestones = [...(project.milestones ?? [])].sort(
+                  (a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length),
+                );
+                return { ...project, milestones };
+              }),
             }
           : current,
       );
+    };
     const key = JSON.stringify([data?.viewer.id, data?.workspace.id, projectId]);
-    const moves = milestoneMoves.current.get(key) ?? { pending: 0, confirmed: original };
+    const moves = milestoneMoves.current.get(key) ?? { pending: 0, confirmed: original.map(item => item.id) };
     moves.pending++;
     milestoneMoves.current.set(key, moves);
-    setMilestones(optimistic);
+    setOrder(ids);
     try {
       const milestones = await reorderProjectMilestones(projectId, ids);
-      moves.confirmed = milestones;
+      moves.confirmed = milestones.map(item => item.id);
       return milestones;
     } catch (error) {
       toast.error("Could not reorder project milestones", {
@@ -4836,7 +4834,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     } finally {
-      if (--moves.pending === 0) { milestoneMoves.current.delete(key); setMilestones(moves.confirmed); }
+      if (--moves.pending === 0) {
+        milestoneMoves.current.delete(key);
+        setOrder(moves.confirmed);
+      }
     }
   };
   const moveProjectMilestone = async (
