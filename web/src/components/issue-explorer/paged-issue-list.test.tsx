@@ -11,6 +11,7 @@ import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { BootstrapData, Issue } from '@/types/flow'
 import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
+import { issueToExplorerRow } from './issue-explorer-model'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -501,7 +502,7 @@ describe('server-backed issue groups', () => {
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 3 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items, hasMore: false, total: 3 })
-    const groups: Parameters<typeof useMyIssuesSelection>[0] = []
+    const groups = [{ id: backlog.id, label: backlog.name, issues: items.map(item => issueToExplorerRow(item, data.workspace.urlKey)) }]
     const { result } = renderHook(() => useMyIssuesSelection(groups, false))
     const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }}
       selectedIds={result.current.selectedIds} onSelectIssue={result.current.selectIssue} onPruneIssue={result.current.pruneIssue}
@@ -509,6 +510,7 @@ describe('server-backed issue groups', () => {
     const page = render(view([]))
     await screen.findByText('a')
     act(() => result.current.selectIssues(['a', 'b', 'c']))
+    expect(result.current.selectedIssues.map(row => row.id)).toEqual(['a', 'b', 'c'])
     const { finishBulk } = result.current
     page.rerender(view([{ ...items[0], version: 2, archivedAt: '2026-08-01T01:00:00Z' }]))
     expect([...result.current.selectedIds]).toEqual(['b', 'c'])
