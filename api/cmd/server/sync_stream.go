@@ -85,17 +85,42 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		return cursor, false, false
 	}
 	defer release()
-	access, err := s.resolveSyncAccess(r)
-	if err != nil {
-		writeRealtimeRetry(w, err)
-		return cursor, false, false
-	}
-	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok && state.workspaceID != access.WorkspaceID {
-		return cursor, false, false
+	pageRequest := r
+	var access store.EventAccess
+	var read *store.IssueReadSnapshot
+	if session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession); session != nil {
+		// The installed project or initiative may still predate this page.
+		// Read the journal and its summaries together, as for sync/changes.
+		key := workspaceKey(r)
+		if err = s.store.PrepareSyncChangesRead(r.Context(), key); err == nil {
+			read, err = s.store.BeginIssueReadSnapshot(r.Context(), key, &store.WriteCollections{})
+		}
+		if err == nil {
+			defer read.Close()
+			var ctx context.Context
+			ctx, access, err = s.store.ResolveSyncChangesAccess(read.Context(), key, authUser(r).ID, nil)
+			pageRequest = r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, &issueReadAttempt{IssueReadSnapshot: read}))
+		}
+	} else {
+		access, err = s.resolveSyncAccess(r)
 	}
 	encoding := s.syncPageEncoding(r.Context())
 	defer encoding.close()
-	page, err := s.collectSyncChanges(r, access, journal, strconv.FormatInt(cursor, 10), maxChangesLimit, &encoding)
+	var page syncV2ChangesResponse
+	if err == nil {
+		if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok && state.workspaceID != access.WorkspaceID {
+			return cursor, false, false
+		}
+		page, err = s.collectSyncChanges(pageRequest, access, journal, strconv.FormatInt(cursor, 10), maxChangesLimit, &encoding)
+	}
+	if read != nil {
+		// Release the connection before any write, including a retry.
+		_, endErr := read.End()
+		err = errors.Join(err, endErr)
+		if err == nil && (len(page.Transactions) == 0 || page.ResyncRequired || last && page.HasMore) {
+			err = access.Validate(r.Context())
+		}
+	}
 	if err != nil {
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
