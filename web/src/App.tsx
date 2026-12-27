@@ -1739,7 +1739,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // "Ask Flow" (⌘J, the reference app's "Ask the reference app"): open or close the floating agent chat. The Agent page is the chat already.
       if ((e.metaKey || e.ctrlKey) && !targetEditable && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (route.kind !== "agent") setFloatingAgentOpen((open) => !open);
+        if (route.kind !== "agent" && !hasOpenShortcutScope(true)) setFloatingAgentOpen((open) => !open);
         return;
       }
       // The router index excludes visits before the user opened Flow in this tab.
@@ -9069,8 +9069,9 @@ function isEditableTarget(target: EventTarget | null) {
     (target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('select,[contenteditable="true"],[role="textbox"],[role="searchbox"]'))))
   );
 }
-function hasOpenShortcutScope() {
+function hasOpenShortcutScope(ignoreFloatingChat = false) {
   const visible = (element: HTMLElement) => {
+    if (ignoreFloatingChat && element.hasAttribute('data-agent-panel')) return false;
     const style = getComputedStyle(element);
     return style.display !== 'none' && style.visibility !== 'hidden' && element.getBoundingClientRect().width > 0;
   };

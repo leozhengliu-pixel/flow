@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import * as dialogs from '@/components/ui/action-dialog-service'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
@@ -65,6 +66,18 @@ describe('context-aware command menu', () => {
     api.listIssueRecords.mockResolvedValue({ items: [] })
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+  it('takes focus above a dialog and returns it when dismissed', async () => {
+    render(<Dialog open><DialogContent><DialogTitle>Labels</DialogTitle><button>Back to actions</button></DialogContent></Dialog>)
+    const back = screen.getByRole('button', { name: 'Back to actions' })
+    back.focus()
+    const { user } = setup()
+    expect(input()).toHaveFocus()
+    await user.keyboard('zz')
+    expect(input()).toHaveValue('zz')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(back).toHaveFocus())
+  })
 
   it.each([
     ['Add labels…', 'Remove all labels'],
