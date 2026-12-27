@@ -306,6 +306,7 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			}
 		}
 	}
+	sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool)
 	check := func() (store.EventSourceVersion, string, error) {
 		// Personal events use the viewer's identity. Inbox rows also check
 		// ownership in SQL and validate source access under point authorization.
@@ -325,7 +326,16 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		}
 		version, epoch, err := s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 		if errors.Is(err, store.ErrEventAccessStale) {
-			s.startWorkspacePeerRefresh(workspaceKey(r))
+			load := s.startWorkspacePeerRefresh(workspaceKey(r))
+			if sidechannel {
+				// Keep this signal in the bounded batch through one shared install.
+				sidechannel = false
+				ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
+				defer cancel()
+				if load.wait(ctx) == nil && s.freshStreamCredentialError(r.Context()) == nil {
+					return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+				}
+			}
 		}
 		return version, epoch, err
 	}

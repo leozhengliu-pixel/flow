@@ -1192,6 +1192,7 @@ dialect	./cmd/server	TestRealtimeSessionPreferenceReplay
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
 dialect	./cmd/server	TestRealtimeSessionSignInResponse
 dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
+dialect	./cmd/server	TestRealtimeSummaryActivityDuringPeerLag
 dialect	./cmd/server	TestRealtimeSummaryDuringPeerLag
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders

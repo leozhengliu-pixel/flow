@@ -168,17 +168,26 @@ func (s *server) replaySyncJournal(w http.ResponseWriter, r *http.Request, journ
 	return cursor, false // The last page always finishes or resets.
 }
 
-func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) bool {
+func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) (delivered bool) {
 	journal, ok := s.syncV2Journal()
 	if !ok {
 		return false
 	}
-	hasChanges := false
+	hasChanges, signals := false, false
 	sidechannelRequest := r.WithContext(context.WithValue(r.Context(), syncV2SidechannelKey{}, true))
 	for _, event := range batch {
 		if syncResourceEvent(event.Type) {
 			hasChanges = true
 		}
+		signals = signals || event.Seq == 0 || !syncResourceEvent(event.Type)
+	}
+	if signals && r.Context().Value(realtimeSessionKey{}) != nil {
+		// A reconnect cannot replay signals lost during replay or projection.
+		defer func() {
+			if !delivered && r.Context().Err() == nil && s.freshStreamCredentialError(r.Context()) == nil {
+				s.writeReplayResync(w, state.cursor, true)
+			}
+		}()
 	}
 	if hasChanges {
 		next, ok := s.replaySyncJournal(w, r, journal, state.cursor)

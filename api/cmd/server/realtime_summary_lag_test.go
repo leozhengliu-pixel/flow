@@ -119,3 +119,76 @@ func TestRealtimeSummaryDuringPeerLag(t *testing.T) {
 	}, nil, http.StatusForbidden)
 	p.assertBehind(t)
 }
+
+func TestRealtimeSummaryActivityDuringPeerLag(t *testing.T) {
+	for _, install := range []bool{false, true} {
+		p := newSyncChangesPair(t)
+		ws := p.data.Workspace
+		task := peerProjectTask(t, p, p.data.Teams[0].ID, p.data.Viewer.ID)
+		session := peerTaskSession(t, p.repository, task)
+		handler := newHandler(p.peer)
+		if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.assertBehind(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		joined := make(chan struct{})
+		if install {
+			release := holdRouteRefresh(t, p.peer, ws.URLKey)
+			done := make(chan error, 1)
+			go func() {
+				select {
+				case <-joined:
+					done <- p.peer.store.ReloadPeerWorkspace(ctx, ws.URLKey)
+				case <-ctx.Done():
+					done <- ctx.Err()
+				}
+				release()
+			}()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+		} else {
+			p.refuseRefresh(t)
+		}
+		head := p.head(t)
+		path := "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&sync=2&workspaceId=" + ws.ID + "&since=" + head
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+path, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		sent := false
+		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if !sent {
+				sent = true
+				if install {
+					v := &p.peer.workspaceVersions
+					v.mu.Lock()
+					v.loading[ws.URLKey].reader = joined
+					v.mu.Unlock()
+				}
+				p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "first-task", Type: "agent_task.updated", AggregateID: task.ID, Payload: []byte(`{"taskId":"` + task.ID + `"}`)})
+				p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "second-session", Type: "coding_session.updated", AggregateID: session.ID, Payload: []byte("{}")})
+			} else if strings.Contains(rec.Body.String(), "second-session") {
+				cancel()
+			}
+		}}, req)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, `"type":"connected"`) || ctx.Err() == context.DeadlineExceeded {
+			t.Fatalf("summary status=%d err=%v", rec.Code, ctx.Err())
+		}
+		if install {
+			if strings.Count(body, "first-task") != 1 || strings.Count(body, "second-session") != 1 || strings.Index(body, "first-task") > strings.Index(body, "second-session") || strings.Contains(body, "resync_required") {
+				t.Fatal("expected both activity signals once, in order")
+			}
+		} else if strings.Count(body, "workspace.resync_required") != 1 || strings.Count(body, `"cursor":"`+head+`"`) != 2 || strings.Contains(body, "first-task") || strings.Contains(body, "second-session") {
+			t.Fatal("expected a reset at the previous cursor when installation failed")
+		}
+	}
+}
