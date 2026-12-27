@@ -13,6 +13,73 @@ import (
 	"flow/api/internal/store"
 )
 
+func (env *workflowCloseEnv) issueData(t *testing.T, issueID string) string {
+	t.Helper()
+	rows := env.database.query(t, "SELECT id,data FROM issue_records WHERE workspace_key=?", env.workspace)
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if id == issueID {
+			return raw
+		}
+	}
+	t.Fatal("missing original issue", rows.Err())
+	return ""
+}
+
+func TestWorkflowIssueImportedKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, id         string
+		identifier, want int
+	}{
+		{"id", "issue_11", 1, 12},
+		{"next-identifier", "issue_11", 12, 13},
+		{"next-id", "issue_12", 11, 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			team := env.issue.Team
+			env.reset(t, workflowCloseCase{
+				actions: workflowCloseActions(workflowCloseAction("createIssue", "teamId", team.ID, "title", "Follow up")),
+				seed:    func(_ *workflowCloseEnv, data *domain.Bootstrap) { data.Issues = []domain.Issue{} },
+			}, nil)
+			metadataReloadSourceExec(t, env.database, "UPDATE issue_number_sequences SET last_number=10 WHERE workspace_key=?", env.workspace)
+			imported := domain.Issue{ID: tc.id, Number: 1, Identifier: fmt.Sprintf("%s-%d", team.Key, tc.identifier),
+				Title: "Imported", Team: team, State: env.issue.State, Creator: env.viewer, Version: 1, CreatedAt: env.fixtureClock, UpdatedAt: env.fixtureClock}
+			if err := env.repo.ImportIssues(t.Context(), env.workspace, []domain.Issue{imported}); err != nil {
+				t.Fatal(err)
+			}
+			rows := env.database.query(t, "SELECT last_number FROM issue_number_sequences WHERE workspace_key=?", env.workspace)
+			var last int
+			if !rows.Next() || rows.Scan(&last) != nil || last != 10 {
+				rows.Close()
+				t.Fatalf("sequence after import = %d, want 10", last)
+			}
+			rows.Close()
+			before := env.issueData(t, imported.ID)
+			s := &server{store: env.repo}
+			run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+			if env.issueData(t, imported.ID) != before {
+				t.Error("imported issue changed")
+			}
+			want := fmt.Sprintf("issue_%d", tc.want)
+			if err != nil || run.Status != "succeeded" || run.Output["issueId"] != want {
+				t.Fatalf("expected %s, got %+v, %v", want, run, err)
+			}
+			created, err := env.repo.IssueRecord(t.Context(), env.workspace, want)
+			if err != nil || created.Number != tc.want || created.Title != "Follow up" || created.Identifier != fmt.Sprintf("%s-%d", team.Key, tc.want) {
+				t.Fatalf("created issue number=%d identifier=%q title=%q, %v", created.Number, created.Identifier, created.Title, err)
+			}
+			if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].ID != run.ID {
+				t.Fatalf("unexpected run history: %d runs", len(runs))
+			}
+		})
+	}
+}
+
 func TestWorkflowIssueReservedKeys(t *testing.T) {
 	env := workflowCloseSetup(t)
 	s := &server{store: env.repo}
@@ -42,23 +109,7 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 				},
 			}, nil)
 			metadataReloadSourceExec(t, env.database, "UPDATE issue_number_sequences SET last_number=? WHERE workspace_key=?", candidate-1, env.workspace)
-			original := func() string {
-				t.Helper()
-				rows := env.database.query(t, "SELECT id,data FROM issue_records WHERE workspace_key=?", env.workspace)
-				defer rows.Close()
-				for rows.Next() {
-					var id, raw string
-					if err := rows.Scan(&id, &raw); err != nil {
-						t.Fatal(err)
-					}
-					if id == existing.ID {
-						return raw
-					}
-				}
-				t.Fatal("missing original issue", rows.Err())
-				return ""
-			}
-			before := original()
+			before := env.issueData(t, existing.ID)
 			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 				if key != "free" {
 					return
@@ -71,7 +122,7 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 				}
 			})
 			run, err := s.executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
-			if original() != before {
+			if env.issueData(t, existing.ID) != before {
 				t.Error("original issue changed")
 			}
 			want := fmt.Sprintf("issue_%d", wantNumber)
