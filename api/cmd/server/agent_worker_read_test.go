@@ -231,6 +231,8 @@ func TestWorkerChatSweepRetriesRunAndLedger(t *testing.T) {
 		if current, _, abandoned := h.s.workerChatReplyAbandoned(ctx, key, run.SessionID, message, now); abandoned || current.ID != run.ID {
 			t.Fatal("live run not found on retry")
 		}
+		outcome := agentWriteOutcome{Tool: "save_issue", Target: "DEV-1", Status: agentWriteFailed, Reason: "Issue closed"}
+		h.s.recordAgentRunWrite(ctx, run, outcome)
 		if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunDone}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +245,8 @@ func TestWorkerChatSweepRetriesRunAndLedger(t *testing.T) {
 				t.Fatalf("settled %d, want %d", n, want)
 			}
 		}
-		checkWorkerChatAnswer(t, repo, run, owner, "Hello")
+		ledger := &agentWriteLedger{outcomes: []agentWriteOutcome{outcome}}
+		checkWorkerChatAnswer(t, repo, run, owner, ledger.report("Hello", false))
 	}
 }
 
@@ -266,10 +269,11 @@ func TestWorkerLoopRetriesRunLookup(t *testing.T) {
 		if !h.s.workerLoopRunPending(ctx, item) {
 			t.Fatal("queued run not held on retry")
 		}
-		if claimed := h.claim(t); claimed.ID != run.ID {
+		claimed := h.claim(t)
+		if claimed.ID != run.ID {
 			t.Fatal("claimed a different run")
 		}
-		h.call(t, run, "/complete", map[string]string{"status": "canceled"}, 200)
+		h.call(t, claimed, "/complete", map[string]string{"status": "canceled"}, 200)
 		if current, err := repo.LoopRun(ctx, key, record.ID); err != nil || current.Status != "cancelled" {
 			t.Fatalf("loop status=%s err=%v", current.Status, err)
 		}
