@@ -52,6 +52,25 @@ describe('Customers filter sub-menu', () => {
 })
 
 describe('an open filter sub-menu across list updates', () => {
+  it('reuses inactive choices when a priority changes and searches the latest values without local counts', async () => {
+    const projects = [{ id: 'one', label: 'First project', count: 52 }]
+    const copies = vi.spyOn(projects, 'map')
+    const menu = (priority: number, choices = projects) => <I18nProvider><MyIssuesFilterMenu open
+      trigger={<button type="button">Filter</button>} onOpenChange={vi.fn()} onToggle={vi.fn()}
+      issueCountScope={{ data: { ...data, issueCollectionPaged: true }, query: {} }}
+      options={field => field === 'project' ? choices : field === 'priority' ? [{ id: String(priority), label: 'Priority' }] : undefined}
+    /></I18nProvider>
+    const view = render(menu(2))
+    await screen.findByRole('option', { name: /^Project$/ })
+    copies.mockClear()
+    view.rerender(menu(1))
+    expect(copies).not.toHaveBeenCalled()
+    view.rerender(menu(1, [{ ...projects[0], label: 'Renamed project' }]))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Renamed' } })
+    const result = await screen.findByRole('option', { name: /Renamed project/ })
+    expect(result).not.toHaveTextContent('52 issues')
+  })
+
   it('stays open when an unrelated invalidation re-renders the list with the same options', async () => {
     const menu = (props: { options: typeof options; optionsPending?: boolean }) => <I18nProvider><MyIssuesFilterMenu open trigger={<button type="button">Filter</button>} onOpenChange={vi.fn()} onToggle={vi.fn()} {...props}/></I18nProvider>
     const { rerender } = render(menu({ options }))

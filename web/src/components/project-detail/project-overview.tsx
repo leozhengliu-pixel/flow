@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import type { Editor } from '@tiptap/react'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -91,6 +92,11 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const { attachEditor: attachDescriptionEditor, attachShell: attachOverviewShell } = inlineComments
   const projectHref = issueData ? projectPath(issueData.workspace.urlKey, project) : undefined
   const commentEntity = useMemo<InlineCommentEntity>(() => ({ kind: 'project', id: project.id, name: project.name, href: projectHref, teamId: project.teamIds?.[0] ?? teams[0]?.id }), [project.id, project.name, project.teamIds, projectHref, teams])
+  const saveDescription = useStableCallback((description: string) => save({ description }))
+  const startComment = useStableCallback(inlineComments.startComment)
+  const descriptionSelection = useMemo(() => ({
+    entity: commentEntity, data: issueData, teamId: commentEntity.teamId, onComment: issueData ? startComment : undefined,
+  }), [commentEntity, issueData, startComment])
   const reloadComments = useCallback(async () => { await onReloadWorkspace?.() }, [onReloadWorkspace])
 
   return <TooltipProvider delayDuration={450} skipDelayDuration={400}><div className={`project-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={attachOverviewShell}>
@@ -105,7 +111,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
           <PropertyMenu compact label="Status" value={project.status.name} selectedId={project.status.id} icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} size={16} type={project.status.type}/>} options={statuses.map((status, index) => ({ id: status.id, label: status.name, color: projectStatusOptionColor(status, project.status), icon: <ProjectStatusIcon color={projectStatusOptionColor(status, project.status)} name={status.name} size={14} type={status.type}/>, shortcut: String(index + 1) }))} searchPlaceholder="Change status…" searchShortcut="P, then S" surfaceClassName="project-details-sidebar__property-menu is-standard" open={statusOpen} onOpenChange={setStatusOpen} tooltip={t('Change project status')} tooltipShortcut={shortcuts.status} onChange={statusId => void save({ statusId })}/>
           <PropertyMenu compact label="Priority" value={project.priorityLabel} selectedId={String(project.priority)} icon={<PriorityIcon priority={project.priority} size={16}/>} options={[0,1,2,3,4].map(priority => ({ id: String(priority), label: PRIORITY_LABELS[priority], icon: <PriorityIcon priority={priority} size={14}/>, shortcut: String(priority) }))} searchPlaceholder="Change priority…" searchShortcut="P, then P" surfaceClassName="project-details-sidebar__property-menu is-standard" open={priorityOpen} onOpenChange={setPriorityOpen} tooltip={t('Change project priority')} tooltipShortcut={shortcuts.priority} onChange={priority => void save({ priority: Number(priority) })}/>
           <ProjectLeadPicker value={project.lead} users={users} teamIds={project.teamIds} onChange={leadId => save({ leadId })} onInvite={inviteProjectMember} open={leadOpen} onOpenChange={setLeadOpen} tooltip={t('Set project lead')} tooltipShortcut={shortcuts.lead}/>
-          {members.length > 0 && <PropertyMenu compact multiple label="Members" value={members.length === 1 ? members[0].displayName : `${members.length} members`} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} icon={<Avatar id={members[0].id} name={members[0].displayName}/>} options={[...users.map(user => ({ id: user.id, label: user.displayName, icon: <Avatar id={user.id} name={user.displayName}/>, end: project.lead?.id === user.id ? 'Project lead' : user.active ? undefined : 'Invited', i18nIgnore: true })), ...(viewerCanInvite() ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])]} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" surfaceClassName="project-details-sidebar__property-menu is-members" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void save({ memberIds: (project.memberIds ?? []).includes(memberId) ? project.memberIds.filter(id => id !== memberId) : [...(project.memberIds ?? []), memberId] }) }}/>}
+          {members.length > 0 && <PropertyMenu compact multiple label="Members" value={members.length === 1 ? members[0].displayName : `${members.length} members`} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} icon={<Avatar id={members[0].id} name={members[0].displayName}/>} options={present => present ? [...users.map(user => ({ id: user.id, label: user.displayName, icon: <Avatar id={user.id} name={user.displayName}/>, end: project.lead?.id === user.id ? 'Project lead' : user.active ? undefined : 'Invited', i18nIgnore: true })), ...(viewerCanInvite() ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])] : []} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" surfaceClassName="project-details-sidebar__property-menu is-members" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void save({ memberIds: (project.memberIds ?? []).includes(memberId) ? project.memberIds.filter(id => id !== memberId) : [...(project.memberIds ?? []), memberId] }) }}/>}
           {project.startDate && <><DateProperty label="Start date" max={project.targetDate} open={startDateOpen} onOpenChange={setStartDateOpen} placeholder="Start date" resolution={project.startDateResolution} tooltip="Start date" tooltipShortcut={shortcuts.startDate} value={project.startDate} onChange={(startDate, startDateResolution) => void save({ startDate, startDateResolution: startDateResolution ?? '' })}/><><ArrowRight aria-hidden="true" className="project-overview__date-arrow project-overview__desktop-icon" size={16} strokeWidth={1.5}/><ProjectStartArrowIcon className="project-overview__date-arrow project-overview__mobile-icon"/></></>}
           <DateProperty label="Target date" min={project.startDate} open={targetDateOpen} onOpenChange={setTargetDateOpen} placeholder="Target date" resolution={project.targetDateResolution} tooltip={project.targetDate ? 'Change target date' : 'Add target date'} tooltipShortcut={shortcuts.targetDate} value={project.targetDate} onChange={(targetDate, targetDateResolution) => void save({ targetDate, targetDateResolution: targetDateResolution ?? '' })}/>
           {teams.length > 1 ? <ProjectTeamsPicker teams={teams.map(team => ({ id: team.id, name: team.name, key: team.key, color: team.color, icon: team.icon || 'Team' }))} teamIds={project.teamIds ?? []} onChange={teamIds => void save({ teamIds })} triggerClassName="project-overview__team" surfaceClassName="project-details-sidebar__property-menu is-standard" tooltip={teamNames || undefined} searchShortcut="P, then T"/> : <FlowTooltip label={teamNames || undefined}><button aria-disabled="true" className="project-overview__team" data-i18n-ignore={projectTeams.length ? true : undefined} onClick={event => event.preventDefault()} type="button"><TeamIcon team={projectTeams[0]} size={16}/><span>{teamNames || 'Team'}</span></button></FlowTooltip>}
@@ -125,7 +131,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
 
     <section className="project-overview__description" id="project-overview-description">
       <h3>Description</h3>
-      <ProjectDescriptionEditor users={users} value={project.description} onCommit={description => save({ description })} editorRef={attachDescriptionEditor} selection={{ entity: { kind: 'project', id: project.id, name: project.name, href: projectHref }, data: issueData, teamId: project.teamIds?.[0] ?? teams[0]?.id, onComment: issueData ? inlineComments.startComment : undefined }}/>
+      <ProjectDescriptionEditor users={users} value={project.description} onCommit={saveDescription} editorRef={attachDescriptionEditor} selection={descriptionSelection}/>
     </section>
 
     <section className="project-overview__milestones" id="project-overview-milestones">
@@ -262,16 +268,17 @@ function ProjectEditableText({ ariaLabel, autoFocus, className, multiline, onCom
   return <input aria-label={ariaLabel} autoFocus={autoFocus} className={className} onBlur={commit} onChange={event => setDraft(event.target.value)} onKeyDown={onDone ? event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { cancelled.current = true; setDraft(value); event.currentTarget.blur() } } : undefined} placeholder={placeholder} value={draft}/>
 }
 
-function ProjectDescriptionEditor({ users, value, onCommit, selection, editorRef }: { users: Props['users']; value: string; onCommit: (value: string) => Promise<void>; selection: Parameters<typeof useEntityDescriptionSelectionActions>[0]; editorRef?: (editor: Editor | null) => void }) {
-  const [draft, setDraft] = useState(value)
-  useResetOnChange([value], () => setDraft(value))
+const ProjectDescriptionEditor = memo(function ProjectDescriptionEditor({ users, value, onCommit, selection, editorRef }: { users: Props['users']; value: string; onCommit: (value: string) => Promise<void>; selection: Parameters<typeof useEntityDescriptionSelectionActions>[0]; editorRef?: (editor: Editor | null) => void }) {
+  // The editor owns the visible text. Only the blur handler needs the draft.
+  const draft = useRef(value)
+  useLayoutEffect(() => { draft.current = value }, [value])
   // Selecting text offers "Create issue from selection", "Ask agent" and "Comment", as in an issue description.
   const { actions, panels } = useEntityDescriptionSelectionActions(selection)
   return <>
-    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} onChange={snapshot => setDraft(snapshot.markdown)} onBlur={() => { const next = draft.trim(); if (next !== value) void onCommit(next) }}/>
+    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} onChange={snapshot => { draft.current = snapshot.markdown }} onBlur={() => { const next = draft.current.trim(); if (next !== value) void onCommit(next) }}/>
     {panels}
   </>
-}
+})
 
 type OutlineItem = { key: string; label: string; level: 0 | 1; target: () => Element | null; userText?: boolean }
 

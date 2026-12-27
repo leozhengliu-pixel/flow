@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Editing labels on selected issues checks each issue’s version and applies the changes together.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
 - Long project and label menus open faster and keep every option available for search and keyboard navigation.
+- While the filter menu is open, list updates reuse choices for inactive fields.
+- Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
 - The status history of an issue includes the type of each status for members too.
