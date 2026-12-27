@@ -1767,7 +1767,7 @@ func (s *SQLiteStore) IssueRecord(ctx context.Context, workspace, id string) (do
 			if err == nil {
 				err = s.db.QueryRowContext(ctx, `SELECT version FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&version)
 			}
-			if err == nil && version == issue.Version {
+			if err == nil && version == issue.Version && (id == issue.ID || id == issue.Identifier) {
 				items := []domain.Issue{issue}
 				err = s.resolveIssueReferences(ctx, workspace, items)
 				return items[0], err

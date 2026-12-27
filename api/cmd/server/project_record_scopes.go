@@ -14,7 +14,7 @@ import (
 // reciprocal links. The point writer resolves selections and cascade pages.
 func projectRecordRequirements(kind, operation, id string, input any) store.MetadataRecordScope {
 	var scope store.MetadataRecordScope
-	if operation != "edit" {
+	if operation != "edit" && operation != "milestone" && !(kind == "project" && operation == "resource") && !(operation == "comment" && input != nil) {
 		scope.Fields = []string{"users"}
 	}
 	field := kind + "s"
@@ -109,11 +109,18 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 				fields("documents")
 			}
 			if value.PinnedTeamIDs != nil {
-				fields("teams")
+				read("teams", normalizedStrings(*value.PinnedTeamIDs)...)
 			}
 		}
 	case "comment":
-		fields("threadSubscriptions", "teams", "teamSettings", "teamParents")
+		if input == nil {
+			fields("threadSubscriptions", "teams", "teamSettings", "teamParents")
+		} else if patch, ok := input.(domain.CommentUpdateInput); ok {
+			if kind == "project" && commentUpdateIsResolveOnly(patch) && *patch.Resolved {
+				fields("teamSettings")
+			}
+			visitUserMentions(patch.BodyData, func(_ map[string]any, id string) { read("users", id) })
+		}
 	case "milestone", "reminder":
 	case "update":
 		// record hydration's split update collections require complete-field declarations.
@@ -183,6 +190,9 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 			})
 			if operation == "delete" {
 				return scope, true
+			}
+			if operation != "edit" && !slices.Contains(scope.Fields, "users") {
+				scope.Fields = append(scope.Fields, "users")
 			}
 			if operation == "comment" {
 				for _, item := range data.ThreadSubscriptions {

@@ -80,6 +80,7 @@ bounded-activation	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
 bounded-activation	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestAIPolicyHandlerLookupOutage
 dialect	./cmd/server	TestAPIKeyAndMCPSettingsRoutes
+dialect	./cmd/server	TestAPIKeyTeamDirectoryWrite
 dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
@@ -861,6 +862,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentPushDeliveries
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueContextDuringPeerLag
+dialect	./cmd/server	TestIssueCreateDuringProjectProgressRefresh
 dialect	./cmd/server	TestIssueCreateHiddenTeamStateAnswersLikeUnknown
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
 dialect	./cmd/server	TestIssueCreateRetryRate
@@ -1072,6 +1074,8 @@ dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
 dialect	./cmd/server	TestMigrationReadsBeforeDelivery
 dialect	./cmd/server	TestMigrationReportsMissingMappingDestination
+dialect	./cmd/server	TestMilestoneConcurrentEditors
+dialect	./cmd/server	TestMilestoneSuspendedLead
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
@@ -1191,6 +1195,9 @@ dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProfileRetriesUsernameRead
+dialect	./cmd/server	TestProjectChildDirectoryReferences
+dialect	./cmd/server	TestProjectChildFallbackMembership
+dialect	./cmd/server	TestProjectChildMemberCounts
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
@@ -1222,6 +1229,7 @@ dialect	./cmd/server	TestProjectFrameUnrelatedWriteProgress
 dialect	./cmd/server	TestProjectHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectInstallReceiptGap
 dialect	./cmd/server	TestProjectInstallReceiptRename
+dialect	./cmd/server	TestProjectLabelDirectoryWrites
 dialect	./cmd/server	TestProjectListCustomerAccess
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
@@ -1399,10 +1407,12 @@ dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
+dialect	./cmd/server	TestReviewCodingSessionPrefersID
 dialect	./cmd/server	TestReviewCommentRetriesInstallationRead
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
+dialect	./cmd/server	TestReviewEditCountsLinksOnce
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
 dialect	./cmd/server	TestReviewImportAdvancesPastUnreadableMembers
@@ -2813,6 +2823,7 @@ dialect	./internal/store	TestHistoryBoundedMemoryAndErrors
 dialect	./internal/store	TestHistoryDatabaseDifferential
 dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHotCacheErasedAttachmentCreator
+dialect	./internal/store	TestHotCacheReadsAliasFromStorage
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestIdentityWriterIsolation
 dialect	./internal/store	TestIdentityWritersLockEpochLast
@@ -4684,6 +4695,7 @@ dialect	./internal/store	TestStoredViewerJoinOrder
 dialect	./internal/store	TestStoredViewerLastOwner
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary
 dialect	./internal/store	TestStreamCounterIsPayloadLength
+dialect	./internal/store	TestStreamedDirectoryLockOrder
 dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential

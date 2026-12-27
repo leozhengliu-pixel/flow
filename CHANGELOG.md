@@ -105,8 +105,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Bulk copy starts during the click on browsers that require it.
 - Project bulk selections span pages and keep moved issues that still match the list on a loaded page.
 - Adding subscribers or labels in bulk keeps the existing ones. A label in a single-choice group still replaces the previous choice.
+- Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
+- If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
+- On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
+- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard and selection unchanged.
+- Scrolling through a project keeps earlier selections for bulk edits. Moving between groups or a large change by someone else can clear part of the selection. After you confirm a bulk deletion, Flow rechecks each selected issue in the paged list and skips any that no longer match.
+- Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
-- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
+- Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Closing the panel on the cycle detail page stops new graph requests. Changing priority or order alone leaves the graph in place.
 - Meeting changes and joining a workspace by invitation usually skip unrelated issues and comments.
@@ -117,6 +123,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Welcome messages, onboarding announcements and coding approval notices skip unrelated issues and comments.
 - Workflow runs and retries usually skip unrelated issues, but check the full workspace on an issue ID or identifier conflict.
 - New workflow issues follow the workspace sequence after deletions.
+- When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues. For updates, it may still load other visible comments.
+- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Project totals refresh after bulk changes to issues outside the loaded pages. Changing an issue’s estimate updates its group’s point total.
+- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, issues created by workflows follow the workspace numbering sequence after deletions.
 - Dashboards count each issue and its estimate once per label.
 - Dashboards with only issue counts can now calculate totals in the database without loading issue descriptions or discussions.
 - Team edits skip unrelated issues and comments. Making a team private checks only its issues for nonmember assignees and subscribers.
@@ -131,8 +140,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Reopening a comment or update draft keeps pending edits. If you have no unsaved changes, it shows the latest saved text.
 - During a workspace refresh, you can open individual agent chats, view issue task activity and see suggested comment actions.
 - Account settings, workspace preferences and the unfiltered people picker can load during a workspace refresh.
+- Saving SLA rules can use the priority index for priority-only filters and matches current label names and statuses. An enabled rule without filters can require checking every issue.
+- Coding session starts and availability checks usually skip unrelated issue details. Before filtering by team, Flow can load issues for up to 30 recent sessions.
+- Starting a coding session from a review follows the review page’s lookup order, checking the exact ID before the slug.
+- Looking up an issue by a previous identifier now reads the current record from storage.
+- When project progress changes during issue creation, Flow can refresh the workspace again before checking access and saving the issue.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP read tools, including issue lists and issue details, have a one-minute limit. On timeout, Flow asks you to retry.
+- Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
 - During a refresh, browsers can open or resume some live connections for paged issue lists.
@@ -152,6 +166,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow skips unrelated issues and comments when you open, edit or submit a review, post a comment or resolve a thread.
 - Capacity estimates for a visible cycle use its team’s history.
 - Template lists and notification history load fewer records for signed-in browser users.
+- Editing a review counts each linked issue once. Large sets of distinct links can still require a full workspace read.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
 - Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.

@@ -10,6 +10,7 @@ export function queryUsesLabels(query: IssueQueryInput): boolean {
     if (!node) return false
     const field = String(node.field ?? '')
     if (['labels', 'labelId', 'firstLabel', 'suggested:label'].includes(field) || field.startsWith('suggestedLabel:')) return true
+    if (node.not && visit(node.not as Record<string, unknown>)) return true
     return ['and', 'or'].some(key => Array.isArray(node[key]) && node[key].some(visit))
   }
   return query.groupBy === 'label' || query.groupBy === 'labels' || query.groupBy === 'labelGroup' || visit(query.filter)
@@ -29,27 +30,33 @@ export function issueMayMatchQuery(issue: Issue, query: IssueQueryInput, data: P
     while (parent && !seen.has(parent) && !inScope(parent, query.teamId)) { seen.add(parent); parent = data.teamSettings?.[parent]?.parentTeamId }
     if (!parent || seen.has(parent)) return false
   }
-  const evaluate = (node: Record<string, unknown>): boolean => {
-    if (Array.isArray(node.and) && !node.and.every(child => evaluate(child))) return false
-    if (Array.isArray(node.or) && node.or.length && !node.or.some(child => evaluate(child))) return false
-    if (node.not && unchanged && !unchanged()) return false
+  const evaluate = (node: Record<string, unknown>, unknownMatches = true): boolean => {
+    // Flip the fallback under negation so an unknown still follows the selection's unchanged check.
+    const unknown = () => unknownMatches === (unchanged?.() ?? true)
+    if (node.not && evaluate(node.not as Record<string, unknown>, !unknownMatches)) return false
+    if (Array.isArray(node.and) && !node.and.every(child => evaluate(child, unknownMatches))) return false
+    if (Array.isArray(node.or) && node.or.length && !node.or.some(child => evaluate(child, unknownMatches))) return false
     const field = String(node.field ?? '')
+    if (!field) return true
+    const labels = issue.labels.length ? issue.labels.map(label => label.id) : ['']
     const properties: Record<string, string[]> = {
       id: [issue.id], status: [issue.state.id, issue.state.type], statusType: [issue.state.type], stateId: [issue.state.id], priority: [String(issue.priority)],
       assignee: [issue.assignee?.id ?? ''], assigneeId: [issue.assignee?.id ?? ''], creator: [issue.creator.id], creatorId: [issue.creator.id],
       team: [issue.team.id], teamId: [issue.team.id], project: [issue.project?.id ?? ''], projectId: [issue.project?.id ?? ''],
-      cycle: [issue.cycleId ?? ''], cycleId: [issue.cycleId ?? ''], labels: issue.labels.map(label => label.id), parent: [issue.parentId ?? ''],
+      projectMilestoneId: [issue.projectMilestoneId ?? ''], delegateId: [issue.delegate?.id ?? ''],
+      cycle: [issue.cycleId ?? ''], cycleId: [issue.cycleId ?? ''], labels, labelId: labels, parent: [issue.parentId ?? ''],
     }
-    if (!field) return true
-    if (!(field in properties)) return unchanged?.() ?? true
+    if (!Object.hasOwn(properties, field)) return unknown()
     const actual = properties[field], expected = Array.isArray(node.values) ? node.values.map(String) : 'value' in node ? [String(node.value)] : []
     const matched = actual.some(value => expected.includes(value))
     switch (String(node.operator ?? 'is').toLowerCase()) {
       case 'is': case 'in': return matched
       case 'isnot': case 'notin': return !matched
+      case 'includesall': return expected.every(value => actual.includes(value))
+      case 'excludesall': return !expected.every(value => actual.includes(value))
       case 'isempty': return !actual.length || actual.every(value => !value)
       case 'isnotempty': return actual.some(Boolean)
-      default: return unchanged?.() ?? true
+      default: return unknown()
     }
   }
   if (unchanged && query.groupBy === 'cases' && query.groupCases?.length && !query.groupCases.some(item => evaluate(item.filter))) return false

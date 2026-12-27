@@ -75,9 +75,6 @@ func (s *SQLiteStore) cacheSetIssue(ctx context.Context, workspace, id string, r
 		return
 	}
 	keys := []string{}
-	if id != "" {
-		keys = append(keys, id)
-	}
 	if issue, err := unmarshalIssueRecord(raw); err == nil {
 		if issue.ID != "" {
 			keys = append(keys, issue.ID)

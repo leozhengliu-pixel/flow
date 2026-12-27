@@ -33,16 +33,18 @@ func residentRecordEvent(event string) bool {
 // write (a point edit of resident records) rather than refusing it.
 func residentRecordWriterReady(ctx context.Context, eventType string) bool {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
+	if !scoped || len(scope.Write) != 1 || !residentRecordEvent(eventType) {
 		return false
 	}
 	_, content := mutationScopeFromContext(ctx)
-	return !content
+	// Reserve two display keys and the project thread's team setting.
+	return !content && len(scope.Read)+len(scope.Write) <= MetadataRecordBatchMaxKeys-3 &&
+		(len(scope.Fields) == 0 || eventType == "project.comment_resolved" && slices.Equal(scope.Fields, []string{"teamSettings"}))
 }
 
 func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
+	if !scoped || len(scope.Write) != 1 || !residentRecordEvent(eventType) {
 		return fmt.Errorf("%w: mutation %q has no migrated point writer", ErrBoundedMetadataCoverage, eventType)
 	}
 	if _, content := mutationScopeFromContext(ctx); content {
@@ -97,7 +99,8 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 				return err
 			}
 		}
-		if err := lockResidentRecordWrites(ctx, tx, workspace, scope.Write); err != nil {
+		selection := MetadataRecordScope{Read: slices.Clone(scope.Read), Write: scope.Write, Fields: scope.Fields}
+		if err := lockResidentRecordWrites(ctx, tx, workspace, &selection); err != nil {
 			return err
 		}
 		var raw []byte
@@ -108,10 +111,24 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		if raw == nil {
 			return ErrMetadataPageBudget
 		}
-		if _, _, err := residentMetadataRoot(raw); err != nil {
+		var inline []string
+		if _, shapes, err := residentMetadataRootForPolicy(raw, projectRecordSelectionEnabled(ctx)); err != nil {
 			return err
+		} else if shapes["users"] == "" {
+			selection.Read = slices.DeleteFunc(selection.Read, func(k RecordKey) bool {
+				if k.Kind == "users" {
+					inline = append(inline, k.ID)
+				}
+				return k.Kind == "users"
+			})
 		}
-		before, err := s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
+		before, err := s.decodeWorkspaceMetadata(WithMetadataRecords(ctx, selection), workspace, raw, tx)
+		if err == nil && len(inline) > 0 {
+			read := &ResourceRead{store: s}
+			defer read.Close()
+			slices.Sort(inline)
+			err = read.inlineProjectPageUsers(ctx, tx, workspace, inline, func(u domain.User) error { before.Users = append(before.Users, u); return nil })
+		}
 		if err != nil {
 			return err
 		}
@@ -205,8 +222,8 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 	return nil
 }
 
-func lockResidentRecordWrites(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey) error {
-	keys = slices.Clone(keys)
+func lockResidentRecordWrites(ctx context.Context, tx *sqlTx, workspace string, scope *MetadataRecordScope) error {
+	keys := slices.Clone(scope.Write)
 	slices.SortFunc(keys, func(a, b RecordKey) int { return compareResidentRecordKeys(a, b) })
 	budget := newMetadataHydrationBudget()
 	lock := ""
@@ -229,6 +246,24 @@ func lockResidentRecordWrites(ctx context.Context, tx *sqlTx, workspace string, 
 		}
 		if err := budget.consume(raw); err != nil {
 			return err
+		}
+		if key.Kind == "projects" || key.Kind == "initiatives" {
+			var parent struct {
+				Lead, Creator, Owner *domain.User
+				TeamIDs              []string
+			}
+			if err := unmarshalMetadataRecord(raw, &parent); err != nil {
+				return err
+			}
+			for _, user := range []*domain.User{parent.Lead, parent.Creator, parent.Owner} {
+				if user != nil && user.ID != "" && !metadataRecordSelected(*scope, "users", user.ID, false) {
+					scope.Read = append(scope.Read, RecordKey{"users", user.ID})
+				}
+			}
+			if len(parent.TeamIDs) > 0 && slices.Contains(scope.Fields, "teamSettings") {
+				scope.Read = append(scope.Read, RecordKey{"teamSettings", parent.TeamIDs[0]})
+			}
+			scope.Fields = slices.DeleteFunc(slices.Clone(scope.Fields), func(field string) bool { return field == "teamSettings" })
 		}
 	}
 	return nil

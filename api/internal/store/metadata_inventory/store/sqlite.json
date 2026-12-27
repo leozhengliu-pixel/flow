@@ -523,7 +523,7 @@
     "dispatchMutation": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Serving stores dispatch selected writers and require admission for a COLD write facade. Desktop acknowledgements dispatch only with the private certified callback marker and exact event. Their tests cover actor and aggregate effects, canonical rebasing, audit rollback, account and last-workspace publication, empty aggregates and the route permission matrix.",
+      "reason": "Project and initiative child writes use the locked parent selection or the admitted complete writer. TestProjectChildFallbackMembership checks active membership before both callbacks. Serving stores dispatch selected writers and require admission for a COLD write facade. Desktop acknowledgements dispatch only with the private certified callback marker and exact event. Their tests cover actor and aggregate effects, canonical rebasing, audit rollback, account and last-workspace publication, empty aggregates and the route permission matrix.",
       "accessors": [
         "Bootstrap",
         "mutateFull",

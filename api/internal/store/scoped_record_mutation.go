@@ -79,7 +79,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		if actor, ok := actorFromContext(ctx); ok {
 			next.Viewer = actor
 			role, teams, err := s.viewerActorAccess(ctx, stored.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
-			if err != nil && !errors.Is(err, ErrAuthForbidden) {
+			if err != nil && (coldLegacyWrite(ctx) && residentRecordEvent(eventType) || !errors.Is(err, ErrAuthForbidden)) {
 				return err
 			}
 			if err == nil {
@@ -252,6 +252,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		ctx = context.WithValue(ctx, projectRecordSelectionKey{}, nil)
 		if scope, scoped := metadataRecordScopeFromContext(ctx); scoped {
 			fields := metadataRecordFields(scope)
+			if residentRecordEvent(eventType) && !slices.Contains(fields, "users") {
+				fields = append(fields, "users")
+			}
 			ctx = WithMetadataFields(WithMetadataRecords(ctx, MetadataRecordScope{Fields: fields}), fields...)
 			callback := metadataRecordMutationAdapter(ctx, mutate)
 			// The collector is already inside this fallback's adapter. Restore

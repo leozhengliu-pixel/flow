@@ -1,4 +1,5 @@
 import { abortableDelay, currentReadSession } from '@/lib/api-client'
+import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
@@ -476,14 +477,15 @@ export async function readBulkIssues<T>(ids: string[], workspace: string, sessio
   return Promise.race([load(), deadline]).finally(() => timer.abort())
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, selectLabel, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
+  subscribersLoaded?: boolean
   ids: string[]
   value?: string
   data: BootstrapData
   issuesById: Map<string, Issue>
-  onUpdateIssue: (id: string, input: IssueUpdateInput) => Promise<Issue>
+  onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
   onDeleteIssues?: (ids: string[]) => Promise<void>
 }): Promise<Issue[] | void | null> {
@@ -498,7 +500,19 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
-  if (action === 'subscribers' && value != null) return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { subscriberIds: issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value] }) }))
+  if (action === 'subscribers' && value != null) {
+    const cached = (id: string) => { const row = issuesById.get(id); return subscribersLoaded || !row?.isSummary && !row?.needsDetailRefresh ? row : undefined }
+    const session = currentReadSession()
+    let rows: Issue[]
+    try {
+      rows = ids.every(cached) ? ids.map(id => issuesById.get(id)!) : await readBulkIssues(ids, data.workspace.urlKey, session, issueCacheSummary, cached)
+      session.throwIfAborted()
+    } catch { if (!session.aborted) toast.error('Could not load issue'); return null }
+    return Promise.all(rows.map(issue => {
+      const subscriberIds = issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value]
+      return data.issueCollectionPaged || issue.isSummary ? onUpdateIssue(issue.id, { subscriberIds, expectedVersion: issue.version }, issue) : onUpdateIssue(issue.id, { subscriberIds })
+    }))
+  }
   if (action === 'removeSubscribers') return Promise.all(ids.map(id => onUpdateIssue(id, { subscriberIds: [] })))
   if (action === 'unassignMe') return onUpdateIssues(ids, { assigneeId: '' })
   if (action === 'estimate' && value != null && value !== '') {

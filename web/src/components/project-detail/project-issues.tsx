@@ -666,8 +666,8 @@ export function ProjectIssues({
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, _issues, value) => {
             if (editingLists) return;
-            let selectionAtWrite = selected;
             let ids = selectedRows.map(row => row.id);
+            const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
             const session = AbortSignal.any([currentReadSession(), editReads.current!.signal]);
             const selectLabel = action === "labels" && !selectedRows.every(row => row.labels?.some(label => label.id === value));
             const listEdit = action === "labels" || action === "subscribers" || action === "removeSubscribers";
@@ -675,17 +675,17 @@ export function ProjectIssues({
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
             let records = rowIssues;
-            if (issueData.issueCollectionPaged && (action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS))) {
+            const readSelection = async () => {
               try {
-                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => action === "delete" || row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
                 records = new Map(rowIssues);
                 await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session, issue => {
                   const { id, labels, subscriberIds, version } = issue;
                   const row = rowIssues.get(id)!;
-                  const moved = row.project?.id !== issue.project?.id || row.team.id !== issue.team.id ||
+                  const moved = project.id !== issue.project?.id || row.team.id !== issue.team.id ||
                     (milestoneScope && issue.projectMilestoneId !== milestoneScope.id) || (display.nestedSubIssues && issue.parentId !== row.parentId);
                   if (moved || version < row.version) return records.delete(id);
-                  if (version !== row.version) {
+                  if (action === "delete" || version !== row.version) {
                     const updated = issueToExplorerRow(issue, issueData.workspace.urlKey, loadedIssues, issueData);
                     const shown = buildIssueGroups([updated], display, { data: issueData }).some(group =>
                       group.issues.length && !display.hiddenGroupIds.includes(group.parentGroupId ?? group.id));
@@ -698,23 +698,27 @@ export function ProjectIssues({
               if (ids.some(id => !records.has(id))) {
                 toast.error("Issue changed in another session");
                 ids = ids.filter(id => records.has(id));
-                selectionAtWrite = new Set(ids);
-                setSelected(selectionAtWrite);
+                setSelected(new Set(ids));
               }
-            }
+              return true;
+            };
+            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
+            if (issueData.issueCollectionPaged && needsLists && !await readSelection()) return;
             void executeExplorerBulkAction({
               action, ids,
-              value, selectLabel,
+              value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
-              onDeleteIssues: async targets => {
+              onDeleteIssues: async () => {
                 if (session.aborted) return;
                 if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
-                await onDeleteIssues(targets);
+                if (issueData.issueCollectionPaged && !await readSelection()) return;
+                if (ids.length) await onDeleteIssues(ids);
+                if (!session.aborted) clearActed();
               },
-            }).then(result => { if (result !== null && !session.aborted) setSelected(current => current === selectionAtWrite ? new Set() : current) }, () => {})
+            }).then(result => { if (action !== "delete" && result !== null && !session.aborted) clearActed(); }, () => {})
               .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}
           onClear={() => setSelected(new Set())}

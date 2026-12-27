@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -242,14 +244,26 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 	}
 	issues, _, _ := metadataLogicalField("issues")
 	next, overflow := 1, false
+	headerFields := []string{"Number"}
+	if numbers == nil && len(createTeams) != 0 {
+		headerFields = append(headerFields, "ID", "Identifier")
+	}
 	if err := source.fields[issues].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		value, err := work.projectNode(ctx, node, "Number")
+		value, err := work.projectNode(ctx, node, headerFields...)
 		if err != nil {
 			return err
 		}
 		header := value.Interface().(domain.Issue)
+		remember := func(suffix string, valid bool) {
+			if n, err := strconv.Atoi(suffix); valid && err == nil && n != header.Number && n > lastNumber && n < math.MaxInt && strconv.Itoa(n) == suffix {
+				lastNumber = n
+			}
+		}
+		remember(strings.CutPrefix(header.ID, "issue_"))
+		dash := strings.LastIndexByte(header.Identifier, '-')
+		remember(header.Identifier[dash+1:], dash > 0)
 		if header.Number >= next {
 			next = header.Number + 1
 		}

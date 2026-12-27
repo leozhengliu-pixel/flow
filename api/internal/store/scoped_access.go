@@ -729,7 +729,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
-			streamedScoped = streamedScoped || len(inlineFields) != 0
+			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			if prepared != nil && (!exactSource || !prepared.matches(ctx, logicalSource, loadScope, role, teams, activeActor)) {
 				prepared.before, prepared.next, prepared.validationBefore = domain.Bootstrap{}, domain.Bootstrap{}, domain.Bootstrap{}
 				prepared = nil
@@ -751,6 +751,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if !streamedScoped {
 				storageBefore, err = s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
 				if err != nil {
+					return err
+				}
+			} else if tx.dialect != "sqlite" && len(scope.Write) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event) {
+				if _, err := lockRecordRows(ctx, tx, workspace, scope.Write[:1], true); err != nil {
 					return err
 				}
 			}

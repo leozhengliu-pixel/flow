@@ -19,3 +19,12 @@ it('keeps selected open issues eligible when priority changes in a Focus group',
   expect(issueMayMatchQuery(issue, query, { teamSettings: {} }, () => false)).toBe(true)
   expect(issueMayMatchQuery({ ...issue, state: { ...issue.state, type: 'completed' } }, query, { teamSettings: {} }, () => false)).toBe(false)
 })
+
+it('checks empty labels and negated label groups', () => {
+  const match = (labels: string[]) => issueMayMatchQuery(makeIssue({ labels: [] }),
+    { filter: { not: { field: 'labels', operator: 'includesAll', values: labels } } }, { teamSettings: {} })
+  expect(match([''])).toBe(false)
+  expect(match(['a', 'b'])).toBe(true)
+  expect(issueMayMatchQuery(makeIssue({ labels: [] }), { filter: { field: 'labels', values: [''] } }, { teamSettings: {} })).toBe(true)
+  expect(issueMayMatchQuery(makeIssue(), { filter: { not: { field: 'unknown' } } }, { teamSettings: {} })).toBe(true)
+})
