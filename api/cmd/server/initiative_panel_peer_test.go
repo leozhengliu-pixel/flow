@@ -40,10 +40,24 @@ func seedInitiativePanel(t *testing.T, p syncChangesPair, author domain.User) {
 	}
 }
 
+// Keep the collection layout stable while adding the new initiative and its
+// updates. A first installation of the collection can require a label recount.
+func seedForwardInitiative(t *testing.T, p syncChangesPair, user domain.User) {
+	t.Helper()
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.initiative", "earlier-initiative", nil, func(data *domain.Bootstrap) error {
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "earlier-initiative", Name: "Earlier", LeadTeamID: p.data.Teams[0].ID, Creator: data.Viewer})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	installBrowserPrincipals(t, p)
+	seedInitiativePanel(t, p, user)
+}
+
 func TestInitiativeDetailDuringPeerLag(t *testing.T) {
 	p := newBrowserPeer(t)
 	clients, user := peerReaders(t, p)
-	seedInitiativePanel(t, p, user)
+	seedForwardInitiative(t, p, user)
 	handler := holdBrowserPeer(t, p)
 	const path = "/api/initiatives/panel-initiative"
 	detail := decodeRecorder[domain.Initiative](t, checkBrowserPeerPage(t, p, handler, clients[0], path, "Current initiative"), 200)
@@ -57,7 +71,7 @@ func TestInitiativeDetailDuringPeerLag(t *testing.T) {
 func TestPulseFeedDuringPeerLag(t *testing.T) {
 	p := newBrowserPeer(t)
 	clients, user := peerReaders(t, p)
-	seedInitiativePanel(t, p, user)
+	seedForwardInitiative(t, p, user)
 	handler := holdBrowserPeer(t, p)
 	for _, view := range []string{"all", "created"} {
 		path := "/api/pulse/feed?view=" + view
@@ -76,7 +90,7 @@ func TestInitiativeUpdatesDuringPeerLag(t *testing.T) {
 	scaleOptions(t)
 	p := newBrowserPeer(t)
 	clients, user := peerReaders(t, p)
-	seedInitiativePanel(t, p, user)
+	seedForwardInitiative(t, p, user)
 	handler := holdBrowserPeer(t, p)
 	const path = "/api/initiatives/panel-initiative/updates"
 	const window = path + "?window=1&limit=20"
@@ -119,9 +133,7 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
-		t.Fatal(err)
-	}
+	installBrowserPrincipals(t, p)
 	seedInitiativePanel(t, p, p.data.Viewer)
 	// More than one record fence batch needs the installer's project build.
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.projects", "", nil, func(data *domain.Bootstrap) error {
@@ -140,7 +152,12 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 			if strings.Contains(q, "workspace_authz_epochs") {
 				policies++
 			}
-			if !strings.Contains(q, "FROM workspace_metadata_records WHERE") || !strings.Contains(strings.SplitN(q, " FROM ", 2)[0], "data") {
+			if !strings.Contains(q, "FROM workspace_metadata_records WHERE") {
+				return
+			}
+			if !strings.Contains(q, "THEN data") && !strings.Contains(q, "THEN CAST(data AS BLOB)") &&
+				!strings.HasPrefix(q, "SELECT SUBSTR(") && !strings.HasPrefix(q, "SELECT record_key,data ") &&
+				!strings.HasPrefix(q, "SELECT record_key,CAST(data AS BLOB) ") {
 				return
 			}
 			for _, field := range []string{"projects", "projectUpdates", "initiativeUpdates", "users", "savedViews", "trash", "integrationConnections", "pushSubscriptions", "webhooks", "issueTemplates", "projectTemplates"} {

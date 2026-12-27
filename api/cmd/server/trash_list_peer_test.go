@@ -15,6 +15,7 @@ func TestTrashListDuringPeerLag(t *testing.T) {
 	scaleOptions(t)
 	p := newBrowserPeer(t)
 	clients, user := peerReaders(t, p)
+	installBrowserPrincipals(t, p)
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.trash", "", nil, func(data *domain.Bootstrap) error {
 		at := time.Now().UTC()
 		data.Trash = nil

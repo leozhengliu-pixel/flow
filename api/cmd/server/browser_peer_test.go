@@ -24,6 +24,15 @@ func newBrowserPeer(t *testing.T) syncChangesPair {
 	return syncChangesPairWithConfig(t, config)
 }
 
+// Member joins change the user directory and need an installation of their
+// own. Start the next change from that generation for forward reads.
+func installBrowserPrincipals(t *testing.T, p syncChangesPair) {
+	t.Helper()
+	if err := p.peer.store.ReloadWorkspace(t.Context(), p.data.Workspace.URLKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Keep the installation pending for at least three seconds, including a
 // workspace rename, all page reads and the change just before delivery.
 func holdBrowserPeer(t *testing.T, p syncChangesPair) http.Handler {

@@ -44,6 +44,7 @@ func TestAdminPanelsDuringPeerLag(t *testing.T) {
 			p := newBrowserPeer(t)
 			clients, _ := peerReaders(t, p)
 			admin, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", p.data.Teams[0].ID)
+			installBrowserPrincipals(t, p)
 			seedAdminPanels(t, p)
 			if tc.path == "/api/application-installations" {
 				key := p.data.Workspace.URLKey

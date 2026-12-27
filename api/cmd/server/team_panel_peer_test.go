@@ -18,6 +18,7 @@ func TestTeamPanelsDuringPeerLag(t *testing.T) {
 		t.Run(tc.tail, func(t *testing.T) {
 			p := newBrowserPeer(t)
 			clients, user := peerReaders(t, p)
+			installBrowserPrincipals(t, p)
 			team, key := p.data.Teams[0].ID, p.data.Workspace.URLKey
 			path := "/api/teams/" + team + "/" + tc.tail
 			if tc.tail == "settings" {
