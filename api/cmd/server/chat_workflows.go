@@ -378,7 +378,9 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 		// A reply in a thread the bot started continues its conversation,
 		// with or without a mention (chat_group_agent.go).
 		if ok && !mentioned && threadReason != chatThreadNotThread {
-			if thread, found := s.chatGroupThreadFor(ctx, record, event.Message.RootID); found && thread.Started && thread.ChatID == event.Message.ChatID {
+			if thread, err := s.chatGroupThreadFor(ctx, record, event.Message.RootID); err != nil && !isNoRows(err) {
+				return chatInboundCommand{}, "", chatThreadLookupFailure, errors.Join(store.ErrDatabaseUnavailable, err)
+			} else if thread.Started && thread.ChatID == event.Message.ChatID {
 				if command, dedup, accepted := chatGroupAgentCommand(record, envelope, text, false); accepted {
 					return command, dedup, "", nil
 				}
@@ -744,6 +746,9 @@ func (s *server) processChatInbound(ctx context.Context, record domain.ChatInteg
 		return s.chatSendCreateForm(ctx, record, binding, identity, metadata, job, command)
 	}
 	stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
 	var action chatCardAction
 	if err != nil || time.Now().After(stored.ExpiresAt) || json.Unmarshal(stored.Payload, &action) != nil || !chatActionMatches(stored, action, command.OpenID, command.ChatID, command.MessageID) || stored.UserID != "" && stored.UserID != identity.UserID {
 		return s.chatSendCommandError(ctx, record, job, command.OpenID, "This action has expired. Open a current issue card and try again.")

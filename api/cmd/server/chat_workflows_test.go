@@ -814,3 +814,46 @@ func TestChatWebhookReadRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestChatQueuedActionReadRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
+	ctx, record, identity := t.Context(), f.record, f.identity
+	f.s.chatDMRememberThread(ctx, record, identity.UserID, "parent", chatDMThread{Kind: "session", OpenID: identity.OpenID, WorkspaceKey: record.WorkspaceKey, SessionID: "existing"})
+	for _, read := range []string{"GetChatAction", "chatDMThreadFor", "chatDMPreference"} {
+		t.Run(read, func(t *testing.T) {
+			values := chatMutationsValues(map[string]string{"messageType": "text", "content": chatTextContent("Continue"), "parentId": "parent"})
+			wantSession := "existing"
+			if read == "chatDMPreference" {
+				delete(values, "parentId")
+				wantSession = ""
+			}
+			pending := chatInboundCommand{Kind: "dm_message", OpenID: identity.OpenID, MessageID: "question_" + read, Values: values}
+			click := chatInboundCommand{Kind: "card_action", OpenID: identity.OpenID, ActionID: "choose_" + read, MessageID: "card_" + read, ChatID: "oc_dm_test"}
+			action := chatDMAction{Kind: "dm_workspace", OpenID: identity.OpenID, WorkspaceKey: record.WorkspaceKey, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
+			personalCheck(t, f.s.chatDMPutState(ctx, record, identity.UserID, click.ActionID, action))
+			job := domain.ChatJob{DedupKey: chatKey(read), Attempts: 1}
+			run := func(ctx context.Context) error {
+				ctx, closeReads := beginMetadataOutputReads(ctx)
+				defer closeReads()
+				return f.s.processChatInbound(ctx, record, job, click)
+			}
+			err := run(refusedHookRead(t, read))
+			if !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) || !chatJobFinal(err, domain.ChatJob{Attempts: 8}) {
+				t.Fatalf("expected bounded retry, got %v", err)
+			}
+			if jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 {
+				t.Fatalf("before retry: %d replies, %v", len(jobs), err)
+			}
+			personalCheck(t, run(ctx))
+			jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now())
+			var reply chatDMReplyJob
+			if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.SessionID != wantSession || reply.Command.MessageID != pending.MessageID {
+				t.Fatalf("after retry: %d replies, session=%q, %v", len(jobs), reply.SessionID, err)
+			}
+			if _, err = f.s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, click.ActionID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("finished action: %v", err)
+			}
+		})
+	}
+}
