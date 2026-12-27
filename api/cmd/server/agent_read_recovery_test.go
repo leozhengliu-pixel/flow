@@ -47,7 +47,7 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			refused := refuseWorkerRead(t, "FROM agent_runs WHERE id=?", "")
+			refused := refuseWorkerRead(t, "finished_at FROM agent_runs WHERE id=?", "")
 			queued, stopped, err := db.repo.ReleaseExpiredAgentRuns(refused, time.UnixMilli(run.LeaseUntil+1), 2)
 			released := append(queued, stopped...)
 			if err == nil || len(released) != 1 || released[0].ID != run.ID || released[0].Status != status || released[0].LeaseOwner != "" {
@@ -95,44 +95,56 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 }
 
 func TestWorkerClaimEndsUnreadableChat(t *testing.T) {
-	db, h, data := workerReadDatabase(t)
-	first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
-	run := reclaimWorkerLoop(t, db.repo, first)
-	unreadableWorkerSession(t, db, run, data.Viewer.ID)
-	if got := h.s.aiPolicyClaimedRuns(t.Context(), run.LeaseOwner, []store.AgentRun{run}); len(got) != 0 {
-		t.Fatal("dispatched unreadable chat")
-	}
-	current, err := db.repo.AgentRun(t.Context(), run.ID)
-	if err != nil || current.Status != store.AgentRunFailed || current.Error != "The agent run failed." || current.Attempts != run.Attempts || current.LeaseOwner != "" {
-		t.Fatalf("status=%s attempts=%d error=%q err=%v", current.Status, current.Attempts, current.Error, err)
+	for _, reason := range []string{"decode", "missing"} {
+		t.Run(reason, func(t *testing.T) {
+			db, h, data := workerReadDatabase(t)
+			first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			run := reclaimWorkerLoop(t, db.repo, first)
+			if reason == "decode" {
+				unreadableWorkerSession(t, db, run, data.Viewer.ID)
+			} else {
+				metadataReloadSourceExec(t, db, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND record_key=?", db.key, run.SessionID)
+			}
+			if got := h.s.aiPolicyClaimedRuns(t.Context(), run.LeaseOwner, []store.AgentRun{run}); len(got) != 0 {
+				t.Fatal("dispatched unreadable chat")
+			}
+			current, err := db.repo.AgentRun(t.Context(), run.ID)
+			if err != nil || current.Status != store.AgentRunFailed || current.Error != "The agent run failed." || current.Attempts != run.Attempts || current.LeaseOwner != "" {
+				t.Fatalf("status=%s attempts=%d error=%q err=%v", current.Status, current.Attempts, current.Error, err)
+			}
+		})
 	}
 }
 
 func TestWorkerLoopInvalidStateEndsOnce(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
-		h, run := claimedWorkerLoop(t, repo)
-		ctx := t.Context()
-		if err := repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, []byte("{")); err != nil {
-			t.Fatal(err)
-		}
-		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
-		for range 2 {
-			h.s.reconcileLoopRuns(ctx, false)
-		}
-		current, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
-		if err != nil || current.Status != "failed" || current.Error == "" {
-			t.Fatalf("status=%s error=%q err=%v", current.Status, current.Error, err)
-		}
-		events, err := repo.LoopRunEvents(ctx, run.WorkspaceKey, run.SessionID, 0)
-		finished := 0
-		for _, event := range events {
-			if event.Kind == "finished" {
-				finished++
+	for _, status := range []string{"done", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			for _, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				ctx := t.Context()
+				if err := repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, []byte("{")); err != nil {
+					t.Fatal(err)
+				}
+				h.call(t, run, "/complete", map[string]any{"status": status, "unconfirmedRound": 1}, 200)
+				for range 2 {
+					h.s.reconcileLoopRuns(ctx, false)
+				}
+				current, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+				if err != nil || current.Status != "failed" || current.Error == "" {
+					t.Fatalf("status=%s error=%q err=%v", current.Status, current.Error, err)
+				}
+				events, err := repo.LoopRunEvents(ctx, run.WorkspaceKey, run.SessionID, 0)
+				finished := 0
+				for _, event := range events {
+					if event.Kind == "finished" {
+						finished++
+					}
+				}
+				if err != nil || finished != 1 {
+					t.Fatalf("finished=%d err=%v", finished, err)
+				}
 			}
-		}
-		if err != nil || finished != 1 {
-			t.Fatalf("finished=%d err=%v", finished, err)
-		}
+		})
 	}
 }
 
