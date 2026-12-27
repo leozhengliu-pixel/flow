@@ -60,6 +60,10 @@ var legacyMetadataPointRefusedForTesting atomic.Bool
 // that changed more rows than this takes the complete header plan.
 const legacyMetadataPointRowsMax = 64
 
+func legacyMetadataPointFits(drops, survivors int) bool {
+	return survivors > 0 && drops >= 0 && drops+min(2, survivors) <= legacyMetadataPointRowsMax
+}
+
 // pointHeaders plans a declared point field from the rows the callback image
 // changed. It answers false, having planned nothing, when the field is not
 // one it can plan exactly as headers would; headers then plans it.
@@ -92,7 +96,7 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 		sizes[i] = size
 	}
 	drops := sizes[0] - sizes[1]
-	if drops < 0 || drops+min(2, sizes[1]) > legacyMetadataPointRowsMax {
+	if !legacyMetadataPointFits(drops, sizes[1]) {
 		return false, nil
 	}
 	// The before rows' origins, in ordinal order (header index reads).

@@ -1149,10 +1149,18 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		persistContext := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, profile.extraFields())
 		persistContext = withLegacyMetadataPointFields(persistContext, pointRequest)
-		if deleting && len(deletion.family) > 0 && len(deletion.removals) > 0 && stored.fenceState.Load() == nil && len(legacyMetadataPointFields(persistContext)) > 0 {
-			progress.deleteKeys, err = s.readColdPublishStateWithStamp(ctx, tx, workspace, baseStamp, nil, nil, sortedKeys(deletion.removals)...)
-			if err != nil && !errors.Is(err, errColdPublishInexact) {
+		if deleting && len(deletion.family) > 0 && deletion.removals.rows > 0 && stored.fenceState.Load() == nil && len(legacyMetadataPointFields(persistContext)) > 0 {
+			keys := deletion.removals
+			if err := tx.QueryRowContext(ctx, "SELECT "+attempt.owner.byteLength("w.data")+" FROM workspace_states w WHERE w.workspace_key=?", workspace).Scan(&keys.rootBytes); err != nil {
 				return err
+			}
+			// Cover both key copies, order and growing map slots, plus the root decoder.
+			if _, release, err := s.tryMetadataWork(ctx, 512*keys.rows+12*keys.rootBytes+64<<10, true); err == nil {
+				defer release()
+				progress.deleteKeys, err = s.readColdPublishStateWithStamp(ctx, tx, workspace, baseStamp, nil, nil, &keys)
+				if err != nil && !errors.Is(err, errColdPublishInexact) {
+					return err
+				}
 			}
 		}
 		if documentUpdate && fold == nil && len(payloadRaw) >= packedFullDocumentMin {

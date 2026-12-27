@@ -322,7 +322,7 @@ func (s *SQLiteStore) coldPublishReloadState(ctx context.Context, tx *sqlTx, wor
 	if err != nil || source.Stamp() != stamp {
 		return nil
 	}
-	state, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
+	state, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil, nil)
 	if err != nil || state.stamp != source.Stamp() {
 		if err != nil && !errors.Is(err, errColdPublishInexact) {
 			slog.Info("bounded metadata: reloaded generation not kept as the COLD publication base", "workspace", workspace, "error", err)
@@ -761,12 +761,17 @@ func (s *SQLiteStore) readColdPublishState(ctx context.Context, tx *sqlTx, works
 	if err != nil {
 		return nil, err
 	}
-	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
+	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil, nil)
+}
+
+type coldPublishKeyRead struct {
+	fields          map[string]bool
+	rows, rootBytes int
 }
 
 // readColdPublishStateWithStamp requires a stamp read for workspace in tx's snapshot.
-func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase, keyFields ...string) (*coldPublishState, error) {
-	state := &coldPublishState{stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
+func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase, keys *coldPublishKeyRead) (*coldPublishState, error) {
+	state := &coldPublishState{workspace: workspace, stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
 	var enabled, capturing int
 	if err := tx.QueryRowContext(ctx, `SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing, &state.generation); err != nil {
 		return nil, err
@@ -774,24 +779,22 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if enabled != 1 || capturing != 1 {
 		return nil, coldPublishInexact("record journal not capturing")
 	}
-	if len(keyFields) != 0 {
-		state.workspace = workspace
+	rootLimit, fields := coldPublishRootBytes, []string(nil)
+	if keys != nil {
+		rootLimit, fields = min(rootLimit, keys.rootBytes), sortedKeys(keys.fields)
 	} else if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
 		return nil, err
 	}
-	rootLength := "LENGTH(data)"
-	if s.dialect == "sqlite" {
-		rootLength = "LENGTH(CAST(data AS BLOB))"
-	}
+	rootLength := metadataByteLength(s.dialect, "data")
 	var size int64
 	var root []byte
-	if err := tx.QueryRowContext(ctx, `SELECT `+rootLength+`,CASE WHEN `+rootLength+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, coldPublishRootBytes, workspace).Scan(&size, &root); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+rootLength+`,CASE WHEN `+rootLength+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, rootLimit, workspace).Scan(&size, &root); err != nil {
 		return nil, err
 	}
-	if size > coldPublishRootBytes || root == nil {
+	if size > int64(rootLimit) || root == nil {
 		return nil, coldPublishInexact("root size")
 	}
-	if err := state.readRoot(root); err != nil {
+	if err := state.readRoot(root, fields...); err != nil {
 		return nil, coldPublishInexact("root: " + err.Error())
 	}
 	// Small roots fit the caller's parser lease alongside its read windows.
@@ -814,9 +817,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 		physical = "CASE WHEN typeof(r.record_key)='blob' THEN 1 ELSE 0 END"
 	}
 	query, args := `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, []any{workspace}
-	if len(keyFields) != 0 {
-		where, values := bindList("r.field", keyFields)
-		query, args = `SELECT r.field,r.record_key,r.collection_order,-1,`+physical+` FROM workspace_metadata_records r WHERE r.workspace_key=? AND `+where, append(args, values...)
+	if keys != nil {
+		where, values := bindList("r.field", fields)
+		query, args = `SELECT r.field,r.record_key,r.collection_order,-1,`+physical+` FROM workspace_metadata_records r WHERE r.workspace_key=? AND `+where+` LIMIT `+strconv.Itoa(keys.rows+1), append(args, values...)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -847,9 +850,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	return state, rows.Err()
 }
 
-// readRoot records the root's occurrences of every field (in root order, as
-// recovery reads them) and its manifest (readManifest's semantics).
-func (state *coldPublishState) readRoot(root []byte) error {
+// readRoot records selected fields (all by default) in recovery order and
+// reads the collection manifest. Only a full read can certify split saves.
+func (state *coldPublishState) readRoot(root []byte, names ...string) error {
 	decoder := json.NewDecoder(bytes.NewReader(root))
 	token, err := decoder.Token()
 	if err != nil {
@@ -861,10 +864,12 @@ func (state *coldPublishState) readRoot(root []byte) error {
 	if delim, ok := token.(json.Delim); !ok || delim != '{' {
 		return errors.New("root is not an object")
 	}
-	names := coldPublishFieldNames()
+	canCertify := len(names) == 0
+	if canCertify {
+		names = coldPublishFieldNames()
+	}
 	// A repeated or differently spelled manifest can resolve differently
 	// in the database. Only certify one canonical documents marker.
-	manifestSeen := false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -879,8 +884,8 @@ func (state *coldPublishState) readRoot(root []byte) error {
 			return err
 		}
 		if strings.EqualFold(key, metadataCollectionsKey) {
-			state.splitSave = !manifestSeen && key == metadataCollectionsKey
-			manifestSeen = true
+			state.splitSave = canCertify && key == metadataCollectionsKey
+			canCertify = false
 			if err := state.readManifest(raw); err != nil {
 				return err
 			}
@@ -1123,7 +1128,7 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	installed := base.source
 	var root []byte
 	markBuildPhase(ctx, "delta.scan")
-	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root, base)
+	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root, base, nil)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
