@@ -611,7 +611,10 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		}
 		return fmt.Errorf("entity: %w", err)
 	}
-	resolved, ok, err := s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	resolved := loopEvent{EntityType: "issue", Kind: "updated"}
+	if len(e.bulk) == 0 {
+		resolved, ok, err = s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	}
 	if err != nil && !isNoRows(err) {
 		return errors.Join(store.ErrEventReceiversUnavailable, err)
 	}
@@ -636,19 +639,51 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
 			continue
 		}
-		matched, reason := matchLoopEvent(data, loop, resolved)
-		if !matched {
+		var owner store.AccessContext
+		if len(e.bulk) > 0 && !s.authDisabled {
+			owner, err = s.store.ResolveAccess(ctx, workspace, loop.OwnerID, nil)
+			refused = errors.Join(refused, err)
+		}
+		var matches []loopTrigger
+		runID, count := "", 0
+		for i := range max(1, len(e.bulk)) {
+			if len(e.bulk) > 0 {
+				var issue domain.Issue
+				resolved.Previous = nil
+				if json.Unmarshal(e.bulk[i].Snapshot, &issue) != nil || json.Unmarshal(e.bulk[i].PreviousValues, &resolved.Previous) != nil ||
+					!s.authDisabled && (!owner.ViewerActive() || owner.WorkspaceID != e.workspaceID || !owner.TeamContentVisible(issue.Team.ID)) {
+					continue
+				}
+				resolved.Issue, resolved.EntityID = &issue, issue.ID
+				runID = "loop_run_" + chatKey(event.ID, issue.ID, loop.ID)
+			}
+			matched, reason := matchLoopEvent(data, loop, resolved)
+			if !matched || !loopScopeMatches(data, loop, loopEntityTeams(data, resolved.EntityType, resolved.EntityID, resolved.Issue)) || sourceKey != "" && !loopSourceTrusted(data.WorkspaceSettings, loop, sourceKey) {
+				continue
+			}
+			count++
+			if count <= 25 {
+				matches = append(matches, loopTrigger{bulkRunID: runID, Kind: "event", EventType: event.Type, ActorID: event.ActorID, EntityType: resolved.EntityType, EntityID: resolved.EntityID, SourceKey: sourceKey, Label: reason.label(loopEventEntityName(data, resolved)), Reason: reason})
+			}
+		}
+		if count > 25 {
+			text := fmt.Sprintf("Bulk edit matched %d issues; loops start for at most 25 / 批量编辑匹配了 %[1]d 个事项，循环最多为 25 个事项启动", count)
+			now := time.Now().UTC()
+			run := domain.LoopRun{ID: "loop_run_" + chatKey(event.ID, loop.ID), LoopID: loop.ID, Trigger: "event", EventType: event.Type, Status: "completed", StartedAt: now, FinishedAt: &now, Output: text, Summary: &domain.LoopRunSummary{Status: "skipped", Summary: text, SkipReason: text}}
+			logLoopStart(workspace, loop.ID, s.store.CreateLoopRun(ctx, workspace, run, store.LoopRunLease{}))
 			continue
 		}
-		teamIDs := loopEntityTeams(data, resolved.EntityType, resolved.EntityID, resolved.Issue)
-		if !loopScopeMatches(data, loop, teamIDs) {
-			continue
-		}
-		if sourceKey != "" && !loopSourceTrusted(data.WorkspaceSettings, loop, sourceKey) {
-			continue
-		}
-		trigger := loopTrigger{Kind: "event", EventType: event.Type, ActorID: event.ActorID, EntityType: resolved.EntityType, EntityID: resolved.EntityID, SourceKey: sourceKey, Label: reason.label(loopEventEntityName(data, resolved)), Reason: reason}
-		if e.loops[loop.ID] {
+		refused = errors.Join(refused, s.startLoopMatches(ctx, e, loop, matches))
+	}
+	return refused
+}
+
+func (s *server) startLoopMatches(ctx context.Context, e *routedEvent, loop domain.Loop, matches []loopTrigger) error {
+	workspace, event := e.workspace, e.event
+	var refused error
+	for _, trigger := range matches {
+		key := firstNonEmpty(trigger.bulkRunID, loop.ID)
+		if e.loops[key] {
 			continue
 		}
 		_, err := s.startLoopRun(ctx, workspace, loop.ID, trigger, "")
@@ -659,7 +694,7 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		if e.loops == nil {
 			e.loops = map[string]bool{}
 		}
-		e.loops[loop.ID] = true
+		e.loops[key] = true
 		// The loop was matched in SQL. The installed copy a run starts from can
 		// still lack it, or have it paused: another server just changed it.
 		if errors.Is(err, store.ErrLoopStartChanged) || errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {

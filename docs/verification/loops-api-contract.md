@@ -86,6 +86,12 @@ Event semantics (all fire only for issues in scope; issues created by a loop run
 | comment | a new comment was posted | – |
 | customerRequest | a customer request was linked to the issue (created with the issue or moved onto it) | – |
 
+Bulk edits match each loop independently using the values before and after the committed edit.
+Only changed issues in scope and visible to the loop owner count. Up to 25 matches per loop go through
+the usual cooldown and run limits. With more than 25 matches, the loop starts no runs and records one
+skipped entry with the count. If the trigger snapshots exceed 8 MiB, the server logs the omission and
+starts no loops for that edit.
+
 `filters` are evaluated on the issue after the change. Filter values: status = state id/name/type or `triage`;
 priority = number or label; assignee/creator = user id (`null` = none); label = label id or name; project = project
 id (`null` = none); team = team id.

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk edits trigger issue loops. If more than 25 issues match a loop, its run history shows one skipped entry with the count.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project is faster in large workspaces.
 - Chat saves your workspace choice before updating the card, skips linked integrations it can't read and acknowledges unusable card and reaction callbacks.

@@ -56,7 +56,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		return domain.LoopRun{}, errConflict
 	}
 	now := time.Now().UTC()
-	run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
+	run := domain.LoopRun{ID: firstNonEmpty(trigger.bulkRunID, idgen.New("loop_run_")), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
 	if trigger.EntityType == "issue" {
 		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil {
 			run.EntityIdentifier = issue.Identifier

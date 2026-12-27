@@ -41,6 +41,7 @@ type agentBaseURLKey struct{}
 
 // loopTrigger describes why a loop run started.
 type loopTrigger struct {
+	bulkRunID  string
 	Kind       string // manual | schedule | event
 	EventType  string
 	ActorID    string `json:",omitempty"` // actor on an event, when present
