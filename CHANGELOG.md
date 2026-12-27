@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Pulse opens faster and keeps post and comment text available while scrolling.
 - Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long diaries open faster and keep unsaved entries available while scrolling.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
