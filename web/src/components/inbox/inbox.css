@@ -1114,7 +1114,14 @@ img.flow-inbox-row__avatar { background: transparent; }
     gap: 2px;
     padding: 0 8px;
   }
-  html:root body .app .flow-inbox-detail__back { display: none; }
+  html:root body .app .flow-inbox-detail__back {
+    height: 23px;
+    flex: none;
+    gap: 9px;
+    color: var(--text);
+    font: 600 15px/23px var(--font);
+  }
+  html:root body .app .flow-inbox-detail__back svg { width: 11px; height: 12px; color: var(--theme-text-tertiary); }
   html:root body .app .flow-inbox-detail__menu {
     display: flex;
     width: 32px;

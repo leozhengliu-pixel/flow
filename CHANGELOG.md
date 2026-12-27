@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Narrow notification and review pages include a Back to Inbox control.
 - Open issue filter counts follow live edits and group changes into one refresh per second.
 - Project member, initiative owner and reviewer menus account for suspended members. Existing project members can still be removed.
 - Opening another notification from an Inbox link updates the address for reloads.

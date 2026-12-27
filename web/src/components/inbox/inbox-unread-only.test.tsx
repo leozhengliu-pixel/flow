@@ -791,3 +791,18 @@ it('reloads the current linked notification and moves again without losing other
   fireEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }))
   expect(window.location.search).toBe('?tab=all')
 })
+
+it('returns through the phone header and opens another notification', async () => {
+  vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: media === '(max-width: 767px)' || media === '(max-width: 800px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  renderInbox()
+  await screen.findByText('Alpha')
+  fireEvent.click(row('Alpha'))
+  const back = screen.getByRole('button', { name: 'Back to Inbox' })
+  expect(back.previousElementSibling).toHaveAccessibleName('Open sidebar')
+  expect(back).toHaveTextContent(/^Inbox$/)
+  expect(back).toBeVisible()
+  fireEvent.click(back)
+  expect(screen.queryByTestId('issue-detail')).toBeNull()
+  fireEvent.click(row('Bravo'))
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Bravo')
+})
