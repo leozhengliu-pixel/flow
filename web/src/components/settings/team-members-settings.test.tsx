@@ -240,3 +240,19 @@ describe("team members table", () => {
     expect(within(row(viewer.displayName)).queryByRole("link", { name: /Open/ })).toBeNull();
   });
 });
+
+function withChild(name: string) {
+  const teamMembers = [membership(synced.id), membership(synced.id, { teamId: "child" })];
+  const scans = vi.spyOn(teamMembers, "some");
+  const team = makeBootstrap().teams[0];
+  const data = makeBootstrap({ viewerRole: "admin", members: [member(synced)], teamMembers, teams: [team, { ...team, id: "child", name }], teamSettings: { child: { parentTeamId: team.id } as never } });
+  render(<I18nProvider><TeamMembersSettings data={data} team={team} onReload={vi.fn()} /></I18nProvider>);
+  return scans;
+}
+it("indexes subteam memberships once", () => {
+  expect(withChild("Child")).not.toHaveBeenCalled();
+});
+it("shows the renamed subteam", () => {
+  withChild("Renamed");
+  expect(screen.getByLabelText("Open Renamed")).toBeVisible();
+});
