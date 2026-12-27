@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
-import { composerDraftKey, writeComposerDraft } from '@/lib/composer-drafts'
+import { composerDraftKey, migrateLocalDrafts, writeComposerDraft } from '@/lib/composer-drafts'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -585,6 +585,31 @@ it('lists earlier local drafts when storage has no room for another copy', () =>
     expect(Object.values(localStorage).join()).toContain('Offline issue')
     expect(Object.values(localStorage).join()).toContain('Offline comment')
   } finally { storage.mockRestore(); localStorage.clear() }
+})
+
+it.each(['issue', 'linked issue', 'comment', 'edited issue'])('discards only the displayed copy when another tab migrates the draft during confirmation (%s)', async kind => {
+  const user = userEvent.setup()
+  const comment = kind === 'comment'
+  const source = comment ? composerDraftKey('comment', 'issue-1', 'user-1', '') : 'flow:issue-draft:user-1:team-1'
+  const target = comment ? composerDraftKey('comment', 'issue-1', 'user-1', 'workspace-1') : 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const draft = { userId: 'user-1', teamId: 'team-1', title: 'Original', body: 'Text', resourceId: 'issue-1',
+    type: comment ? 'comment' : 'issue', remoteId: kind === 'linked issue' ? 'saved' : undefined }
+  localStorage.clear()
+  localStorage.setItem(source, JSON.stringify(draft))
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    renderDrafts([])
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(localStorage.getItem(target)).toBeNull()
+    full.mockRestore()
+    if (kind === 'edited issue') localStorage.setItem(source, JSON.stringify({ ...draft, title: 'Revised' }))
+    migrateLocalDrafts('user-1', new Map([[source, target]]))
+    expect(localStorage.getItem(source)).toBeNull()
+    expect(localStorage.getItem(target)).toContain('migrated')
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    if (kind === 'edited issue') expect(localStorage.getItem(target)).toContain('Revised')
+    else expect(localStorage.getItem(target)).toBeNull()
+  } finally { full.mockRestore(); localStorage.clear() }
 })
 
 it('keeps a newer local issue when discarding from a stale card', async () => {
