@@ -54,7 +54,7 @@ export function ProjectPropertiesMenu({ data, featureFlags, initiatives, labels,
   const memberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead ? [project.lead.id] : [])])]
   const memberOption = useProjectMemberOptions({ ...project, memberIds })
   const memberOptions: PropertyOption[] = [
-    ...users.map(memberOption),
+    ...users.flatMap(memberOption),
     ...(viewerCanInvite() ? [{id:'__invite__',label:'Invite and add…',icon:<Send size={16}/>,groupLabel:'New user',action:true}] : []),
   ]
   const updateMember = (id: string) => {

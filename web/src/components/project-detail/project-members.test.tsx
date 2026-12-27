@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { PeopleProvider } from '@/components/property/people-provider'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { applyMemberStatusChange } from '@/lib/member-status-realtime'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import { ProjectOverview } from './project-overview'
@@ -61,4 +62,29 @@ it('clears a suspended lead selected through More properties', async () => {
   await user.hover(screen.getByRole('menuitem', { name: /Members/ }))
   await user.click(await screen.findByRole('option', { name: /Teammate/ }))
   expect(save).toHaveBeenCalledWith({ memberIds: [], leadId: '' })
+})
+
+it.each(['overview', 'sidebar', 'more'])('removes a departed choice while %s is open', async surface => {
+  const user = userEvent.setup()
+  const save = vi.fn().mockResolvedValue(undefined)
+  const initial = makeBootstrap({ users: [viewer, teammate], members: [viewer, teammate].map(user => ({ user, status: 'active', role: 'member', joinedAt: '' })) })
+  const view = (directory: typeof initial) => {
+    const props = { ...directory, viewer, project: { ...project, lead: undefined, createdAt: '2026-09-27T00:00:00.000Z', updatedAt: '2026-09-27T00:00:00.000Z', memberIds: surface === 'more' ? [] : [viewer.id], milestones: [], resources: [] },
+      projectIssues: [], projectUpdates: [], projectStatuses: [project.status], projectRelations: [], save, onUpdate: save,
+      onTabChange: vi.fn(), integrationConnections: [] } as unknown as ComponentProps<typeof ProjectOverview> & ComponentProps<typeof ProjectDetailsSidebar>
+    return <I18nProvider><TooltipProvider><PeopleProvider users={directory.users} members={directory.members}>
+      {surface === 'sidebar' ? <ProjectDetailsSidebar {...props}/> : <ProjectOverview {...props}/>}
+    </PeopleProvider></TooltipProvider></I18nProvider>
+  }
+  const { rerender } = render(view(initial))
+  if (surface === 'more') {
+    await user.click(screen.getByRole('button', { name: 'More project properties' }))
+    await user.hover(screen.getByRole('menuitem', { name: /Members/ }))
+  } else await user.click(screen.getByRole('combobox', { name: /Change Members/ }))
+  await screen.findByRole('option', { name: /Teammate/ })
+  rerender(view(applyMemberStatusChange(initial, { userId: teammate.id, status: 'departed' })))
+  const choice = screen.queryByRole('option', { name: /Teammate/ })
+  if (choice) await user.click(choice)
+  expect(save).not.toHaveBeenCalled()
+  expect(choice).toBeNull()
 })
