@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Browsers can load similar issues during workspace refresh. The server checks access again before returning the results.
 - Browsers can load issue suggestions while the server refreshes the workspace.
 - Suggestion polls retry once when another member’s access changes during authorization.
 - Browser suggestion polls recheck session duration, sign-in requirements and Triage Intelligence before delivery.

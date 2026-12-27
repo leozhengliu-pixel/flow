@@ -91,6 +91,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	if pattern == "GET /api/issue-records/{id}/suggestions" && (!s.pointRoute(r) || r.URL.Path == "/api/issue-records/batch/suggestions") {
 		return waitResources
 	}
+	if pattern == "GET /api/issue-records/{id}/similar" && r.URL.Path == "/api/issue-records/batch/similar" {
+		return waitResources
+	}
 	if pattern == "GET /api/sync/manifest" {
 		issues := "surface=local-store&mode=issues&workspaceId=" + r.URL.Query().Get("workspaceId")
 		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1"}
@@ -282,7 +285,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issue-records/{id}/context":            browserPeerSnapshot(`^(commentsCursor=[A-Za-z0-9_-]+&activitiesCursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/issue-records/{id}/permissions":        waitResources,
 	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),
-	"GET /api/issue-records/{id}/similar":            waitResources,
+	"GET /api/issue-records/{id}/similar":            browserPeerSnapshot(`^limit=5$`),
 	"GET /api/issue-records/{id}/suggestions":        browserPeerSnapshot(`^$`),
 	"GET /api/issue-suggestions":                     waitResources,
 	"GET /api/issues":                                waitResources,
