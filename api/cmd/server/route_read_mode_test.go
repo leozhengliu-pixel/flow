@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 47,
+		waitEvents.reason:    7, waitResources.reason: 24, waitSettings.reason: 45,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -65,6 +65,8 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"initiatives/{id}",
 		"pulse/feed",
 		"initiatives/{id}/updates",
+		"teams/{id}/settings",
+		"teams/{id}/recurring-issues",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
 		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
@@ -99,6 +101,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/initiatives/{id}",
 		"GET /api/pulse/feed",
 		"GET /api/initiatives/{id}/updates",
+		"GET /api/teams/{id}/settings",
+		"GET /api/teams/{id}/recurring-issues",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -313,6 +317,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/initiatives/i/updates?window=1&update=u", snapshotOnly},
 		{"/api/initiatives/i/updates?window=1&limit=10", installedWait},
 		{"/api/initiatives/i/updates?cursor=c", installedWait},
+		{"/api/teams/t/settings", snapshotOnly},
+		{"/api/teams/t/settings?extra=1", installedWait},
+		{"/api/teams/t/recurring-issues", snapshotOnly},
+		{"/api/teams/t/recurring-issues?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},

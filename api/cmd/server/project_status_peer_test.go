@@ -181,6 +181,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/initiatives/{id}", p.peer.getInitiativeRecord)
 	mux.HandleFunc("GET /api/pulse/feed", p.peer.getPulseFeed)
 	mux.HandleFunc("GET /api/initiatives/{id}/updates", p.peer.listInitiativeUpdates)
+	mux.HandleFunc("GET /api/teams/{id}/settings", p.peer.getTeamSettings)
+	mux.HandleFunc("GET /api/teams/{id}/recurring-issues", p.peer.listTeamRecurringIssues)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -227,6 +229,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/pulse/feed?view=created&limit=30",
 		"/api/initiatives/panel-initiative/updates",
 		"/api/initiatives/panel-initiative/updates?window=1&limit=20",
+		"/api/teams/" + p.data.Teams[0].ID + "/settings",
+		"/api/teams/" + p.data.Teams[0].ID + "/recurring-issues",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
@@ -256,6 +260,13 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/projects/" + project.ID + "/updates?window=1&limit=20", "/api/coding/status",
 	} {
 		installed := base
+		if strings.HasPrefix(path, "/api/teams/") && strings.HasSuffix(path, "/settings") {
+			// Keep the settings membership supplied by the mux on both paths.
+			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.URL.RawQuery = "extra=1"
+				routed.ServeHTTP(w, r)
+			})
+		}
 		if path == "/api/resource-preferences" {
 			// The baseline has no routing mux to supply the legacy read scope.
 			installed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

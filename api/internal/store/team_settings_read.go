@@ -55,15 +55,35 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		}
 	}
 	legacyImage := !s.BoundedMetadataEnabled()
-	s.mu.RLock()
-	if workspace == "" {
-		workspace = s.lastWorkspaceKey
+	var data domain.Bootstrap
+	var found bool
+	if issueRecordSQLSnapshot(ctx) && !request.AuthorizationOnly {
+		binding, _, err := s.directorySnapshot(ctx, workspace, request.Viewer.ID)
+		if err != nil {
+			return nil, err
+		}
+		if binding.stamp.workspaceID != request.WorkspaceID {
+			return nil, ErrPeerSnapshotRequired
+		}
+		fields := []string{"workspace", "teams", "teamSettings", "states", "issueTemplates", "projectTemplates"}
+		if err := read.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, fields); err != nil {
+			return nil, err
+		}
+		if err := portfolioReadFields(ctx, read.ResourceRead, read.source, &data, fields[:3]...); err != nil {
+			return nil, err
+		}
+		found = true
+	} else {
+		s.mu.RLock()
+		if workspace == "" {
+			workspace = s.lastWorkspaceKey
+		}
+		data, found = s.workspaces[workspace]
+		if found && data.Workspace.ID == request.WorkspaceID && !request.AuthorizationOnly && !legacyImage {
+			read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+		}
+		s.mu.RUnlock()
 	}
-	data, found := s.workspaces[workspace]
-	if found && data.Workspace.ID == request.WorkspaceID && !request.AuthorizationOnly && !legacyImage {
-		read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
-	}
-	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}

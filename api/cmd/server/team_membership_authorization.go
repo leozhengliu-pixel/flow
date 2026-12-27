@@ -48,6 +48,11 @@ func (s *server) boundedTeamMembershipAuthorization(r *http.Request, workspace, 
 // Keep the literal independent installed-directory resolver. A team row may
 // remain visible to an admin who cannot read that private team's content.
 func (s *server) boundedTeamRowAuthorization(r *http.Request, workspace, userID, ref string) bool {
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && strings.HasSuffix(r.URL.Path, "/recurring-issues") {
+		data, _, err := s.requestIssueQueryAccess(r)
+		noteAuthorizationError(r, err)
+		return err == nil && data.Viewer.ID == userID && workspaceKey(r) == workspace && store.TeamReferenceVisible(data, ref)
+	}
 	var credential *domain.APIKey
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		credential = &key

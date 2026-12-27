@@ -105,5 +105,7 @@ func (s *server) getTeamSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return
 	}
-	writeJSON(w, http.StatusOK, teamSettings(&read.Data, id))
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, teamSettings(&read.Data, id))
+	}
 }

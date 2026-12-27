@@ -174,6 +174,12 @@ func (s *SQLiteStore) TeamRecordForWorkspace(ctx context.Context, workspace, ref
 	return item, true, tx.Commit()
 }
 
+// TeamReferenceVisible resolves the unfiltered team directory before checking row visibility.
+func TeamReferenceVisible(data domain.Bootstrap, ref string) bool {
+	id := teamReference(data.Teams, ref, func(domain.Team) bool { return true })
+	return id != "" && TeamRowVisible(data, id, data.Viewer.ID, data.ViewerRole)
+}
+
 func teamReference(teams []domain.Team, ref string, visible func(domain.Team) bool) string {
 	for _, team := range teams {
 		if visible(team) && team.ID == ref {

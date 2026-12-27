@@ -74,7 +74,7 @@ func (s *server) listTeamRecurringIssues(w http.ResponseWriter, r *http.Request)
 	for i, issue := range issues {
 		views[i] = recurringIssueView{Issue: issue, SubIssueCount: len(issue.SubIssueIDs)}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"issues": views})
+	s.writeIssueRead(w, r, map[string]any{"issues": views})
 }
 
 func recurringTeamVisible(metadata domain.Bootstrap, query store.IssueRecordQuery, teamID string) bool {
