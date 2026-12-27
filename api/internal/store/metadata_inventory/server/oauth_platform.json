@@ -1,6 +1,6 @@
 {
   "source": "server/oauth_platform.go",
-  "unmigrated": 4,
+  "unmigrated": 2,
   "consumers": {
     "auditAPIKeyCredential": {
       "owner": "P21",
@@ -24,30 +24,6 @@
         "getOAuthApplicationClientSecret (api/cmd/server/oauth_platform.go:46)",
         "getApplicationWebhookSecret (api/cmd/server/oauth_platform.go:195)",
         "createOAuthApplication (api/cmd/server/settings_features.go:1669)"
-      ]
-    },
-    "getApplicationWebhookSecret": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/oauth-applications/{id}/webhook/secret (api/cmd/server/oauth_platform.go:35)"
-      ]
-    },
-    "listOAuthApplicationInstalls": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/oauth-applications/{id}/installs (api/cmd/server/oauth_platform.go:32)"
       ]
     },
     "oauthConsentInstallation": {

@@ -724,7 +724,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
+		cold:    compatWrapperBoundaryCounts("createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -791,14 +791,12 @@ func workspaceDataCold() map[string]int {
 		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",
 		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
 		"findAttachmentsByURL", "filePreview",
-		"listOAuthAppFailures", "listOAuthSyncGroupRequests",
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",
 		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
 		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
 		"downloadMigrationBundle", "updateNotificationPreferences", "listNotificationDeliveries",
 		"listWorkflowStates", "listIssueTemplates",
-		"exportOAuthApplicationManifest",
-		"workspaceOAuthApplication", "getApplicationWebhookSecret", "listOAuthApplicationInstalls",
+		"exportOAuthApplicationManifest", "workspaceOAuthApplication",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",
 		"finishPasskeyRegistration", "listReleases", "getRelease", "listReleasePipelines", "getReleasePipeline",
 		"getReview", "listWorkspaceIssueTemplates",
