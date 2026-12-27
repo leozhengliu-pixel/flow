@@ -14,12 +14,9 @@ export function headingSlugs(root: HTMLElement) {
   const result = new Map<Element, string>()
   for (const heading of root.querySelectorAll(HEADING_SELECTOR)) {
     const base = headingSlug(heading.textContent ?? '')
-    let count = seen.get(base) ?? 0
-    let slug = base
-    while (seen.has(slug)) slug = `${base}-${++count}`
-    seen.set(base, count)
-    seen.set(slug, 0)
-    result.set(heading, slug)
+    const count = seen.get(base) ?? 0
+    seen.set(base, count + 1)
+    result.set(heading, count ? `${base}-${count}` : base)
   }
   return result
 }

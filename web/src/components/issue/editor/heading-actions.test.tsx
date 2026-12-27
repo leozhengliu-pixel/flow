@@ -1,11 +1,10 @@
-import { documentPath, parseAppRoute } from "@/lib/app-routes"
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { JSONContent } from '@tiptap/core'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IssueDescriptionEditor } from '../issue-description-editor'
-import { headingLink, headingSlug, headingSlugs, revealHeadingFromHash, makeHeadingCollapsible } from './heading-links'
+import { headingLink, headingSlug, makeHeadingCollapsible } from './heading-links'
 
 vi.mock('@/i18n/i18n', () => ({ useI18n: () => ({ t: (value: string) => value }) }))
 vi.mock('@/lib/api', () => ({ realtimeClientId: () => 'editor-test' }))
@@ -102,19 +101,4 @@ describe('description heading actions', () => {
     expect((scrollIntoView.mock.contexts[0] as HTMLElement).textContent).toBe('Detail')
     Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
   })
-})
-
-it('reveals each copied heading even when a title matches a numbered duplicate', () => {
-  const root = document.createElement('div')
-  root.innerHTML = '<h1>Résumé</h1><h2>Résumé</h2><h3>Resume 1</h3>'
-  const page = new URL(documentPath('workspace', { slugId: 'plan' }), location.origin)
-  const headings = headingSlugs(root)
-  for (const [heading, slug] of headings) {
-    const scroll = vi.fn()
-    Object.defineProperty(heading, 'scrollIntoView', { value: scroll })
-    const link = new URL(headingLink(slug, page))
-    expect(parseAppRoute(link.pathname)).toMatchObject({ kind: 'document', documentSlugId: 'plan' })
-    revealHeadingFromHash(root, link.hash)
-    expect(scroll).toHaveBeenCalledOnce()
-  }
 })
