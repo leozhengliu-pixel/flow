@@ -84,6 +84,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On one server or several, bulk assignments cause fewer page reloads for people who receive no notification.
 - Marking an inbox as read clears journal entries in batches. Inbox saves no longer lock the in-memory workspace.
 - Inbox changes survive simultaneous project replies, reactions and document updates. Read and unread actions apply in order.
+- Bulk issue edits save activity and notifications in groups to reduce database calls.
 - Large workspaces reuse project data when editing issue titles, searching team documents and updating presence.
 - All issues and My issues load project options when you open the picker and relation counts when you search.
 - All issues and My issues reuse rows after checkbox changes and select a group in one update.
