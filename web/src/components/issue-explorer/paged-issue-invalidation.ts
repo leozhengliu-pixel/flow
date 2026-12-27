@@ -37,14 +37,13 @@ export function issueMayMatchQuery(issue: Issue, query: IssueQueryInput, data: P
     if (Array.isArray(node.or) && node.or.length && !node.or.some(child => evaluate(child, unknownMatches))) return false
     const field = String(node.field ?? '')
     if (!field) return true
-    const labels = issue.labels.map(label => label.id)
+    const labels = issue.labels.length ? issue.labels.map(label => label.id) : ['']
     const properties: Record<string, string[]> = {
       id: [issue.id], status: [issue.state.id, issue.state.type], stateId: [issue.state.id], priority: [String(issue.priority)],
       assignee: [issue.assignee?.id ?? ''], assigneeId: [issue.assignee?.id ?? ''], creator: [issue.creator.id], creatorId: [issue.creator.id],
       team: [issue.team.id], teamId: [issue.team.id], project: [issue.project?.id ?? ''], projectId: [issue.project?.id ?? ''],
       projectMilestoneId: [issue.projectMilestoneId ?? ''], delegateId: [issue.delegate?.id ?? ''],
-      labels: labels.length ? labels : [''], labelId: labels.length ? labels : [''],
-      cycle: [issue.cycleId ?? ''], cycleId: [issue.cycleId ?? ''], parent: [issue.parentId ?? ''],
+      cycle: [issue.cycleId ?? ''], cycleId: [issue.cycleId ?? ''], labels, labelId: labels, parent: [issue.parentId ?? ''],
     }
     if (!Object.hasOwn(properties, field)) return unknownMatches
     const actual = properties[field], expected = Array.isArray(node.values) ? node.values.map(String) : 'value' in node ? [String(node.value)] : []

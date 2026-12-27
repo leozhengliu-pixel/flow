@@ -681,3 +681,17 @@ it.each(['team', 'cycle'])('keeps the %s selection on a failed copy', async mode
   expect(writeText).toHaveBeenCalledWith(issues[mode === 'cycle' ? 0 : 1].description)
   expect(screen.queryByText('1 selected')).toBeNull()
 })
+
+it('drops a cached selection when its required label is deleted', async () => {
+  localStorage.setItem(`flow:project:${project.id}:issues:filters`, JSON.stringify([
+    { id: 'label', field: 'labels', fieldLabel: 'Label', value: label.id, valueLabel: label.name, operator: 'is' },
+  ]))
+  const { cache } = await openProject(false, undefined, undefined, 'filtered')
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Scroll'))
+  await flush()
+  expect(cache.contains('row-2')).toBe(true)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'workspace', labelIds: [label.id] } })) })
+  expect(screen.queryByText('1 selected')).toBeNull()
+})
