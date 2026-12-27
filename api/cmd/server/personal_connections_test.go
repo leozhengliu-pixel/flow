@@ -647,6 +647,15 @@ func TestNotionConnectionEnablesLinkPreviewsForTheMember(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.URL != address {
 		t.Errorf("preview of a comment returned %d %q", rec.Code, result.URL)
 	}
+	t.Run("configured path", func(t *testing.T) {
+		t.Setenv("FLOW_APP_URL", "https://flow.example/tools/")
+		address := notificationIssueURL(appBaseURL()+"/test-workspace", match[1], domain.Notification{ActivityID: "activity_1"})
+		rec := preview(address)
+		var result linkPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.URL != address {
+			t.Errorf("preview with configured path returned %d %q", rec.Code, result.URL)
+		}
+	})
 	for name, bad := range map[string]string{
 		"foreign host":   "https://evil.example/test-workspace/issue/" + match[1],
 		"private target": "http://127.0.0.1/test-workspace/issue/" + match[1],
