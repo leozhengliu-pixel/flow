@@ -192,15 +192,198 @@ func TestAgentSessionReplyLayoutFallback(t *testing.T) {
 				}
 			}
 			installedReplyFrame(t, b, ws, func(frame metadataLogicalNode) {
-				if frame.sessionLayout() != nil {
-					t.Fatal("retained unverified layout")
+				layout := frame.sessionLayout()
+				if layout == nil {
+					t.Fatal("missing publication layout")
+				}
+				switch mode {
+				case "order":
+					if layout.ids["agent_session_001"] != 7 || layout.last != "agent_session_001" {
+						t.Fatal("old order retained")
+					}
+				case "duplicate slug", "append duplicate slug":
+					slug := "slug-2"
+					if mode == "append duplicate slug" {
+						slug = "slug-1"
+					}
+					if layout.slugs[slug] != -1 {
+						t.Fatal("ambiguous slug indexed as unique")
+					}
+				case "deleted":
+					if i, ok := layout.ids["agent_session_001"]; !ok || i != 1 {
+						t.Fatal("deleted chat moved")
+					}
+				case "removed":
+					if _, ok := layout.ids["agent_session_001"]; ok || layout.count != 7 {
+						t.Fatal("removed chat retained")
+					}
 				}
 			})
+			if mode == "duplicate slug" || mode == "append duplicate slug" {
+				ref := "slug-2"
+				if mode == "append duplicate slug" {
+					ref = "slug-1"
+				}
+				src, err := b.retainMetadataLogicalSource(t.Context(), ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer src.Release()
+				in, err := b.loadAgentSessionLifecycleInputs(t.Context(), src, AgentSessionLifecycleScope{ID: ref, MatchSlug: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer in.Close()
+				if len(in.ordinals) != 2 || in.ordinals[0] != 1 {
+					t.Fatalf("duplicate matches %v", in.ordinals)
+				}
+			}
+			// The same write without installed evidence must still plan all rows.
+			forgetReplyLayout(t, b, ws)
 			count := 0
 			ctx := context.WithValue(t.Context(), sessionHeaderObserverKey{}, func(metadataLogicalNode) { count++ })
 			before := legacyMetadataPointPlans.Load()
 			if err := writeReplySession(ctx, f, b, "agent_session_007", "fallback"); err != nil || count < 7 || legacyMetadataPointPlans.Load() != before {
 				t.Fatalf("complete plan headers=%d err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestAgentSessionReplyPeerChanges(t *testing.T) {
+	for _, mode := range []string{"first", "create and reply", "rename", "remove", "128 rows", "129 rows"} {
+		t.Run(mode, func(t *testing.T) {
+			n := 300
+			if mode == "first" {
+				n = 0
+			}
+			f := sessionPointFixture(t, n, false)
+			ws := f.data.Workspace.URLKey
+			a, b := coldIncrementalReloadedView(t, f, ws), coldIncrementalReloadedView(t, f, ws)
+			ctx := t.Context()
+			target := "agent_session_299"
+			switch mode {
+			case "first", "create and reply":
+				if n > 0 {
+					if err := writeReplySession(ctx, f, a, target, "peer"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				target = "agent_session_added"
+				if err := createReplySession(ctx, f, a, target, "new"); err != nil {
+					t.Fatal(err)
+				}
+			case "rename":
+				if err := a.MutateAgentConversation(ContextWithActor(ctx, f.data.Viewer), ws, f.data.Viewer.ID, target, "agent.session_updated", nil, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
+					session.SlugID = "renamed"
+					return nil, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				installedReplyFrame(t, a, ws, func(frame metadataLogicalNode) {
+					if layout := frame.sessionLayout(); layout == nil || layout.slugs["renamed"] != n-1 {
+						t.Fatal("local rename")
+					}
+				})
+			default:
+				sessions := scaleColdTeamNative(t, a, ws).AgentSessions
+				tx := beginFenceTx(t, a)
+				if mode == "remove" {
+					if _, err := tx.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND record_key=?", ws, sessions[0].ID); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					count := 128
+					if mode == "129 rows" {
+						count++
+					}
+					for i, session := range sessions[:count] {
+						session.SlugID = fmt.Sprintf("changed-%d", i)
+						journalScalePut(t, tx, ws, agentSessionField, session.ID, session)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			headers := 0
+			observe := context.WithValue(ctx, sessionHeaderObserverKey{}, func(node metadataLogicalNode) {
+				headers++
+				if mode != "first" && mode != "129 rows" {
+					field, err := legacyMetadataRecordField(ctx, node, "ID")
+					if err != nil {
+						t.Fatal(err)
+					}
+					id, _, err := metadataLogicalPlainString(ctx, field)
+					if err != nil {
+						t.Fatal(err)
+					}
+					switch mode {
+					case "128 rows":
+						if id > "agent_session_127" {
+							t.Fatalf("visited unchanged chat %q", id)
+						}
+					case "create and reply":
+						if id != target && id != "agent_session_299" {
+							t.Fatalf("visited unchanged chat %q", id)
+						}
+					case "rename":
+						if id != target {
+							t.Fatalf("visited unchanged chat %q", id)
+						}
+					case "remove":
+						if id != "agent_session_000" {
+							t.Fatalf("visited unchanged chat %q", id)
+						}
+					}
+				}
+			})
+			if err := b.ReloadWorkspace(WithPeerInstall(observe), ws); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("peer headers %d", headers)
+			if mode == "129 rows" && headers < n {
+				t.Fatal("expected one complete index build")
+			}
+			installedReplyFrame(t, b, ws, func(frame metadataLogicalNode) {
+				layout := frame.sessionLayout()
+				if layout == nil || layout.last != target || layout.ids[target] != layout.count-1 || layout.bytes != int64(layout.count)*768 {
+					t.Fatal("missing peer layout")
+				}
+				switch mode {
+				case "first", "create and reply":
+					if layout.count != n+1 || layout.slugs["new"] != n {
+						t.Fatal("append position")
+					}
+				case "rename":
+					if _, old := layout.slugs["slug-299"]; old || layout.slugs["renamed"] != n-1 {
+						t.Fatal("rename")
+					}
+				case "remove":
+					if _, old := layout.ids["agent_session_000"]; old || layout.count != n-1 || layout.first != "agent_session_001" || layout.slugs["slug-1"] != 0 {
+						t.Fatal("removal")
+					}
+				default:
+					if layout.slugs["changed-127"] != 127 {
+						t.Fatal("batch")
+					}
+				}
+			})
+			seen := map[string]bool{}
+			save := context.WithValue(ctx, sessionHeaderObserverKey{}, func(node metadataLogicalNode) {
+				field, err := legacyMetadataRecordField(ctx, node, "ID")
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, ok, err := metadataLogicalPlainString(ctx, field)
+				if !ok || err != nil {
+					t.Fatal("header", err)
+				}
+				seen[id] = true
+			})
+			start := legacyMetadataPointPlans.Load()
+			if err := writeReplySession(save, f, b, target, "after peer"); err != nil || legacyMetadataPointPlans.Load() != start+1 || len(seen) != 1 || !seen[target] {
+				t.Fatalf("reply headers %v, err=%v", seen, err)
 			}
 		})
 	}

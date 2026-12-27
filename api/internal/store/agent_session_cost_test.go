@@ -123,6 +123,9 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 						if err := b.ReloadWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
 							t.Fatal(err)
 						}
+						if !indexed {
+							forgetReplyLayout(t, b, ws)
+						}
 						label = fmt.Sprintf("after creation (%d chats)", n+1)
 					}
 					headers := 0
@@ -150,6 +153,9 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 						reloads = append(reloads, measureReplyCost(t, rec, func(ctx context.Context) error { return b.ReloadWorkspace(WithPeerInstall(ctx), ws) }))
 						if residentReloadIncrementals.Load() != start+1 {
 							t.Fatal("expected incremental catch-up")
+						}
+						if !indexed {
+							forgetReplyLayout(t, b, ws)
 						}
 						installedReplyFrame(t, b, ws, func(frame metadataLogicalNode) {
 							if (frame.sessionLayout() != nil) != indexed {

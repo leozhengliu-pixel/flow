@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -472,13 +471,11 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		}
 		index, _, _ := metadataLogicalField(agentSessionField)
 		if layout := source.fields[index].sessionLayout(); stamp == source.Stamp() && !source.behind.Load() && (!create || order >= 0) {
-			if create {
-				candidate.fields[index].appendSessionLayout(ctx, layout, next, empty)
-			} else if layout != nil {
-				updated := *layout
-				if updated.advanceSession(next) {
-					candidate.fields[index].keepSessionLayout(ctx, &updated)
-				}
+			if empty {
+				layout = &sessionLayout{}
+			}
+			if layout != nil && !slices.Contains(metadataAppendPrependKinds(ctx), agentSessionField) {
+				candidate.fields[index].patchSessionLayout(ctx, layout, nil, nil, map[string]reflect.Value{next.ID: reflect.ValueOf(next)}, nil)
 			}
 		}
 		publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, stamp, stamp == source.Stamp(), true)
@@ -505,41 +502,54 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	return nil
 }
 
-func (layout *sessionLayout) advanceSession(next domain.AgentSession) bool {
-	ordinal, known := layout.ids[next.ID]
-	slug, unique := layout.slugs[next.SlugID]
-	if len(next.Messages) > 0 {
-		layout.firstMessages = min(ordinal, layout.firstMessages)
-	}
-	return known && unique && slug == ordinal && next.DeletedAt == nil
-}
-
-// The writer appends at MAX(order)+1. A NULL maximum identifies the first insert.
-func (frame metadataLogicalNode) appendSessionLayout(ctx context.Context, prior *sessionLayout, next domain.AgentSession, empty bool) {
-	if empty {
-		prior = &sessionLayout{first: strings.Clone(next.ID), ids: map[string]int{}, slugs: map[string]int{}}
-	}
-	if prior == nil || len(prior.ids) != prior.count || slices.Contains(metadataAppendPrependKinds(ctx), agentSessionField) ||
-		!issueKeyUsable(RecordKey{agentSessionField, next.ID}) || len(next.SlugID) > 256 || next.DeletedAt != nil {
+// Local writes replace or append a row. Peer patches supply recovery order.
+func (frame metadataLogicalNode) patchSessionLayout(ctx context.Context, prior *sessionLayout, before, order []string, changed map[string]reflect.Value, records map[string]coldPublishRecord) {
+	n, ok, err := metadataLogicalCollectionSize(ctx, frame)
+	if err != nil || !ok || n == 0 || len(prior.rows) != prior.count || order != nil && len(order) != n {
 		return
 	}
-	_, duplicate := prior.slugs[next.SlugID]
-	if n, ok, err := metadataLogicalCollectionSize(ctx, frame); err != nil || !ok || n != prior.count+1 || duplicate {
+	var tail string
+	same := n == prior.count && (order == nil || &before[0] == &order[0])
+	for id, value := range changed {
+		next := value.Interface().(domain.AgentSession)
+		i, known := prior.ids[id]
+		wrongSize := order == nil && (known && n != prior.count || !known && n != prior.count+1)
+		if wrongSize || records[id].physical || next.ID != id || !issueKeyUsable(RecordKey{agentSessionField, id}) || len(next.SlugID) > 256 {
+			return
+		}
+		tail = id
+		same = same && known && prior.rows[i].slug == next.SlugID && prior.rows[i].messages == (len(next.Messages) > 0)
+	}
+	if same {
+		frame.keepSessionLayout(ctx, prior)
 		return
 	}
 	_, _ = directoryIndexForFrame(ctx, frame, "session-rows", func(reserve func(int64) error) (*sessionLayout, error) {
-		updated := *prior
-		updated.bytes += 768
+		updated := sessionLayout{bytes: int64(n) * 768, firstMessages: n}
 		if err := reserve(updated.bytes); err != nil {
 			return nil, err
 		}
-		updated.ids, updated.slugs = maps.Clone(prior.ids), maps.Clone(prior.slugs)
-		updated.last = strings.Clone(next.ID)
-		if updated.firstMessages == prior.count && len(next.Messages) == 0 {
-			updated.firstMessages++
+		updated.rows = make([]sessionLayoutRow, n)
+		updated.ids, updated.slugs = make(map[string]int, n), make(map[string]int, n)
+		for i := range n {
+			id := tail
+			if order != nil {
+				id = order[i]
+			} else if i < prior.count {
+				id = prior.rows[i].id
+			}
+			if v, ok := changed[id]; ok {
+				next := v.Interface().(domain.AgentSession)
+				updated.addRow(strings.Clone(id), strings.Clone(next.SlugID), metadataLogicalNode{}, len(next.Messages) > 0)
+			} else if old, ok := prior.ids[id]; ok {
+				row := prior.rows[old]
+				updated.addRow(row.id, row.slug, metadataLogicalNode{}, row.messages)
+			} else {
+				return nil, ErrBoundedMetadataCoverage
+			}
+			updated.count++
 		}
-		updated.ids[updated.last], updated.slugs[strings.Clone(next.SlugID)] = prior.count, prior.count
-		updated.count++
+		updated.first, updated.last = updated.rows[0].id, updated.rows[n-1].id
 		return &updated, nil
 	})
 }

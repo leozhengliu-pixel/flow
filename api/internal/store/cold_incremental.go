@@ -1176,6 +1176,7 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	source.checkSessionLayout(ctx, after)
 	source.pinFenceState(workspace, after)
 	return source, after, plan, changes, nil
 }
@@ -1984,22 +1985,10 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		}
 		// coldPublishOrdersFrom shares its slice only for unchanged keys and order numbers.
 		prior, before, order := node.sessionLayout(), plan.before[name], plan.order[name]
-		if prior == nil || prior.count != len(before) || len(patched[name]) != len(plan.keys[name]) {
+		if prior == nil || prior.count != len(before) || len(plan.keys[name]) > 128 {
 			return nil
 		}
-		updated := *prior
-		for key, value := range patched[name] {
-			next := value.Interface().(domain.AgentSession)
-			valid := next.ID == key && !after.records[name][key].physical
-			if valid && len(patched[name]) == 1 && len(order) == len(before)+1 && order[len(before)] == key {
-				b.source.fields[index].appendSessionLayout(normalizeCtx, prior, next, false)
-				return nil
-			}
-			if !valid || len(order) != len(before) || &before[0] != &order[0] || !updated.advanceSession(next) {
-				return nil
-			}
-		}
-		b.source.fields[index].keepSessionLayout(normalizeCtx, &updated)
+		b.source.fields[index].patchSessionLayout(normalizeCtx, prior, before, order, patched[name], after.records[name])
 		return nil
 	})
 	if err != nil {

@@ -536,6 +536,7 @@ func legacyMetadataRecordField(ctx context.Context, record metadataLogicalNode, 
 // one row. The immutable frame owns this proof, independently of the
 // generation's version counters (which ordinary writes cannot transfer).
 type sessionLayout struct {
+	rows        []sessionLayoutRow
 	first, last string
 	count       int
 
@@ -579,11 +580,12 @@ func (s *metadataLogicalSource) checkSessionLayout(ctx context.Context, state *c
 }
 
 func (frame metadataLogicalNode) buildSessionLayout(ctx context.Context, rows map[string]coldPublishRecord, reserve func(int64) error) (*sessionLayout, error) {
-	// Charge both maps, growth and two bounded strings per record to each
+	// Charge both maps, row slots, growth and bounded strings to each
 	// frame, even when the immutable index is shared across generations.
 	layout := sessionLayout{bytes: 512, firstMessages: len(rows)}
 	if size := int64(len(rows)) * 768; size > 0 && reserve(size) == nil {
 		layout.bytes = size
+		layout.rows = make([]sessionLayoutRow, len(rows))
 		layout.ids, layout.slugs = make(map[string]int, len(rows)), make(map[string]int, len(rows))
 	} else if err := reserve(layout.bytes); err != nil {
 		return nil, err
@@ -604,7 +606,7 @@ func (frame metadataLogicalNode) buildSessionLayout(ctx context.Context, rows ma
 			layout.first = id
 		}
 		if layout.ids != nil && !layout.indexSession(ctx, node, id) {
-			layout.ids, layout.slugs, layout.bytes = nil, nil, 512
+			layout.ids, layout.slugs, layout.rows, layout.bytes = nil, nil, nil, 512
 		}
 		layout.last = id
 		layout.count++
@@ -636,6 +638,11 @@ func (p *legacyMetadataWritePlan) sessionPointHeaders(ctx context.Context, f *le
 	return true, p.retainPointRows(ctx, f, rows)
 }
 
+type sessionLayoutRow struct {
+	id, slug string
+	messages bool
+}
+
 func (layout *sessionLayout) indexSession(ctx context.Context, node metadataLogicalNode, id string) bool {
 	field, err := legacyMetadataRecordField(ctx, node, "SlugID")
 	if err != nil || field.size > 256 {
@@ -645,13 +652,17 @@ func (layout *sessionLayout) indexSession(ctx context.Context, node metadataLogi
 	if err != nil || !ok {
 		return false
 	}
+	return layout.addRow(id, slug, node, false)
+}
+
+func (layout *sessionLayout) addRow(id, slug string, node metadataLogicalNode, populated bool) bool {
 	layout.ids[id] = layout.count
 	if _, seen := layout.slugs[slug]; seen {
 		layout.slugs[slug] = -1
 	} else {
 		layout.slugs[slug] = layout.count
 	}
-	if layout.count < layout.firstMessages {
+	if node.source != nil {
 		messages, err := legacyMetadataRecordField(ctx, node, "Messages")
 		if err != nil {
 			return false
@@ -660,9 +671,11 @@ func (layout *sessionLayout) indexSession(ctx context.Context, node metadataLogi
 		if err != nil {
 			return false
 		}
-		if n > 0 {
-			layout.firstMessages = layout.count
-		}
+		populated = n > 0
+	}
+	layout.rows[layout.count] = sessionLayoutRow{id, slug, populated}
+	if populated && layout.count < layout.firstMessages {
+		layout.firstMessages = layout.count
 	}
 	return true
 }

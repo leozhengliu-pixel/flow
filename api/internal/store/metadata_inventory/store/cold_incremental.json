@@ -5,7 +5,7 @@
     "buildColdPublication": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Incremental COLD publication under the shared write lock: recovers only the fields a COLD legacy write changed (and the normalizer's base and dependency fields) from the publication's repeatable snapshot, normalizes them with the original normalizer and shares every other installed field node. No complete Bootstrap is materialized; unchanged collections are copied frame for frame. TestAgentSessionReplyLayoutCarry counts chat headers during peer updates. TestAgentSessionReplyLayoutFallback checks ordering, duplicate slugs and deletions. TestColdIncrementalPublication* compare every publication with a fresh SQL reload.",
+      "reason": "Incremental COLD publication under the shared write lock: recovers only the fields a COLD legacy write changed (and the normalizer's base and dependency fields) from the publication's repeatable snapshot, normalizes them with the original normalizer and shares every other installed field node. No complete Bootstrap is materialized; unchanged collections are copied frame for frame. TestAgentSessionReplyLayoutCarry counts chat headers during peer updates. TestAgentSessionReplyPeerChanges checks mixed updates, removals and the 128-row boundary. TestAgentSessionReplyLayoutFallback checks recovery order, ambiguous slugs and missing evidence. TestColdIncrementalPublication* compare every publication with a fresh SQL reload.",
       "accessors": ["readRawMetadataLogicalSourcePart"]
     }
   }
