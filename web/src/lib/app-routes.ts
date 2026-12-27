@@ -358,6 +358,7 @@ export type AppRoute =
       workspaceSlug: string;
       initiativeSlugId: string;
       tab: InitiativeRouteTab;
+      updateId?: string;
       viewId?: string;
     }
   | { kind: "team-projects"; workspaceSlug: string; teamKey: string }
@@ -381,6 +382,7 @@ export type AppRoute =
       workspaceSlug: string;
       projectSlugId: string;
       tab: ProjectRouteTab;
+      updateId?: string;
     }
   | {
       kind: "project-saved-view";
@@ -485,7 +487,7 @@ export function isProjectListRoute(route: AppRoute) {
     || route.kind === 'team-projects-saved-view'
 }
 
-export function parseAppRoute(pathname: string, search = ""): AppRoute {
+export function parseAppRoute(pathname: string, search = "", hash = ""): AppRoute {
   const segments = pathname
     .split("/")
     .filter(Boolean)
@@ -1497,6 +1499,13 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
     segments.length === 3
   )
     return { kind: "initiatives", workspaceSlug, view: third };
+  if ((section === "project" || section === "initiative") && third && segments.length <= 4 &&
+      (!fourth || fourth === "overview" || fourth === "activity" || fourth === "updates")) {
+    const updateId = /^#update-(.+)$/.exec(hash)?.[1];
+    if (updateId) return section === "project"
+      ? { kind: "project", workspaceSlug, projectSlugId: third, tab: "activity", updateId: safeDecode(updateId) }
+      : { kind: "initiative", workspaceSlug, initiativeSlugId: third, tab: "activity", updateId: safeDecode(updateId) };
+  }
   if (section === "initiative" && third && !fourth)
     return {
       kind: "initiative",

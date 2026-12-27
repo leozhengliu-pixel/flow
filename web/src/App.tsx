@@ -481,8 +481,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
     route = useMemo(
-      () => parseAppRoute(location.pathname, location.search),
-      [location.pathname, location.search],
+      () => parseAppRoute(location.pathname, location.search, location.hash),
+      [location.pathname, location.search, location.hash],
     );
   const openIssueIdentifier = useRef<string | undefined>(undefined);
   openIssueIdentifier.current = route.kind === 'issue' ? route.identifier : undefined;
@@ -7531,6 +7531,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           route.kind === "initiative" &&
           selectedInitiative && (
             <InitiativeDetailPage
+              targetedUpdateId={route.updateId}
               key={selectedInitiative.id}
               onCreateInitiative={addInitiative}
               onOpenInitiative={openInitiative}
@@ -8361,6 +8362,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               selectedProjectFacetView)) &&
           selectedProject && !projectOverviewPending && (
             <ProjectDetailPage
+              targetedUpdateId={route.kind === "project" ? route.updateId : undefined}
               issueData={data}
               documentPreview={pendingProjectDocument && <DocumentPagePlaceholder data={data} document={pendingProjectDocument.document}
                 onOpenSidebar={() => setMobileSidebarOpen(true)} onBack={pendingProjectDocument.dismiss} onProjectClick={pendingProjectDocument.dismiss}/>}
