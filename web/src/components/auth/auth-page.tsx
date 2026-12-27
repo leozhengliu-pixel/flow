@@ -151,7 +151,10 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
     {(isForgot || isReset) && <button className="auth-back" onClick={() => navigate(authLink('/login'))}><ArrowLeft/>Back</button>}
     <h1>{isSignup ? 'Create your account' : isForgot ? 'Reset your password' : isReset ? 'Choose a new password' : 'Log in to Flow'}</h1>
     {!isReset&&!isForgot&&providers.providers.map(provider=><a className="auth-google auth-provider" href={provider.startUrl} key={provider.id} onClick={(event) => {
-      if (provider.id !== 'google' && provider.id !== 'oidc') return
+      if (provider.id === 'saml') {
+        if (returnTo) event.currentTarget.href = withClientKey(provider.startUrl, createGoogleLoginState({ returnTo }).key)
+        return
+      }
       event.preventDefault()
       const state = createGoogleLoginState({ returnTo })
       window.location.assign(withClientKey(provider.startUrl, state.key))
