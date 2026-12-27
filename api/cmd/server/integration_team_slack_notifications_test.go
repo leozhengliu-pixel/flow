@@ -67,7 +67,7 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 			}
 			post := scaleSlackPost{
 				method: request.Method, path: request.URL.Path, auth: request.Header.Get("Authorization"), body: body,
-				release: make(chan struct{}), done: make(chan struct{}),
+				release: make(chan struct{}, 1), done: make(chan struct{}),
 			}
 			posts <- post
 			select {
@@ -242,7 +242,8 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 							t.Fatal("inline posts outlived the drain")
 						}
 					}
-					(&server{store: source}).dispatchTeamSlackEvent(context.Background(), &routedEvent{workspace: key, event: domain.DomainEvent{Type: test.event, AggregateID: test.aggregate, PreviousValues: json.RawMessage(test.previous)}})
+					s := &server{store: source}
+					s.dispatchTeamSlackEvent(context.Background(), &routedEvent{workspace: key, event: domain.DomainEvent{Type: test.event, AggregateID: test.aggregate, PreviousValues: json.RawMessage(test.previous)}})
 					var current []output
 					var held []scaleSlackPost
 					want := test.want
@@ -262,16 +263,16 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 					// canonical rewrite may remove that target; retain the
 					// actual old result rather than assuming it still posts.
 					if test.variant == "no-slug" && source == repo {
-					collectLegacy:
-						for {
+						waitForCondition(t, func() bool {
 							select {
 							case post := <-posts:
+								post.release <- struct{}{}
 								held = append(held, post)
 								current = append(current, output{post.method, post.path, post.auth, post.body})
-							case <-time.After(50 * time.Millisecond):
-								break collectLegacy
+							default:
 							}
-						}
+							return dispatchIdle(s) && len(posts) == 0
+						})
 						want = len(current)
 					}
 					for len(current) < want {
@@ -304,11 +305,12 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 					if source.MetadataWorkUsedForTesting() != 0 {
 						t.Fatal("Slack posts leaked output admission")
 					}
+					waitForCondition(t, func() bool { return dispatchIdle(s) || len(posts) > 0 })
 					select {
 					case post := <-posts:
 						close(post.release)
 						t.Fatal("unexpected extra Slack notification", post.body["channel"])
-					case <-time.After(10 * time.Millisecond):
+					default:
 					}
 					slices.SortFunc(current, func(a, b output) int {
 						return strings.Compare(a.Body["channel"]+"\n"+a.Body["text"], b.Body["channel"]+"\n"+b.Body["text"])

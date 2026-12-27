@@ -168,8 +168,10 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 
 			// Only the installed retry joins the in-flight refresh.
 			stop, done := make(chan struct{}), make(chan error, 1)
-			defer close(stop)
+			stopped := make(chan struct{})
+			defer func() { close(stop); <-stopped }()
 			go func() {
+				defer close(stopped)
 				select {
 				case <-stop:
 					return

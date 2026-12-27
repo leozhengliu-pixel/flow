@@ -50,7 +50,6 @@ func TestWebhookDeliveriesMatchTheContract(t *testing.T) {
 		Name: ptr("Contract"), URL: receiver.server.URL,
 		ResourceTypes: []string{"issues", "comments", "reactions", "attachments", "labels", "relations", "projects", "project_updates", "milestones", "documents", "initiatives", "initiative_updates", "cycles", "customers", "customer_requests", "users"},
 	}, http.StatusCreated)
-	_ = s
 	team := seed.Teams[0]
 	post := func(path string, body any, status int) map[string]any {
 		return requestJSON[map[string]any](t, handler, http.MethodPost, path+"?workspace=test-workspace", body, status)
@@ -97,6 +96,7 @@ func TestWebhookDeliveriesMatchTheContract(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	waitBulkDispatch(t, s)
 	receiver.mu.Lock()
 	deliveries := append([]capturedWebhook(nil), receiver.received...)
 	receiver.mu.Unlock()
@@ -202,7 +202,7 @@ func TestContractInputsAreSubsetsOfHandlerInputs(t *testing.T) {
 // (with its parent id), for every change including deletes, and url points at it.
 func TestNestedEntityWebhooksDeliverTheEntityItself(t *testing.T) {
 	enableConnectorSecrets(t)
-	_, handler, seed, _ := webhookTestServer(t)
+	s, handler, seed, _ := webhookTestServer(t)
 	receiver := newWebhookReceiver(t, http.StatusOK)
 	t.Setenv("FLOW_APP_URL", "https://flow.example")
 	requestJSON[map[string]any](t, handler, http.MethodPost, "/api/webhooks?workspace=test-workspace", publicapi.WebhookCreateInput{
@@ -277,7 +277,7 @@ func TestNestedEntityWebhooksDeliverTheEntityItself(t *testing.T) {
 			t.Errorf("reordered milestone url %q", page)
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitBulkDispatch(t, s)
 	receiver.mu.Lock()
 	defer receiver.mu.Unlock()
 	reordered := 0

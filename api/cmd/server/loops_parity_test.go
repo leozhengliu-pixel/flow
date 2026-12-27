@@ -171,7 +171,7 @@ func TestLoopRunLinksUseAppURLAndRunsOnChosenIssue(t *testing.T) {
 
 func TestIssuePropertyTriggersFireOnlyOnMatchingChanges(t *testing.T) {
 	provider := &fakeLoopProvider{}
-	_, handler := newLoopTestServer(t, provider)
+	srv, handler := newLoopTestServer(t, provider)
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	teamID := bootstrap.Teams[0].ID
 	var started domain.WorkflowState
@@ -190,7 +190,7 @@ func TestIssuePropertyTriggersFireOnlyOnMatchingChanges(t *testing.T) {
 		"triggerConfig": map[string]any{"event": "priority", "value": "1"}}, http.StatusCreated)
 	issue := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Watch me", "teamId": teamID}, http.StatusCreated)
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+issue.ID, map[string]any{"priority": 2}, http.StatusOK)
-	time.Sleep(100 * time.Millisecond)
+	waitBulkDispatch(t, srv)
 	for _, id := range []string{statusLoop.ID, priorityLoop.ID} {
 		if runs := requestJSON[[]domain.LoopRun](t, handler, http.MethodGet, "/api/loops/"+id+"/runs", nil, http.StatusOK); len(runs) != 0 {
 			t.Fatalf("loop %s ran on an unrelated change: %#v", id, runs)

@@ -30,14 +30,12 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, waits, before func()) (int, http.Header) {
 	t.Helper()
 	var armed atomic.Bool
-	service.realtime.credentials.mu.Lock()
-	service.realtime.credentials.readContext = func(ctx context.Context) context.Context {
+	setStreamReadContext(t, &service.realtime.credentials, func(ctx context.Context) context.Context {
 		if armed.CompareAndSwap(true, false) && before != nil {
 			before()
 		}
 		return ctx
-	}
-	service.realtime.credentials.mu.Unlock()
+	})
 	budget := service.realtime.budget
 	held := budget.limit - budget.used.Load()
 	if !budget.acquire(held) {
@@ -196,7 +194,7 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 			}
 		}
 	}
-	credentials := &service.realtime.credentials
+	credentials := f.manualCredentialReads()
 	clients := map[string]*http.Client{"application": application, "session": member}
 	streams := map[string]*credentialStream{}
 	for name, client := range clients {
@@ -268,16 +266,14 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 	// come back, and their clients get that change when they return.
 	var failing atomic.Bool
 	failing.Store(true)
-	credentials.mu.Lock()
-	credentials.readContext = func(ctx context.Context) context.Context {
+	setStreamReadContext(t, credentials, func(ctx context.Context) context.Context {
 		if failing.Load() {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
 			cancel()
 		}
 		return ctx
-	}
-	credentials.mu.Unlock()
+	})
 	for name, stream := range streams {
 		if _, _, closed := stream.state(); closed {
 			t.Fatalf("the %s's first stream has ended", name)
@@ -303,4 +299,18 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 		stream := f.open(t, client, host.URL, "", last[name])
 		streamWait(t, "the missed edit on the return of the "+name, func() bool { text, _, _ := stream.state(); return strings.Contains(text, missed) })
 	}
+}
+
+// The worker uses readContext outside the lock for the duration of a read.
+func setStreamReadContext(t *testing.T, streams *streamCredentials, hook func(context.Context) context.Context) {
+	t.Helper()
+	streamWait(t, "the previous credential read", func() bool {
+		streams.mu.Lock()
+		defer streams.mu.Unlock()
+		if streams.read != nil {
+			return false
+		}
+		streams.readContext = hook
+		return true
+	})
 }

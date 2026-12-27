@@ -57,14 +57,17 @@ func bulkLoopRuns(t *testing.T, s *server, workspace, loop string, want int) []d
 	return runs
 }
 
+func dispatchIdle(s *server) bool {
+	b := s.backgroundWork()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.running == 0
+}
+
 func waitBulkDispatch(t *testing.T, s *server) {
 	t.Helper()
-	b := s.backgroundWork()
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		b.mu.Lock()
-		idle := b.running == 0
-		b.mu.Unlock()
-		if idle {
+		if dispatchIdle(s) {
 			break
 		}
 		if time.Now().After(deadline) {

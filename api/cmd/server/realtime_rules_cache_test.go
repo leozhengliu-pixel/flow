@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -135,6 +136,10 @@ func TestPresenceHeartbeatWithoutChangesIsNotPublished(t *testing.T) {
 // Rosters of a workspace go out at most once per interval: a burst of joins
 // sends the first at once and the roster as it is at the end of the interval.
 func TestPresenceBroadcastsAreCoalescedPerWorkspace(t *testing.T) {
+	synctest.Test(t, checkPresenceBroadcasts)
+}
+
+func checkPresenceBroadcasts(t *testing.T) {
 	hub := newRealtimeHub()
 	hub.presenceInterval = 150 * time.Millisecond
 	channel, stop := hub.subscribe("w")
@@ -145,7 +150,8 @@ func TestPresenceBroadcastsAreCoalescedPerWorkspace(t *testing.T) {
 	if len(channel) != 1 {
 		t.Fatalf("events during the interval = %d, want 1", len(channel))
 	}
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(hub.presenceInterval)
+	synctest.Wait()
 	if len(channel) != 2 {
 		t.Fatalf("events after the interval = %d, want 2", len(channel))
 	}

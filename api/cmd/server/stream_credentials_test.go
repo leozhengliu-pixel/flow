@@ -41,6 +41,14 @@ func newStreamCredentialFixture(t *testing.T) *streamCredentialFixture {
 	return f
 }
 
+// These tests drive credential reads themselves. Reserve the sweep slot before
+// opening the first stream so a timer can't refresh the answer between steps.
+func (f *streamCredentialFixture) manualCredentialReads() *streamCredentials {
+	credentials := &f.peers.servers[0].realtime.credentials
+	credentials.sweeping = true
+	return credentials
+}
+
 // edit gives the issue a new title, which it returns.
 func (f *streamCredentialFixture) edit(t *testing.T) string {
 	t.Helper()
@@ -479,7 +487,7 @@ func TestIdleStreamEndsWithItsCredential(t *testing.T) {
 func TestStreamSendsNothingWithoutACredentialAnswer(t *testing.T) {
 	f := newStreamCredentialFixture(t)
 	var failing atomic.Bool
-	f.peers.servers[0].realtime.credentials.readContext = func(ctx context.Context) context.Context {
+	f.manualCredentialReads().readContext = func(ctx context.Context) context.Context {
 		if !failing.Load() {
 			return ctx
 		}
@@ -552,7 +560,7 @@ func (f *streamCredentialFixture) viewers(t *testing.T, host *httptest.Server, c
 // as outdated: the frame that waits for that read is judged by the next one.
 func TestStreamWaiterTakesNoAnswerOlderThanASignOut(t *testing.T) {
 	f := newStreamCredentialFixture(t)
-	credentials := &f.peers.servers[0].realtime.credentials
+	credentials := f.manualCredentialReads()
 	var armed atomic.Bool
 	reached, release := make(chan struct{}), make(chan struct{})
 	credentials.readContext = func(ctx context.Context) context.Context {
@@ -588,6 +596,18 @@ func TestStreamWaiterTakesNoAnswerOlderThanASignOut(t *testing.T) {
 	}
 }
 
+func waitForStreamReads(t *testing.T, credentials *streamCredentials, count uint64) {
+	t.Helper()
+	credentials.mu.Lock()
+	target := credentials.reads + count
+	credentials.mu.Unlock()
+	streamWait(t, "credential reads", func() bool {
+		credentials.mu.Lock()
+		defer credentials.mu.Unlock()
+		return credentials.reads > target || credentials.reads == target && credentials.read == nil
+	})
+}
+
 // The token of an application follows the application's own workspace, whose
 // epoch this stream does not watch, so each read looks at the token again.
 func TestStreamReadsApplicationTokensEachTime(t *testing.T) {
@@ -615,9 +635,9 @@ func TestStreamReadsApplicationTokensEachTime(t *testing.T) {
 			}
 			stream := f.open(t, &http.Client{Transport: bearerTransport{secret, http.DefaultTransport}}, f.peers.first.URL, "", "")
 			streamWait(t, "the first read", func() bool { return lookups.Load() > 0 })
-			time.Sleep(300 * time.Millisecond)
+			waitForStreamReads(t, credentials, 6)
 			before := lookups.Load()
-			time.Sleep(500 * time.Millisecond)
+			waitForStreamReads(t, credentials, 10)
 			if again := lookups.Load() > before; again != (kind != "key") {
 				t.Errorf("%d further reads of the %s under the same epoch", lookups.Load()-before, kind)
 			}
