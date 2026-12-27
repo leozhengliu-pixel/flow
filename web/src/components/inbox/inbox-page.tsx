@@ -62,6 +62,7 @@ export interface InboxPageProps {
   loadError?: boolean
   onRetryLoad: () => void
   onShowAllNotifications?: () => void
+  fill?: { scope: string; pages: number }
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -159,16 +160,17 @@ export function InboxPage(props: InboxPageProps) {
         onDeleteAllReadCompleted={() => void runPageAction('completed', props.adapter.deleteAllReadCompleted)}
         onMarkAllRead={() => void runPageAction('mark-read', props.adapter.markAllRead)}
       >
-        {(props.filterHiddenCount ?? 0) > 0 && !props.notifications.length ? (
+        {(props.filterHiddenCount ?? 0) > 0 && !props.hasMore && !props.notifications.length ? (
           <InboxListFilteredEmpty hiddenCount={props.filterHiddenCount ?? 0} onClear={() => props.onFiltersChange?.([])} />
         ) : (
-          <InboxListBoundary loading={Boolean(props.loading)} error={props.loadError} empty={!props.notifications.length} emptyTitle={props.displayOptions.showRead ? 'No notifications' : 'No unreads'} onShowAll={props.onShowAllNotifications} retry={props.onRetryLoad}>
+          <InboxListBoundary loading={Boolean(props.loading)} error={props.loadError} empty={!props.hasMore && !props.notifications.length} emptyTitle={props.displayOptions.showRead ? 'No notifications' : 'No unreads'} onShowAll={props.onShowAllNotifications} retry={props.onRetryLoad}>
             <InboxNotificationList
               notifications={props.notifications}
               filterHiddenCount={props.filterHiddenCount}
               onClearFilters={() => props.onFiltersChange?.([])}
               selectedId={props.selectedId}
               pending={controller.pending}
+              fill={props.fill}
               hasMore={props.hasMore}
               loadingMore={props.loadingMore}
               onLoadMore={props.onLoadMore}

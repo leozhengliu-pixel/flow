@@ -10,6 +10,7 @@ export interface InboxNotificationListProps extends Pick<InboxNotificationRowPro
   onClearFilters?: () => void
   selectedId?: string | null
   pending?: Record<string, unknown>
+  fill?: { scope: string; pages: number }
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -24,12 +25,34 @@ function InboxVirtualFooter({ context }: { context: InboxListContext }) {
   return <>{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
 }
 
-export function InboxNotificationList({ notifications, selectedId = null, pending, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
+export function InboxNotificationList({ notifications, selectedId = null, pending, fill, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
   const listRef = useRef<HTMLElement | null>(null)
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
   const focusedRowRef = useRef<{ id: string; index: number } | null>(null)
   const virtualized = notifications.length > 80
+  const progress = useRef({ scope: '', count: 0, lastMatch: 0, requested: -1 })
+
+  useEffect(() => {
+    const list = listRef.current
+    if (!list || !fill || !hasMore || loadingMore || virtualized || !onLoadMore) return
+    const { scope, pages } = fill
+    if (progress.current.scope !== scope) {
+      progress.current = { scope, count: 0, lastMatch: progress.current.scope ? pages : 0, requested: -1 }
+    }
+    const state = progress.current
+    if (notifications.length > state.count) state.lastMatch = pages
+    state.count = notifications.length
+    const check = () => {
+      if (pages - state.lastMatch >= 5 || state.requested === pages) return
+      if (notifications.length && (!list.clientHeight || list.scrollHeight > list.clientHeight)) return
+      state.requested = pages
+      onLoadMore()
+    }
+    check()
+    window.addEventListener('resize', check)
+    return () => window.removeEventListener('resize', check)
+  }, [fill, hasMore, loadingMore, notifications.length, onLoadMore, virtualized])
 
   useEffect(() => {
     const list = listRef.current
@@ -100,8 +123,13 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     endReached={() => { if (hasMore && !loadingRef.current) onLoadMore?.() }}
   />
 
+  // A short list cannot emit scroll events after the automatic page limit.
+  const resume = (list: HTMLElement) => {
+    if (hasMore && !loadingMore && list.scrollHeight <= list.clientHeight) onLoadMore?.()
+  }
   return (
-    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}>
+    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}
+      onWheel={event => { if (event.deltaY > 0) resume(event.currentTarget) }} onTouchMove={event => resume(event.currentTarget)}>
       {notifications.map(renderNotification)}
       {loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}
       {filterHiddenCount > 0 && notifications.length > 0 ? <InboxFilterNotice hiddenCount={filterHiddenCount} onClear={onClearFilters} /> : null}
