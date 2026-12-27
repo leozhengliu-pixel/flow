@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"maps"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -201,5 +203,41 @@ func TestEstimateSettingsAtVisibilityBoundary(t *testing.T) {
 	}
 	if settings["child"].EstimateType != "flow" {
 		t.Fatal("stored settings changed")
+	}
+}
+
+func TestIssueEstimateSettingsPages(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	teams := map[string]bool{}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.teams", "", nil, func(data *domain.Bootstrap) error {
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		for i := 0; i < 51; i++ {
+			child, parent := fmt.Sprintf("child-%d", i), fmt.Sprintf("parent-%d", i)
+			teams[child] = true
+			for _, id := range []string{child, parent} {
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
+			}
+			data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: parent, InheritIssueEstimation: true}
+			data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, EstimateType: "flow"}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.Contains(q, "field='teamSettings'") {
+			reads++
+			if len(args)-1 > MetadataRecordBatchMaxKeys {
+				t.Errorf("read %d settings keys", len(args)-1)
+			}
+		}
+	})
+	got, err := f.issueEstimateTeamSettings(ctx, ws, teams)
+	if err != nil || len(got) != 102 || reads != 4 {
+		t.Fatalf("settings=%d reads=%d error=%v", len(got), reads, err)
 	}
 }

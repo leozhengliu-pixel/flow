@@ -17,8 +17,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The Inbox loads more notifications when filters leave the list short.
 - Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review. If the issues contain too much data to delete together, Flow asks you to select fewer issues.
 - Recents keeps the latest visit when two tabs open the same project.
-- Agents get the milestone and the number of active customer requests with an issue, in lists and details.
-- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. When the move appears in history, it includes the previous value.
+- Agents can request the project milestone and active customer request count in issue lists. Issue details include the milestone when available.
+- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. Agent edits that specify a team stay together and cannot be undone from chat.
 - Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
 - Large reviews open faster and keep unchanged lines in place while you type a comment.
 - Project lists read large project descriptions in pages while a workspace refreshes.

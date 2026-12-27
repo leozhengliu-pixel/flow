@@ -2300,7 +2300,11 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				return false
 			}
 			if isIssueRecordsRequest(r) && slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool {
-				return slices.Contains(input.IssueIDs, issue.ID) && issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor")
+				denied := slices.Contains(input.IssueIDs, issue.ID) && issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor")
+				if denied && len(parts) == 4 && parts[3] == "delete" && len(input.IssueIDs) > 1 && store.IssueDeleteAncestorLimit(data.Issues, issue) {
+					noteAuthorizationError(r, store.ErrIssueDeleteAncestors)
+				}
+				return denied
 			}) {
 				return false
 			}

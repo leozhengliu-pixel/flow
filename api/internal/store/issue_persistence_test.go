@@ -1047,3 +1047,43 @@ func TestDeleteRechecksListedRows(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueReferenceMetadataPages(t *testing.T) {
+	projects := make([]domain.Project, 51)
+	ids := make([]string, len(projects))
+	names := IssueMilestoneNames{}
+	for i := range projects {
+		id := fmt.Sprintf("ref-%02d", i)
+		ids[i] = id
+		projects[i] = domain.Project{ID: id, Name: id, Description: strings.Repeat("界", 2048), Milestones: []domain.ProjectMilestone{{ID: "next", Name: "next " + id}}}
+		names[[2]string{id, "next"}] = ""
+	}
+	projects[50].Description = strings.Repeat("界", MetadataRecordPageMaxBytes/3+1)
+	f, _ := scaleIssuePersistenceFixture(t, projects, nil)
+	ws := f.data.Workspace.URLKey
+	pages := 0
+	ctx := WithSQLStatementArgsObserverForTesting(names.Context(t.Context()), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (") {
+			pages++
+			if len(args)-1 > MetadataRecordBatchMaxKeys {
+				t.Errorf("page bound %d keys", len(args)-1)
+			}
+		}
+	})
+	refs, err := f.readIssueReferences(ctx, ws, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages < 3 {
+		t.Fatalf("expected a split for 50 projects exceeding one page, got %d reads", pages)
+	}
+	for _, id := range ids {
+		if refs.projects[id].Name != id || names[[2]string{id, "next"}] != "next "+id {
+			t.Fatalf("missing projection for %s", id)
+		}
+	}
+	other, err := f.readIssueReferences(WithDeliveryWorkspace(t.Context(), "different"), ws, ids[50:])
+	if err != nil || len(other.projects) != 0 {
+		t.Fatal("workspace mismatch", err)
+	}
+}

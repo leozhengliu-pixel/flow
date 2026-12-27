@@ -190,7 +190,7 @@ dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
-dialect	./cmd/server	TestAgentUndoInheritedEstimateMove
+dialect	./cmd/server	TestAgentTeamMoveLeftAlone
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory
@@ -569,6 +569,7 @@ dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
+dialect	./cmd/server	TestCycleGraphFormerIssueLimit
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
@@ -971,9 +972,11 @@ dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
+dialect	./cmd/server	TestIssueDeleteSelectionAncestorLimit
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionConcurrentLimit
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionInheritedAudience
 dialect	./cmd/server	TestIssueDeleteSelectionLimit
 dialect	./cmd/server	TestIssueDeleteSelectionLongDescriptions
 dialect	./cmd/server	TestIssueDeleteSelectionOverlap
@@ -3217,6 +3220,7 @@ dialect	./internal/store	TestIssueEditRechecksErasedRecipient
 dialect	./internal/store	TestIssueEditRechecksRemovedNotification
 dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueEstimateSettingsPages
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
 dialect	./internal/store	TestIssueFamilyLockOrder
@@ -3282,6 +3286,7 @@ dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
+dialect	./internal/store	TestIssueReferenceMetadataPages
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer

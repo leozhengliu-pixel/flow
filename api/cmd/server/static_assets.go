@@ -154,8 +154,22 @@ func serveDiskAsset(w http.ResponseWriter, r *http.Request, dir assetDir, name s
 	return true
 }
 
+type storedAssetResponse struct{ http.ResponseWriter }
+
+func (w storedAssetResponse) WriteHeader(status int) {
+	if status == http.StatusPreconditionFailed {
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Encoding")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, content io.ReadSeeker, modified time.Time, size int64, root *os.Root) {
 	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Method == http.MethodHead && r.Header.Get("Range") != "" {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+	}
 	accept := strings.Join(r.Header.Values("Accept-Encoding"), ",")
 	identity := encodingQuality(accept, "identity")
 	br, gz := encodingQuality(accept, "br"), encodingQuality(accept, "gzip")
@@ -183,6 +197,7 @@ func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, cont
 			}
 			defer f.Close()
 			content, modified, size, encoding = f, stored.ModTime(), stored.Size(), variant.coding
+			w = storedAssetResponse{w}
 			w.Header().Set("Content-Encoding", encoding)
 			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 			break
@@ -191,7 +206,7 @@ func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, cont
 	if encoding == "identity" && gz > 0 && gz >= identity {
 		encoding = "dynamic-gzip"
 		var finish func()
-		w, finish = gzipStaticResponse(w)
+		w, finish = gzipStaticResponse(w, r)
 		defer finish()
 	}
 	if encoding == "identity" && identity == 0 {

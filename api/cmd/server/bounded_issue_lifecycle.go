@@ -79,13 +79,15 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		return children
 	}
-	trashFamily := func(data *domain.Bootstrap, id string, descendants []string, children map[string][]string) error {
+	trashFamily := func(data *domain.Bootstrap, id string, descendants []string, children map[string][]string, access []deletedIssueAccess) error {
 		// Each retry captures the audience and cleanup from its own preimage.
 		var trashed, documentIDs []string
 		if batch != nil {
 			receipts = batch.issueReceipts(*data, id, descendants)
 		}
-		access := deletedIssueAccessEntries(data, append([]string{id}, descendants...))
+		if access == nil {
+			access = deletedIssueAccessEntries(data, append([]string{id}, descendants...))
+		}
 		for index := len(descendants) - 1; index >= 0; index-- {
 			documentID, err := trashIssue(data, descendants[index], id, children[descendants[index]])
 			if err != nil {
@@ -116,7 +118,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			if !keep && (!bounded || !records) {
 				descendants = issueDescendants(data, id, s.familyEditor(r))
 			}
-			return trashFamily(data, id, descendants, children)
+			return trashFamily(data, id, descendants, children, nil)
 		}
 		allowed := s.familyEditor(r)
 		if bounded {
@@ -142,8 +144,13 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		if len(stale) > 0 {
 			return &store.IssueBatchConflict{StaleIDs: stale}
 		}
-		for _, root := range roots {
-			if err := trashFamily(data, root, families[root], children); err != nil {
+		// Detaching children changes the grants they inherit from selected parents.
+		audiences := make([][]deletedIssueAccess, len(roots))
+		for i, root := range roots {
+			audiences[i] = deletedIssueAccessEntries(data, append([]string{root}, families[root]...))
+		}
+		for i, root := range roots {
+			if err := trashFamily(data, root, families[root], children, audiences[i]); err != nil {
 				return err
 			}
 		}
@@ -201,6 +208,8 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		var conflict *store.IssueBatchConflict
 		if errors.As(err, &conflict) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "staleIds": conflict.StaleIDs})
+		} else if errors.Is(err, store.ErrIssueDeleteAncestors) {
+			writeError(w, http.StatusRequestEntityTooLarge, store.ErrIssueDeleteAncestors.Error())
 		} else if input.IssueIDs != nil && store.IssueDeleteLimit(err) {
 			writeError(w, http.StatusRequestEntityTooLarge, "Issue deletion is limited to 1000 records")
 		} else if input.IssueIDs != nil && errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) &&

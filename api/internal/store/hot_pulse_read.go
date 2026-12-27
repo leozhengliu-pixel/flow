@@ -31,6 +31,7 @@ type PulseRead struct {
 	releases    []func()
 	search      *pulseSelection
 	authorIndex map[string][]metadataLogicalIndexed
+	authorWork  *ResourceRead
 	authors     map[string]*pulseAuthor
 	onAuthor    func() // counts directory projections in tests
 	once        sync.Once
@@ -43,6 +44,7 @@ func (r *PulseRead) Close() {
 	r.once.Do(func() {
 		r.clearAuthors()
 		r.Snapshot, r.authors, r.authorIndex = nil, nil, nil
+		r.authorWork.Close()
 		r.releaseSince(0)
 		if r.source != nil {
 			r.source.Release()
@@ -977,12 +979,35 @@ func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error)
 		return cached, nil
 	}
 	if r.authors == nil {
-		r.authors = make(map[string]*pulseAuthor)
 		if users := r.field("users"); users.source != nil {
 			if index, ok := users.source.userIndex(users); ok && index.complete {
 				r.authorIndex = index.users
+			} else {
+				// One pass per read. Keep only the last frame for each ID and
+				// charge it independently of temporary update projections.
+				work := &ResourceRead{store: r.store}
+				local := map[string][]metadataLogicalIndexed{}
+				err := users.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+					defer r.releaseSince(len(r.releases))
+					var user domain.User
+					if err := r.project(ctx, node, reflect.ValueOf(&user).Elem(), []string{"ID"}); err != nil {
+						return err
+					}
+					if err := work.reserve(ctx, uint64(len(user.ID))+512); err != nil {
+						return err
+					}
+					node.window = nil
+					local[user.ID] = []metadataLogicalIndexed{{node: node}}
+					return nil
+				})
+				if err != nil {
+					work.Close()
+					return nil, err
+				}
+				r.authorIndex, r.authorWork = local, work
 			}
 		}
+		r.authors = make(map[string]*pulseAuthor)
 	}
 	rows := r.authorIndex[id]
 	if len(rows) == 0 {

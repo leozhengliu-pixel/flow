@@ -224,6 +224,7 @@ var issueCandidateReferenceFields = func() map[reflect.Type][]string {
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[domain.Team](), reflect.TypeFor[domain.User](), reflect.TypeFor[domain.WorkflowState](),
 		reflect.TypeFor[domain.IssueLabel](), reflect.TypeFor[domain.ProjectSummary](),
+		reflect.TypeFor[issueReferenceProject](), reflect.TypeFor[issueReferenceMilestone](),
 	} {
 		fields[typ] = directoryOutputFields(typ)
 	}
@@ -360,42 +361,62 @@ func (s *SQLiteStore) issueCandidateReferenceBatch(ctx context.Context, tx *sqlT
 		return ErrConcurrentWrite
 	}
 	for _, row := range values {
-		var target any
-		switch row.field {
-		case "teams":
-			target = &domain.Team{}
-		case "states":
-			target = &domain.WorkflowState{}
-		case "users":
-			target = &domain.User{}
-		case "labels":
-			target = &domain.IssueLabel{}
-		case "projects":
-			target = &domain.ProjectSummary{}
-		default:
-			continue
-		}
-		if err := s.issueCandidateReferenceValue(ctx, tx, workspace, held, row, target); err != nil {
+		if err := refs.decodeReference(row.field, nil, func(target any) error {
+			return s.issueCandidateReferenceValue(ctx, tx, workspace, held, row, target)
+		}); err != nil {
 			return err
-		}
-		switch value := target.(type) {
-		case *domain.Team:
-			refs.teams[value.ID] = *value
-		case *domain.WorkflowState:
-			refs.states[value.ID] = *value
-		case *domain.User:
-			refs.users[value.ID] = *value
-		case *domain.IssueLabel:
-			refs.labels[value.ID] = *value
-		case *domain.ProjectSummary:
-			refs.projects[value.ID] = *value
 		}
 	}
 	return nil
 }
 
+func (refs *issueReferences) decodeReference(field string, names IssueMilestoneNames, decode func(any) error) error {
+	var target any
+	switch field {
+	case "teams":
+		target = &domain.Team{}
+	case "states":
+		target = &domain.WorkflowState{}
+	case "users":
+		target = &domain.User{}
+	case "labels":
+		target = &domain.IssueLabel{}
+	case "projects":
+		target = &domain.ProjectSummary{}
+		if len(names) > 0 {
+			target = &issueReferenceProject{}
+		}
+	default:
+		return nil
+	}
+	if err := decode(target); err != nil {
+		return err
+	}
+	switch value := target.(type) {
+	case *domain.Team:
+		refs.teams[value.ID] = *value
+	case *domain.WorkflowState:
+		refs.states[value.ID] = *value
+	case *domain.User:
+		refs.users[value.ID] = *value
+	case *domain.IssueLabel:
+		refs.labels[value.ID] = *value
+	case *issueReferenceProject:
+		refs.projects[value.ID] = domain.ProjectSummary{ID: value.ID, Name: value.Name, Icon: value.Icon, Color: value.Color}
+		for _, item := range value.Milestones {
+			key := [2]string{value.ID, item.ID}
+			if _, wanted := names[key]; wanted {
+				names[key] = item.Name
+			}
+		}
+	case *domain.ProjectSummary:
+		refs.projects[value.ID] = *value
+	}
+	return nil
+}
+
 func (s *SQLiteStore) issueCandidateReferenceValue(ctx context.Context, tx *sqlTx, workspace string, held *ResourceRead, row issueCandidateReferenceRow, target any) error {
-	if row.size <= taskIssueBatchBytes {
+	if row.raw != nil && row.size <= taskIssueBatchBytes {
 		decode, err := metadataAggregatePayloadJSONWork(ctx, row.raw)
 		if err != nil {
 			return err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -239,4 +240,53 @@ func TestCycleGraphEmptyAndZeroEstimateHistory(t *testing.T) {
 			t.Errorf("day %s: got %v, want %v", day, got, want)
 		}
 	}
+}
+
+func TestCycleGraphFormerIssueLimit(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	ws := f.bootstrap.Workspace.URLKey
+	now := time.Now().UTC()
+	cycle := domain.Cycle{ID: "graph-limit", Number: 777, TeamID: f.teamA.ID, Status: "completed", StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -5)}
+	state := stateForTeamByType(&f.bootstrap, f.teamA.ID, "started")
+	if state == nil {
+		t.Fatal("missing started state")
+	}
+	issue := func(n int) domain.Issue {
+		id := fmt.Sprintf("graph-limit-%05d", n)
+		return domain.Issue{ID: id, Number: 100000 + n, Identifier: fmt.Sprintf("LIMIT-%d", n), Title: id, Team: f.teamA, Creator: f.bootstrap.Viewer, State: *state, CreatedAt: now.AddDate(0, 0, -10), UpdatedAt: now, Version: 1}
+	}
+	if err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, cycle)
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		for i := 0; i < 2; i++ {
+			item := issue(i)
+			data.Issues = append(data.Issues, item)
+			data.Activities[item.ID] = []domain.ActivityEvent{{ID: "left-" + item.ID, Type: "issue.updated", Actor: data.Viewer, CreatedAt: now, Metadata: domain.ActivityMetadata{"cycleBefore": cycle.ID, "cycle": ""}}}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		graph := requestJSON[cycleGraph](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
+		if len(graph.Days) == 0 || graph.Days[0].Scope != want {
+			t.Fatalf("want %d, days=%v", want, graph.Days)
+		}
+	}
+	check(2)
+	for start := 2; start < cycleGraphMaxIssues+1; start += 1000 {
+		var batch []domain.Issue
+		for i := start; i < min(start+1000, cycleGraphMaxIssues+1); i++ {
+			item := issue(i)
+			item.CycleID = &cycle.ID
+			batch = append(batch, item)
+		}
+		if err := f.store.ImportIssues(t.Context(), ws, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(cycleGraphMaxIssues)
 }

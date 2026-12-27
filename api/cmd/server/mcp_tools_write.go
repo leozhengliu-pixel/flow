@@ -355,12 +355,6 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			return nil, errNotFound
 		}
 		input := domain.IssueUpdateInput{Estimate: estimate}
-		if version, moving := ctx.Value(agentMoveVersionKey{}).(int64); moving {
-			if team.ID != stringArg(args, "team") {
-				return nil, errNotFound
-			}
-			input.ExpectedVersion = &version
-		}
 		if value, ok := args["title"].(string); ok {
 			input.Title = &value
 		}

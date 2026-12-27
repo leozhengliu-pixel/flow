@@ -5211,7 +5211,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
         const status = error instanceof ApiError ? error.status : 0, uncertain = status >= 500 || isConnectivityError(error);
         toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message));
-        if (uncertain || status === 409 || status === 404) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, session);
+        if (uncertain || status === 409 || (status === 404 && error instanceof ApiError && !error.missingErrorBody)) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, session);
         throw error;
       });
     }
