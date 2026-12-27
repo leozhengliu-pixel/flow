@@ -490,8 +490,8 @@ Both handlers answer 401 for a bad signature or a stale timestamp, 400 for a
 body that is not an event, 413 for bodies over 5 MiB and 500 when a handler
 throws (so Flow retries). Flow expects an answer within 5 seconds: pass
 `background: true` to answer 200 right after verification and run the handlers
-afterwards (errors go to `onError`). Deduplicate on `event.eventId` or the
-`deliveryId` in the handler context.
+afterwards (errors go to `onError`). Deduplicate agent session events by
+`event.eventId`. Use `deliveryId` in the handler context to trace deliveries.
 
 Event types (`WebhookEvent`) cover every payload in [webhooks.md](webhooks.md):
 `Issue`, `Attachment`, `Comment`, `IssueLabel`, `Reaction`, `IssueRelation`,

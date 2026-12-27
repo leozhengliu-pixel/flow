@@ -147,7 +147,7 @@ defaults:
       startDay: monday                      # sunday … saturday
       upcomingCycles: 2                     # 1 to 15
       autoCreate: true
-      moveUnfinished: true                  # move unfinished issues to the next cycle
+      moveUnfinished: true                  # move unfinished issues to the next cycle, except Backlog issues
   user:
     language: zh-CN                         # en-US | zh-CN; also the sign-in pages' language (FLOW_DEFAULT_LANGUAGE)
     theme: system                           # system | light | dark

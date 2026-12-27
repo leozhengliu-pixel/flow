@@ -304,6 +304,7 @@ server:
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
+    # For a workflow transaction limit error (413), see maxTransactionBytes in docs/configuration.md.
     # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
@@ -422,7 +423,7 @@ defaults:
       startDay: monday                      # sunday … saturday
       upcomingCycles: 2                     # 1 to 15
       autoCreate: true
-      moveUnfinished: true                  # move unfinished issues to the next cycle
+      moveUnfinished: true                  # move unfinished issues to the next cycle, except Backlog issues
   user:
     language: zh-CN                         # en-US | zh-CN; also the sign-in pages' language (FLOW_DEFAULT_LANGUAGE)
     theme: system                           # system | light | dark
@@ -469,7 +470,7 @@ defaults:
 | `defaults.team.cycles.upcomingCycles` | `2` | 1 to 15 |
 | `defaults.team.cycles.autoCreate` | `true` | boolean |
 | `defaults.team.cycles.autoAddStarted` / `autoAddCompleted` | `false` | boolean |
-| `defaults.team.cycles.moveUnfinished` | `true` | move unfinished issues to the next cycle |
+| `defaults.team.cycles.moveUnfinished` | `true` | move unfinished issues to the next cycle, except Backlog issues |
 | `defaults.user.language` | `en-US` (sign-in pages: the browser's); `FLOW_DEFAULT_LANGUAGE` wins | `en-US`, `zh-CN` |
 | `defaults.user.theme` | `system` | `system`, `light`, `dark` |
 | `defaults.user.firstDayOfWeek` | `locale` (Sunday for English, Monday for Chinese) | `locale`, `monday` … `sunday` |
@@ -720,8 +721,9 @@ Creating and updating a document (`POST /api/documents`, `PATCH
 content in the request body; a save from the collaborative editor carries the
 text three ways (Markdown, the rich-text tree and the collaborative state), so
 its body is about three times the text. These two routes accept bodies up to
-`server.documents.requestBodyMaxBytes`; every other JSON request keeps its
-16 MiB limit.
+`server.documents.requestBodyMaxBytes`. The general JSON limit is 16 MiB.
+Some routes have lower limits, including 256 KiB for application manifests
+and 2 MiB for worker chat activities.
 
 ```yaml
 server:
@@ -2034,16 +2036,19 @@ state, `loop_run_events` for its append-only log); recording progress never
 writes the workspace metadata. On first start after the upgrade, runs kept in
 the workspace metadata by earlier versions are copied into `loop_run_records`
 once (`migrateLoopRunRecords`, idempotent; about 0.7 s per 1,000 runs on MySQL)
-and removed from the metadata. A running run holds a lease that its server
-renews every quarter of `FLOW_LOOP_LEASE_TTL`; runs whose lease expired, or that
-a previous process on the same host still held at startup, are marked
-`interrupted`. Every run works within these budgets; exceeding one fails the run
-with `failureReason` `budget_exhausted` or `timeout`.
+and removed from the metadata. In-process runs renew their leases every
+quarter of `FLOW_LOOP_LEASE_TTL`. Agent workers send heartbeats every 15 seconds.
+Runs whose lease expired, or that a previous process on the same host still
+held at startup, are marked `interrupted`. Every run works within these budgets;
+exceeding one fails the run with `failureReason` `budget_exhausted` or `timeout`.
+
+Both concurrency limits apply per server for in-process runs. In worker mode,
+Flow counts running loops across the database, both overall and per workspace.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_LOOP_MAX_CONCURRENT_RUNS_PER_WORKSPACE` | `2` | Runs (and replies on runs) executing at once per workspace on one server. Runs over the limit are recorded as failed. |
-| `FLOW_LOOP_MAX_CONCURRENT_RUNS` | `4` | Runs executing at once on one server. |
+| `FLOW_LOOP_MAX_CONCURRENT_RUNS_PER_WORKSPACE` | `2` | Runs (and replies on runs) executing at once per workspace. Runs over the limit are recorded as failed. |
+| `FLOW_LOOP_MAX_CONCURRENT_RUNS` | `4` | Runs executing at once across all workspaces. |
 | `FLOW_LOOP_MAX_TOOL_OUTPUT_BYTES` | `49152` | Tool results sent to the model are cut to this size. |
 | `FLOW_LOOP_MAX_CONTEXT_BYTES` | `786432` | Largest conversation a run may send to the model in one turn. |
 | `FLOW_LOOP_MAX_TOOL_CALLS` | `80` | Tool calls per run. |
@@ -3148,10 +3153,12 @@ migration to finish before sending traffic to the upgraded instance.
 Web builds always use paged issue loading. Remove `VITE_PAGED_ISSUES` from
 Vite and Compose environments and Docker build arguments. Helm deploys the
 compiled web image.
-The browser retains at most 40 pages and an estimated 16 MiB of issue records,
-and reloads evicted pages using their cursors. Request `projection=list` to omit
-description and document state; these results have `isSummary: true` and must
-not replace full detail content. Pages also have a 4 MiB payload budget, except
+The browser keeps up to 40 pages per issue list and targets 12 MiB per list.
+A list can keep one oversized page. The shared cache holds up to eight lists
+and 24 MiB in total. The browser reloads evicted pages using their cursors.
+Request `projection=list` to omit description and document state; these results
+have `isSummary: true` and must not replace full detail content.
+Pages also have a 4 MiB payload budget, except
 that one oversized record can be returned to ensure forward progress. Follow
 `nextCursor` rather than assuming every page contains the requested row count.
 Cursor checkpoints do not serialize workspace snapshots into localStorage.
@@ -3198,12 +3205,14 @@ MySQL must provide the `ngram` parser. Search results use a bounded candidate
 set; candidate-derived facets and semantic ranking are not exhaustive global
 counts. Short terms can still require scans.
 
-JSON requests have a 16 MiB body limit, except document create and update
-(see [Document request size limit](#document-request-size-limit)). Realtime replay has a 256 KiB per-event
-limit, an 8 MiB per-workspace budget, and a 64 MiB process-wide budget; oversized
-events trigger resynchronization. Each collaboration socket has an 8 MiB
-outgoing queue budget and disconnects slow consumers. The browser event backlog
-is bounded to 256 events and approximately 4 MiB before requesting a resync.
+The general JSON request limit is 16 MiB. Some routes have lower limits.
+Document creation and updates have a [separate limit](#document-request-size-limit).
+Realtime replay limits each event to 256 KiB. Replay history uses up to
+8 MiB per workspace and 16 MiB per process. Oversized events trigger
+resynchronization. The transport budget defaults to 64 MiB per process.
+Each collaboration socket has an 8 MiB outgoing queue budget and disconnects
+slow consumers. The browser event backlog is bounded to 256 events and
+approximately 4 MiB before requesting a resync.
 Offline editor changes remain in the Yjs document; after 128 queued updates or
 1 MiB, the provider derives a new delta after acknowledgements instead of
 retaining another growing edit log. This does not impose a document-size cap

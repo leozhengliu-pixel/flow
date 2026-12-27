@@ -75,9 +75,11 @@ check current team privacy.
 
 ## Events
 
+This table describes the current webhook format.
+
 | Resource type (`resourceTypes`) | Payload `type` | Sent when |
 | --- | --- | --- |
-| `issues` | `Issue` | An issue is created, updated (including archive), or deleted |
+| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. Editing several issues at once doesn't send an issue webhook. |
 | `attachments` | `Attachment` | A file or link attachment is added to or removed from an issue |
 | `comments` | `Comment` | A comment on an issue, project, project update, initiative, initiative update or document is created, edited, resolved or deleted |
 | `labels` | `IssueLabel` | A label is created, updated, merged or deleted |
@@ -89,7 +91,7 @@ check current team privacy.
 | `documents` | `Document` | A document is created, updated or deleted |
 | `initiatives` | `Initiative` | An initiative is created, updated or deleted |
 | `initiative_updates` | `InitiativeUpdate` | An initiative update is posted, edited or deleted |
-| `cycles` | `Cycle` | A cycle is created, started, completed, updated or deleted |
+| `cycles` | `Cycle` | A cycle is created, started, completed, updated or deleted. Flow doesn't send a cycle webhook when it completes a cycle or moves its issues automatically. |
 | `customers` | `Customer` | A customer is created, updated, merged or deleted |
 | `customer_requests` | `CustomerNeed` | A customer request is created, updated or deleted |
 | `users` | `User` | A workspace member changes, including suspension, removal and resumption |
@@ -503,7 +505,6 @@ the work asynchronously.
     { "body": "Always open draft pull requests.", "origin": "workspace" },
     { "body": "Use the payments repository.", "origin": "team", "teamId": "team_eng", "teamKey": "ENG", "teamName": "Engineering" }
   ],
-  "agentActivity": { "type": "prompt", "body": "Use the staging database" },
   "promptContext": "<issue identifier=\"ENG-42\">\n<title>Retry failed payments</title>\n...\n</issue>\n<primary-directive-thread comment-id=\"comment_root\">\n<comment author=\"Ada Lovelace\" created-at=\"...\">\n<user id=\"usr_7f2c\"/>\n@Deploy bot can you take this?\n</comment>\n</primary-directive-thread>\n<guidance>\n<guidance-rule origin=\"workspace\">Always open draft pull requests.</guidance-rule>\n<guidance-rule origin=\"team\" team-name=\"Engineering\">Use the payments repository.</guidance-rule>\n</guidance>\n",
   "webhookTimestamp": 1791822652000
 }
@@ -569,9 +570,12 @@ Webhook management requires a workspace administrator (or the `admin` scope).
 | `POST /api/webhooks/{id}/revoke-secret` | Remove the signing secret |
 | `GET /api/webhooks/{id}/deliveries?status=&cursor=&limit=` | Delivery log, newest first: `{items, hasMore, nextCursor}` |
 | `GET /api/webhooks/{id}/deliveries/{deliveryId}` | One delivery with its request `payload` |
-| `POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver` | Send again; returns the new delivery after its first attempt |
+| `POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver` | Send again and return the new delivery |
 | `POST /api/webhooks/{id}/test` | Send a `WebhookTest` event; returns the delivery |
 | `GET /api/webhooks/{id}/failures` | Failed attempts (compatibility view of the delivery log) |
 | `GET /api/oauth-applications/{id}/webhook` | Application webhook settings |
 | `PUT /api/oauth-applications/{id}/webhook` | Set `enabled`, `url`, `resourceTypes`; returns `secret` when it is created |
 | `POST /api/oauth-applications/{id}/webhook/rotate-secret` | New application signing secret, returned once |
+
+Both `redeliver` and `test` can return `503 write_unconfirmed` after Flow
+queues the delivery. Check the delivery log before sending again.
