@@ -327,6 +327,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		}
 	}
 	const search = "/api/search/semantic?q=some+words&sort=relevance&includeArchived=true"
+	fullDraft := strings.Replace(pulseDraftPage(), "limit=30", "limit=100", 1)
 	const filtered = search + "&filter=%7B%22and%22%3A%5B%7B%22field%22%3A%22team%22%2C%22operator%22%3A%22is%22%2C%22values%22%3A%5B%22t%22%5D%7D%5D%7D&limit=40"
 	date := url.QueryEscape(`{"or":[{"and":[{"field":"createdAt","operator":"gte","values":["2026-01-01T00:00:00.000Z"]},{"field":"createdAt","operator":"before","values":["2026-01-02T00:00:00.000Z"]}]}]}`)
 	for _, tc := range []struct {
@@ -349,6 +350,16 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/pulse/feed?view=following&limit=60", snapshotOnly},
 		{"/api/pulse/feed?view=following&limit=90", snapshotOnly},
 		{"/api/pulse/feed?view=following&limit=100", snapshotOnly},
+		{"/api/pulse/feed?view=all&limit=100", snapshotOnly},
+		{strings.Replace(pulseSaved, "limit=30", "limit=100", 1), snapshotOnly},
+		{fullDraft, snapshotOnly},
+		{"/api/pulse/feed?view=created&limit=100", installedWait},
+		{"/api/pulse/feed?view=all&cursor=abc&limit=100", installedWait},
+		{strings.Replace(pulseSaved, "limit=30", "cursor=abc&limit=100", 1), installedWait},
+		{strings.Replace(pulseDraftPage(), "limit=30", "cursor=abc&limit=100", 1), installedWait},
+		{strings.Replace(fullDraft, "&filter=", "&viewId=v&filter=", 1), installedWait},
+		{"/api/pulse/feed?view=all&viewId=a%2Fb&limit=100", installedWait},
+		{"/api/pulse/feed?view=all&filter=%7B%22filters%22%3A%5B%5D%7D&limit=100", installedWait},
 		{"/api/pulse/feed?view=all&limit=60", installedWait},
 		{"/api/pulse/feed?view=created&limit=90", installedWait},
 		{"/api/pulse/feed?view=following&cursor=abc&limit=100", installedWait},

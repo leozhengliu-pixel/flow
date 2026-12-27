@@ -95,6 +95,11 @@ func TestPulseViewsDuringPeerLag(t *testing.T) {
 		checkBrowserPeerPage(t, p, handler, clients[0], next, "panel-update-30", "panel-update-00")
 		comparePeerDetails(t, p, handler, clients, path, next)
 	}
+	for _, path := range []string{"/api/pulse/feed?view=all&limit=30", pulseSaved, pulseDraftPage()} {
+		full := strings.Replace(path, "limit=30", "limit=100", 1)
+		checkBrowserPeerPage(t, p, handler, clients[0], full, "panel-update-30")
+		comparePeerDetails(t, p, handler, clients, full)
+	}
 	for _, view := range []string{"popular", "following"} {
 		for _, limit := range []string{"60", "90", "100"} {
 			path := "/api/pulse/feed?view=" + view + "&limit=" + limit
