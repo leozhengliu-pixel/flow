@@ -3361,9 +3361,10 @@ export function batchUpdateIssues(
   issueIds: string[],
   update: IssueUpdateInput,
   workspace?: string,
+  versions?: Record<string, number>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  return queueIssuesWrite(issueIds, () => send("/api/issues/batch", jsonRequest("POST", { issueIds, update })), workspace);
+  return queueIssuesWrite(issueIds, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
 }
 
 export async function createComment(

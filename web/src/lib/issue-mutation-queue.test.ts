@@ -49,6 +49,10 @@ function fakeServer() {
       return reply(result)
     }
     if (method === 'POST' && path === '/api/issue-records/batch') {
+      if (body.expectedVersions) {
+        const staleIds = (body.issueIds as string[]).filter(id => issues.get(id)!.version !== body.expectedVersions[id])
+        if (staleIds.length) return reply({ error: 'Conflict', code: 'VERSION_CONFLICT', staleIds, current: staleIds.map(id => view(issues.get(id)!)) }, 409)
+      }
       const updated = (body.issueIds as string[]).map(id => { const issue = issues.get(id)!; apply(issue, body.update); return view(issue) })
       return reply(updated)
     }
@@ -161,6 +165,42 @@ describe('issue writes from one tab', () => {
     await expect(updateIssue('issue-1', { priority: 2, expectedVersion: 1 })).rejects.toMatchObject({ status: 409 })
     expect(server.patches('issue-1').map(entry => entry.body.expectedVersion)).toEqual([1, 2])
     expect(server.issues.get('issue-1')?.fields.priority).toBe(1)
+  })
+
+  it('uses the answers of a pending patch and batch for rapid bulk edits', async () => {
+    server.seed('one')
+    server.seed('two')
+    const edit = (priority: number) => batchUpdateIssues(['one', 'two'], { priority }, 'workspace', { one: 1, two: 1, other: 7 })
+    await Promise.all([updateIssue('one', { priority: 1, expectedVersion: 1 }), edit(2), edit(3)])
+    expect(server.log.slice(1).map(entry => entry.body.expectedVersions)).toEqual([{ one: 2, two: 1 }, { one: 3, two: 2 }])
+    expect(server.issues.get('one')).toMatchObject({ version: 4, fields: { priority: 3 } })
+  })
+
+  it('stops at the version returned by our own write when another session edits before the batch', async () => {
+    server.seed('one')
+    server.seed('two')
+    const handle = server.fetch.getMockImplementation()!
+    server.fetch.mockImplementationOnce((url, init) => {
+      const answer = handle(url, init)
+      server.foreign('one', { priority: 4 })
+      return answer
+    })
+    const first = updateIssue('one', { priority: 1, expectedVersion: 1 })
+    const bulk = batchUpdateIssues(['one', 'two'], { priority: 2 }, 'workspace', { one: 1, two: 1 })
+    await first
+    await expect(bulk).rejects.toMatchObject({ status: 409, current: [{ id: 'one', version: 3, priority: 4 }] })
+    expect(server.log[1].body.expectedVersions).toEqual({ one: 2, two: 1 })
+    expect(server.issues.get('two')?.version).toBe(1)
+  })
+
+  it('omits the entire version map when a row has no positive version', async () => {
+    server.seed('one')
+    server.seed('two')
+    const incomplete: Record<string, number>[] = [{ one: 1 }, { one: 1, two: 0 }, { one: 1, two: -1 }]
+    for (const versions of incomplete) {
+      await batchUpdateIssues(['one', 'two'], { priority: 1 }, 'workspace', versions)
+      expect(server.log.at(-1)?.body).not.toHaveProperty('expectedVersions')
+    }
   })
 
   it('orders a bulk edit between single edits of the same issues', async () => {

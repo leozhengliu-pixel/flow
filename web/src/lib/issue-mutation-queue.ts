@@ -168,16 +168,20 @@ export function queueIssueUpdate(issueId: string, path: string, input: IssueUpda
 }
 
 /** Queues a write of several issues (a batch update) behind each issue's earlier writes. */
-export function queueIssuesWrite(ids: string[], write: () => Promise<Issue[]>, workspace = currentWorkspaceKey()): Promise<Issue[]> {
-  const deferred = deferNewWrite(() => queueIssuesWrite(ids, write, workspace))
+export function queueIssuesWrite(ids: string[], write: (expectedVersions?: Record<string, number>) => Promise<Issue[]>, workspace = currentWorkspaceKey(), versions?: Record<string, number>): Promise<Issue[]> {
+  const deferred = deferNewWrite(() => queueIssuesWrite(ids, write, workspace, versions))
   if (deferred) return deferred
   const unique = [...new Set(ids)].map(id => issueQueueKey(workspace, id))
   for (const id of unique) waiting.delete(id)
   const epoch = sessionEpoch
-  return enqueue(unique, () => write().then(
-    issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), undefined, issue); return issues },
-    error => { if (epoch === sessionEpoch) for (const id of unique) recordFailure(id, error); throw error },
-  ))
+  return enqueue(unique, () => {
+    const sent = versions && ids.every(id => Number.isSafeInteger(versions[id]) && versions[id] > 0)
+      ? Object.fromEntries(ids.map(id => [id, versionToSend(issueQueueKey(workspace, id), versions[id])!])) : undefined
+    return write(sent).then(
+      issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue); return issues },
+      error => { if (epoch === sessionEpoch) for (const id of unique) recordFailure(id, error); throw error },
+    )
+  })
 }
 
 /** Clears the queue state (tests). */
