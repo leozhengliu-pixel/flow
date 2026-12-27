@@ -314,7 +314,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		result.ConfirmLoopFinish = func(raw []byte) (bool, error) {
 			var state workerLoopState
 			err := json.Unmarshal(raw, &state)
-			return state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", err
+			return err == nil && state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", nil
 		}
 	}
 	chat, isChat := workerChatInfo(run)
@@ -346,7 +346,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {
 			// Decisions given before the run suspended resume it now.
-			s.resumeWorkerChat(r.Context(), run, chat)
+			s.checkAwaitingChat(r.Context(), &run, chat)
 		}
 	}
 	if err == nil && (run.Status == "done" || run.Status == "failed") {
@@ -868,11 +868,8 @@ func (s *server) startAgentRunReconciler() {
 // reconcileAgentRuns releases expired leases once and posts an error activity to the sessions of interrupted runs.
 func (s *server) reconcileAgentRuns(ctx context.Context, now time.Time) (requeued, interrupted int) {
 	retried, stopped, err := s.store.ReleaseExpiredAgentRuns(ctx, now, agentRuntimeMaxAttempts)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("Agent run reconcile: %v", err)
-		}
-		return len(retried), len(stopped)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("Agent run reconcile: %v", err)
 	}
 	for _, run := range retried {
 		// A chat reply (or a loop run) starts over with the new attempt.

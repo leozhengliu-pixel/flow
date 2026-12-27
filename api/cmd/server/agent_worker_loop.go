@@ -111,7 +111,9 @@ func (s *server) readWorkerLoopState(ctx context.Context, runID string) (workerL
 	var state workerLoopState
 	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey)
 	if err == nil && found {
-		err = json.Unmarshal(raw, &state)
+		if err = json.Unmarshal(raw, &state); err != nil {
+			return workerLoopState{}, errors.Join(store.ErrStoredValueInvalid, err)
+		}
 	}
 	return state, err
 }
@@ -532,7 +534,7 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, info workerLoopRunInfo, status, failure string) {
 	ctx = context.WithoutCancel(ctx)
 	rec, err := s.workerLoopRecorder(ctx, run, info)
-	if err != nil || rec.stateErr != nil || !workerLoopRecorderRunning(rec) {
+	if err != nil || retryAgentRead(rec.stateErr, run.Attempts) || !workerLoopRecorderRunning(rec) {
 		return
 	}
 	// Finalization uses the persisted run; finishLoopRun does not read loop
@@ -558,6 +560,8 @@ func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, in
 		runCtx, runErr = canceled, context.Canceled
 	}
 	switch {
+	case rec.stateErr != nil:
+		runErr = errors.New("The saved loop run state could not be read.")
 	case state.FailReason != "":
 		runErr = &loopRunError{reason: state.FailReason, message: state.FailMessage}
 	case status == store.AgentRunCanceled:

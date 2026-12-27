@@ -575,7 +575,7 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	if message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
 		return nil, err
 	} else if !streaming {
-		if result != nil && result.Status == store.AgentRunDone && message.Outcome != nil &&
+		if result != nil && (result.Status == store.AgentRunDone || result.Status == store.AgentRunAwaiting) && message.Outcome != nil &&
 			(message.Outcome.Status == agentOutcomeCanceled || message.Outcome.Status == agentOutcomeFailed) {
 			result.Status, result.Error = message.Outcome.Status, ""
 		}
@@ -689,7 +689,7 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage) (*workerChatDraft, error) {
 	one := domain.AgentSession{ID: c.run.SessionID, UserID: c.owner.ID, Messages: []domain.AgentMessage{stored}}
 	one, err := c.s.store.LoadAgentSessionBodies(ctx, c.run.WorkspaceKey, one)
-	if err != nil {
+	if retryAgentRead(err, c.run.Attempts) {
 		return nil, err
 	}
 	message, err := cloneAgentMessage(one.Messages[0])
@@ -1356,7 +1356,9 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		}
 	case "elicitation":
 		stored.DurationMS = c.durationMS()
-		if c.run.CancelRequested {
+		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil {
+			return stored, err
+		} else if c.run.CancelRequested || current.CancelRequested || current.Status == store.AgentRunCanceled {
 			stored.End = "stop"
 			break
 		}
@@ -1807,7 +1809,11 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 }
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
-func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (queued bool) {
+func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) bool {
+	return s.checkAwaitingChat(ctx, &run, info)
+}
+
+func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, info workerChatRunInfo) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1819,6 +1825,14 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	}
 	message, streaming := s.workerChatStoredReplyOf(ctx, current, info)
 	if !streaming {
+		// Settlement can first discover missing content after the run suspended.
+		if message.Outcome != nil && message.Outcome.Status == agentOutcomeFailed {
+			if err := s.store.FailAwaitingChat(ctx, current); err != nil {
+				log.Printf("finish waiting chat %s: %v", current.ID, err)
+			} else {
+				run.Status, run.Error = store.AgentRunFailed, ""
+			}
+		}
 		return
 	}
 	decisions := map[string]string{}
