@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --startup-interrupt) startup_interrupt=true ;;
     --peer-refresh) peer_refresh=true ;;
     --help)
-      printf '%s\n' 'run.sh [--profile full|ci|authorization|budget] [--db mysql|postgres] [--paged default|true]' \
+      printf '%s\n' 'run.sh [--profile full|ci|authorization|budget|groups] [--db mysql|postgres] [--paged default|true]' \
         '       [--journey all|document-save|directory-budget|startup] [--memory 2g] [--startup-interrupt] [--peer-refresh]' \
         '       [--revision origin/main] [--reuse-images] [--diagnostic-api /tmp/flow-api]' \
         '       [--diagnostic-image local-image] [--diagnostic-spool-bytes bytes] [--read-slots slots]'
@@ -42,7 +42,13 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ $profile == full || $profile == ci || $profile == authorization || $profile == budget ]] || exit 2
+[[ $profile == full || $profile == ci || $profile == authorization || $profile == budget || $profile == groups ]] || exit 2
+if [[ $profile == groups ]]; then
+  [[ $journey == all ]] || exit 2
+  # Each run starts with its own untouched selection and feed.
+  if [[ ${#dialects[@]} == 2 ]]; then dialects=(mysql); fi
+  if [[ ${#arms[@]} == 2 ]]; then arms=(true); fi
+fi
 [[ $journey == all || $journey == document-save || $journey == directory-budget || $journey == startup ]] || exit 2
 [[ ( $profile != authorization && $profile != budget ) || $journey == all || $journey == directory-budget ]] || exit 2
 [[ $db_memory =~ ^[1-9][0-9]*[mg]$ ]] || exit 2

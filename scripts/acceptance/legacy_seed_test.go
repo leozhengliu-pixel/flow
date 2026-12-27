@@ -60,7 +60,7 @@ func TestAcceptanceSeed(t *testing.T) {
 	profile := os.Getenv("ACCEPTANCE_PROFILE")
 	sampleDocument := 0
 	switch profile {
-	case "ci", "budget":
+	case "ci", "budget", "groups":
 		teamCount, userCount, projectCount, issueCount = 3, 18, 24, 360
 		documentCount, viewCount, initiativeCount, points, labelCount = 36, 8, 6, 30, 12
 	case "authorization":
@@ -88,7 +88,12 @@ func TestAcceptanceSeed(t *testing.T) {
 		call("POST", "/api/labels", map[string]any{"name": fmt.Sprintf("Harbor Label %02d", i+1), "color": "#4cb782"}, &label)
 		fixture.LabelIDs = append(fixture.LabelIDs, label.ID)
 	}
-	people, err := repo.SeedScalePrincipals(ctx, workspace, teamIDs, userCount-1, false)
+	memberTeams := teamIDs
+	if profile == "groups" {
+		// The first member edits an issue in the third team.
+		memberTeams = []string{teamIDs[2], teamIDs[1], teamIDs[0]}
+	}
+	people, err := repo.SeedScalePrincipals(ctx, workspace, memberTeams, userCount-1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +205,11 @@ func TestAcceptanceSeed(t *testing.T) {
 		views = append(views, domain.SavedView{ID: id, SlugID: id, Name: fmt.Sprintf("Harbor Queue %03d", i+1), Resource: "issues", Scope: "workspace", View: "list", OwnerID: admin.ID, CreatedAt: historyStart, UpdatedAt: now,
 			Filters: json.RawMessage(`{}`), Display: display, Insights: json.RawMessage(`{}`)})
 	}
+	if profile == "groups" {
+		// A team saved view uses the cursor list even on a fresh browser.
+		views[1].Scope, views[1].TeamID, views[1].View = "team", teamIDs[0], "all"
+		views[1].Display = json.RawMessage(`{"layout":"list","grouping":"status","ordering":"title","orderDirection":"asc","showEmptyGroups":false}`)
+	}
 	initiatives := make([]domain.Initiative, 0, initiativeCount)
 	for i := 0; i < initiativeCount; i++ {
 		id := fmt.Sprintf("seed-initiative-%03d", i)
@@ -221,6 +231,27 @@ func TestAcceptanceSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("legacy wrote %s", collection.name)
+	}
+	if profile == "groups" {
+		// Two complete feed pages and a third page for the open reply.
+		if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MutateWorkspace(ctx, workspace, "acceptance.feed", "", nil, func(data *domain.Bootstrap) error {
+			id := projects[0].ID
+			if data.ProjectUpdates == nil {
+				data.ProjectUpdates = make(map[string][]domain.ProjectUpdate)
+			}
+			for n := 1; n <= 65; n++ {
+				data.ProjectUpdates[id] = append(data.ProjectUpdates[id], domain.ProjectUpdate{
+					ID: fmt.Sprintf("seed-update-%03d", n), ProjectID: id, Body: fmt.Sprintf("Harbor bulletin %02d", n),
+					Health: "onTrack", CreatedAt: now.Add(-time.Duration(n) * time.Minute), User: admin,
+				})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	data.Cycles, data.Projects, data.Users = cycles, projects, actors
 	world := newLoadRigWorld(data, fixture, issueCount)
@@ -244,6 +275,31 @@ func TestAcceptanceSeed(t *testing.T) {
 				issue.Assignee = &admin
 				for _, state := range states {
 					if state.Type == "started" {
+						issue.State = state
+						break
+					}
+				}
+			}
+			if profile == "groups" {
+				// Separate teams for the cursor list, the hidden middle group and live edits.
+				kind := "backlog"
+				issue.ArchivedAt = nil
+				switch issue.Team.ID {
+				case teamIDs[0]:
+					issue.Title = fmt.Sprintf("Bulk row %03d", withinTeam+1)
+				case teamIDs[1]:
+					kinds := []string{"backlog", "backlog", "unstarted", "unstarted", "started", "started"}
+					if withinTeam < len(kinds) {
+						kind = kinds[withinTeam]
+						issue.Title = fmt.Sprintf("Range %s %d", kind, withinTeam+1)
+					} else {
+						issue.ArchivedAt = &now
+					}
+				case teamIDs[2]:
+					issue.ArchivedAt = &now
+				}
+				for _, state := range states {
+					if state.Type == kind {
 						issue.State = state
 						break
 					}
