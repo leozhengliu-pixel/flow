@@ -230,7 +230,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/advanced_features.go": "ddad1d40326ed43f98bcde58930611026b6e5b2e67830d33e657b3ff1fb41a3f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
-		"../../cmd/server/dashboards_content_search.go": "3c7af9ec873b1e50de7749933e153ceaa05b9ae8141930197db59c62aa86dadd",
+		"../../cmd/server/dashboards_content_search.go": "cdffa9026b1473879142b67126eb0b8d6a5bfb6e397a60223934abc384263d3d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "efbb706aadec8f3e37cd2fc146174b5a2144a080a3f008204fa8f19f878c1f90",

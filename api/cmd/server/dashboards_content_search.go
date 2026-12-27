@@ -1119,7 +1119,12 @@ func dashboardDimensionValues(data domain.Bootstrap, issue *domain.Issue, dimens
 			return []string{"No label"}
 		}
 		labels := make([]string, 0, len(issue.Labels))
+		seen := make(map[string]bool, len(issue.Labels))
 		for _, label := range issue.Labels {
+			if seen[label.ID] {
+				continue
+			}
+			seen[label.ID] = true
 			labels = append(labels, label.Name)
 		}
 		return labels
