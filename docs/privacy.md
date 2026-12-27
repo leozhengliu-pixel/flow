@@ -51,7 +51,7 @@ person's own data, in the background. The zip holds:
 | `sign-in-notifications.json` | Sign-in alerts sent to the person |
 | `connections.json` | Personal connections (calendar, Notion), code host accounts and linked chat accounts. Tokens are never included |
 | `workspaces/<key>/settings.json` | Profile settings, notification preferences, push subscriptions (without their keys) |
-| `workspaces/<key>/agent-chats.json` | The person's Flow Agent conversations (private to them, with full message bodies), agent skills and AI conversations |
+| `workspaces/<key>/agent-chats.json` | Your private agent chats, skills and AI conversations. A missing message body can leave a reference. A storage read error can fail the export. |
 | `workspaces/<key>/api-keys.json` | API keys acting as the person: name, prefix, scopes, dates. Never the secret or its hash |
 | `workspaces/<key>/passkeys.json` | Passkeys (name, dates), without credential material |
 | `workspaces/<key>/oauth-grants.json` | Applications the person authorized, with scopes |
@@ -220,7 +220,7 @@ never delete data.
 |---|---|---|
 | `GET /api/account/data-exports` | signed-in session | The person's exports, newest first (`status`: `queued`, `running`, `completed`, `failed`, `expired`; `downloadUrl` while completed) |
 | `POST /api/account/data-exports` | signed-in session | Request an export (`202`); `429` over the limit |
-| `GET /api/account/data-exports/{id}/download` | the export's owner | The zip (`application/zip`); `409` while preparing, `410` once expired |
+| `GET /api/account/data-exports/{id}/download` | the export's owner | Your zip (`application/zip`). Check status on `409`. Request another export on failure or `410`. |
 | `DELETE /api/account` | signed-in session | Delete the account; body `{"confirmation"}`; `204`, `400` on a wrong confirmation, `409` `LAST_ADMIN` |
 | `POST /api/workspaces/{workspaceKey}/members/{userId}/erase` | workspace admin | Erase a member; body `{"confirmation"}`; `200` `{"userId","scope"}` |
 

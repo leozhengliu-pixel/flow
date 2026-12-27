@@ -220,6 +220,14 @@ or when its trash retention ends) also deletes the attachment files of the
 purged issue, document, project or customer request that no remaining issue
 or trash entry attaches. Deleting a customer does the same for its requests.
 
+## Recently deleted
+
+`GET /api/resource-windows/trash` returns `items`, `revision` and `authzEpoch`.
+Titles show up to 2,000 characters. Use `limit` (1–100) and `maxBytes` (8192–262144).
+While `hasMore` is true, pass `next` as `cursor`. Reload the manifest and restart on `409`.
+An oversized entry can return `404`. On a busy `503`, follow `Retry-After`.
+Restoring an issue keeps a child's new parent and a request's new issue or project.
+
 ## Audit log
 
 The audit log lives in its own append-only tables: `audit_events` (one row per
@@ -628,6 +636,8 @@ label with a very long id) are stored as a prefix plus a SHA-256 digest, so
 they never fail the write and filters on them still match.
 
 ### Team tree index on issues
+
+Keep `issue_records_parent_idx` on MySQL. Shared issue queries name it explicitly. Startup creates it if missing.
 
 Servers create the issue indexes they are missing when they start, after the
 schema migrations. This version adds `issue_records_team_tree_idx` (team,

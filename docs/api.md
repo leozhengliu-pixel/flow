@@ -297,6 +297,10 @@ Without `expectedVersion`, the given fields apply to the current issue.
 Other versioned resources still refuse every stale version, even when values
 match. The collaborative description's `expectedDocumentVersion` remains strict.
 
+For [bulk edits](domain-model.md#6-implemented-issue-aggregate), send up to 1,000 IDs. To check versions, include `expectedVersions` for all distinct IDs.
+On `409 VERSION_CONFLICT`, review `current` for `staleIds` before retrying. Other batches may have succeeded.
+If you lose read access, you can get `403` instead of conflict details.
+
 ## People who left the workspace
 
 People removed from or suspended in the workspace keep their place on the
@@ -351,6 +355,12 @@ including those using shared links or API clients, can still read those names
 until someone edits them out. Names can remain in saved history, copies and
 downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
+## Workspace migrations
+
+When you POST to `/api/migrations/{id}/invite-users`, `…/execute` or `…/rollback`,
+check `errors` on `207`. Keep the returned `mappings` if Flow cannot confirm the save.
+Check invitations and destination records before repeating any changes.
+
 ## Personal data
 
 These routes need a signed-in session (`/api/account` refuses API keys and
@@ -363,8 +373,8 @@ export and erase.
 - `GET /api/account/data-exports` lists your exports, newest first; a
   `completed` one carries `downloadUrl` and `expiresAt` (7 days).
 - `GET /api/account/data-exports/{id}/download` streams the zip of JSON files
-  to its owner only (`404` for anyone else, `409` while preparing, `410` once
-  expired).
+  to its owner only (`404` for anyone else). On `409`, check the export status.
+  Wait if preparing. Request another export if it failed or you get `410`.
 - `DELETE /api/account` with `{"confirmation": "<your email>"}` deletes your
   account (`204`). `409` with `code` `LAST_ADMIN` and the `workspaces` lists
   the workspaces you are the only owner or admin of.
@@ -537,6 +547,10 @@ curl -X PUT "$FLOW_BASE_URL/api/customers" -H "Authorization: Bearer $FLOW_TOKEN
   -H 'Content-Type: application/json' \
   --data '{"externalId":"crm-1042","name":"Acme","domains":["acme.com"],"tier":"Enterprise","size":250}'
 ```
+
+Send `targetCustomerId` to `POST /api/customers/{id}/merge`. You can combine up to 50 distinct
+domains and 50 distinct external IDs. Exceeding either limit returns `400` without a merge.
+If you restore a deleted request from the source customer, it belongs to the target.
 
 Customer requests are created with
 `POST /api/customer-requests`. Select the customer with `customerId` or
@@ -792,6 +806,10 @@ The read/write inventory contains 98 tools, including `list_comment_actions`
 `status`: `accepted` or `dismissed`). Both enforce issue permissions and personal
 suggestion settings; resolution applies an accepted proposal at most once.
 See [suggested actions on comments](comment-actions.md) for lifecycle details.
+
+To start a thread with `save_comment`, send `body` and one target, such as `documentId`,
+`initiativeId` or `statusUpdateId` for a project or initiative update. To reply, send
+`body` and `parentId`. To edit, send `body` and `id`. Any target must match the thread.
 
 Check `isError` in each tool result, even on HTTP 200. Delete tools that take
 `id` also accept `ids` for a batch of up to 50 items. A partial success returns
