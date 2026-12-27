@@ -1,4 +1,4 @@
-import { abortableDelay, currentReadSession } from '@/lib/api-client'
+import { abortableDelay, ApiError, currentReadSession, currentWorkspaceKey } from '@/lib/api-client'
 import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
@@ -463,32 +463,40 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
   return [...changes].map(([estimate, ids]) => ({ ids, estimate }))
 }
 
-export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+export function withIssueDeadline<T>(session: AbortSignal, load: (signal: AbortSignal) => Promise<T>) {
   const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal])
-  const deadline = abortableDelay(30_000, signal).then(() => { throw new Error('Issue read timed out') })
-  const load = async () => {
+  return Promise.race([load(signal), abortableDelay(30_000, signal).then(() => { throw new ApiError('Issue request timed out', 408) })]).finally(() => timer.abort())
+}
+export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+  return withIssueDeadline(session, async signal => {
     const results: T[] = []
     for (let i = 0; i < ids.length; i += 6) {
       signal.throwIfAborted()
       results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)))))
     }
     return results
-  }
-  return Promise.race([load(), deadline]).finally(() => timer.abort())
+  })
 }
 
 export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
 const deleting = new WeakSet<AbortSignal>()
 type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void>
-export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
+export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>, workspace = currentWorkspaceKey(), prepared?: Map<string, Issue>) {
   const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
   if (!versions.size || deleting.has(session)) return null
   if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
   deleting.add(session)
-  const confirmation = confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })
-  return confirmation.then(accepted => accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null).finally(() => deleting.delete(session))
+  const invalid = (id: string) => !Number.isSafeInteger(versions.get(id)) || versions.get(id)! <= 0, missing = [...versions.keys()].filter(invalid)
+  try {
+    if (versions.size > 1 && missing.length) try {
+      await readBulkIssues(missing, workspace, session, issue => { prepared?.set(issue.id, issue); versions.set(issue.id, issue.version) })
+      if (missing.some(invalid)) throw new Error('Missing issue version')
+    } catch { if (!session.aborted) toast.error('Could not load issue'); return null }
+    const accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
+    return accepted && !session.aborted ? await remove([...versions.keys()], Object.fromEntries(versions)) : null
+  } finally { deleting.delete(session) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, confirmDelete, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, prepared, confirmDelete, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
   subscribersLoaded?: boolean
@@ -498,11 +506,11 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   issuesById: Map<string, Issue>
   onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
-  deleteRows?: MyIssuesRowData[]; confirmDelete?: () => Promise<boolean>
+  prepared?: Map<string, Issue>; deleteRows?: MyIssuesRowData[]; confirmDelete?: () => Promise<boolean>
   onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
-  if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues, confirmDelete) : null
+  if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues, confirmDelete, data.workspace.urlKey, prepared) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data.workspace.urlKey)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {

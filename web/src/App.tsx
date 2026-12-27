@@ -229,7 +229,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, withIssueDeadline } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -790,7 +790,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
-      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspaceKey);
+      const load = (signal?: AbortSignal) => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, signal, workspaceKey);
+      const page = await (reconcile ? withIssueDeadline(currentReadSession(), load) : load());
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
         window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
@@ -5147,19 +5148,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const deleteIssuesFromPage = async (ids: string[], versions: Record<string, number> = {}, message = "Could not delete issues") => {
     const workspaceKey = data!.workspace.urlKey, session = currentReadSession(), removed = new Set(ids);
+    if (locationKey.current !== location.key || sessionViewerRef.current !== data!.viewer.id || !sameWorkspace(dataRef.current)) throw new Error("Workspace changed");
     if (ids.length === 1) await run(() => deleteIssue(ids[0]).catch(error => { if (!(error instanceof ApiError && error.status === 404)) throw error; }), message);
     else {
-      const valid = (id: string) => Number.isSafeInteger(versions[id]) && versions[id] > 0, missing = ids.filter(id => !valid(id));
-      if (missing.length) try {
-        await readBulkIssues(missing, workspaceKey, session, issue => { versions[issue.id] = issue.version; });
-        if (!ids.every(valid)) throw new Error("Missing issue version");
-      } catch (error) { if (!session.aborted) toast.error("Could not load issue"); throw error; }
-      session.throwIfAborted();
-      await batchDeleteIssues(ids, versions, workspaceKey).catch(async error => {
+      await withIssueDeadline(currentWriteSession(), signal => batchDeleteIssues(ids, versions, workspaceKey, signal)).catch(async error => {
         if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
-        const status = error instanceof ApiError && error.status;
-        toast.error(status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message);
-        if (status === 409 || status === 404) await refreshIssuesById(workspaceKey, error.staleIds?.length ? error.staleIds : ids, true);
+        const status = error instanceof ApiError ? error.status : 0, uncertain = status >= 500 || isConnectivityError(error);
+        toast.error(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message);
+        if (uncertain || status === 409 || status === 404) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, true);
         throw error;
       });
       window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: ids } }));
@@ -8469,6 +8465,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }}
               onOpenIssue={openIssue}
               onUpdateIssue={(id, input, record) => record ? updateIssueById(record, input) : updateIssueFromPage(id, input)}
+              onReconcileIssues={ids => refreshIssuesById(data.workspace.urlKey, ids, true)}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
                 setCreateProjectId(projectId);

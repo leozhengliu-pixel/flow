@@ -176,6 +176,7 @@ export type ProjectDetailProps = {
   /** `sequence`: the list's issue ids in display order (the issue page's position and J / K). */
   onOpenIssue: (issue: Issue, sequence?: string[]) => void;
   onUpdateIssue: (issueId: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>;
+  onReconcileIssues?: (ids: string[]) => Promise<void>;
   onDeleteIssues: (issueIds: string[], versions?: Record<string, number>) => Promise<void>;
   onCreateIssue: (projectId: string, projectMilestoneId?: string, context?: MyIssuesCreateContext) => void;
   onOpenSidebar?: () => void;

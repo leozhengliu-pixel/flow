@@ -3395,8 +3395,8 @@ export function deleteLoop(id: string, workspace?: string, expectedStatus?: "dra
   return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}${expectedStatus ? "?expectedStatus=draft" : ""}`, { method: "DELETE" });
 }
 
-export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<string, number>, workspace: string) =>
-  requestRetryingBusy<void>("/api/issues/batch/delete", { ...jsonRequest("POST", { issueIds, expectedVersions }), headers: { "Content-Type": "application/json", "X-Workspace-Key": workspace },
+export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<string, number>, workspace: string, signal?: AbortSignal) =>
+  requestRetryingBusy<void>("/api/issues/batch/delete", { signal, ...jsonRequest("POST", { issueIds, expectedVersions }), headers: { "Content-Type": "application/json", "X-Workspace-Key": workspace },
     onResponse: response => { if (response.ok && response.status !== 204) throw new Error("Could not delete issues"); } }, 1);
 export function batchUpdateIssues(
   issueIds: string[],

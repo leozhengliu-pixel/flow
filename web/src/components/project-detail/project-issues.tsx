@@ -57,7 +57,7 @@ import type {
 } from "@/components/my-issues/my-issues-surface";
 import { IssueBoard } from "@/components/issue-explorer/issue-board";
 import { PagedIssueList } from "@/components/issue-explorer/paged-issue-list";
-import { currentReadSession } from "@/lib/api-client";
+import { ApiError, currentReadSession } from "@/lib/api-client";
 import type { IssueQueryInput } from "@/lib/api";
 import { ViewIconPicker } from "@/components/views/view-icon-picker";
 import type {
@@ -354,7 +354,7 @@ export function ProjectIssues({
   milestoneScope,
   onClearMilestoneScope,
   onCreateIssue,
-  onDeleteIssues,
+  onDeleteIssues, onReconcileIssues,
   onDisplayChange,
   onFiltersChange,
   onGroupSummariesChange,
@@ -680,6 +680,7 @@ export function ProjectIssues({
             const writes: Promise<Issue>[] = [];
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
+            const prepared = new Map<string, Issue>();
             let records = rowIssues;
             const readSelection = async () => {
               try {
@@ -698,8 +699,10 @@ export function ProjectIssues({
                     if (!shown || !applyExplorerFilters([issue], filters, issueData).length) return records.delete(id);
                   }
                   records.set(id, { ...row, labels, subscriberIds, version });
-                });
-              } catch { if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
+                }, id => prepared.get(id));
+              } catch (error) {
+                if (!session.aborted && action === "delete" && error instanceof ApiError && error.status === 404) { toast.error("Could not delete issues"); return onReconcileIssues?.(ids); }
+                if (!session.aborted) toast.error("Could not load issue"); setEditingLists(false); return; }
               if (session.aborted || latestSelection.current !== selected) { setEditingLists(false); return; }
               if (ids.some(id => !records.has(id))) {
                 toast.error("Issue changed in another session");
@@ -711,7 +714,7 @@ export function ProjectIssues({
             const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
             if (issueData.issueCollectionPaged && needsLists && !await readSelection()) return;
             void executeExplorerBulkAction({
-              action, ids, deleteRows, confirmDelete,
+              action, ids, deleteRows, prepared, confirmDelete,
               value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
@@ -721,8 +724,6 @@ export function ProjectIssues({
                 if (session.aborted) return;
                 if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
                 if (issueData.issueCollectionPaged && (!await readSelection() || ids.length !== targets.length)) return;
-                if (issueData.issueCollectionPaged) for (const id of targets) versions[id] ||= records.get(id)!.version;
-                if (issueData.issueCollectionPaged && targets.some(id => !(versions[id] > 0))) { toast.error("Could not load issue"); return; }
                 await onDeleteIssues(targets, versions);
                 if (!session.aborted) clearActed();
               },
