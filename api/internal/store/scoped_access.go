@@ -172,7 +172,7 @@ func (s *SQLiteStore) ProjectScopedMetadata(ctx context.Context, workspace, prin
 // Authorization remains in the existing middleware/callback. Off mode forwards
 // the original context unchanged; no scope, verification, or flag is injected.
 func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, event, aggregate string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) error) error {
-	if !s.BoundedMetadataEnabled() {
+	if !s.BoundedMetadataEnabled() || event == "customer.merged" && (ctx.Value(expectedAuthzEpochKey{}) != nil || ctx.Value(issueFamilyAccessKey{}) != nil) {
 		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
 	}
 	if summary, ok := s.scopedProjectSummary(ctx, workspace, event, aggregate, payload, scope); ok {
@@ -198,9 +198,13 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 			ctx = context.WithValue(ctx, summaryFallbackKey{}, fallback)
 		}
 	}
-	return s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
+	err := s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
+	if event == "customer.merged" && !MayHaveCommitted(err) && (errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataRecordQuery)) {
+		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
+	}
+	return err
 }
 
 func (s *SQLiteStore) MutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -231,7 +235,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	if original, selected := metadataRecordScopeFromContext(ctx); selected && !projectRecordSelectionEnabled(ctx) {
 		fields, fieldScoped = metadataRecordFields(original), true
 	}
-	metadataOnly := metadataOnlyMutation(event, payload)
+	merge := event == "customer.merged" && len(scope.Write) == 2
+	metadataOnly := merge || metadataOnlyMutation(event, payload)
 	legacyFieldScoped := !projectRecordSelectionEnabled(ctx) && !metadataTeamMutation(event, payload) && metadataOnly && fieldScoped
 	if legacyFieldScoped && !slices.Contains(fields, "users") {
 		refreshActor = false
@@ -463,7 +468,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if isSummary || s.coordinator != nil || rebuildStartDate && s.metadataResidency.requireCoverage {
 				return errMutationCopyStale
 			}
-			if viewWrite != nil {
+			if viewWrite != nil || merge {
 				recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
 				return ErrConcurrentWrite
 			}
@@ -507,6 +512,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err != nil {
 				return err
 			}
+		}
+		if viewWrite != nil || merge {
 			viewInputs = &ResourceRead{store: s}
 			defer viewInputs.Close()
 			// apply owns the generation throughout this attempt.
@@ -514,7 +521,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			viewInputs.source = logicalSource
-			scope, err = viewWrite.selectRecords(ctx, viewInputs, scope, actor.ID)
+			if merge {
+				scope, err = customerMergeRecords(ctx, viewInputs, scope)
+			} else {
+				scope, err = viewWrite.selectRecords(ctx, viewInputs, scope, actor.ID)
+			}
 			if err != nil {
 				return err
 			}
@@ -559,7 +570,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			defer releaseInline()
-			if viewInputs != nil {
+			if viewWrite != nil {
 				inputLimit, err = viewInputs.savedViewInputLimit(ctx, loadScope, inputLimit)
 				if err != nil {
 					return err
@@ -1065,7 +1076,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		ctx = s.withInstalledRecordOrdinals(ctx, workspace)
 	}
 	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
-	if viewWrite != nil && s.coordinator == nil {
+	if (viewWrite != nil || merge) && s.coordinator == nil {
 		refresh = func(error) error { return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace)) }
 	} else if profileFactory != nil && integrationDeliveryStreamEvent(ctx) != "" {
 		refresh = s.refreshIntegrationDeliveryConflict(ctx, workspace)
@@ -1332,6 +1343,43 @@ func scanMetadataHeaders(ctx context.Context, tx *sqlTx, workspace, kind string,
 		}
 		last, started, ordinal = page[len(page)-1].id, true, page[len(page)-1].order
 	}
+}
+
+// Use the locked generation because the filter index omits archived and unlinked requests.
+func customerMergeRecords(ctx context.Context, owner *ResourceRead, scope MetadataRecordScope) (MetadataRecordScope, error) {
+	source, target := scope.Write[0].ID, scope.Write[1].ID
+	projects := map[string]bool{}
+	fields := []string{"ID", "CustomerID", "ProjectID", "Customers", "ResourceType", "ResourceID"}
+	for _, kind := range []string{"customerRequests", "projects", "favorites", "subscriptions"} {
+		err := visitDirectoryHeaders(ctx, owner, kind, fields, func(_ metadataLogicalNode, value reflect.Value) error {
+			id, match := value.FieldByName("ID").String(), false
+			switch item := value.Interface().(type) {
+			case domain.CustomerRequest:
+				match = item.CustomerID == source || item.CustomerID == target
+				if match {
+					projects[item.ProjectID] = true
+				}
+			case domain.Project:
+				match = slices.Contains(item.Customers, source)
+				if match && (!projects[id] || id == "") {
+					return ErrMetadataRecordQuery
+				}
+			default:
+				match = value.FieldByName("ResourceType").String() == "customer" && value.FieldByName("ResourceID").String() == source
+			}
+			if match {
+				scope.Write = append(scope.Write, RecordKey{kind, id})
+			}
+			if len(scope.Read)+len(scope.Write) > MetadataRecordBatchMaxKeys {
+				return ErrMetadataPageBudget
+			}
+			return nil
+		})
+		if err != nil {
+			return scope, err
+		}
+	}
+	return scope, validateMetadataRecordScope(scope)
 }
 
 type scopedSelectionWriteKey struct{}

@@ -362,7 +362,7 @@ content_records.go:514 generic contentRecordRowFor | domain.Notification | sized
 content_records.go:519 generic contentRecordRowFor | domain.NotificationDelivery | sized time.Time
 content_records.go:527 generic syncContentRecordsFrom | T | dynamic
 content_records.go:564 store.syncContentRecordsFrom -> store.marshalMetadataJSON | T | dynamic
-customer_merge.go:36 main.server.mergeCustomer -> store.SQLiteStore.MutateWorkspace "customer.merged" "POST /api/customers/{id}/merge" | main.customerMergeInput | plain
+customer_merge.go:40 main.server.mergeCustomer -> store.SQLiteStore.MutateWorkspaceScoped "customer.merged" "POST /api/customers/{id}/merge" | main.customerMergeInput | plain
 customer_settings.go:274 main.server.createCustomerTaxonomy -> store.SQLiteStore.MutateWorkspace "customer_taxonomy.created" "POST /api/customer-statuses", "POST /api/customer-tiers" | main.customerTaxonomyInput | plain
 customer_settings.go:321 main.server.updateCustomerTaxonomy -> store.SQLiteStore.MutateWorkspace "customer_taxonomy.updated" "PATCH /api/customer-statuses/{id}", "PATCH /api/customer-tiers/{id}" | main.customerTaxonomyInput | plain
 customer_settings.go:378 generic unchangedEdit | domain.CustomerStatus | sized time.Time
@@ -1363,16 +1363,17 @@ scim_audit.go:47 main.server.recordSCIMAudit -> store.SQLiteStore.MutateWorkspac
 scim_patch.go:415 generic scimPatchTypedList | store.SCIMTypedItem | plain
 scim_patch.go:440 generic scimPatchTypedList | store.SCIMTypedItem | plain
 scim_patch.go:442 generic scimPatchTypedList | store.SCIMAddress | plain
-scoped_access.go:179 store.SQLiteStore.MutateWorkspaceScoped -> store.SQLiteStore.MutateWorkspace | any | dynamic
-scoped_access.go:181 store.SQLiteStore.MutateWorkspaceScoped -> store.SQLiteStore.MutateWorkspaceScopedWithAggregate | any | dynamic
-scoped_access.go:188 store.SQLiteStore.MutateWorkspaceScopedWithAggregate -> store.SQLiteStore.MutateWorkspaceWithAggregate | any | dynamic
-scoped_access.go:190 store.SQLiteStore.MutateWorkspaceScopedWithAggregate -> store.SQLiteStore.mutateWorkspaceScopedWithAggregate | any | dynamic
-scoped_access.go:209 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.metadataOnlyMutation | any | dynamic
-scoped_access.go:210 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.metadataTeamMutation | any | dynamic
-scoped_access.go:411 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.applyMetadataOrdinalProfile | any | dynamic
-scoped_access.go:590 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.encodeMetadataMutationPayload | any | dynamic
-scoped_access.go:623 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.prepareMetadataAggregatePublication | json.RawMessage | sized json.RawMessage
-scoped_access.go:889 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.publishMutation | domain.DomainEvent | sized json.RawMessage, time.Time
+scoped_access.go:1110 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.publishMutation | domain.DomainEvent | sized json.RawMessage, time.Time
+scoped_access.go:176 store.SQLiteStore.MutateWorkspaceScoped -> store.SQLiteStore.MutateWorkspace | any | dynamic
+scoped_access.go:201 store.SQLiteStore.MutateWorkspaceScoped -> store.SQLiteStore.MutateWorkspaceScopedWithAggregate | any | dynamic
+scoped_access.go:205 store.SQLiteStore.MutateWorkspaceScoped -> store.SQLiteStore.MutateWorkspace | any | dynamic
+scoped_access.go:212 store.SQLiteStore.MutateWorkspaceScopedWithAggregate -> store.SQLiteStore.MutateWorkspaceWithAggregate | any | dynamic
+scoped_access.go:214 store.SQLiteStore.MutateWorkspaceScopedWithAggregate -> store.SQLiteStore.mutateWorkspaceScopedWithAggregate | any | dynamic
+scoped_access.go:239 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.metadataOnlyMutation | any | dynamic
+scoped_access.go:240 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.metadataTeamMutation | any | dynamic
+scoped_access.go:540 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.applyMetadataOrdinalProfile | any | dynamic
+scoped_access.go:772 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.encodeMetadataMutationPayload | any | dynamic
+scoped_access.go:811 store.SQLiteStore.mutateWorkspaceScopedWithAggregate -> store.SQLiteStore.prepareMetadataAggregatePublication | json.RawMessage | sized json.RawMessage
 scoped_mutation.go:193 store.SQLiteStore.mutateScoped -> store.prepareDocumentRecordMutation | any | dynamic
 scoped_mutation.go:362 store.SQLiteStore.mutateScoped -> store.SQLiteStore.verifyMutationCallback | any | dynamic
 scoped_mutation.go:411 store.SQLiteStore.mutateScoped -> store.enrichRealtimePayload | []byte | plain
