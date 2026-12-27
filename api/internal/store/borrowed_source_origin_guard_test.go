@@ -224,7 +224,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Only a matching pinned reader supplies an epoch. Policy reads and final live checks remain independent.
 		// Windowed inbox pages share a reader through source and actor lookups.
 		// The page releases its own reader before the caller checks access again.
-		"notification_query.go":  "bb0f41809f49b461dc6fee60bdd4b808ab8df4fb6aa164c22ed46e9ce44348a2",
+		"notification_query.go":  "e14af0a2c2d21e658b567bb957b420de11a5cea5c470058c429eb5de185b4849",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "571a896b7bf4f7a9dbf212700037599ca331cf17b48697f360b398667b0a7e41",

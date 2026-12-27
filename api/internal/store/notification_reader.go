@@ -102,6 +102,14 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 		bindings = slices.Concat(rows.prefixArgs, rows.args, keyArgs)
 	}
 	statementArgs := slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	var unreadSQL string
+	var unreadArgs []any
+	if count {
+		where, unreadArgs = s.notificationWhere(q, "readAt")
+		unreadSQL = "SELECT 0,n.id,n.created_at," + notificationJudged + "," + notificationSource + rows.from + where + rows.open()
+		statement += " UNION ALL " + unreadSQL
+		statementArgs = slices.Concat(statementArgs, unreadArgs, rows.args)
+	}
 	// Try the larger window only if the first filled at least a quarter of the page.
 	first := (3*size + 1) / 2
 	for attempt, width := range [...]int{first, 2 * size, 0} {
@@ -112,24 +120,21 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 		if keys && width > 0 {
 			query, values = keySQL, slices.Concat(bindings, []any{width, attempt * first}, args)
 		}
-		if count && attempt == 0 {
-			where, unreadArgs := s.notificationWhere(q, "readAt")
-			query += " UNION ALL SELECT 0,n.id,n.created_at," + notificationJudged + "," + notificationSource + rows.from + where + rows.open()
-			values = slices.Concat(values, unreadArgs, rows.args)
-		}
 		batch, scanned, n, other, err := s.scanNotificationPage(ctx, query, values)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		if attempt == 0 {
-			unread, sources = n, other
-		}
 		if !keys || width == 0 {
-			page = batch
+			page, unread, sources = batch, n, other
 			break
 		}
 		page = append(page, batch[:min(len(batch), size-len(page))]...)
 		if len(page) == size || scanned < width {
+			if count {
+				if _, _, unread, sources, err = s.scanNotificationPage(ctx, rows.prefix+unreadSQL, slices.Concat(rows.prefixArgs, unreadArgs, rows.args)); err != nil {
+					return nil, 0, nil, err
+				}
+			}
 			break
 		}
 	}

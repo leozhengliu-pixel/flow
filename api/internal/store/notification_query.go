@@ -136,7 +136,7 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 		var windows bool
 		if (s.dialect == "mysql" || s.dialect == "postgres") && q.ID == "" && !q.PendingDesktop {
 			// The size probe only chooses a plan. It supplies no rows to the page.
-			probe := "SELECT TRUE FROM " + s.notificationOwnerTable() + " WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? ORDER BY n.created_at,n.id LIMIT 1 OFFSET 1000"
+			probe := "SELECT TRUE FROM " + s.notificationOwnerTable() + " WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? LIMIT 1 OFFSET 1000"
 			if err := s.db.QueryRowContext(ctx, probe, q.Workspace, q.UserID).Scan(&windows); err != nil && err != sql.ErrNoRows {
 				return NotificationPage{}, err
 			}
