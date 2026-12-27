@@ -121,6 +121,11 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	// A cold facade owns the access policy. Its parent shares this SQL
+	// snapshot and owns the installed sources and recovery work budget.
+	if s.coldParent != nil {
+		s = s.coldParent
+	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	read, err := newProjectDirectoryQueryRead(ctx, s, query)
 	if err != nil {
