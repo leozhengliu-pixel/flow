@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bootstrap and resource window retries stop if the workspace address now belongs to a different workspace.
 - Sync manifests now report project and initiative revisions from the same snapshot.
 - Sync clients now receive a two-second retry delay when a response exceeds the page budget or a database read fails unexpectedly.
 - Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.

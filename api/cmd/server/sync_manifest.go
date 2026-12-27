@@ -72,6 +72,10 @@ func (s *server) syncAccess(w http.ResponseWriter, r *http.Request) (store.Acces
 		}
 		return store.AccessContext{}, false
 	}
+	if installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry); installed != nil && installed.workspaceID != "" && installed.workspaceID != access.WorkspaceID {
+		writeSyncError(w, store.ErrAuthForbidden)
+		return store.AccessContext{}, false
+	}
 	return access, true
 }
 

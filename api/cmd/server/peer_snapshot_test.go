@@ -555,6 +555,34 @@ func TestInstalledBootstrapDeliveryIdentity(t *testing.T) {
 	}
 }
 
+func TestInstalledReadRetryWorkspace(t *testing.T) {
+	t.Run("records", func(t *testing.T) {
+		checkResourceWindowInstalledRetry(t, "/api/sync/records?surface=resource-window&kind=projects", "replacement")
+	})
+	t.Run("trash", func(t *testing.T) {
+		checkResourceWindowInstalledRetry(t, "/api/resource-windows/trash", "replacement")
+	})
+	t.Run("standalone bootstrap", func(t *testing.T) {
+		f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+		const path = "/api/issue-records/bootstrap"
+		mux := http.NewServeMux()
+		calls := 0
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				replacePeerWorkspace(t, initiativeLinkFixture{scalePlatformFixture: f, key: f.data.Workspace.URLKey})
+				if !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+					t.Fatal("missing bootstrap retry")
+				}
+			}
+		})
+		w := serveWorkspaceReadRetry(f.service, mux, scaleSmallReadRequest(f, path))
+		if calls != 1 || w.Code != http.StatusForbidden {
+			t.Fatalf("calls=%d status=%d", calls, w.Code)
+		}
+	})
+}
+
 func TestResourceWindowManifestInstalledRetry(t *testing.T) {
 	checkResourceWindowInstalledRetry(t, "/api/sync/manifest?surface=resource-window",
 		"installed", "snapshot", "key", "application", "replacement", "snapshot replacement")

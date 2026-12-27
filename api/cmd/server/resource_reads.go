@@ -68,6 +68,10 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		}
 		return domain.Bootstrap{}, "", access, false
 	}
+	if r.Context().Value(installedReadKey{}) != nil && data.Workspace.ID != access.WorkspaceID {
+		writeSyncError(w, store.ErrAuthForbidden)
+		return domain.Bootstrap{}, "", access, false
+	}
 	if !s.authDisabled {
 		store.OmitAdminPrivateTeamsFromDirectory(&data)
 	}
