@@ -65,7 +65,8 @@ export class RealtimeEventQueue {
     if (entityKey) {
       const last = this.items.findLastIndex(item => supersedingEntityKey(item.event) === entityKey)
       const previous = this.items[last]
-      if (previous && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
+      // A worker announcement cannot replace a project edit that may notify the viewer.
+      if (previous && (!event.payload?.progressHistory || previous.event.payload?.progressHistory) && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)

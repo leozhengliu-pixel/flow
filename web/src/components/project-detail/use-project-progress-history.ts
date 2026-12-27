@@ -45,7 +45,7 @@ async function loadHistory(workspace: string, project: string, from: string, sig
   }
 }
 
-export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string) {
+export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string, paged = false) {
   const key = workspace && start ? JSON.stringify([workspace, viewer, project, start, revision]) : undefined
   const [result, setResult] = useState<HistoryResult>()
   const [refresh, setRefresh] = useState(0)
@@ -73,12 +73,13 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
   }, [key, project, workspace])
   useEffect(() => {
     if (!workspace || !key || !start) return
-    const cached = cache.get(key)
+    // Paged revisions omit individual edits. Reopening must recover a missed worker event.
+    const cached = paged ? undefined : cache.get(key)
     const controller = new AbortController()
     const request = cached ? Promise.resolve(cached) : loadHistory(workspace, project, start, controller.signal)
     void request.then(history => {
       if (controller.signal.aborted) return
-      if (!cached) cache.set(key, history)
+      if (!paged && !cached) cache.set(key, history)
       setResult({ key, refresh, history })
     }).catch(error => {
       if (controller.signal.aborted) return
@@ -89,7 +90,7 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       setResult(shown => outage && shown?.key === key && shown.refresh === refresh && 'history' in shown ? shown : { key, refresh, error: true })
     })
     return () => controller.abort()
-  }, [key, project, refresh, start, update, workspace])
+  }, [key, paged, project, refresh, start, update, workspace])
   if (!key) return { loading: false }
   if (result?.key !== key || result.refresh !== refresh) return { loading: true }
   return 'history' in result ? { loading: false, history: result.history } : { loading: false, error: true }
