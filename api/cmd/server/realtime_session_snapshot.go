@@ -250,39 +250,52 @@ func (s *server) sessionDocumentPresence(r *http.Request, session *realtimeSessi
 	return filtered, point.Validate(ctx)
 }
 
+// sessionPresenceRoster filters one roster for the session. A stale answer
+// means that it must be filtered again, a refusal ends the stream.
+func (s *server) sessionPresenceRoster(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
+	access, err := s.resolveSyncAccess(r)
+	if err != nil {
+		return event, false, err
+	}
+	if access.WorkspaceID != session.workspaceID {
+		return event, false, store.ErrAuthForbidden
+	}
+	data, query, err := access.RealtimePolicy()
+	if err != nil {
+		return event, false, err
+	}
+	projected, visible, err := s.projectPresenceRoster(r, event, data, query)
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		// Only a still-authorized session should retry the changed roster.
+		if refusal := s.freshStreamCredentialError(r.Context()); refusal != nil {
+			return event, false, refusal
+		}
+		return event, false, store.ErrEventAccessStale
+	}
+	if err != nil {
+		return event, false, err
+	}
+	if err = s.issueReadCredentialValid(r.Context(), r); err != nil {
+		return event, false, err
+	}
+	if err = access.Validate(r.Context()); err != nil {
+		return event, false, err
+	}
+	return projected, visible, nil
+}
+
 // writeSharedEventFrame already tried the common projection. Session
 // streams never negotiate summaries, so use the dedicated projections once.
 func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
 	if event.Type == "presence.updated" {
-		access, err := s.resolveSyncAccess(r)
-		if err != nil {
-			return event, false, err
-		}
-		if access.WorkspaceID != session.workspaceID {
-			return event, false, store.ErrAuthForbidden
-		}
-		data, query, err := access.RealtimePolicy()
-		if err != nil {
-			return event, false, err
-		}
-		projected, visible, err := s.projectPresenceRoster(r, event, data, query)
-		if errors.Is(err, store.ErrResourceAccessChanged) {
-			// Only a still-authorized session should retry the changed roster.
-			if refusal := s.freshStreamCredentialError(r.Context()); refusal != nil {
-				return event, false, refusal
+		// Any concurrent edit moves the revision this roster was checked
+		// against. Filter it again from current access before giving up.
+		for attempt := 1; ; attempt++ {
+			projected, visible, err := s.sessionPresenceRoster(r, session, event)
+			if !errors.Is(err, store.ErrEventAccessStale) || attempt == syncAccessAttempts || r.Context().Err() != nil {
+				return projected, visible, err
 			}
-			return event, false, store.ErrEventAccessStale
 		}
-		if err != nil {
-			return event, false, err
-		}
-		if err = s.issueReadCredentialValid(r.Context(), r); err != nil {
-			return event, false, err
-		}
-		if err = access.Validate(r.Context()); err != nil {
-			return event, false, err
-		}
-		return projected, visible, nil
 	}
 	check := func() (store.EventSourceVersion, string, error) {
 		// Personal events use the viewer's identity. Inbox rows also check

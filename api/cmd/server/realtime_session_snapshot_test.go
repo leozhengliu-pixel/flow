@@ -686,27 +686,53 @@ func TestRealtimeSessionSignInResponse(t *testing.T) {
 func TestRealtimeSessionRosterRetry(t *testing.T) {
 	p := newSyncChangesPair(t)
 	ws, team := p.data.Workspace, p.data.Teams[0].ID
-	doc := authRequest[domain.Document](t, p.admin, http.MethodPost, p.host.URL+"/api/documents", map[string]any{"title": "Notes", "teamIds": []string{team}}, ws.URLKey, http.StatusCreated)
+	document := func(team string) string {
+		return authRequest[domain.Document](t, p.admin, http.MethodPost, p.host.URL+"/api/documents", map[string]any{"title": "Notes", "teamIds": []string{team}}, ws.URLKey, http.StatusCreated).ID
+	}
+	open, restricted := document(team), document(p.private)
+	issue := authRequest[domain.Issue](t, p.admin, http.MethodPost, p.host.URL+"/api/issues", map[string]any{"title": "Before", "teamId": team}, ws.URLKey, http.StatusCreated)
 	_, other := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Other member", idgen.New("other-")+"@example.test", "member", team)
 	handler := newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []string{"other-role", "logout", "removed"} {
-		t.Run(change, func(t *testing.T) {
+	for _, test := range []struct {
+		change                   string
+		delivered, hidden, retry bool
+	}{
+		// An unrelated edit moves the revision, not what the viewer may see.
+		{change: "issue-title", delivered: true},
+		{change: "other-role", delivered: true},
+		{change: "left-team", delivered: true, hidden: true},
+		{change: "issue-title-each-time", retry: true},
+		{change: "logout"},
+		{change: "removed"},
+	} {
+		t.Run(test.change, func(t *testing.T) {
 			member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+			if err := p.repository.SetTeamMembership(t.Context(), ws.ID, p.private, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			var sent, changed atomic.Bool
+			var sent atomic.Bool
+			var changes atomic.Int32
 			ctx = store.WithSQLStatementObserver(ctx, func(string) {
-				if !sent.Load() || !calledFrom("validatePointRead") || !changed.CompareAndSwap(false, true) {
+				if !sent.Load() || !calledFrom("validatePointRead") {
+					return
+				}
+				if n := changes.Add(1); n > 1 && test.change != "issue-title-each-time" {
 					return
 				}
 				// Commit on the writer just before the live roster checks its epoch.
 				var err error
-				switch change {
+				switch test.change {
+				case "issue-title", "issue-title-each-time":
+					authRequest[domain.Issue](t, p.admin, http.MethodPatch, p.host.URL+"/api/issues/"+issue.ID, map[string]any{"title": idgen.New("After ")}, ws.URLKey, http.StatusOK)
 				case "other-role":
 					err = p.repository.UpdateMemberRole(t.Context(), ws.ID, other.ID, "admin")
+				case "left-team":
+					err = p.repository.SetTeamMembership(t.Context(), ws.ID, p.private, user.ID, "", false)
 				case "logout":
 					authRequest[any](t, member, http.MethodPost, p.host.URL+"/api/auth/logout", nil, "", http.StatusNoContent)
 				case "removed":
@@ -722,19 +748,29 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 				req.AddCookie(cookie)
 			}
 			rec := httptest.NewRecorder()
+			var received atomic.Bool
 			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
 				if sent.CompareAndSwap(false, true) {
-					payload := mustJSON(t, map[string]any{"presence": []domain.Presence{{ClientID: "reader", DocumentID: doc.ID}}})
-					p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "roster-" + change, Type: "presence.updated", Payload: payload, CreatedAt: time.Now().UTC()})
+					payload := mustJSON(t, map[string]any{"presence": []domain.Presence{{ClientID: "in-open", DocumentID: open}, {ClientID: "in-restricted", DocumentID: restricted}}})
+					p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "roster-" + test.change, Type: "presence.updated", Payload: payload, CreatedAt: time.Now().UTC()})
+				} else if strings.Contains(rec.Body.String(), "presence.updated") {
+					received.Store(true)
+					cancel()
 				}
 			}}
 			handler.ServeHTTP(w, req)
 			body := rec.Body.String()
-			if !changed.Load() || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, "presence.updated") {
-				t.Fatal("expected the stream to close during live roster validation")
+			if changes.Load() == 0 || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) {
+				t.Fatalf("roster was not checked: changes=%d error=%v", changes.Load(), ctx.Err())
 			}
-			if strings.Contains(body, "retry:") != (change == "other-role") {
-				t.Fatalf("unexpected retry decision after %s", change)
+			if received.Load() != test.delivered || strings.Contains(body, "presence.updated") != test.delivered {
+				t.Fatalf("roster delivered=%v, want %v", received.Load(), test.delivered)
+			}
+			if test.delivered && (!strings.Contains(body, "in-open") || strings.Contains(body, "in-restricted") == test.hidden) {
+				t.Fatal("roster does not match the viewer's current access")
+			}
+			if strings.Contains(body, "retry:") != test.retry {
+				t.Fatalf("unexpected retry decision after %s", test.change)
 			}
 		})
 	}
