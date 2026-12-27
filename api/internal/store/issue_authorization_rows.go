@@ -503,13 +503,7 @@ func (r *IssueWriteAuthorizationRead) issueRow(ctx context.Context, tx *sqlTx, h
 	return issue, nil
 }
 
-// IssueParentReadFailureForTesting keys a request-local parent read fault.
-type IssueParentReadFailureForTesting struct{}
-
 func (r *IssueWriteAuthorizationRead) parentHeader(ctx context.Context, tx *sqlTx, reference string) (domain.Issue, error) {
-	if fail, ok := ctx.Value(IssueParentReadFailureForTesting{}).(func(string) bool); ok && fail(reference) {
-		return domain.Issue{}, ErrDatabaseUnavailable
-	}
 	for _, selection := range []struct {
 		from, where string
 		value       string

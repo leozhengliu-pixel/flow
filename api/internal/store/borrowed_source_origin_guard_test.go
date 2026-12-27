@@ -321,7 +321,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "722b170b93445377ff750c448329efafa9771ebd216eee56aa33a096edf825b0",
-		"issue_authorization_rows.go":      "9573010f982612c9ebce61e60551b3d958d37ff8ef2d2c8701576af932ce9ab9",
+		"issue_authorization_rows.go":      "96309b30adc431f15f16de596364bb637977ec8f45a594f88980c7b26439849c",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
 		// rows of the request's own snapshot and never the installed source.
