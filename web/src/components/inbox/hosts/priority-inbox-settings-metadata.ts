@@ -118,21 +118,27 @@ export function defaultPriorityInboxRuleState(): PriorityInboxRuleState {
 
 export function readPriorityInboxRuleState(): PriorityInboxRuleState {
   const defaults = defaultPriorityInboxRuleState()
-  if (typeof window === 'undefined') return defaults
+  return { ...defaults, ...readPriorityInboxOverrides() }
+}
+
+export function readPriorityInboxOverrides(): Partial<PriorityInboxRuleState> {
   try {
     const raw = window.localStorage.getItem(PRIORITY_INBOX_RULES_STORAGE_KEY)
-    if (!raw) return defaults
-    const parsed = JSON.parse(raw) as Partial<PriorityInboxRuleState>
-    return { ...defaults, ...parsed }
+    const saved = JSON.parse(raw ?? '{}')
+    const changes = PRIORITY_INBOX_RULE_GROUPS.filter(({ id, defaultEnabled }) =>
+      typeof saved[id] === 'boolean' && (saved[id] !== defaultEnabled || saved.edited?.includes(id)))
+    return Object.fromEntries(changes.map(({ id }) => [id, saved[id]]))
   } catch {
-    return defaults
+    return {}
   }
 }
 
 export function writePriorityInboxRuleState(state: PriorityInboxRuleState) {
   if (typeof window === 'undefined') return
   try {
-    window.localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify(state))
+    const previous = readPriorityInboxOverrides()
+    const edited = PRIORITY_INBOX_RULE_GROUPS.filter(({ id, defaultEnabled }) => id in previous || state[id] !== defaultEnabled).map(group => group.id)
+    window.localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify({ ...state, edited }))
   } catch {
     // Private mode / quota — in-memory callers still hold the value.
   }

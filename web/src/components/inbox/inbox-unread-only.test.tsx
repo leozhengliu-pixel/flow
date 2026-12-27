@@ -7,9 +7,19 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { inboxUnread } from '@/lib/inbox-unread'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
-import type { Notification, NotificationList } from '@/types/flow'
+import type { CodeReview, Notification, NotificationList } from '@/types/flow'
 
+import { defaultPriorityInboxRuleState, writePriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, type PriorityInboxRuleId } from './hosts'
 import { InboxAppPage } from './inbox-app-page'
+
+const tabCounts = vi.hoisted(() => vi.fn())
+vi.mock('./inbox-page', async original => {
+  const { InboxPage } = await original<typeof import('./inbox-page')>()
+  return { InboxPage: (props: Parameters<typeof InboxPage>[0]) => {
+    tabCounts(props.tabCounts)
+    return <InboxPage {...props} />
+  } }
+})
 
 vi.mock('@/lib/api', async original => ({
   ...await original<typeof import('@/lib/api')>(),
@@ -45,9 +55,9 @@ function list(notifications: Notification[]): NotificationList {
   return { notifications, unreadCount: notifications.filter(item => !item.readAt).length }
 }
 
-function renderInbox() {
+function renderInbox(reviews: CodeReview[] = []) {
   const noop = vi.fn(async () => undefined)
-  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews: [], comments: {}, userSettings: {} })
+  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
   const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
     <I18nProvider><TooltipProvider>
       <InboxAppPage activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
@@ -285,4 +295,81 @@ it('keeps an existing Settings choice when there is no saved Inbox switch', asyn
   const { toggle } = await renderSettings({ priorityInbox: true })
   expect(toggle).toBeChecked()
   expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true })
+})
+
+const notice = (type: string, category: Notification['category'], sourceType = 'issue', id = type) => notification(
+  id, sourceType === 'issue' ? 'issue-1' : '', READ_AT,
+  { type, category, sourceType, sourceId: id, projectId: sourceType === 'project' ? 'project-1' : undefined },
+)
+const priority = [
+  notice('assignment', 'assignments'), notice('mention', 'mentions'), notice('comment', 'comments'),
+  notice('activity', 'subscriptions'), notice('activity', 'statusChanges', 'issue', 'status'),
+  notice('triage', 'triage'), notice('agentReply', 'comments'), notice('codingApproval', 'mentions'),
+  { ...notice('codeReview', 'mentions', 'codeReview'), reviewId: 'review' },
+  notice('issueReminder', 'reminders'), notice('projectReminder', 'reminders', 'project'),
+  notice('initiativeReminder', 'reminders', 'initiative'), notice('documentReminder', 'reminders', 'document'),
+  notice('projectUpdateReminder', 'reminders', 'project'), notice('projectUpdateDueReminder', 'reminders', 'project'),
+  notice('updateComment', 'updates', 'project'), notice('updateReaction', 'updates', 'project'),
+  notice('documentMention', 'mentions', 'document'), notice('documentCommentMention', 'mentions', 'document'),
+  notice('documentNewComment', 'comments', 'document'), notice('documentThreadResolved', 'comments', 'document'),
+  notice('documentCommentReaction', 'reactions', 'document'), notice('workflow', 'loops'),
+  notice('welcomeMessage', 'updates', 'workspace'), notice('announcement', 'updates', 'workspace'),
+]
+const ordinary = [
+  other, notice('pulseSummary', 'pulse', 'pulse'), notice('workflow', 'loops', 'workflow', 'unresolved'),
+  ...['documentChanges', 'documentMoved', 'documentDeleted', 'documentRestored', 'documentAddedAsOwner', 'documentRemovedAsOwner']
+    .map(type => notice(type, 'documents', 'document')),
+  ...['documentSubscribed', 'documentUnsubscribed'].map(type => notice(type, 'subscriptions', 'document')),
+]
+
+async function expectTabs(moved: string[] = [], added: string[] = []) {
+  priorityOn()
+  const all = [...priority, ...ordinary]
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(all))
+  const view = renderInbox([{ id: 'review', title: 'Review', slugId: 'review', status: 'open' } as CodeReview])
+  const expected = [...priority.map(item => item.id).filter(id => !moved.includes(id)), ...added]
+  const rows = () => Array.from(view.container.querySelectorAll('[data-notification-id]'), el => el.getAttribute('data-notification-id')).sort()
+  await screen.findByRole('list')
+  expect(rows()).toEqual(expected.sort())
+  expect(tabCounts).toHaveBeenLastCalledWith({ priority: expected.length, other: all.length - expected.length })
+  view.change('other')
+  expect(rows()).toEqual(all.map(item => item.id).filter(id => !expected.includes(id)).sort())
+  view.unmount()
+}
+
+it('preserves every default classification with absent or previously saved default rules', async () => {
+  await expectTabs()
+  localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify(defaultPriorityInboxRuleState()))
+  await expectTabs()
+})
+
+it.each<[PriorityInboxRuleId, string[]]>([
+  ['assigned-to-you', ['assignment']],
+  ['mentions', ['mention', 'documentMention', 'documentCommentMention', 'codingApproval']],
+  ['replies', ['comment', 'agentReply', 'documentNewComment']],
+  ['triage-responsibility', ['triage']],
+  ['subscribed-issue-activity', ['activity', 'status']],
+  ['project-updates', ['updateComment', 'updateReaction']],
+  ['update-reminders', ['projectUpdateReminder', 'projectUpdateDueReminder']],
+  ['reviews', ['codeReview']],
+])('limits a saved change to %s to its own notifications', async (id, moved) => {
+  localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify({ ...defaultPriorityInboxRuleState(), [id]: false }))
+  await expectTabs(moved)
+})
+
+it('keeps explicit resolved thread choices separate from replies', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'resolved-threads': true })
+  await expectTabs()
+  writePriorityInboxRuleState(defaultPriorityInboxRuleState())
+  await expectTabs(['documentThreadResolved'])
+})
+
+it('applies document activity only to document changes', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'document-activity': true })
+  await expectTabs([], ordinary.filter(item => item.category === 'documents').map(item => item.id))
+})
+
+it('keeps project subscriptions separate from issue and document subscriptions', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'subscribed-project-activity': true })
+  await expectTabs()
 })

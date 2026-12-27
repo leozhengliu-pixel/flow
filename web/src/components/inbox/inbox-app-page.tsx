@@ -21,9 +21,9 @@ import {
   ProjectUpdatesInboxView,
   classifyInboxHost,
   notificationTypeMatchesPriorityRules,
-  readPriorityInboxRuleState,
 } from './hosts'
 
+import { defaultPriorityInboxRuleState, readPriorityInboxOverrides, type PriorityInboxRuleId } from './hosts/priority-inbox-settings-metadata'
 import { type InboxFilterCondition, type InboxFilterOptions } from './inbox-filter-builder'
 import { INBOX_NOTIFICATION_TYPE_OPTIONS, INBOX_REVIEW_STATUS_OPTIONS, normalizeInboxFilters } from './inbox-filter-types'
 import { inboxActorOptions, inboxNotificationCategory, matchesInboxFilter as notificationMatchesFilter } from './inbox-filter-model'
@@ -44,11 +44,20 @@ import { WorkspaceWelcomeInboxView } from './hosts/workspace-welcome-inbox-view'
 import { issuePath } from '@/lib/app-routes'
 import { documentNotificationKind, documentNotificationLine, isDocumentNotification, notificationDocument } from './hosts/document-inbox-model'
 
+const priorityRule: Record<string, PriorityInboxRuleId> = {
+  assignment: 'assigned-to-you', triage: 'triage-responsibility', activity: 'subscribed-issue-activity', codeReview: 'reviews',
+  mention: 'mentions', documentMention: 'mentions', documentCommentMention: 'mentions', codingApproval: 'mentions',
+  comment: 'replies', agentReply: 'replies', documentNewComment: 'replies', documentThreadResolved: 'resolved-threads',
+  projectUpdateReminder: 'update-reminders', projectUpdateDueReminder: 'update-reminders', documents: 'document-activity',
+  updateComment: 'project-updates', updateReaction: 'project-updates', project: 'project-updates', subscriptions: 'subscribed-project-activity',
+}
+
 interface InboxProjection extends InboxNotificationRowData {
   issueId: string
   sourceType: 'comment' | 'activity'
   sourceId: string
   notificationType: string
+  priorityOverride?: boolean
   actorId: string
   snoozedUntil?: string
   projectId?: string
@@ -815,7 +824,10 @@ function projectInbox(data: BootstrapData, t: (source: string) => string): Inbox
       ...finishedSessionTarget(data, notification),
     }]
   })
-  return rows.map(row => ({ ...row, teamIds: inboxRowTeamIds(row, data) }))
+  const changes = readPriorityInboxOverrides()
+  const overrides = new Map(data.notifications.map(({ id, type, category, sourceType }) =>
+    [id, changes[priorityRule[category === 'documents' || (sourceType === 'project' && category === 'subscriptions') ? category : type]]]))
+  return rows.map(row => ({ ...row, priorityOverride: overrides.get(row.id), teamIds: inboxRowTeamIds(row, data) }))
 }
 
 /** Team membership for the Team filter: the issue's team, the project's teams, or the initiative's teams. */
@@ -941,7 +953,8 @@ function notificationVisibleForDisplay(notification: InboxProjection, display: I
 /** Priority membership follows LS-0715 rule groups when Priority inbox is on. */
 function matchesInboxTab(notification: InboxProjection, tab: InboxTab) {
   if (tab === 'all') return true
-  const rules = readPriorityInboxRuleState()
+  if (notification.priorityOverride !== undefined) return notification.priorityOverride === (tab === 'priority')
+  const rules = defaultPriorityInboxRuleState()
   const otherTypes = ['reaction', 'reactions', 'subscription', 'subscriptions', 'pulse', 'apps', 'integration', 'customerRequest', 'customerRequests', 'document', 'documents', 'loop', 'loops', 'system']
   const priority = notificationTypeMatchesPriorityRules(notification.notificationType, notification.kind, rules)
     || (!otherTypes.includes(notification.notificationType)
