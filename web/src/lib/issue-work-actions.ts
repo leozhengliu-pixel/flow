@@ -1,3 +1,5 @@
+import { isIssueInTriage } from '@/components/triage/triage-model'
+import { viewerCanEditIssue } from '@/lib/issue-edit-access'
 import { renderCodingPrompt, type CodingPromptIssue } from '@/lib/coding-tools'
 import type { BootstrapData,Issue,IssueUpdateInput,WorkflowState } from '@/types/flow'
 import { teamWorkflowStates } from '@/lib/team-workflow'
@@ -37,6 +39,8 @@ export async function copyIssueForWork(text:string,kind:'branch'|'prompt',issue:
 export async function startIssueForWork(kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:(input:IssueUpdateInput)=>Promise<unknown>):Promise<WorkflowState|undefined> {
   const preferences=data?.userSettings?.[data.viewer.id]
   if (!(kind==='branch'?preferences?.gitBranchMoveStarted:preferences?.codingToolMoveStarted)||!data||['started','completed','canceled'].includes(issue.state.type))return undefined
+  if (issue.archivedAt || data.trash?.some(item=>item.resourceType==='issue' && item.resourceId===issue.id)) return
+  if (isIssueInTriage(issue,data.teamSettings) || !viewerCanEditIssue(issue,data)) return
   const started=teamWorkflowStates(data,issue.team.id).find(state=>state.type==='started')
   if(!started)return undefined
   try{await onUpdate({stateId:started.id})}catch{throw new Error('Copied, but the issue status could not be updated')}

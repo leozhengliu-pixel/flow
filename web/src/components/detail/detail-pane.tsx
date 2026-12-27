@@ -115,7 +115,7 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const canEditIssue=viewerCanEditIssue(issue,data)
   const openProperty=(property:string)=>{const trigger=[...viewRef.current?.querySelectorAll<HTMLButtonElement>(`button[data-property="${property}"]`)??[]].find(button=>button.getClientRects().length>0);trigger?.click()}
   const copyShortcut=(value:string,branch=false)=>{
-    const copied=branch?copyIssueForWork(value,'branch',issue,data,onUpdate,{skipMove:!!issue.archivedAt}):navigator.clipboard.writeText(value)
+    const copied=branch?copyIssueForWork(value,'branch',issue,data,onUpdate):navigator.clipboard.writeText(value)
     void copied.then(()=>toast.success(t('Copied to clipboard'))).catch(()=>toast.error(t('Could not write to clipboard')))}
   useFlowHotkeys({
     A:()=>openProperty('assignee'), S:()=>openProperty('status'), P:()=>openProperty('priority'), L:()=>openProperty('labels'),

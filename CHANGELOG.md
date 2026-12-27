@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Branch and prompt copies now check issue status, triage and edit access before starting work.
 - The agent switch and overview now use the same workspace preference as the sidebar.
 - Review comments follow the current coding session preference when sending a comment to an agent.
 - Enabling coding sessions takes effect on the next issue without waiting for the status cache to expire.
