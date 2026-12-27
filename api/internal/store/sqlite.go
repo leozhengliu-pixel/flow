@@ -3170,7 +3170,9 @@ func (s *SQLiteStore) CancelWorkspaceDeletion(ctx context.Context, workspaceKey 
 	ctx = WithColdWork(ctx, "cancel workspace deletion")
 	var updated domain.Workspace
 	err := s.withDeletionLock(ctx, workspaceKey, func() error {
-		if data, ok := s.BootstrapFor(workspaceKey); ok {
+		if data, ok, err := s.WorkspaceMetadataFieldsContext(ctx, workspaceKey); err != nil {
+			return err
+		} else if ok {
 			if started, err := s.workspacePurgeStarted(ctx, data.Workspace.ID); err != nil {
 				return err
 			} else if started {

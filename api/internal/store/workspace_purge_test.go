@@ -923,3 +923,83 @@ func TestWorkspacePurgePostgresUpdatedRow(t *testing.T) {
 		t.Fatal("updated upload still present", err)
 	}
 }
+
+func TestWorkspacePurgeMetadataRecovery(t *testing.T) {
+	repo, data := notificationStateScaleStore(t)
+	ctx, ws := t.Context(), data.Workspace.URLKey
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "fixture"), ws, "test.connection", "", nil, func(b *domain.Bootstrap) error {
+		b.IntegrationConnections = append(b.IntegrationConnections, domain.IntegrationConnection{ID: "connection", Provider: "test"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", testSecretKey('p'))
+	id := ConnectorSecretID(ws, "provider", "connection")
+	if err := repo.PutConnectorSecret(ctx, id, []byte("fixture"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal("seed credential")
+	}
+	t.Cleanup(func() { _ = repo.DeleteConnectorSecret(context.Background(), id) })
+	if _, err := repo.ScheduleWorkspaceDeletion(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := repo.BeginWorkspacePurge(ctx, ws, time.Now())
+	if err != nil || !started {
+		t.Fatalf("start purge: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := repo.db.ExecContext(context.Background(), "DELETE FROM workspace_deletion_receipts WHERE workspace_id=?", data.Workspace.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := view.metadataResidency
+	r.requireCoverage = true
+	// Keep the installed identity. Restore the source as soon as the
+	// legacy read is refused, so a subsequent write can still run.
+	withoutSource := func(run func()) {
+		r.mu.Lock()
+		source := r.logical[ws]
+		delete(r.logical, ws)
+		r.mu.Unlock()
+		var once sync.Once
+		restore := func() {
+			once.Do(func() {
+				r.mu.Lock()
+				r.logical[ws] = source
+				r.mu.Unlock()
+			})
+		}
+		view.SetSkeletalReadObserverForTesting(func(string) { restore() })
+		defer view.SetSkeletalReadObserverForTesting(nil)
+		defer restore()
+		run()
+	}
+	checkCancel := func() {
+		if _, err := view.CancelWorkspaceDeletion(ctx, ws); !errors.Is(err, ErrWorkspacePurging) {
+			t.Errorf("cancel during purge: %v", err)
+		}
+	}
+	withoutSource(checkCancel)
+	checkCancel()
+	withoutSource(func() {
+		if _, err := view.WorkspaceCredentialSecretIDs(ctx, ws); err == nil {
+			t.Error("credential enumeration succeeded without a source")
+		}
+	})
+	ids, err := view.WorkspaceCredentialSecretIDs(ctx, ws)
+	if err != nil || !slices.Contains(ids, id) || len(slices.Compact(ids)) != len(ids) {
+		t.Fatal("expected unique connector IDs after recovery")
+	}
+	for _, want := range []int64{1, 0} {
+		if n, err := repo.DeleteConnectorSecrets(ctx, receipt.Target(), ids); err != nil || n != want {
+			t.Fatalf("deleted %d, want %d", n, want)
+		}
+	}
+	again, started, err := repo.BeginWorkspacePurge(ctx, ws, time.Now())
+	if err != nil || !started || again.RequestRef != receipt.RequestRef || again.Status != WorkspacePurgePurging {
+		t.Fatal("expected the original purge to resume")
+	}
+}

@@ -9,7 +9,7 @@
       "accessors": ["Bootstrap", "workspaces"],
       "temperature": "cold",
       "temperatureReason": "Compatibility field projection for legacy callers and tools.",
-      "callers": ["server/server.reviewActionData", "server/server.syncReview", "store/SQLiteStore.ReviewEditMetadata", "store/SQLiteStore.WorkspaceMetadataFields", "server/server.inviteLinkPreview", "server/server.discoverWorkspaceSSO", "server/server.finishIntegrationOAuth", "server/server.getSharedDashboard", "server/server.receiveEmailIntake", "server/server.mcpWorkspaceDataForTool", "server/server.mcpDocumentTarget", "server/server.visibleMCPCustomerRequests", "server/server.startCodingSessionFromTool", "server/server.codingTriggerRequestContext", "server/server.startReviewCodingSession", "server/server.settingsFields", "server/server.sendWelcomeMessage"]
+      "callers": ["server/server.reviewActionData", "server/server.syncReview", "store/SQLiteStore.ReviewEditMetadata", "store/SQLiteStore.WorkspaceMetadataFields", "server/server.inviteLinkPreview", "server/server.discoverWorkspaceSSO", "server/server.finishIntegrationOAuth", "server/server.getSharedDashboard", "server/server.receiveEmailIntake", "server/server.mcpWorkspaceDataForTool", "server/server.mcpDocumentTarget", "server/server.visibleMCPCustomerRequests", "server/server.startCodingSessionFromTool", "server/server.codingTriggerRequestContext", "server/server.startReviewCodingSession", "server/server.settingsFields", "server/server.sendWelcomeMessage", "store/SQLiteStore.CancelWorkspaceDeletion", "store/SQLiteStore.WorkspaceCredentialSecretIDs"]
     },
     "WorkspaceMetadataFields": {
       "owner": "P21",

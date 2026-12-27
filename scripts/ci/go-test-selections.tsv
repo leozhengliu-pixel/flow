@@ -4747,6 +4747,7 @@ dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspaceLockCommitAndRelease
 dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
+dialect	./internal/store	TestWorkspacePurgeMetadataRecovery
 dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
 dialect	./internal/store	TestWorkspacePurgePostgresUpdatedRow
