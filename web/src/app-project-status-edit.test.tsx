@@ -47,7 +47,7 @@ const stats = () => document.querySelector('.project-details-sidebar__stats')
 const chart = () => screen.getByTestId('completed')
 const inbox = () => screen.getByRole('link', { name: /^Inbox/ })
 
-async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, paged = true, idle = 0) {
+async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, paged = true, idle = 0, initialEstimate?: number) {
   await ProjectDetailPage.preload()
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -72,14 +72,14 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
   // Both groups stay populated. Only the first 100 started rows and their replacement are needed.
   const reference = { id: project.id, name: project.name, icon: project.icon, color: project.color }
   const rows = Array.from({ length: 101 }, (_, i) => makeIssue({
-    id: `issue-${i + 1}`, identifier: `TST-${i + 1}`, number: i + 1, title: `Task ${i + 1}`, project: reference, labels: [], version: 1,
+    id: `issue-${i + 1}`, identifier: `TST-${i + 1}`, number: i + 1, title: `Task ${i + 1}`, estimate: i ? undefined : initialEstimate, project: reference, labels: [], version: 1,
   }))
   const edited = { ...rows[0], state: completed, updatedAt, completedAt: updatedAt, version: 2 }
   if (!paged) {
     data.issues = rows.slice(0, 2)
     openProject.issueCount = 2
   }
-  const server = { total: openProject.issueCount, done: paged ? 100 : 0, historyDone: paged ? 100 : 0, unread: 0, extraPoints: 0, excluded: 0 }
+  const server = { total: openProject.issueCount, done: paged ? 100 : 0, historyDone: paged ? 100 : 0, unread: 0, extraPoints: (initialEstimate ?? 1) - 1, excluded: 0 }
   const complete = () => {
     rows.shift()
     server.done++
@@ -325,4 +325,17 @@ it('derives counts from all local issues in a small workspace', async () => {
   await deliver({ ...issueEvent, id: '42', type: 'issue.deleted', payload: { deleted: true } })
   expect(stats()).toHaveTextContent('Scope1Started1Completed0')
   expect(counts[summary]).toBeUndefined()
+})
+
+it.each([
+  { tab: 'overview', state: started }, { tab: 'overview', state: completed }, { tab: 'issues', state: started },
+] as const)('refreshes $tab chart scope after clearing an estimate outside bootstrap in $state.name', async ({ state, tab }) => {
+  const { rows, server, counts, history, deliver, issueEvent } = await openPage(tab, true, true, 0, 5)
+  expect(screen.getByTestId('scope')).toHaveTextContent('2004')
+  server.extraPoints = 0
+  const entity = { ...rows[0], state, estimate: undefined, version: 2, updatedAt: issueEvent.createdAt }
+  await deliver({ ...issueEvent, payload: { entity } })
+  await advance(4000)
+  expect(counts[history]).toBe(1)
+  expect(screen.getByTestId('scope')).toHaveTextContent('2000')
 })

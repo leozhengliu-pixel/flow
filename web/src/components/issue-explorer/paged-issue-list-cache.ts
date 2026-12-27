@@ -57,6 +57,8 @@ export function trimPagedIssueListCache(): void {
   }
 }
 
+export const unestimatedPageIds = (viewerId: string, workspaceKey?: string) => new Set([...cachedIssueLists.values()]
+  .flatMap(({ mounts, scope, state }) => mounts && scope.viewerId === viewerId && scope.workspaceKey === workspaceKey ? state.cache.records().filter(row => row.estimate == null).map(row => row.id) : []))
 export function pagedIssueListCacheStats() {
   return { entries: cachedIssueLists.size, bytes: [...cachedIssueLists.values()].reduce((sum, entry) => sum + entry.state.cache.retainedBytes, 0) }
 }
