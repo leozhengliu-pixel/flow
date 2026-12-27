@@ -244,7 +244,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "deefc5171c9810febd9b0cb2c4bf63034c66f78d3d8e36e74821b67199a29412",
+		"auth.go":                               "7d20e9456b689c6af0bb9511097617640c8b5e3ccf7ff6bfb39f8ed465f66e4b",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "025d3517126f920802aa7ea69ac6e21edf20392b1aa3e605a63a19d38f5ef471",
+		"../../cmd/server/main.go":               "af85f9ace42bfc3176ddddad8195de2f98348fad03bbe87f61007b2a239a27df",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",

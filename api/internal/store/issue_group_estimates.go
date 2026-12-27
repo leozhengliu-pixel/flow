@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+
+	"flow/api/internal/domain"
 )
 
 // issueEstimateSettingsChunk bounds the bound parameters of one team settings read.
@@ -97,7 +99,7 @@ func (s *SQLiteStore) QueryIssueGroupEstimatePoints(ctx context.Context, query I
 	}
 	resolved := make(map[string]issueEstimateSettings, len(teams))
 	for team := range teams {
-		if value, ok := resolveIssueEstimateSettings(settings, team, map[string]bool{}); ok && value.usesEstimates() {
+		if value, ok := domain.EstimateSource(settings, team); ok && value.usesEstimates() {
 			resolved[team] = value
 		}
 	}
@@ -241,19 +243,6 @@ func (s *SQLiteStore) issueEstimateTeamSettings(ctx context.Context, workspace s
 	return result, nil
 }
 
-// resolveIssueEstimateSettings matches the web's resolvedTeamSettings: a team
-// inheriting issue estimation takes its parent's resolved estimate settings.
-func resolveIssueEstimateSettings(settings map[string]issueEstimateSettings, team string, seen map[string]bool) (issueEstimateSettings, bool) {
-	current, ok := settings[team]
-	if !ok || seen[team] {
-		return current, ok
-	}
-	seen[team] = true
-	if !current.inherit || current.parentTeamID == "" {
-		return current, true
-	}
-	if parent, ok := resolveIssueEstimateSettings(settings, current.parentTeamID, seen); ok {
-		current.estimateType, current.allowZero, current.countUnestimated = parent.estimateType, parent.allowZero, parent.countUnestimated
-	}
-	return current, true
+func (s issueEstimateSettings) EstimateParent() (string, bool) {
+	return s.parentTeamID, s.inherit
 }

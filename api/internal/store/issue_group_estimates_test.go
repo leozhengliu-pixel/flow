@@ -159,19 +159,42 @@ func TestIssueEstimateSettingsMatchWebRules(t *testing.T) {
 			t.Fatalf("%+v %v: got %v want %v", test.settings, test.estimate, got, test.want)
 		}
 	}
-	// A cycle of inheriting teams ends at the repeated team's own settings.
+	// A cycle of inheriting teams keeps the original team's own settings.
 	settings := map[string]issueEstimateSettings{
 		"a": {estimateType: "notUsed", inherit: true, parentTeamID: "b"},
 		"b": {estimateType: "tShirt", inherit: true, parentTeamID: "a"},
 		"c": {estimateType: "flow", inherit: true, parentTeamID: "missing"},
 	}
-	if got, _ := resolveIssueEstimateSettings(settings, "a", map[string]bool{}); got.estimateType != "notUsed" {
+	if got, _ := domain.EstimateSource(settings, "a"); got.estimateType != "notUsed" {
 		t.Fatalf("cycle resolved to %+v", got)
 	}
-	if got, _ := resolveIssueEstimateSettings(settings, "c", map[string]bool{}); got.estimateType != "flow" {
+	if got, _ := domain.EstimateSource(settings, "c"); got.estimateType != "flow" {
 		t.Fatalf("missing parent resolved to %+v", got)
 	}
-	if _, ok := resolveIssueEstimateSettings(settings, "missing", map[string]bool{}); ok {
+	for _, parent := range []string{"a", "c"} {
+		settings["leaf"] = issueEstimateSettings{estimateType: "exponential", inherit: true, parentTeamID: parent}
+		if got, _ := domain.EstimateSource(settings, "leaf"); got.estimateType != "exponential" {
+			t.Fatalf("broken chain through %s: %+v", parent, got)
+		}
+	}
+	if _, ok := domain.EstimateSource(settings, "missing"); ok {
 		t.Fatal("a team without settings resolved")
+	}
+}
+
+func TestEstimateSettingsAtVisibilityBoundary(t *testing.T) {
+	settings := map[string]domain.TeamSettings{
+		"child": {TeamID: "child", ParentTeamID: "mid", InheritIssueEstimation: true, EstimateType: "flow", Timezone: "Asia/Tokyo"},
+		"mid":   {TeamID: "mid", ParentTeamID: "root", InheritIssueEstimation: true, EstimateType: "notUsed"},
+		"root":  {TeamID: "root", Description: "private", EstimateType: "fibonacci", EstimateAllowZero: true, EstimateExtended: true, EstimateCountUnestimated: new(false)},
+	}
+	visible := func(id string) bool { return id == "child" }
+	got := teamSettingsChain(settings, "child", visible)
+	child := got["child"]
+	if len(got) != 1 || child.ParentTeamID != "" || child.Description != "" || child.Timezone != "Asia/Tokyo" || child.EstimateType != "fibonacci" || !child.EstimateAllowZero || !child.EstimateExtended || child.EstimateCountUnestimated == nil || *child.EstimateCountUnestimated {
+		t.Fatal("expected only the child's settings with its inherited scale")
+	}
+	if settings["child"].EstimateType != "flow" {
+		t.Fatal("stored settings changed")
 	}
 }

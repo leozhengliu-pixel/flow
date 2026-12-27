@@ -1766,6 +1766,7 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		}
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
+	data.ProjectEstimates()
 	filterBootstrapTeams(&data, scope, role == "guest")
 	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}

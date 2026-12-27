@@ -474,5 +474,5 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: data.TeamSettings[cycle.TeamID], Now: time.Now()}))
+	writeJSON(w, http.StatusOK, buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: domain.EffectiveEstimates(data.TeamSettings, cycle.TeamID), Now: time.Now()}))
 }

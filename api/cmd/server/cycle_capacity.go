@@ -50,16 +50,7 @@ type cycleEstimateRules struct {
 }
 
 func cycleEstimateRulesFor(data *domain.Bootstrap, teamID string) cycleEstimateRules {
-	settings := data.TeamSettings[teamID]
-	seen := map[string]bool{teamID: true}
-	for settings.InheritIssueEstimation && settings.ParentTeamID != "" && !seen[settings.ParentTeamID] {
-		seen[settings.ParentTeamID] = true
-		parent, ok := data.TeamSettings[settings.ParentTeamID]
-		if !ok {
-			break
-		}
-		settings = parent
-	}
+	settings := domain.EffectiveEstimates(data.TeamSettings, teamID)
 	rules := cycleEstimateRules{estimates: settings.EstimateType != "" && settings.EstimateType != "notUsed", allowZero: settings.EstimateAllowZero, unestimated: 1}
 	if settings.EstimateCountUnestimated != nil && !*settings.EstimateCountUnestimated {
 		rules.unestimated = 0

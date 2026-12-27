@@ -1531,6 +1531,7 @@ func sanitizeBootstrap(data *domain.Bootstrap) {
 	}
 	data.AgentSkills = slices.DeleteFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool { return item.UserID != data.Viewer.ID })
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.UserID != data.Viewer.ID })
+	data.ProjectEstimates()
 	store.OmitDirectoryExcludedTeams(data)
 	data.FavoriteFolders = slices.DeleteFunc(data.FavoriteFolders, func(item domain.FavoriteFolder) bool { return item.UserID != data.Viewer.ID })
 	// Passkey credentials are account-scoped. Expose only public metadata for
@@ -2367,7 +2368,8 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 			sourceTeamID = input.ParentTeamID
 		}
 		if sourceTeamID != "" {
-			if source, exists := data.TeamSettings[sourceTeamID]; exists {
+			if _, exists := data.TeamSettings[sourceTeamID]; exists {
+				source := domain.EffectiveEstimates(data.TeamSettings, sourceTeamID)
 				source.Access = settings.Access
 				settings = source
 				settings.TeamID = team.ID

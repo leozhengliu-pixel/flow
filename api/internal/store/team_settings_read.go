@@ -109,7 +109,7 @@ func (s *SQLiteStore) BeginTeamSettingsRead(ctx context.Context, workspace strin
 		return read, ctx.Err()
 	}
 	canSee := func(id string) bool { return visible(id) && inKey(id) }
-	read.Data.TeamSettings = teamSettingsChain(data.TeamSettings, request.Ref, canSee, inKey)
+	read.Data.TeamSettings = teamSettingsChain(data.TeamSettings, request.Ref, canSee)
 	settings := read.Data.TeamSettings[request.Ref]
 	if settings.TeamID == "" {
 		var legacyStates []domain.WorkflowState
@@ -199,14 +199,15 @@ func teamSettingsActorRole(policy domain.Bootstrap, teamID string) string {
 	return roles[teamID]
 }
 
-func teamSettingsChain(all map[string]domain.TeamSettings, id string, visible, inKey func(string) bool) map[string]domain.TeamSettings {
+func teamSettingsChain(all map[string]domain.TeamSettings, id string, visible func(string) bool) map[string]domain.TeamSettings {
 	settings := make(map[string]domain.TeamSettings)
 	for id != "" && visible(id) {
-		row, found := all[id]
+		_, found := all[id]
 		if _, seen := settings[id]; seen || !found {
 			break
 		}
-		if row.ParentTeamID != "" && !inKey(row.ParentTeamID) {
+		row := domain.EffectiveEstimates(all, id)
+		if row.ParentTeamID != "" && !visible(row.ParentTeamID) {
 			row.ParentTeamID = ""
 		}
 		settings[id] = cloneMutationTeamSettings(row)

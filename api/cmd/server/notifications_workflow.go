@@ -1301,7 +1301,7 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				data.Issues[index].SubscriberIDs = slices.DeleteFunc(data.Issues[index].SubscriberIDs, func(id string) bool { return !memberIDs[id] })
 			}
 		}
-		updated = settings
+		updated = domain.EffectiveEstimates(data.TeamSettings, teamID)
 		return nil
 	})
 	respondWorkflowMutation(w, err, http.StatusOK, updated)
@@ -1888,10 +1888,6 @@ func teamSettings(data *domain.Bootstrap, teamID string) domain.TeamSettings {
 	if settings.AgentConnectors == nil {
 		settings.AgentConnectors = []domain.TeamAgentConnector{}
 	}
-	if settings.InheritIssueEstimation && settings.ParentTeamID != "" {
-		parent := teamSettings(data, settings.ParentTeamID)
-		settings.EstimateType = parent.EstimateType
-	}
 	return settings
 }
 
@@ -1964,11 +1960,9 @@ func inheritParentTeamConfiguration(data *domain.Bootstrap, teamID, parentID str
 	parentSettings := teamSettings(data, parentID)
 	settings := data.TeamSettings[teamID]
 	settings.ParentTeamID = parentID
-	settings.InheritIssueEstimation = true
 	settings.InheritWorkflowStatuses = true
 	settings.InheritProjectStatuses = true
 	settings.InheritCycles = true
-	settings.EstimateType = parentSettings.EstimateType
 	settings.DefaultStateID = parentSettings.DefaultStateID
 	settings.DefaultPriority = parentSettings.DefaultPriority
 	data.TeamSettings[teamID] = settings
