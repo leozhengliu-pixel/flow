@@ -519,3 +519,54 @@ for (const legacy of [true, false]) {
     assert.deepEqual(result.completions, [legacy ? 'done' : 'canceled'])
   })
 }
+
+for (const kind of ['chat', 'loop']) {
+  test(`${kind} uses one lease for the whole activity queue after ${kind === 'chat' ? 'cancel' : 'timeout'}`, async t => {
+    const seqs: number[] = [], aborted: number[] = []
+    t.mock.method(FlowRuntimeClient.prototype, 'activity', async (_: string, activity: { seq: number }, signal: AbortSignal) => {
+      seqs.push(activity.seq)
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer)
+          aborted.push(performance.now())
+          reject(signal.reason)
+        }
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort)
+          resolve({})
+        }, 8_000)
+        signal.addEventListener('abort', onAbort)
+      })
+    })
+    const chat = kind === 'chat'
+    const details = chat ? chatDetails : { context: chatDetails.context, loop: { maxTurns: 3, started: 0, timeoutMs: 6_000 } }
+    const result = await queue(t, chat ? ['cancel', 'cancel', 'cancel'] : [], {
+      start: { kind, details, leaseMs: 30_000, claimMs: 0, thoughts: 7, stalledActivity: true },
+    })
+    // The first heartbeat arrives on the 16s tick. Further renewals must not extend the drain.
+    const deadline = (chat ? 16_000 : 6_000) + 30_000
+    assert.deepEqual(result.posts, [deadline])
+    assert.deepEqual(aborted, [deadline])
+    assert.deepEqual(seqs, chat ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5])
+    assert.deepEqual(result.completions, [chat ? 'canceled' : 'failed'])
+  })
+}
+
+test('the drain deadline also ends a retry delay before another post', async t => {
+  const sent: number[] = []
+  t.mock.method(FlowRuntimeClient.prototype, 'activity', async () => {
+    sent.push(performance.now())
+    if (sent.length <= 3) {
+      await new Promise(resolve => setTimeout(resolve, 8_000))
+      return {}
+    }
+    if (sent.length === 4) await new Promise(resolve => setTimeout(resolve, 6_000))
+    throw new RuntimeApiError(503, 'busy')
+  })
+  const details = { context: chatDetails.context, loop: { maxTurns: 3, started: 0, timeoutMs: 6_000 } }
+  const result = await startup(t, { kind: 'loop', details, leaseMs: 30_000, claimMs: 0, thoughts: 3, stalledActivity: true })
+  assert.deepEqual(result.posts, [36_000])
+  t.mock.timers.tick(4_000)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(sent, [0, 8_000, 16_000, 24_000, 32_000, 34_000])
+})

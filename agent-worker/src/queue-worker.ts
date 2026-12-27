@@ -140,7 +140,12 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
   // A canceled or timed out run still reports what it already did. Without its lease or its reply nothing may be posted.
-  const stop = () => session?.stop()
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    // Numbered activities must stay in order. Renewals cannot extend this last lease of posting time.
+    if (!abort.signal.aborted) drainTimer ??= setTimeout(() => abort.abort(), leaseMs)
+    session?.stop()
+  }
   const abandon = () => { abort.abort(); stop() }
   const post = async (activity: unknown) => {
     if (abort.signal.aborted) return
@@ -165,6 +170,9 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
         onRejected: abandon,
       })
       : loop ? new ChatActivityPoster(post, { onError }) : undefined
+  // A retry may be between requests when the deadline expires.
+  const abandoned = new Promise<void>(resolve => abort.signal.addEventListener('abort', () => resolve(), { once: true }))
+  const drain = () => Promise.race([poster?.drain(), abandoned])
   let finishRound = 0
   let unconfirmedRound: number | undefined
   session = worker.session({
@@ -180,7 +188,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
         unconfirmedRound = !saved && refusal === undefined ? finish.round : undefined
         return saved ?? { enabled: true, codingDue: false, decisionRound: -1, error: 'The loop result could not be confirmed.' }
       }
-      if (loop && request.op === 'model') await poster?.drain()
+      if (loop && request.op === 'model') await drain()
       return client.guard(run.id, request)
     },
     // Flow shows a chat run's connector questions itself.
@@ -236,7 +244,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       }
     }
     const outcome = flowRun?.resume ? await session.resumeWith(flowRun.resume.decisions, sink) : await session.send(conversation ? conversation.request : payload.prompt ?? '', sink, conversation?.input)
-    await poster?.drain()
+    await drain()
     if (lost) return
     let status: RunStatus = abort.signal.aborted ? 'canceled' : statusOf[outcome.status]
     if (timedOut && status === 'canceled') status = 'failed'
@@ -250,10 +258,11 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     log(`${run.id} ${outcome.status} in ${Date.now() - t0} ms`)
   } catch (error) {
     log(`${run.id} failed${errorDetail(error)}`)
-    await poster?.drain()
+    await drain()
     await complete('failed', { error: String(error).slice(0, 2000) })
   } finally {
     clearInterval(heartbeat)
+    clearTimeout(drainTimer)
     if (timeout) clearTimeout(timeout)
     sessions.delete(run.id)
     cancels.finished(run.id)
