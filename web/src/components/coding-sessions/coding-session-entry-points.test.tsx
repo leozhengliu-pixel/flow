@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
+import { setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences'
 import { ApiError } from '@/lib/api-client'
 import * as api from '@/lib/coding-sessions-api'
 import { getApplicationTask, listApplicationTasks, type ApplicationTask } from '@/lib/application-agents'
@@ -449,6 +450,24 @@ describe('reviews', () => {
     expect(reviewCommentPrompt(comment)).toBe('Address this review comment from Teammate on `src/a.ts:12`:\n\nHandle null here')
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Sent comment to coding agent'))
     expect(createAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('routes review comments to chat after disabling coding in the same tab', async () => {
+    const user = userEvent.setup()
+    vi.mocked(createAgentSession).mockResolvedValue({ id: 'chat' } as never)
+    setWorkspaceRuntimePreferences({ featureFlags: { 'coding-sessions': true } })
+    const view = render(<I18nProvider><PullRequestCommentActions event={comment} reviewId="review-1"/></I18nProvider>)
+    try {
+      await user.click(screen.getByRole('button', { name: 'Comment actions' }))
+      expect(await screen.findByRole('button', { name: 'Send comment to agent' })).toBeVisible()
+      act(() => setWorkspaceRuntimePreferences({ featureFlags: { 'coding-sessions': false } }))
+      await user.click(screen.getByRole('button', { name: 'Send to agent' }))
+      expect(createAgentSession).toHaveBeenCalledOnce()
+      expect(api.startReviewCodingSession).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      setWorkspaceRuntimePreferences({})
+    }
   })
 
   it('keeps the chat dispatch when coding sessions are off', async () => {

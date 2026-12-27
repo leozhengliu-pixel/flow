@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useWorkspacePreferences } from '@/lib/runtime-preferences'
 import { currentWorkspaceKey } from '@/lib/api-client'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
@@ -40,16 +41,15 @@ function loadAvailability(key: string): Promise<boolean> {
   return promise
 }
 
-/** The workspace's `coding-sessions` flag (on unless turned off, like the settings page). */
-export const codingFeatureEnabled = (data: Pick<BootstrapData, 'workspaceSettings'> | undefined) => (data?.workspaceSettings?.featureFlags?.['coding-sessions'] ?? true) !== false
-
 /**
  * Whether coding session entry points show: the workspace flag and the server runtime (`GET /api/coding/status`,
  * cached for five minutes and shared by every caller).
  */
 export function useCodingAvailability(data?: Pick<BootstrapData, 'workspaceSettings'>, enabled = true): boolean {
-  const flag = codingFeatureEnabled(data)
-  const key = JSON.stringify([currentWorkspaceKey(), data?.workspaceSettings?.featureFlags?.['coding-sessions']])
+  const workspace = useWorkspacePreferences()
+  const preference = (data?.workspaceSettings ?? workspace).featureFlags?.['coding-sessions']
+  const flag = preference !== false
+  const key = JSON.stringify([currentWorkspaceKey(), preference])
   const [available, setAvailable] = useState(false)
   useEffect(() => {
     if (!flag || !enabled) return
