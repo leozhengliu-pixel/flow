@@ -102,7 +102,7 @@ export function LoopAgentPanel({
       const chat = (event as CustomEvent<AgentSession>).detail;
       if (!active || !chat.loopIds?.includes(loopId)) return;
       active = false;
-      setSession(chat); setMessages(chat.messages); setHydrated(true);
+      setSession(chat); setMessages(chat.messages); setHydrated(true); setHistoryFailed(false);
     };
     window.addEventListener(AGENT_SESSION_PUSHED_EVENT, pushed);
     readAgentHistory(items => active && !items.some(item => item.loopIds?.includes(loopId)))
@@ -118,6 +118,7 @@ export function LoopAgentPanel({
         setSession(full);
         setMessages(full?.messages ?? []);
         setHydrated(true);
+        setHistoryFailed(false);
       })
       .catch(() => active && setHistoryFailed(true));
     return () => {

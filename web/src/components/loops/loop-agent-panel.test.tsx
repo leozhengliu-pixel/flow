@@ -125,6 +125,15 @@ describe('LoopAgentPanel', () => {
     expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
   })
 
+  it('shows a live chat that arrives after a failed history read', async () => {
+    api.listAgentSessions.mockRejectedValueOnce(new Error('busy'))
+    renderPanel()
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    act(() => pushAgentSession(session([{ ...userMessage, content: 'Live chat' }, { ...reply, parts: [] }])))
+    expect(await screen.findByText('Live chat')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('polls a turn still running on the server and then shows the whole conversation', async () => {
     // Asked a moment ago (the stream dropped when the page moved on): its reply is still on the way.
     const asked = { ...userMessage, createdAt: new Date().toISOString() }
