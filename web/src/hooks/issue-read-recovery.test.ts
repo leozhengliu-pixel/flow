@@ -61,6 +61,29 @@ it('reads a newly joined issue into an open paged cycle without adding stale cac
   expect(read).toHaveBeenCalledTimes(2)
 })
 
+it('refreshes a returning cycle member after a read started while it was away', async () => {
+  const member = makeIssue({ cycleId: 'current', version: 1 })
+  const returned = { ...member, version: 3 }
+  const query = { filter: { field: 'cycle', values: ['current'] } }
+  const matches = (issue: typeof member) => issue.cycleId === 'current'
+  let finish!: () => void
+  read.mockResolvedValueOnce(Response.json({ items: [member] }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ items: [] })) }))
+    .mockResolvedValueOnce(Response.json({ items: [returned] }))
+  const { result, rerender } = renderHook(({ issues, revision }) =>
+    useScopedIssueRecords({ ...data, issues, issueCollectionRevision: revision }, query, matches),
+    { initialProps: { issues: [member], revision: 1 } })
+  await advance(0)
+  expect(result.current.issues).toEqual([member])
+  rerender({ issues: [{ ...member, cycleId: 'other', version: 2 }], revision: 2 })
+  await advance(0)
+  expect(result.current.issues).toEqual([])
+  rerender({ issues: [returned], revision: 2 })
+  await act(async () => finish())
+  await advance(300)
+  expect(result.current.issues).toEqual([returned])
+})
+
 it.each(['running', 'idle'])('coalesces 20 cycle arrivals while the read is %s', async phase => {
   const joined = Array.from({ length: 20 }, (_, i) => makeIssue({ id: 'joined-' + i, cycleId: 'current' }))
   const query = { filter: { field: 'cycle', operator: 'in', values: ['current'] } }
