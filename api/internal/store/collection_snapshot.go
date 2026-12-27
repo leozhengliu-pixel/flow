@@ -32,16 +32,16 @@ type metadataCollectionSnapshot struct {
 // Fresh authority checks use the original context after the caller closes tx.
 // Readers support io.ReadSeeker and io.ReaderAt, and must stay in callbacks.
 func (s *SQLiteStore) MetadataCollectionsInSnapshot(ctx context.Context, tx *sqlTx, workspace string, kinds ...string) (_ *MetadataCollectionRead, err error) {
-	return s.metadataCollectionsInSnapshot(ctx, tx, workspace, false, kinds...)
+	return s.metadataCollectionsInSnapshot(ctx, tx, workspace, false, 0, kinds...)
 }
 
 // metadataRootCursorInSnapshot defers validation to the root spool owner.
 // It is private because every public collection reader validates before return.
 func (s *SQLiteStore) metadataRootCursorInSnapshot(ctx context.Context, tx *sqlTx, workspace string) (*MetadataCollectionRead, error) {
-	return s.metadataCollectionsInSnapshot(ctx, tx, workspace, true)
+	return s.metadataCollectionsInSnapshot(ctx, tx, workspace, true, 0)
 }
 
-func (s *SQLiteStore) metadataCollectionsInSnapshot(ctx context.Context, tx *sqlTx, workspace string, deferRootScan bool, kinds ...string) (_ *MetadataCollectionRead, err error) {
+func (s *SQLiteStore) metadataCollectionsInSnapshot(ctx context.Context, tx *sqlTx, workspace string, deferRootScan bool, rootLimit int, kinds ...string) (_ *MetadataCollectionRead, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -89,8 +89,22 @@ func (s *SQLiteStore) metadataCollectionsInSnapshot(ctx context.Context, tx *sql
 	if err != nil {
 		return nil, err
 	}
-	r.stamp, err = readMetadataStamp(ctx, tx, workspace)
+	// A deferred scan can borrow the admitted root until Close. Keep the
+	// stamp read bounded even if the row changes under READ COMMITTED.
+	if deferRootScan && r.rootSize > 0 && r.rootSize <= int64(rootLimit) {
+		_, r.release, _ = s.tryMetadataWork(ctx, int(r.rootSize), true)
+	}
+	if r.release != nil {
+		query := "SELECT " + metadataStampColumns + ",CASE WHEN " + rootLength + "=? THEN data END FROM workspace_states WHERE " + s.metadataRecordKeyEquals("workspace_key", "?")
+		err = tx.QueryRowContext(ctx, query, workspace, cacheKindMetadata, r.rootSize, workspace).Scan(&r.stamp.workspaceID, &r.stamp.revision, &r.rootBytes)
+		if err == nil && int64(len(r.rootBytes)) != r.rootSize {
+			err = io.ErrUnexpectedEOF
+		}
+	} else {
+		r.stamp, err = readMetadataStamp(ctx, tx, workspace)
+	}
 	if err != nil {
+		r.Close()
 		return nil, err
 	}
 	snapshot.root = &metadataSnapshotReaderAt{ctx: callbackCtx, snapshot: snapshot, size: r.rootSize}
