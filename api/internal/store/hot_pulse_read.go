@@ -665,17 +665,7 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 				updates.window = window
 			}
 			return updates.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
-				if !sourceLoaded {
-					source, err := r.value(ctx, key)
-					if err != nil {
-						return err
-					}
-					sourceID, sourceLoaded = source.String(), true
-					updates.window = nil
-					p.sources[kind+":"+sourceID] = updates
-				}
 				entry := PulseFeedEntry{Kind: kind}
-				entry.SourceID = sourceID
 				// metadataStructFields preserves declaration order on write and read for both update structs.
 				err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 					var dest any
@@ -721,10 +711,22 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 				}
 				unread := entry.CreatedAt.After(p.since) && entry.AuthorID != p.viewer
 				entry.Score = PulsePopularScore(entry.Comments, entry.Reactions, entry.CreatedAt)
-				keep := p.cursor == nil || p.compare(&entry, p.cursor) > 0
+				keep := p.cursor == nil || p.compare(&entry, p.cursor) >= 0
 				if !unread && (p.sidebar || !keep) {
 					return nil
 				}
+				if !sourceLoaded {
+					source, err := r.value(ctx, key)
+					if err != nil {
+						return err
+					}
+					sourceID, sourceLoaded = source.String(), true
+					if !p.sidebar {
+						updates.window = nil
+						p.sources[kind+":"+sourceID] = updates
+					}
+				}
+				entry.SourceID = sourceID
 				cost := uint64(reflect.TypeFor[PulseFeedEntry]().Size()+reflect.TypeFor[metadataLogicalNode]().Size()) + 128 + uint64(len(entry.UpdateID)+len(entry.Health)+len(entry.AuthorID))
 				if err := p.work.charge(ctx, cost); err != nil {
 					return err
@@ -761,18 +763,22 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 
 // Text mentions require @ and structured mentions require the viewer ID.
 // A JSON escape can hide either, so any backslash also triggers decoding.
-func pulseMentionBytes(ctx context.Context, n metadataLogicalNode, token string, buf []byte) (bool, error) {
+func pulseMentionBytes(ctx context.Context, n metadataLogicalNode, token string, buf []byte, handles map[string]string) (bool, error) {
+	n.sparse = true
 	off, end := n.offset, n.offset+n.size
 	if !n.generic && n.typ.Kind() == reflect.String {
 		off += 24 // frame header and string length
 	}
-	for ; off < end; off += int64(len(buf) - len(token) + 1) {
+	text := n.typ.Kind() == reflect.String
+	for ; off < end && (!text || len(handles) > 0); off += int64(len(buf) - len(token) + 1) {
 		c := metadataLogicalCursor{n, off, ctx}
 		chunk := buf[:min(int64(len(buf)), end-off)]
 		if err := c.read(chunk); err != nil {
 			return false, err
 		}
-		if len(token) > len(buf) || bytes.Contains(chunk, []byte(token)) || bytes.IndexByte(chunk, '\\') >= 0 {
+		split := off+int64(len(chunk)) < end && bytes.LastIndexByte(chunk, '@') > bytes.LastIndexAny(chunk, " \n\r\t")
+		match := bytes.Contains(chunk, []byte(token)) && (!text || split || len(PulseMentions(string(chunk), nil, handles)) > 0)
+		if len(token) > len(buf) || match || bytes.IndexByte(chunk, '\\') >= 0 {
 			return true, nil
 		}
 	}
@@ -788,6 +794,13 @@ func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) err
 		return ErrMetadataRecordQuery
 	}
 	node := p.nodes[entry]
+	if p.handles == nil {
+		var err error
+		if p.handles, err = r.mentionHandles(ctx); err != nil {
+			return err
+		}
+		maps.DeleteFunc(p.handles, func(_, id string) bool { return !p.eager && id != p.viewer })
+	}
 	if !p.eager {
 		entry.Mentions = []string{}
 		for _, field := range []struct{ name, token string }{{"Body", "@"}, {"BodyData", p.viewer}} {
@@ -795,19 +808,13 @@ func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) err
 			if err != nil {
 				return err
 			}
-			possible, err := pulseMentionBytes(ctx, child, field.token, p.work.owner.buffer[:])
+			possible, err := pulseMentionBytes(ctx, child, field.token, p.work.owner.buffer[:], p.handles)
 			if err != nil || !possible && field.name == "BodyData" {
 				return err
 			}
 			if possible {
 				break
 			}
-		}
-	}
-	if p.handles == nil {
-		var err error
-		if p.handles, err = r.mentionHandles(ctx); err != nil {
-			return err
 		}
 	}
 	defer r.releaseSince(len(r.releases))

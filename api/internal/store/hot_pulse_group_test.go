@@ -677,18 +677,43 @@ func TestPulseLightEscapedMention(t *testing.T) {
 	repo := genericJSONRepo(t)
 	builder := genericJsonBuilder(t)
 	builder.storage.genericStore = repo
-	raw := `"Hello \u0040re\u006eamed"`
+	raw := `"Hello \u0040vi\u0065wer"`
 	body, err := builder.writeGenericJSONPart(reflect.TypeFor[string](), legacySessionJSONPart{strings.NewReader(raw), 0, int64(len(raw))}, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var scratch [4096]byte
-	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:]); err != nil || !possible {
+	handles := map[string]string{"viewer": "person"}
+	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], handles); err != nil || !possible {
 		t.Fatal("escaped handle", possible, err)
 	}
 	text, err := body.WireValue(t.Context(), int(body.cost))
-	if err != nil || !slices.Equal(PulseMentions(text.String(), nil, map[string]string{"renamed": "viewer"}), []string{"viewer"}) {
+	if err != nil || !slices.Equal(PulseMentions(text.String(), nil, handles), []string{"person"}) {
 		t.Fatal("mention", text, err)
+	}
+	if possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], nil); err != nil || possible {
+		t.Fatal("no viewer handles", possible, err)
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"@viewer", true}, {"@someoneElse", false}, {"@VIEWER. more", true}, {"@viewer.more", false}, {"@viewerÉ", false}, {"@Viewer@other", false},
+	} {
+		n, err := builder.writeValue(reflect.ValueOf(tc.body), 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if possible, err := pulseMentionBytes(t.Context(), n, "@", scratch[:], handles); err != nil || possible != tc.want {
+			t.Fatal(tc.body, possible, err)
+		}
+		if tc.body == "@viewer" {
+			for edge := 1; edge < len(tc.body); edge++ {
+				if possible, err := pulseMentionBytes(t.Context(), n, "@", scratch[:edge], handles); err != nil || !possible {
+					t.Fatal("split handle", edge, possible, err)
+				}
+			}
+		}
 	}
 	// The viewer ID spans two reads.
 	raw = `{"padding":"` + strings.Repeat("z", len(scratch)-16-len(`{"padding":"","type":"userMention","id":"`)-3) + `","type":"userMention","id":"viewer"}`
@@ -696,7 +721,7 @@ func TestPulseLightEscapedMention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if possible, err := pulseMentionBytes(t.Context(), data, "viewer", scratch[:]); err != nil || !possible {
+	if possible, err := pulseMentionBytes(t.Context(), data, "viewer", scratch[:], nil); err != nil || !possible {
 		t.Fatal("split ID", possible, err)
 	}
 }
@@ -712,7 +737,7 @@ func TestPulseLightMentionReadBytes(t *testing.T) {
 	defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
 	counts := CountMetadataReadsForTesting()
 	before := counts()
-	possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:])
+	possible, err := pulseMentionBytes(t.Context(), body, "@", scratch[:], map[string]string{"renamed": "viewer"})
 	read := counts().SpoolBytes - before.SpoolBytes
 	if err != nil || possible || read != size {
 		t.Fatalf("possible=%v error=%v read=%d want=%d", possible, err, read, size)

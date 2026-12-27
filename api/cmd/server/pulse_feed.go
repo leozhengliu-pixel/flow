@@ -283,7 +283,6 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 	if err == nil && query.RequestRead != nil {
 		since := pulseUnreadSince(pulseLastSeen(rules.snapshot, viewer.ID), query.Now)
 		entries, err = query.RequestRead.LoadFeedPage(query.Request.Context(), query.View, cursor, since, viewer.ID)
-		cursor = nil
 	}
 	if err != nil {
 		return nil, nil, nil, "", err
