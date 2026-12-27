@@ -311,6 +311,26 @@ it('keeps the other team’s local draft when discarding after a switch', async 
   expect(localStorage.getItem(destination)).toBe(other)
 })
 
+it('keeps an earlier user draft when switching teams before the first autosave', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const key = `flow:issue-draft:${viewer.id}:team-other`
+  const original = JSON.stringify({ title: 'Earlier draft', teamId: 'team-other', updatedAt: '2026-08-01' })
+  localStorage.setItem(key, original)
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  await user.click(screen.getByLabelText('Issue title'))
+  await user.keyboard('New text')
+  const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+  await waitFor(() => expect(Object.keys(localStorage).some(id => id.startsWith(prefix) && localStorage.getItem(id)?.includes('New text'))).toBe(true))
+  expect(localStorage.getItem(prefix + 'team-other')).toBeNull()
+  expect(localStorage.getItem(key)).toBe(original)
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(localStorage.getItem(key)).toBe(original)
+  expect(Object.keys(localStorage).filter(id => id.startsWith(prefix))).toEqual([])
+})
+
 it('saves a new issue while you type although the team has an older local draft', async () => {
   const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   localStorage.setItem(key, JSON.stringify({ title: 'Older draft', teamId: 'team-custom' }))

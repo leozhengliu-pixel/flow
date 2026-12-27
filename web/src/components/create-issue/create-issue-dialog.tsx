@@ -265,7 +265,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       // An extra slot follows this draft even if the team's own slot becomes free.
       const origin = previous?.key
       const key = origin?.startsWith(prefix + 'extra:') ? origin
-        : origin !== draftKey && issueDraft(draftKey, !!previous).value ? prefix + 'extra:' + Date.now() + '-' + Math.random().toString(36).slice(2)
+        : origin !== draftKey && issueDraft(draftKey).value ? prefix + 'extra:' + Date.now() + '-' + Math.random().toString(36).slice(2)
         : draftKey
       const saved = writeStoredDraft(key, {
         title, description, stateId, priority, estimate, assigneeId, projectId,
