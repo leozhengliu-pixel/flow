@@ -66,6 +66,17 @@ describe('context-aware command menu', () => {
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
+  it('selects only the searched label in a keyboard-opened command subgroup', async () => {
+    const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    await user.hover(screen.getByRole('option', { name: /Type/ }))
+    await user.keyboard('{Enter}')
+    expect(input()).toHaveAttribute('placeholder', 'Type')
+    await user.keyboard('Feature{Enter}')
+    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
+    expect(onUpdateIssue.mock.calls.map(([, value]) => value.labelIds)).toEqual([['label-1'], ['label-1']])
+  })
+
   it('shows only global actions without a context', () => {
     setup()
     expect(screen.queryByLabelText('Command context')).not.toBeInTheDocument()

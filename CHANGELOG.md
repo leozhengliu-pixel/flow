@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Choosing a label with Enter applies just the highlighted label in its group.
 - Project, assignee and status pickers wait for another choice when the highlighted option disappears.
 - The bulk deletion limit appears in Chinese when that language is selected.
 - Inbox remembers display choices during a visit when browser storage is unavailable.
