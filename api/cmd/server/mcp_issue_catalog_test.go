@@ -88,10 +88,8 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 		if n := count(); n != size {
 			t.Fatalf("seeded %d issues, want %d", n, size)
 		}
-		if err := repo.ReloadWorkspace(ctx, ws); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(ctx, repo, ws); err != nil {
+		// Install the SQL generation with its stamp and project index.
+		if err := f.probe.ReloadWorkspace(ctx, ws); err != nil {
 			t.Fatal(err)
 		}
 		// The last caller uses the owner's key restricted to the public team.
@@ -101,6 +99,28 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 			if who == 0 {
 				actor.APIKey.TeamRestriction, actor.APIKey.TeamIDs = "selected", []string{f.public}
 			}
+			t.Run(fmt.Sprintf("%d/%s/detail", size, person.name), func(t *testing.T) {
+				args := map[string]any{"id": "catalog-item-0"}
+				data, err := s.mcpWorkspaceDataForTool(ctx, actor, "get_issue", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(data.Labels)+len(data.Users)+len(data.Members)+len(data.CycleSettings)+len(data.IssueSuggestions)+len(data.Projects)+len(data.Releases) != 0 {
+					t.Error("detail loaded unrelated catalogs")
+				}
+				full, err := s.mcpWorkspaceDataForTool(ctx, actor, "count_issues", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := s.getMCPIssue(ctx, actor, full, args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := s.callFlowTool(ctx, actor, "get_issue", args)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("detail differs: %v", err)
+				}
+			})
 			for _, tc := range []struct {
 				name    string
 				args    map[string]any
@@ -153,8 +173,12 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 							t.Errorf("%s projected %d rows, requested catalog %q", field, n, tc.catalog)
 						}
 					}
-					if tc.catalog == "" && tc.name != "workflow" && views != 0 {
-						t.Errorf("unexpected catalog reads: %d", views)
+					var wantViews int64
+					if tc.name == "workflow" || tc.name == "label" || tc.name == "triage" {
+						wantViews = 1
+					}
+					if views != wantViews {
+						t.Errorf("catalog reads=%d, want %d", views, wantViews)
 					}
 					// count_issues retains the original list projection for these arguments.
 					full, err := s.mcpWorkspaceDataForTool(ctx, actor, "count_issues", tc.args)
@@ -171,8 +195,8 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 					if !reflect.DeepEqual(issueCatalogPage(t, got), issueCatalogPage(t, want)) {
 						t.Fatal("page, order or cursor changed")
 					}
-					if tc.name != "triage" && len(got.(map[string]any)["items"].([]domain.Issue)) == 0 {
-						t.Fatal("empty comparison page")
+					if reflect.ValueOf(got.(map[string]any)["items"]).Len() != 50 {
+						t.Fatal("expected a full comparison page")
 					}
 				})
 			}
