@@ -195,7 +195,7 @@ func TestScheduledLoopRunsNowAndRecordsOutput(t *testing.T) {
 
 func TestIssueLoopTriggersAndStaysOnTriggeringIssue(t *testing.T) {
 	provider := &fakeLoopProvider{}
-	_, handler := newLoopTestServer(t, provider)
+	srv, handler := newLoopTestServer(t, provider)
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	teamID := bootstrap.Teams[0].ID
 	other := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Unrelated", "teamId": teamID}, http.StatusCreated)
@@ -216,7 +216,7 @@ func TestIssueLoopTriggersAndStaysOnTriggeringIssue(t *testing.T) {
 	}
 	// Updates do not match a created-only trigger.
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+issue.ID, map[string]any{"priority": 2}, http.StatusOK)
-	time.Sleep(100 * time.Millisecond)
+	waitBulkDispatch(t, srv)
 	if runs := requestJSON[[]domain.LoopRun](t, handler, http.MethodGet, "/api/loops/"+loop.ID+"/runs", nil, http.StatusOK); len(runs) != 1 {
 		t.Fatalf("created-only loop ran %d times", len(runs))
 	}

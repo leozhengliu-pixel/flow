@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -184,7 +185,11 @@ func TestLoopRunProgressSkipsWorkspaceMutations(t *testing.T) {
 	if len(api) != 3 || api[0].Kind != "summary" || api[1].Kind != "timing" {
 		t.Fatalf("events after 10 = %+v", api)
 	}
-	time.Sleep(50 * time.Millisecond)
+	waitForCondition(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(published, "loop_run.finished")
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	joined := strings.Join(published, ",")
@@ -253,7 +258,11 @@ func TestLoopRunCancelStopsTheModelRequest(t *testing.T) {
 	if cancelled.Status != "cancelled" || cancelled.FailureReason != "cancelled" || cancelled.FinishedAt == nil {
 		t.Fatalf("cancelled run = %+v", cancelled)
 	}
-	time.Sleep(20 * time.Millisecond)
+	waitForCondition(t, func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.aborted > 0
+	})
 	provider.mu.Lock()
 	aborted := provider.aborted
 	provider.mu.Unlock()
