@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fetchProjectProgressHistory } from '@/lib/api'
 import { ApiError, isConnectivityError } from '@/lib/api-client'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import type { ProjectProgressHistory } from '@/types/flow'
 
-/** The server updates progress histories after an issue edit commits, and announces each updated project. */
+/** The progress worker announces each updated project. */
 export const PROJECT_PROGRESS_CHANGED = 'flow-project-progress-changed'
 export type ProjectProgressChange = { workspaceKey: string; projectId: string }
 
@@ -45,11 +45,21 @@ async function loadHistory(workspace: string, project: string, from: string, sig
   }
 }
 
-export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string, paged = false) {
+export function useProjectProgressHistory(workspace: string | undefined, viewer: string, project: string, start: string | undefined, revision: string, paged = false, statusTotals?: string) {
   const key = workspace && start ? JSON.stringify([workspace, viewer, project, start, revision]) : undefined
   const [result, setResult] = useState<HistoryResult>()
   const [refresh, setRefresh] = useState(0)
   const [update, setUpdate] = useState(0)
+  // Inline history has no announcement. Give the worker time to refresh the chart first.
+  const previous = useRef({ key, refresh, update, statusTotals })
+  const fallback = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    const last = previous.current
+    previous.current = { key, refresh, update, statusTotals }
+    if (paged && key && last.key === key && last.refresh === refresh && last.update === update && last.statusTotals !== statusTotals) {
+      fallback.current ??= window.setTimeout(() => setUpdate(value => value + 1), 3000)
+    }
+  }, [key, paged, refresh, update, statusTotals])
   useEffect(() => {
     if (!workspace || !key) return
     const invalidate = (event: Event) => {
@@ -89,7 +99,11 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       if (!outage) cache.expire(key)
       setResult(shown => outage && shown?.key === key && shown.refresh === refresh && 'history' in shown ? shown : { key, refresh, error: true })
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      window.clearTimeout(fallback.current)
+      fallback.current = undefined
+    }
   }, [key, paged, project, refresh, start, update, workspace])
   if (!key) return { loading: false }
   if (result?.key !== key || result.refresh !== refresh) return { loading: true }

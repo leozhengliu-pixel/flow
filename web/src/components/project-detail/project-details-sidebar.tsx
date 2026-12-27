@@ -119,11 +119,10 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   const showSummarySections = tab !== 'activity'
   const historyWorkspace = showSummarySections && progressOpen && scopeCount > 0 && canShowProgressGraph(project) ? data?.workspace.urlKey : undefined
   const lastIssueEdit = useMemo(() => projectIssues.reduce((latest, issue) => issue.updatedAt > latest ? issue.updatedAt : latest, ''), [projectIssues])
-  // A paged issue patch and the following totals both precede the worker's history announcement.
   const paged = data?.issueCollectionPaged
   const historyRevision = JSON.stringify([project.updatedAt, project.teamIds, data?.viewerRole, scopeCount,
     paged ? data.sync?.authzEpoch : [started, completed, lastIssueEdit]])
-  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged)
+  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged, `${started}:${completed}`)
   const reorderMilestone = (sourceId: string, targetId: string, edge: 'before'|'after') => {
     const ids = (project.milestones ?? []).map(item => item.id)
     const withoutSource = ids.filter(id => id !== sourceId)
