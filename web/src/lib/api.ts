@@ -3411,6 +3411,7 @@ export function batchUpdateIssues(
   prepare?: () => Promise<IssueBatchEdit>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
+  if (issueIds.length > 1000) return Promise.reject(new PulseApiError("batch updates are limited to 1000 issues", 400));
   const { labelChoice: _choice, labelIdsByIssue, expectedVersions: base, ...update } = edit;
   const fields = labelIdsByIssue ? { ...update, labelIds: [] } : update;
   return queueIssuesWrite(issueIds, fields, async expectedVersions => {

@@ -308,6 +308,39 @@ describe('issue writes from one tab', () => {
     }
   })
 
+  it.each(['labels', 'priority', 'status'])('explains the batch limit before sending %s for 1,001 issues', async field => {
+    const ids = Array.from({ length: 1001 }, (_, i) => 'issue-' + i)
+    const versions = Object.fromEntries(ids.map(id => [id, 1]))
+    const labels = Array.from({ length: 20 }, (_, i) => 'label_' + String(i).padStart(30, '0'))
+    const input = field === 'labels' ? { labelIdsByIssue: Object.fromEntries(ids.map(id => [id, labels])), expectedVersions: versions }
+      : field === 'priority' ? { priority: 2 as const } : { stateId: 'done' }
+    server.fetch.mockResolvedValueOnce(Response.json({ error: 'invalid issue query' }, { status: 400 }))
+    await expect(batchUpdateIssues(ids, input, 'workspace', versions)).rejects.toMatchObject({
+      status: 400, message: 'batch updates are limited to 1000 issues',
+    })
+    expect(server.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([[1000, 36], [1000, 828], [1000, 830]])('sends one label request for %i issues with twenty %i-byte IDs each', async (n, length) => {
+    const ids = Array.from({ length: n }, (_, i) => 'issue_' + String(i).padStart(30, '0'))
+    const labels = Array.from({ length: 20 }, (_, i) => 'label_' + String(i).padStart(length - 6, '0'))
+    const input = {
+      labelIdsByIssue: Object.fromEntries(ids.map(id => [id, labels])),
+      expectedVersions: Object.fromEntries(ids.map(id => [id, 1])),
+    }
+    const expected = JSON.stringify({ issueIds: ids, update: {}, ...input })
+    const bytes = new TextEncoder().encode(expected).length
+    expect(bytes > 16 * 1024 * 1024).toBe(length === 830)
+    server.fetch.mockImplementationOnce(async (_url, init) => {
+      expect(init?.body === expected).toBe(true)
+      return length === 830 ? Response.json({ error: 'JSON request exceeds 16 MiB' }, { status: 413 }) : Response.json([])
+    })
+    const answer = batchUpdateIssues(ids, input, 'workspace')
+    if (length === 830) await expect(answer).rejects.toMatchObject({ status: 413 })
+    else await expect(answer).resolves.toEqual([])
+    expect(server.fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the version used to calculate each replacement through earlier queued edits', async () => {
     server.seed('one')
     server.seed('two')
