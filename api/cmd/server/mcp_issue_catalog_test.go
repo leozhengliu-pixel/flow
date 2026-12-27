@@ -578,3 +578,31 @@ func TestMCPIssueListMilestone(t *testing.T) {
 		t.Fatalf("list missing milestone %v: %v", want, page)
 	}
 }
+
+func TestMCPIssueCustomerRequestSetting(t *testing.T) {
+	s, actor, issue := issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "request", IssueID: issue.ID})
+	})
+	ctx := store.WithColdTool(t.Context())
+	args := map[string]any{"fields": []any{"customerRequestCount"}}
+	data, err := s.mcpWorkspaceDataForTool(ctx, actor, "list_issues", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		data.WorkspaceSettings.FeatureFlags = map[string]bool{"customer-requests": enabled}
+		page, err := s.pagedMCPIssues(ctx, actor, data, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0.0
+		if enabled {
+			want = 1
+		}
+		if !slices.ContainsFunc(mcpItems(t, page.(map[string]any)), func(row map[string]any) bool {
+			return row["id"] == issue.ID && row["customerRequestCount"] == want
+		}) {
+			t.Errorf("enabled=%t want count %v, got %v", enabled, want, page)
+		}
+	}
+}

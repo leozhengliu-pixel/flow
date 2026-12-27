@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent issue lists follow the workspace customer request setting.
 - Keeping sub-issues when deleting a parent updates their versions on both deletion and restore.
 - Agent issue lists return the same milestone details when the projectMilestone field is requested.
 - Agent issue details show the milestone name and ID from the linked project.

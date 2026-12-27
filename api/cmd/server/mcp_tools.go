@@ -1094,7 +1094,11 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 	q.Direction = "desc"
 	q.Summary = true
 	fields := stringsArg(args, "fields")
-	q.CountCustomerRequests = slices.Contains(fields, "customerRequestCount")
+	if slices.Contains(fields, "customerRequestCount") && customerRequestsFeatureEnabled(&data) {
+		key := actor.APIKey
+		q.CountCustomerRequests = data.ViewerRole != "guest" && (actor.requester == nil || actor.requester.ViewerRole != "guest") &&
+			(key.Actor != "app" || apiKeyHasScope(key, "customer:read") || apiKeyHasScope(key, "customer:write"))
+	}
 	q.IncludeDescription = len(fields) == 0 || slices.Contains(fields, "description")
 	if err := s.applyMCPIssueFilters(ctx, &q, data, args, anchor); err != nil {
 		return nil, err
