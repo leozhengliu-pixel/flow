@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -464,5 +465,151 @@ func TestIssueLockHold343SharedSelection(t *testing.T) {
 			s.auditCodeHostAccount(ctx, nil, other.Workspace.URLKey, "code_host_account.linked", domain.CodeHostAccount{ID: idgen.New("cha_"), UserID: f.data.Viewer.ID})
 			check(other.Workspace.URLKey)
 		})
+	}
+}
+
+// The coordinator serializes deletions. The local lock must remain free
+// through family planning, status work and delivery. Give the competing
+// writers no queue allowance, and count progress at the SQL boundaries.
+func TestIssueLockHold343Mixed(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	base := resourceAccessScaleFixture(t, repo)
+	ws := base.data.Workspace.URLKey
+	f := initiativeLinkFixture{scalePlatformFixture: base, key: ws, public: base.data.Teams[0].ID}
+	member, _ := f.join(t, "Editor", "member", f.public)
+	record := seedDeliveryWorkspace(t, repo, ws)
+	parent, single, other := f.issueOf(t, f.public), f.issueOf(t, f.public), f.issueOf(t, f.public)
+	const children = 64
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.family", parent, nil, func(data *domain.Bootstrap) error {
+		root := data.Issues[issueIndexByID(data, parent)]
+		for i := range children {
+			child := domain.Issue{ID: fmt.Sprintf("child-%03d", i), Identifier: fmt.Sprintf("%s-%d", root.Team.Key, 101+i),
+				Number: 101 + i, ParentID: &parent, Team: root.Team, State: root.State, Creator: root.Creator,
+				Title: "Child", CreatedAt: root.CreatedAt, UpdatedAt: root.UpdatedAt, Version: 1}
+			data.Issues = append(data.Issues, child)
+		}
+		data.Documents[0].IssueID = parent
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type deletionKey struct{}
+	var coordinated atomic.Bool
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(ctx context.Context, key string, run func() error) error {
+		if key != ws || ctx.Value(deletionKey{}) == nil {
+			t.Error("unexpected workspace lock outside deletion")
+		}
+		coordinated.Store(true)
+		defer coordinated.Store(false)
+		return run()
+	}))
+	defer repo.SetWorkspaceCoordinator(nil)
+	delivered := map[string]int{}
+	repo.SetWebhookSink(func(key string, event domain.DomainEvent) {
+		if key != ws || event.Type != "issue.deleted" {
+			return
+		}
+		// An untyped callback takes the local writer lock. Stop at the
+		// callback so the probe has no changes or events of its own.
+		probe, admission := store.WithInteractiveWrite(store.ContextWithActor(t.Context(), f.data.Viewer), time.Now())
+		entered := false
+		_, err := repo.UpdateIssueRecord(probe, ws, other, nil, store.IssueMutationScope{}, func(*domain.Bootstrap, *domain.Issue) error {
+			entered = true
+			return store.ErrNoMutation
+		})
+		if _, waits := admission.LockWait(); err != nil || waits != 0 || !entered || coordinated.Load() {
+			t.Errorf("delivery under lock: entered=%t waits=%d coordinated=%t err=%v", entered, waits, coordinated.Load(), err)
+		}
+		var payload struct {
+			IDs []string `json:"issueIds"`
+		}
+		if json.Unmarshal(event.Payload, &payload) != nil {
+			t.Error("missing deletion payload")
+		}
+		delivered[event.AggregateID] += len(payload.IDs)
+	})
+	defer repo.SetWebhookSink(nil)
+
+	const path = "/api/issue-records/"
+	// Park each request at its first statement until the other requests
+	// have entered. Release the single deletion after the family.
+	park := func(ctx context.Context, call func(context.Context) int) func() int {
+		started, resume, done := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+		finish := sync.OnceValue(func() int { close(resume); return <-done })
+		var first sync.Once
+		ctx = store.WithSQLStatementObserver(ctx, func(string) {
+			first.Do(func() { close(started); <-resume })
+		})
+		go func() { done <- call(ctx) }()
+		select {
+		case <-started:
+		case code := <-done:
+			t.Fatalf("request ended before SQL: %d", code)
+		}
+		return finish
+	}
+	del := context.WithValue(t.Context(), deletionKey{}, true)
+	finishSingle := park(del, func(ctx context.Context) int {
+		return f.serve(ctx, f.admin, "", http.MethodDelete, path+single, "").Code
+	})
+	defer finishSingle()
+	finishEdit := park(t.Context(), func(ctx context.Context) int {
+		return f.serve(ctx, member, "", http.MethodPatch, path+other, `{"title":"During planning"}`).Code
+	})
+	defer finishEdit()
+	unlock := repo.HoldWriteLockForTesting()
+	defer unlock()
+	var crossed, locked bool
+	ctx, admission := store.WithInteractiveWrite(del, time.Now())
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?") {
+			locked = true
+			if !crossed {
+				t.Error("policy locked before link preparation")
+			}
+		}
+		if crossed || !strings.Contains(q, "THEN record_key ELSE NULL END,collection_order FROM workspace_metadata_records WHERE") {
+			return
+		}
+		crossed = true
+		if locked {
+			unlock()
+			return
+		}
+		chat, status := store.WithInteractiveWrite(t.Context(), time.Now())
+		writes := 0
+		var browser sync.Once
+		chat = store.WithSQLStatementObserver(chat, func(statement string) {
+			browser.Do(func() {
+				start := f.serve(t.Context(), f.admin, "", http.MethodGet, path+"bootstrap", "")
+				if start.Code != http.StatusOK || !strings.Contains(start.Body.String(), ws) {
+					t.Errorf("bootstrap during delivery: %d", start.Code)
+				}
+			})
+			if strings.HasPrefix(statement, "UPDATE workspace_metadata_records ") {
+				writes++
+				unlock() // installation may take the lock after commit
+			}
+		})
+		err := f.service.recordChatDeliveryResultLocked(chat, record, nil)
+		unlock()
+		if _, waits := status.LockWait(); err != nil || waits != 0 || writes != 1 {
+			t.Errorf("chat: writes=%d waits=%d err=%v", writes, waits, err)
+		}
+		if code := finishEdit(); code != http.StatusOK {
+			t.Errorf("edit during planning: %d", code)
+		}
+		if saved, err := repo.IssueRecord(t.Context(), ws, other); err != nil || saved.Title != "During planning" {
+			t.Errorf("edit not committed during preparation: %v", err)
+		}
+	})
+	family := f.serve(ctx, f.admin, "", http.MethodDelete, path+parent, "")
+	unlock()
+	finishEdit()
+	plain := finishSingle()
+	if _, waits := admission.LockWait(); !crossed || !locked || waits != 0 || family.Code != http.StatusNoContent || plain != http.StatusNoContent ||
+		delivered[parent] != children+1 || delivered[single] != 1 {
+		t.Fatalf("prepared=%t policy=%t waits=%d family=%d single=%d delivered=%v", crossed, locked, waits, family.Code, plain, delivered)
 	}
 }

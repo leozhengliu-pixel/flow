@@ -793,6 +793,7 @@ dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag
 dialect	./cmd/server	TestIssueBootstrapFirstByteBound
 dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
+dialect	./cmd/server	TestIssueBootstrapMixedRevisions
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
@@ -837,6 +838,7 @@ dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
+dialect	./cmd/server	TestIssueLockHold343Mixed
 dialect	./cmd/server	TestIssueLockHold343Settings
 dialect	./cmd/server	TestIssueLockHold343SharedSelection
 dialect	./cmd/server	TestIssueMigrationRollback
@@ -1157,6 +1159,7 @@ dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
+dialect	./cmd/server	TestProjectReadsDuringPeerEdits
 dialect	./cmd/server	TestProjectSummaryAdmissionRace
 dialect	./cmd/server	TestProjectSummaryDisplayCommitBoundary
 dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
@@ -1805,6 +1808,7 @@ dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
+dialect	./cmd/server	TestStartupRepairsDuringIssueEdits
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
