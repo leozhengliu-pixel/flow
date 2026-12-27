@@ -1,3 +1,5 @@
+import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
+import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
@@ -84,7 +86,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const reloadQueued = useRef(false)
   // A load or page fetch still in flight is never abandoned for a write: on a busy workspace the next write lands
   // before a restarted load returns, so the list would never render. The list reloads once after it settles instead.
-  const requestRefresh = useCallback(() => {
+  // Allow for the 80 ms stream drain. The normal list delay overlaps the window on trailing reads.
+  const edits = useRef(accessReadWindow(910))
+  const requestRefresh = useCallback((delay = 80) => {
     const request = active.current
     if (reloadQueued.current) return
     if (request && listRequestBusy(request)) { request.outdated = true; return }
@@ -95,14 +99,14 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (current && listRequestBusy(current)) { current.outdated = true; return }
       reloadQueued.current = true
       setRetry(value => value + 1)
-    }, 80)
+    }, delay)
   }, [setRetry])
   const settle = useCallback((request: ListRequest) => {
     if (listRequestBusy(request) || request.abort.signal.aborted || !request.outdated) return
     request.outdated = false
     requestRefresh()
   }, [requestRefresh])
-  useEffect(() => () => clearTimeout(refreshTimer.current), [signature])
+  useEffect(() => () => { edits.current.cancel(); clearTimeout(refreshTimer.current) }, [signature])
   const cachedState = useMemo(() => issueListState(signature, { viewerId, workspaceKey }), [signature, viewerId, workspaceKey])
   const cache = cachedState.cache
   useEffect(() => retainIssueList(cachedState), [cachedState])
@@ -186,6 +190,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (readRefused(error)) {
       request.abort.abort()
       request.retryTimer?.abort()
+      edits.current.cancel()
       clearTimeout(refreshTimer.current)
       cache.clear()
       staleKeys.current.clear()
@@ -286,6 +291,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
+      if (detail.force) edits.current.cancel()
       if (detail.labelIds?.length) {
         const deleted = new Set(detail.labelIds)
         for (const issue of cache.records()) {
@@ -323,11 +329,12 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (observedIssues.current === data.issues) return
     const oldRecords = new Map(observedIssues.current.map(issue => [issue.id, issue]))
     observedIssues.current = data.issues
-    let refresh = false, updated = false, estimatesChanged = false
+    let foreign = true, refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
       oldRecords.delete(issue.id)
       if (oldRecord === issue) continue
+      if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       const previous = cache.update(issue)
       if (previous) updated = true
       if ((previous ?? oldRecord)?.estimate !== issue.estimate && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
@@ -335,7 +342,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
-    if (refresh) requestRefresh()
+    if (refresh && foreign) {
+      const due = Date.now() + 80
+      edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now())))
+    } else if (refresh) { edits.current.cancel(); requestRefresh() }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, requestRefresh])

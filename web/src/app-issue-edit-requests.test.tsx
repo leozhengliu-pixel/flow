@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
@@ -97,7 +98,7 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
+async function openPage({ page, local, inbox }: typeof cases[number]) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
   const media = window.matchMedia
@@ -225,11 +226,11 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   // legacy route. Only the extra issue-v2 cases use a synthetic v2 manifest.
   if (overlay && !v2) act(() => inboxUnread.configure({ workspaceKey, viewerId: viewer.id, capabilities }))
   expect(inboxUnread.overlayEnabled(workspaceKey, viewer.id)).toBe(overlay)
-  const send = (type: string, payload: unknown, aggregateId = issue.id) => {
+  const send = (type: string, payload: unknown, aggregateId = issue.id, actor = teammate.id) => {
     const id = type + seq
-    const actorId = type === 'sync.delta' || type.startsWith('notification.') ? undefined : teammate.id
+    const actorId = type === 'sync.delta' || type.startsWith('notification.') ? undefined : actor
     const event = { id, type, payload, actorId, aggregateId, createdAt: new Date().toISOString() }
-    const ack: realtime.RealtimeAcknowledge = vi.fn()
+    const ack: realtime.RealtimeAcknowledge = vi.fn<(cursor?: string) => void>()
     if (!type.startsWith('notification.')) ack.cursor = String(seq)
     act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: id }, ack))
     return ack
@@ -289,6 +290,23 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
     ...(page !== 'board' && { [groups + '?groupBy=none']: n }),
     [records]: 2 * n,
   })
+  counts = {}
+  function edit(actor = teammate.id) {
+    seq++
+    issue = { ...issue, version: issue.version + 1, priority: issue.priority === 1 ? 2 : 1, updatedAt: new Date().toISOString() }
+    send('issue.updated', { entity: issue }, issue.id, actor)
+  }
+  const revoke = () => act(() => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, force: true, issueId: issue.id } }))
+  })
+  return { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+    unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
+    edit, revoke, reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history, journalKey }
+}
+
+it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
+  const { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk, unread, cursor, head } =
+    await openPage({ page, local, inbox })
   const assigned = !local && page === 'assigned'
   const byPriority = !local && page === 'list'
   const byOrder = !local && page === 'board'
@@ -300,13 +318,13 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   expect(await measure('order')).toEqual({ ...single, ...((assigned || byOrder) && refresh(1)) })
   expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: v2 && !local ? 2 : 1 }) })
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
-  expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unreadCount))
+  expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
-  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(10)) })
-  expect(inboxUnread.state.count).toBe(unreadCount)
+  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(3)) })
+  expect(inboxUnread.state.count).toBe(unread())
   expect(disk.shadowWrites).toEqual([])
-  if (journal) expect(disk.head()).toBe(String(seq))
-  if (retainedList) expect(stream.cursor()).toBe(String(seq))
+  if (journal) expect(disk.head()).toBe(head())
+  if (retainedList) expect(cursor()).toBe(head())
 })
 
 it('counts issue action reads when the writer replaces an optimistic comment', async () => {
@@ -338,7 +356,7 @@ it('keeps the first graph deadline, reads the last change and drops pending read
     return Response.json({})
   })
   const view = renderHook(({ id, key }: { id?: string; key: string }) => useCycleGraph(id, key),
-    { initialProps: { id: 'one', key: 'initial' } })
+    { initialProps: { id: 'one' as string | undefined, key: 'initial' } })
   await advance(250)
   reads.length = 0
   for (let i = 0; i < 11; i++) {
@@ -362,4 +380,45 @@ it('keeps the first graph deadline, reads the last change and drops pending read
   view.unmount()
   await advance(1000)
   expect(reads).toEqual(['/api/cycles/two/graph'])
+})
+
+it('bounds foreign list reads, refreshes after the last edit and cancels on access loss or leave', async () => {
+  const { edit, reads, groups, revoke } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  const wave = () => reads(groups)
+  for (let i = 0; i < 10; i++) {
+    edit()
+    await advance(80)
+    await advance(80)
+    if (i === 0) expect(wave()).toBe(1)
+    if (i === 1) expect(wave()).toBe(1)
+    if (i === 5) expect(wave()).toBe(2)
+    await advance(40)
+  }
+  await advance(300)
+  expect(wave()).toBe(3)
+  edit()
+  await advance(80)
+  edit(viewer.id)
+  await advance(80)
+  await advance(80)
+  expect(wave()).toBe(4)
+  await advance(1200)
+  const burst = async () => {
+    for (let i = 0; i < 2; i++) {
+      edit()
+      await advance(80)
+      await advance(120)
+    }
+  }
+  await burst()
+  expect(wave()).toBe(5)
+  revoke()
+  await advance(0)
+  expect(wave()).toBe(6)
+  await advance(1200)
+  expect(wave()).toBe(6)
+  await burst()
+  cleanup()
+  await advance(1200)
+  expect(wave()).toBe(7)
 })

@@ -3,6 +3,8 @@ import { deriveResourceCounts } from '@/lib/resource-counts'
 import { removeProject, upsertProject } from '@/lib/realtime-entity-sync'
 import type { BootstrapData, Issue, IssueLabel, Project, RealtimeEvent, WorkflowState } from '@/types/flow'
 
+export const foreignIssueUpdates = new WeakSet<Issue>()
+
 export type RealtimePatchResult =
   | { handled: true; data: BootstrapData }
   | { handled: false }
@@ -84,6 +86,7 @@ export function applyRealtimePatch(
     const drop = new Set(removed)
     let next = current.issues.filter(item => !drop.has(item.id))
     for (const issue of issues) {
+      if (!removed.length && event.type === 'issue.updated' && event.actorId && event.actorId !== current.viewer.id) foreignIssueUpdates.add(issue)
       next = current.issueCollectionPaged ? mergeIssueRecords(next, [issue]) : upsertById(next, issue)
     }
     return { handled: true, data: deriveResourceCounts({ ...current, issues: next }) }
