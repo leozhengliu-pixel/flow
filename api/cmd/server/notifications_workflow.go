@@ -866,12 +866,6 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 			}
 			settings.Timezone = strings.TrimSpace(*input.Timezone)
 		}
-		if input.EstimateType != nil {
-			if !slices.Contains([]string{"notUsed", "exponential", "fibonacci", "flow", "tShirt"}, *input.EstimateType) {
-				return errInvalid
-			}
-			settings.EstimateType = *input.EstimateType
-		}
 		for _, pick := range []struct {
 			value   *string
 			target  *string
@@ -901,16 +895,6 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				}
 			}
 			*pick.target = id
-		}
-		if input.EstimateAllowZero != nil {
-			settings.EstimateAllowZero = *input.EstimateAllowZero
-		}
-		if input.EstimateExtended != nil {
-			settings.EstimateExtended = *input.EstimateExtended
-		}
-		if input.EstimateCountUnestimated != nil {
-			value := *input.EstimateCountUnestimated
-			settings.EstimateCountUnestimated = &value
 		}
 		if input.DefaultStateID != nil {
 			requestedID := *input.DefaultStateID
@@ -1254,6 +1238,25 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				if input.InheritCycles == nil {
 					settings.InheritCycles = true
 				}
+			}
+		}
+		// Inherited responses contain the parent's options. Only save local options after opting out.
+		if !settings.InheritIssueEstimation {
+			if input.EstimateType != nil {
+				if !slices.Contains([]string{"notUsed", "exponential", "fibonacci", "flow", "tShirt"}, *input.EstimateType) {
+					return errInvalid
+				}
+				settings.EstimateType = *input.EstimateType
+			}
+			if input.EstimateAllowZero != nil {
+				settings.EstimateAllowZero = *input.EstimateAllowZero
+			}
+			if input.EstimateExtended != nil {
+				settings.EstimateExtended = *input.EstimateExtended
+			}
+			if input.EstimateCountUnestimated != nil {
+				value := *input.EstimateCountUnestimated
+				settings.EstimateCountUnestimated = &value
 			}
 		}
 		if input.Identifier != nil {
