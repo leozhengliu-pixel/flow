@@ -23,6 +23,16 @@ import {
 } from './diary-model'
 import './diary.css'
 import { documentContentPending } from '@/lib/resource-bodies'
+import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+
+type Draft = { base: DiaryEntry; content: string; replacing?: { key: string; content: string }; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
+const conflicts = new Map<string, Record<string, Draft>>()
+registerSessionCacheClearer((viewer, workspace) => {
+  for (const key of conflicts.keys()) {
+    const [id, , urlKey] = JSON.parse(key)
+    if ((!viewer || viewer === id) && (!workspace || workspace === urlKey)) conflicts.delete(key)
+  }
+})
 
 export function DiaryView({
   data,
@@ -38,12 +48,21 @@ export function DiaryView({
   const page = useRef<HTMLElement>(null)
   useLayoutEffect(() => prepareDiaryFields(page.current!), [entries])
   const [busy, setBusy] = useState(false)
-  type Draft = { base: DiaryEntry; content: string; replacing?: { key: string; content: string }; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
-  const latest = useRef<Record<string, Draft>>({})
+  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.workspace.urlKey])
+  const [saved] = useState<Record<string, Draft>>(() => conflicts.get(scope) ?? {})
+  useLayoutEffect(() => {
+    conflicts.set(scope, saved)
+    return () => {
+      if (!Object.keys(saved).length) conflicts.delete(scope)
+    }
+  }, [scope, saved])
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({ ...saved }))
+  const latest = useRef({ ...drafts })
   const setDraft = (id: string, draft?: Draft) => {
     if (draft) latest.current[id] = draft
     else delete latest.current[id]
+    if (draft?.state === 'conflict') saved[id] = draft
+    else delete saved[id]
     setDrafts({ ...latest.current })
   }
 

@@ -6,6 +6,8 @@ import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { DiaryPage } from './diary-page'
 import { DiaryView } from './diary-view'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
 
@@ -74,7 +76,7 @@ describe('DiaryView', () => {
     resetAgentRecordCache()
     stubEditorEnvironment()
   })
-  afterEach(() => { vi.unstubAllGlobals() })
+  afterEach(() => { clearSessionCaches(); vi.unstubAllGlobals() })
 
   it('opens five entries once each and keeps all five ready as new entries arrive', async () => {
     editorViewport()
@@ -237,6 +239,32 @@ describe('DiaryView', () => {
     await user.tab()
     expect(updateDocument).not.toHaveBeenCalled()
     expect(createDocument).not.toHaveBeenCalled()
+  })
+
+  it('restores a conflict only in its workspace and drops it at session end', async () => {
+    const own = { ...entry('Original'), id: 'private-entry', version: 1 }
+    const remote = { ...own, content: 'Remote', version: 2 }
+    const page = (id: string) => <MentionShell data={mentionFixture()}>
+      <DiaryPage data={{ ...bootstrap(), workspace: { ...bootstrap().workspace, id, urlKey: id }, documents: [own] }}/>
+    </MentionShell>
+    vi.mocked(listDocuments).mockResolvedValue([own])
+    vi.mocked(updateDocument).mockRejectedValueOnce({ status: 409, current: remote })
+    const user = userEvent.setup()
+    const { rerender } = render(page('first'))
+    await user.click(await screen.findByRole('textbox'))
+    await user.keyboard('unsent')
+    await user.tab()
+    await screen.findByText('Could not save')
+    await act(async () => rerender(page('other')))
+    expect(screen.getByRole('textbox')).not.toHaveTextContent('unsent')
+    vi.mocked(listDocuments).mockResolvedValue([remote])
+    await act(async () => rerender(page('first')))
+    expect(screen.getByRole('textbox')).toHaveTextContent('unsent')
+    expect(screen.getByText('Could not save')).toBeInTheDocument()
+    await act(async () => rerender(page('other')))
+    clearSessionCaches()
+    await act(async () => rerender(page('first')))
+    expect(screen.getByRole('textbox')).not.toHaveTextContent('unsent')
   })
 
   it('requests active entries for this viewer, including documents without a creator', async () => {

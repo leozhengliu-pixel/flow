@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Diary entries accept clicks and text selection as they come into view. Conflicting edits remain available when returning to the workspace during the same session.
+- Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
+
 - Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long diaries open faster and keep unsaved entries available while scrolling.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
