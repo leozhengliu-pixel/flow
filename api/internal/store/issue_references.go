@@ -339,11 +339,15 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 
 // Keep the size, owner check and all chunks of a wide record in one snapshot.
 func (s *SQLiteStore) readWideIssueReference(ctx context.Context, workspace, field, key string, target any) error {
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	if !pinned {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
 	held := &ResourceRead{store: s}
 	defer held.Close()
 	row := issueCandidateReferenceRow{field: field, key: key}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1086,4 +1087,25 @@ func TestIssueReferenceMetadataPages(t *testing.T) {
 	if err != nil || len(other.projects) != 0 {
 		t.Fatal("workspace mismatch", err)
 	}
+	t.Run("caller snapshot", func(t *testing.T) {
+		tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: ws, reader: tx})
+		var starts atomic.Int64
+		ctx = WithSQLTransactionCountForTesting(ctx, &starts)
+		id := ids[50]
+		key := [2]string{id, "next"}
+		names := IssueMilestoneNames{key: ""}
+		refs, err := f.readIssueReferences(names.Context(ctx), ws, []string{id})
+		if err != nil || refs.projects[id].Name != id || names[key] != "next "+id || starts.Load() != 0 {
+			t.Fatalf("wide reference in caller snapshot: project=%q milestone=%q starts=%d err=%v", refs.projects[id].Name, names[key], starts.Load(), err)
+		}
+		var one int
+		if err := tx.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("caller snapshot after projection: %v", err)
+		}
+	})
 }

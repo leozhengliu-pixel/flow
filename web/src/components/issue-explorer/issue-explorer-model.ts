@@ -493,16 +493,22 @@ export async function readBulkIssues<T>(ids: string[], workspace: string, sessio
 
 export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
 const confirming = new WeakSet<AbortSignal>()
+/** Issues whose deletion is still on its way; other issues may be deleted meanwhile. */
+const deleting = new Set<string>()
 type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
 export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
   const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
-  if (!versions.size || confirming.has(session)) return null
+  if (confirming.has(session) || [...versions.keys()].every(id => deleting.has(id))) return null
   if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
   confirming.add(session)
+  let accepted: boolean
   try {
-    const accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
-    return accepted && !session.aborted ? await remove([...versions.keys()], Object.fromEntries(versions)) : null
+    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
   } finally { confirming.delete(session) }
+  if (!accepted || session.aborted) return null
+  const ids = [...versions.keys()]
+  ids.forEach(id => deleting.add(id))
+  try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
 }
 export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, batchLabels = true, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction

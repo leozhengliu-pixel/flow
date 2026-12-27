@@ -1,3 +1,4 @@
+import { useProjectHistory } from '@/lib/entity-updates'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -37,7 +38,9 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   viewer?: User
 }) {
   const { t } = useI18n()
-  const window = useProjectUpdateWindow(project.id, legacyUpdates)
+  const remote = useProjectUpdateWindow(project.id, legacyUpdates)
+  const history = useProjectHistory(remote.enabled ? undefined : project.id)
+  const window = remote.enabled ? remote : { ...remote, ...history }
   const updates = window.items
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -52,6 +55,14 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   const [deleteTarget, setDeleteTarget] = useState<ProjectUpdate>()
   const [deleting, setDeleting] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const pendingMoves = useRef(0)
+  useEffect(() => {
+    if (!updates.length || !pendingMoves.current) return
+    const next = (pendingMoves.current % updates.length + updates.length) % updates.length
+    pendingMoves.current = 0
+    setActiveIndex(next)
+    ref.current?.querySelector<HTMLElement>(`[data-update-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [updates.length])
   useDismissibleLayer({ open: !deleteTarget, refs: [ref, menuRef, reactionRef, mentionMenuRef], onDismiss: onClose })
   useEffect(() => ref.current?.focus(), [])
   // Keep the active row inside the list when updates are removed (adjusted while rendering).
@@ -101,9 +112,14 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     }
   }
   const navigateUpdates = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!event.shiftKey || !['ArrowDown', 'ArrowUp'].includes(event.key) || !updates.length || mode !== 'list') return
+    if (!event.shiftKey || !['ArrowDown', 'ArrowUp'].includes(event.key) || mode !== 'list') return
     event.preventDefault()
-    const next = (activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + updates.length) % updates.length
+    const direction = event.key === 'ArrowDown' ? 1 : -1
+    if (!updates.length) {
+      if (window.loading) pendingMoves.current += direction
+      return
+    }
+    const next = (activeIndex + direction + updates.length) % updates.length
     setActiveIndex(next)
     ref.current?.querySelector<HTMLElement>(`[data-update-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
   }

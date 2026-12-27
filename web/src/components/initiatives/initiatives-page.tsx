@@ -2,7 +2,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
-import { projectHasUpdates } from '@/lib/project-has-updates'
+import { useProjectHasUpdates } from './project-update-indicators'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import * as Popover from '@radix-ui/react-popover'
 import { BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot, Clock3, HeartPulse, ListFilter, MoreHorizontal, Plus, Send, Tags, Trash2, UserRound, Users, X } from 'lucide-react'
@@ -311,6 +311,7 @@ export function InitiativeRow({ phoneCompact = false, contextOnly, depth, childC
   const phone = phoneCompact && phoneLayout
   const { t } = useI18n()
   const completed = aggregate?.completed ?? linked.filter(project => project.status.type === 'completed').length
+  const projectHasUpdates = useProjectHasUpdates()
   const needingUpdate = aggregate?.needingUpdate ?? linked.filter(project => !['completed', 'canceled'].includes(project.status.type) && !projectHasUpdates(project, projectUpdates)).length
   const selectedLabels = labels.filter(label => initiative.labelIds.includes(label.id))
   return <InitiativeRowMenu onSelect={phone ? onSelect : undefined} selected={selected} canParent={canParent} href={href} initiative={initiative} initiatives={initiatives} labels={labels} teams={teams} users={users} onCreateLabel={onCreateLabel} onCreateReminder={onCreateReminder} onCreateSubInitiative={onCreateSubInitiative} onDelete={() => void onDelete(initiative.id)} onEdit={() => onOpen(initiative)} onNewComment={() => onOpen(initiative, 'activity')} onNewUpdate={onNewUpdate} onUpdate={onUpdate} onUpdateInitiative={onUpdateInitiative}><a aria-selected={selected} className={`li-row${contextOnly ? " is-context-only" : ""}`} data-flow-menu-row="" data-selected={selected} href={href} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); onOpen(initiative) }} onKeyDown={event => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); onSelect?.() } }} style={{ gridTemplateColumns: grid }}><InitiativeRowContent phone={phone}>

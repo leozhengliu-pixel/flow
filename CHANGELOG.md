@@ -14,8 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Inbox keeps the order of opened notifications as read receipts arrive.
 - Inbox keeps navigation available and queues row actions while read receipts are pending.
 - Inbox shortcuts follow the focused notification and leave keys to open menus, dialogs and editors.
+- Long Diary pages scroll to their last entry.
+- Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
+- Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
-- Editing labels on selected issues checks each issue’s version and applies the changes together.
+- Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.
 - Past chat groups follow local calendar days across clock changes.
 - Release date suggestions keep the current year for dates entered late on a long day.
@@ -38,6 +41,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Long project and label menus open faster and keep every option available for search and keyboard navigation.
 - While the filter menu is open, list updates reuse choices for inactive fields.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
+- Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
 - The status history of an issue includes the type of each status for members too.

@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as toolbar from '@/components/issue/editor/selection-toolbar'
 import { Composer } from './composer'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -27,6 +28,20 @@ const renderComposer = (props: Parameters<typeof Composer>[0]) => render(<I18nPr
 const box = () => screen.findByRole('textbox', { name: 'Leave a comment…' })
 
 describe('sending a comment', () => {
+  it('keeps the selection toolbar mounted without rendering it for plain typing', async () => {
+    const renders = vi.spyOn(toolbar, 'SelectionToolbar')
+    try {
+      renderComposer({})
+      const user = userEvent.setup()
+      await user.type(await box(), 'a')
+      expect(renders).toHaveBeenCalled()
+      renders.mockClear()
+      await user.keyboard('b')
+      expect(await box()).toHaveTextContent('ab')
+      expect(renders).toHaveBeenCalledTimes(0)
+    } finally { renders.mockRestore() }
+  })
+
   it('uses the filled mobile issue glyphs only when requested', async () => {
     const { container } = renderComposer({ mobileIssue: true })
     await box()

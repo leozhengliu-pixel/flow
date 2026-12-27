@@ -1,10 +1,12 @@
+import { useState } from 'react'
+import { useEntityUpdatesLoader } from '@/lib/entity-updates'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { fetchPulseCapabilities, fetchPulseSummary, reportPulseSummary, updateUserSettings } from '@/lib/api'
+import { listProjectUpdates, fetchPulseCapabilities, fetchPulseSummary, reportPulseSummary, updateUserSettings } from '@/lib/api'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, Notification, PulseSummary } from '@/types/flow'
 
@@ -15,6 +17,7 @@ import { PulseSummaryView } from './pulse-summary-view'
 
 vi.mock('@/lib/api', async original => ({
   ...await original<typeof import('@/lib/api')>(),
+  listProjectUpdates: vi.fn(),
   fetchPulseSummary: vi.fn(),
   fetchPulseCapabilities: vi.fn(),
   reportPulseSummary: vi.fn(),
@@ -231,4 +234,25 @@ describe('Your Pulse', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Apollo shipped the beta and is on track.')).toBeInTheDocument()
   })
+})
+
+it('loads the project byline, date and tooltip in default Summaries mode', async () => {
+  const createdAt = '2026-09-01T00:00:00Z'
+  vi.mocked(fetchPulseSummary).mockResolvedValueOnce({ ...summary, sections: [
+    { kind: 'project', items: [{ ...summary.sections[0].items[0], sourceId: 'p' }] },
+  ] })
+  vi.mocked(listProjectUpdates).mockResolvedValueOnce([{ id: 'update-1', projectId: 'p', user: teammate,
+    body: 'September report', health: 'onTrack', createdAt, comments: [], attachments: [], reactions: {} }])
+  function Inbox() {
+    const [data, setData] = useState<BootstrapData | null>(() => makeBootstrap({ issueCollectionPaged: true }))
+    useEntityUpdatesLoader(data, setData)
+    return <PulseSummaryView notificationId="pulse-1" data={data!}/>
+  }
+  render(<I18nProvider><Inbox/></I18nProvider>)
+  expect(await screen.findByText('Apollo shipped the beta and is on track.')).toBeVisible()
+  expect(await screen.findByText('Teammate')).toBeVisible()
+  const time = document.querySelector('.flow-pulse-summary-card__byline time')
+  expect(time).toHaveAttribute('datetime', createdAt)
+  expect(time).toHaveAttribute('title', new Date(createdAt).toLocaleString())
+  expect(listProjectUpdates).toHaveBeenCalledTimes(1)
 })

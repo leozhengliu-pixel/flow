@@ -69,3 +69,33 @@ describe('paged project/initiative updates', () => {
     expect(projectHasUpdates({ id: 'p1', health: 'atRisk' }, { p1: [] })).toBe(false)
   })
 })
+
+it.each([false, true])('discards a first preview response superseded by deletion (older report remains: %s)', async older => {
+  const remaining = older ? [{ ...update, id: 'older' }] : []
+  let release!: (rows: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockReturnValueOnce(new Promise(resolve => { release = resolve })).mockResolvedValue(remaining)
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })}/>)
+  await act(async () => {
+    requestEntityUpdates('project', [project.id])
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: {
+      type: 'project.update_deleted', aggregateId: project.id, payload: { updates: remaining },
+    } }))
+    release([update, ...remaining])
+  })
+  expect(latest?.projectUpdates[project.id]).toEqual(remaining)
+  expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+})
+
+it('loads both Team Updates reports from project 61 in bounded requests', async () => {
+  const ids = Array.from({ length: 61 }, (_, i) => 'team-' + i)
+  const reports = [update, { ...update, id: 'older' }].map(row => ({ ...row, projectId: ids[60] }))
+  vi.mocked(listProjectUpdates).mockImplementation(async id => id === ids[60] ? reports : [])
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })}/>)
+  const batches: number[] = []
+  const record = (event: Event) => batches.push((event as CustomEvent).detail.ids.length)
+  window.addEventListener('flow:entity-updates-request', record)
+  await act(async () => { requestEntityUpdates('project', ids) })
+  window.removeEventListener('flow:entity-updates-request', record)
+  expect(latest?.projectUpdates[ids[60]]).toEqual(reports)
+  expect(batches).toEqual([60, 1])
+})

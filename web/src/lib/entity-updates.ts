@@ -1,4 +1,6 @@
-import { useEffect } from 'react'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
@@ -13,13 +15,16 @@ import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } fr
  * bootstrap copy and requests are ignored.
  */
 export type EntityUpdatesKind = 'project' | 'initiative'
+const FAILURE_EVENT = 'flow:project-history-failed'
 const REQUEST_EVENT = 'flow:entity-updates-request'
 type Request = { kind: EntityUpdatesKind; ids: string[] }
 
 /** Asks the app to load updates for these entities (no-op outside paged mode). */
 export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[]) {
   const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))]
-  if (unique.length) window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, ids: unique } }))
+  for (let i = 0; i < unique.length; i += MAX_PER_REQUEST) {
+    window.dispatchEvent(new CustomEvent<Request>(REQUEST_EVENT, { detail: { kind, ids: unique.slice(i, i + MAX_PER_REQUEST) } }))
+  }
 }
 
 /** Requests updates for the given entities whenever the id list changes. */
@@ -28,6 +33,26 @@ export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (
   useEffect(() => {
     if (key) requestEntityUpdates(kind, key.split(','))
   }, [key, kind])
+}
+
+export function useProjectHistory(id?: string) {
+  const data = useContext(ApplicationStoreContext)?.data
+  const missing = Boolean(id && data?.issueCollectionPaged && !data.projectUpdates?.[id])
+  const [failed, setFailed] = useState<string>()
+  const error = missing && failed === id
+  const reload = useCallback(() => setFailed(undefined), [])
+  useEffect(() => {
+    if (!missing) return
+    const onFailure = (event: Event) => { if ((event as CustomEvent).detail === id) setFailed(id) }
+    window.addEventListener(FAILURE_EVENT, onFailure)
+    if (error) window.addEventListener('online', reload)
+    else requestEntityUpdates('project', [id])
+    return () => {
+      window.removeEventListener(FAILURE_EVENT, onFailure)
+      window.removeEventListener('online', reload)
+    }
+  }, [error, id, missing, reload])
+  return { loading: missing && !error, error, reload }
 }
 
 /** Realtime update events name the project/initiative they belong to. */
@@ -41,7 +66,6 @@ export function entityUpdatesEventTarget(event: Pick<RealtimeEvent, 'type' | 'ag
 }
 
 const MAX_CONCURRENT = 4
-/** Per request burst; a surface never needs more than a screenful of entities. */
 const MAX_PER_REQUEST = 60
 
 type SetData = (update: (current: BootstrapData | null) => BootstrapData | null) => void
@@ -89,18 +113,23 @@ export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectU
   return { ...next, projectUpdates }
 }
 
+export const ProjectUpdateDates = createContext<Map<string, string | null> | undefined>(undefined)
+
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
   const workspaceKey = data?.workspace.urlKey
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
+  const [dates, setDates] = useState(() => new Map<string, string | null>())
+  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
 
   useEffect(() => {
     if (!paged || !workspaceKey || !viewerId) return
     const controller = new AbortController()
     const loaded = new Set<string>()
     const inflight = new Set<string>()
+    const superseded = new Set<string>()
     const queue: { kind: EntityUpdatesKind; id: string }[] = []
     let active = 0
     const pump = () => {
@@ -113,15 +142,20 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
           ? listProjectUpdates(next.id, controller.signal, workspaceKey)
           : listInitiativeUpdates(next.id, controller.signal, workspaceKey)
         void load.then(updates => {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || superseded.has(key)) return
           loaded.add(key)
           setData(current => {
             if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== viewerId) return current
             const rebased = rebaseEntityUpdates(before, entityUpdates(current, next.kind, next.id), Array.isArray(updates) ? updates : [])
             return mergeEntityUpdates(current, next.kind, next.id, rebased as ProjectUpdate[] | InitiativeUpdate[])
           })
-        }).catch(() => undefined).finally(() => {
-          inflight.delete(key)
+        }).catch(() => {
+          if (next.kind === 'project' && !controller.signal.aborted && !superseded.has(key)) {
+            window.dispatchEvent(new CustomEvent(FAILURE_EVENT, { detail: next.id }))
+          }
+        }).finally(() => {
+          if (superseded.delete(key)) queue.push(next)
+          else inflight.delete(key)
           active -= 1
           pump()
         })
@@ -141,7 +175,11 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
     }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
-      if (!target || !loaded.has(`${target.kind}:${target.id}`)) return
+      if (!target) return
+      if (target.kind === 'project') dates.delete(target.id)
+      const key = `${target.kind}:${target.id}`
+      if (inflight.has(key)) superseded.add(key)
+      if (!loaded.has(key)) return
       enqueue(target.kind, target.id, true)
       pump()
     }
@@ -152,5 +190,6 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [latest, paged, setData, viewerId, workspaceKey])
+  }, [dates, latest, paged, setData, viewerId, workspaceKey])
+  return dates
 }
