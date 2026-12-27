@@ -78,3 +78,20 @@ it('validates announcements, preserves unrelated settings, saves, and reopens pe
   expect(api.updateWorkspaceSettings).toHaveBeenCalledWith({ existing: { value: true }, onboardingAnnouncement: { enabled: true, title: 'Team news', message: 'Read the handbook' } })
   expect(reload).toHaveBeenCalledOnce()
 })
+
+function triage(users: typeof viewer[]) {
+  const team = makeBootstrap().teams[0]
+  const data = makeBootstrap({ users, teamMembers: [{ teamId: team.id, userId: viewer.id } as never], teamSettings: {}, triageResponsibilities: [], triageRoutingRules: [], loops: [] })
+  render(wrap(<TeamWorkflowSettings data={data} team={team} section="triage" onNavigate={vi.fn()} onReload={vi.fn()} onOpenTeams={vi.fn()}/>))
+}
+it('indexes triage members once', () => {
+  const users = [viewer], scans = vi.spyOn(users, 'find')
+  triage(users)
+  expect(scans).not.toHaveBeenCalled()
+})
+it('offers the first renamed triage member', async () => {
+  triage([{ ...viewer, displayName: 'Renamed' }, viewer])
+  await userEvent.click(screen.getByText('Add rule'))
+  await userEvent.click(screen.getByText('Choose member…'))
+  expect(await screen.findByText('Renamed')).toBeVisible()
+})

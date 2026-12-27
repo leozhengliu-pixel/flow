@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id';
 import { abortableDelay } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
@@ -1937,9 +1938,10 @@ function TriageSettings({
     rules = data.triageRoutingRules
       .filter((item) => item.teamId === team.id)
       .sort((a, b) => a.position - b.position);
+  const teamUsers = useMemo(() => firstById(data.users), [data.users]);
   const members = data.teamMembers
     .filter((item) => item.teamId === team.id)
-    .map((item) => data.users.find((user) => user.id === item.userId))
+    .map((item) => teamUsers.get(item.userId))
     .filter(Boolean) as BootstrapData["users"];
   const [name, setName] = useState(""),
     [userId, setUserId] = useState(""),
@@ -2041,7 +2043,7 @@ function TriageSettings({
                   {item.userIds
                     .map(
                       (id) =>
-                        data.users.find((user) => user.id === id)?.displayName,
+                        teamUsers.get(id)?.displayName,
                     )
                     .filter(Boolean)
                     .join(", ")}
