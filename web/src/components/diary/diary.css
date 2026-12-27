@@ -5,6 +5,7 @@
   max-width: 720px;
   min-height: 0;
   overflow-y: auto;
+  background: var(--bg-panel);
   margin: 0 auto;
   padding: 8px 4px 48px;
   color: var(--theme-text-primary);
