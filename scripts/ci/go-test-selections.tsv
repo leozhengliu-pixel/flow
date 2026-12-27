@@ -2683,6 +2683,7 @@ dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCanceledBeforeWrite
 dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
+dialect	./internal/store	TestIssueDeleteFamilyRetryReservation
 dialect	./internal/store	TestIssueDeleteHeaderDifferential
 dialect	./internal/store	TestIssueDeleteHeaderPeer
 dialect	./internal/store	TestIssueDeleteHeaderRows
@@ -2694,9 +2695,14 @@ dialect	./internal/store	TestIssueDeleteLinkedRetryLimit
 dialect	./internal/store	TestIssueDeleteLinkedWriterPairs
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
+dialect	./internal/store	TestIssueDeletePreparedAuthority
+dialect	./internal/store	TestIssueDeletePreparedBudget
+dialect	./internal/store	TestIssueDeletePreparedCollision
 dialect	./internal/store	TestIssueDeletePreparedEdit
+dialect	./internal/store	TestIssueDeletePreparedProgress
 dialect	./internal/store	TestIssueDeletePreparedRetry
 dialect	./internal/store	TestIssueDeletePreparedRevocation
+dialect	./internal/store	TestIssueDeletePreparedRollback
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder

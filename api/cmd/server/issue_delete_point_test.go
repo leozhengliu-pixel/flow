@@ -103,7 +103,11 @@ func TestIssueDeletePreparedSessionRetry(t *testing.T) {
 			if doc.IssueID != issue.ID {
 				t.Fatal("expected a linked document")
 			}
-			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+			planned := false
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				planned = false
+				return apply()
+			}))
 			defer repo.SetWorkspaceCoordinator(nil)
 			r := httptest.NewRequest(http.MethodDelete, "/api/issues/"+issue.ID, nil)
 			r.Header.Set("X-Workspace-Key", ws)
@@ -118,10 +122,11 @@ func TestIssueDeletePreparedSessionRetry(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			r = r.WithContext(store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-				if plans == 0 && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?") {
+				if !planned && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?") {
 					t.Fatal("epoch locked before link planning")
 				}
 				if q == "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?" && len(args) == 2 && args[1] == "documents" {
+					planned = true
 					plans++
 				}
 				if !changed && strings.Contains(q, "THEN record_key ELSE NULL END,collection_order FROM workspace_metadata_records WHERE") {
