@@ -8,6 +8,7 @@ import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
 import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
 import type { MyIssuesBulkActionBarProps } from '@/components/my-issues/my-issues-bulk-action-bar'
 import { I18nProvider } from '@/i18n/i18n'
+import * as api from '@/lib/api'
 import { REMOVE_ALL_LABELS } from '@/lib/labels'
 import { cancelPendingReads } from '@/lib/api-client'
 import { cyclePath, projectPath } from '@/lib/app-routes'
@@ -36,6 +37,7 @@ vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
   MyIssuesBulkActionBar: ({ selectedIssues, onAction, onClear }: MyIssuesBulkActionBarProps) => selectedIssues.length ? <>
     <output>{selectedIssues.length} selected</output>
     <button onClick={() => onAction('delete', selectedIssues)}>Delete selection</button>
+    <button onClick={() => onAction('copyDescriptionMarkdown', selectedIssues)}>Copy descriptions</button>
     <button onClick={onClear}>Clear selection</button>
     <button onClick={() => onAction('labels', selectedIssues, REMOVE_ALL_LABELS)}>Remove all labels</button>
     <button onClick={() => onAction('subscribers', selectedIssues, 'third')}>Add third</button>
@@ -493,4 +495,31 @@ it.each([
   expect(reads).toEqual(['row-2'])
   expect(patches.map(patch => patch.id)).toEqual(['row-1'])
   expect(error).toHaveBeenCalledWith('Issue changed in another session')
+})
+
+it.each([true, false])('keeps a failed copy selected until retry succeeds (clipboard item=%s)', async supported => {
+  const { issues } = await openProject()
+  class Item {
+    data: Record<string, Promise<Blob>>
+    constructor(data: Record<string, Promise<Blob>>) { this.data = data }
+  }
+  const copied: string[] = []
+  vi.stubGlobal('ClipboardItem', supported ? Item : undefined)
+  Object.assign(navigator, { clipboard: {
+    writeText: async (text: string) => { copied.push(text) },
+    write: async ([item]: Item[]) => { copied.push(await (await item.data['text/plain']).text()) },
+  } })
+  const error = vi.spyOn(toast, 'error')
+  vi.spyOn(api, 'fetchIssueRecord').mockRejectedValueOnce(new Error('offline'))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+  expect(copied).toEqual([])
+  expect(screen.queryByText('2 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Copy descriptions'))
+  await flush()
+  expect(copied).toEqual([issues.slice(0, 2).map(issue => issue.description).join('\n\n')])
+  expect(screen.queryByText('2 selected')).toBeNull()
 })

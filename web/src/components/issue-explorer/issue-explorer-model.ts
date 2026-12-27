@@ -485,13 +485,13 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
   onUpdateIssue: (id: string, input: IssueUpdateInput) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
   onDeleteIssues?: (ids: string[]) => Promise<void>
-}): Promise<Issue[] | void> {
+}): Promise<Issue[] | void | null> {
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') {
     if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
     return
   }
-  if (action.startsWith('copy')) { await copyIssues(action, ids, issuesById, data.workspace.urlKey); return }
+  if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data.workspace.urlKey)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
@@ -813,7 +813,7 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
     const blob = load().then(value => { session.throwIfAborted(); return new Blob([value], { type: 'text/plain' }) })
     void blob.catch(() => {}) // A refused write may never consume the item.
     await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
-  } catch (error) { if (!readFailed) throw error }
+  } catch (error) { if (!readFailed) throw error; return null }
 }
 
 function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
