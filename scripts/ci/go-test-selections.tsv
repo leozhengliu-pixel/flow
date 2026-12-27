@@ -834,6 +834,7 @@ dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
+dialect	./cmd/server	TestIssueLockHold343Mixed
 dialect	./cmd/server	TestIssueLockHold343Settings
 dialect	./cmd/server	TestIssueLockHold343SharedSelection
 dialect	./cmd/server	TestIssueMigrationRollback
