@@ -35,6 +35,19 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('uses the conflict version for an out-of-scope child on the next nested selection', async () => {
+  const parent = makeIssue({ id: 'parent', subIssueIds: ['child'], version: 2 })
+  const child = makeIssue({ id: 'child', parentId: parent.id, assignee: undefined, version: 1 })
+  read.mockResolvedValueOnce(Response.json({ items: [parent] })).mockResolvedValueOnce(Response.json({ items: [child] }))
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, {}, undefined, true, 'tree'), { initialProps: data.issues })
+  await advance(0)
+  expect(result.current.hierarchy.map(row => row.version)).toEqual([2, 1])
+  rerender([{ ...child, version: 3, priority: 4 }])
+  expect(result.current.hierarchy[1]).toMatchObject({ version: 3, priority: 4 })
+  expect(result.current.issues).toEqual([parent])
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
 const hooks = {
   useScoped: () => useScopedIssueRecords(data, {}).issues[0]?.title,
   useGroups: () => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }])?.[0][0].count.toString(),

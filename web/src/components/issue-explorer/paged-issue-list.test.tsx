@@ -1,3 +1,4 @@
+import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -59,6 +60,50 @@ describe('server-backed issue groups', () => {
     expect(show).toHaveBeenCalledWith(started.id)
     expect(screen.queryByRole('region', { name: 'Hidden columns' })).not.toBeInTheDocument()
   })
+  it('refreshes a versioned page after a versionless archive arrives', async () => {
+    const issue = makeIssue({ state: backlog, version: 5 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: backlog.id, count: 1 }] }).mockResolvedValue({ groups: [] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], hasMore: false, total: 1 })
+    const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view([]))
+    expect(await screen.findByText(issue.title)).toBeVisible()
+    vi.useFakeTimers()
+    try {
+      rerender(view([makeIssue({ state: backlog, archivedAt: '2026-08-01T01:00:00Z' })]))
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText(issue.title)).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('shares the scheduled list refresh for estimate totals after two foreign edits', async () => {
+    const loaded = vi.fn()
+    let issue = makeIssue({ state: backlog, version: 1, estimate: 3 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: { 'team-1': { estimateType: 'fibonacci' } } } as never)
+    vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count: 1, estimatePoints: issue.estimate }] }))
+    vi.mocked(listIssueRecords).mockImplementation(async () => ({ items: [issue], hasMore: false, total: 1 }))
+    const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status', sort: 'priority' }} onLoadedIssuesChange={loaded} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view([]))
+    expect(await screen.findByLabelText('3 estimate points')).toBeVisible()
+    const totals = () => vi.mocked(listIssueRecordGroups).mock.calls.filter(([query]) => 'aggregate' in query).length
+    vi.useFakeTimers()
+    try {
+      for (const priority of [1, 2]) {
+        issue = { ...issue, priority, version: issue.version + 1 }
+        foreignIssueUpdates.add(issue)
+        rerender(view([issue]))
+      }
+      issue = { ...issue, estimate: 5, version: 4 }
+      loaded.mockClear()
+      rerender(view([issue]))
+      expect(loaded).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+      expect(totals()).toBe(2)
+      expect(screen.getByLabelText('5 estimate points')).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
   it('refreshes confirmed points when only the page retains the pending estimate', async () => {
     const issue = makeIssue({ estimate: 5, state: backlog })
     let points = 3

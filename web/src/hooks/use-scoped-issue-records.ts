@@ -83,16 +83,16 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     return () => controller.abort()
   }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope ? remote : undefined
-  const issues = useMemo(() => {
-    if (!enabled || (paged && !result)) return EMPTY_ISSUES
-    if (!paged) return localIssues.filter(predicate)
+  const { issues, hierarchy } = useMemo(() => {
+    if (!paged || !result) return { issues: !paged && enabled ? localIssues.filter(predicate) : EMPTY_ISSUES, hierarchy: paged ? EMPTY_ISSUES : localIssues }
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
-    return (result?.issues ?? []).map(issue => {
+    const latest = (issue: Issue) => {
       const local = cached.get(issue.id)
       return local && local.version > issue.version ? local : issue
-    }).filter(predicate)
+    }
+    const issues = result.issues.map(latest).filter(predicate)
+    return { issues, hierarchy: [...issues, ...(result.related ?? []).map(latest)] }
   }, [localIssues, enabled, paged, predicate, result])
-  const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
   const retry = () => {
     setRemote(undefined)
     restart()
