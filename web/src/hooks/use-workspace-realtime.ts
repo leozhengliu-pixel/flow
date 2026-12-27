@@ -144,7 +144,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
             if (scope && issueView && detailRef.current && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
-              window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+              // Task panels also listen here. The forced invalidation already requested history with a visibility check.
+              window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }), { historyInvalidated: true }))
             }
             // Both local and paged lists read the same badge independently of row recovery.
             if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
