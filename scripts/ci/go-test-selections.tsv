@@ -2732,6 +2732,7 @@ dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
 dialect	./internal/store	TestIssueCreateSessionCycleLock
 dialect	./internal/store	TestIssueCreateSessionFailureClassification
+dialect	./internal/store	TestIssueCreateSessionHistoryLookup
 dialect	./internal/store	TestIssueCreateSessionInstallFailure
 dialect	./internal/store	TestIssueCreateSessionMissingWorkspace
 dialect	./internal/store	TestIssueCreateSessionParallel
