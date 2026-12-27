@@ -1,3 +1,5 @@
+import { desktopInboxLink } from '@/hooks/use-desktop-notifications'
+import { parseAppRoute } from '@/lib/app-routes'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -189,6 +191,17 @@ describe('paged inbox', () => {
     expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeInTheDocument()
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
     expect(inboxUnread.state.count).toBe(1)
+  })
+
+  it('opens a linked notification outside the first page', async () => {
+    const data = pagedData()
+    const address = new URL(desktopInboxLink(data.workspace.urlKey, dailyPulse.id), location.origin)
+    expect(parseAppRoute(address.pathname, address.search)).toMatchObject({ kind: 'inbox' })
+    window.history.replaceState(null, '', address)
+    vi.mocked(fetchInboxNotifications).mockImplementation(async query =>
+      new URLSearchParams(query).get('id') === dailyPulse.id ? list([dailyPulse]) : list([assignment], { hasMore: true, nextCursor: 'more' }))
+    renderInbox(data)
+    expect(await screen.findByRole('heading', { name: 'Daily Pulse' })).toBeInTheDocument()
   })
 
   it('keeps a ?notification= selection while the first page loads', async () => {

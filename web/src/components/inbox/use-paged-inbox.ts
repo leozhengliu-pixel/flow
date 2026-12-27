@@ -168,6 +168,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     setPage(current => current.scope === scopeKey ? { ...current, items: current.items.map(item => item.id === notification.id ? notification : item) } : current)
   }, [scopeKey])
 
+  const [missing, setMissing] = useState<{ scope: string; id: string }>()
   const selectedLoaded = Boolean(selectedId && activePage.items.some(item => item.id === selectedId))
   useEffect(() => {
     if (!enabled || !selectedId || selectedLoaded || !activePage.settled) return
@@ -179,12 +180,15 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (abort.signal.aborted) return
         // A reload that started meanwhile may have taken the row away.
         if (run !== generation.current) read()
-        else upsert(page.notifications[0])
-      }).catch(() => undefined)
+        else if (page.notifications[0]?.id === selectedId) upsert(page.notifications[0])
+        else setMissing({ scope: scopeKey, id: selectedId })
+      }).catch(() => {
+        if (!abort.signal.aborted) setMissing({ scope: scopeKey, id: selectedId })
+      })
     }
     read()
     return () => abort.abort()
-  }, [activePage.settled, enabled, selectedLoaded, selectedId, upsert, workspaceKey])
+  }, [activePage.settled, enabled, scopeKey, selectedLoaded, selectedId, upsert, workspaceKey])
 
   // Realtime notification patches land in the app's data.notifications.
   const seenLive = useRef(new Map<string, Notification>())
@@ -290,6 +294,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     issues,
     loading: activePage.loading,
     settled: activePage.settled,
+    selecting: Boolean(selectedId && !selectedLoaded && !(missing?.scope === scopeKey && missing.id === selectedId)),
     loadingMore: activePage.loadingMore,
     hasMore: activePage.hasMore,
     error: activePage.error,

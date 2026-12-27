@@ -214,11 +214,12 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ? (pagedInbox.loading || !pagedInbox.settled) && !pagedInbox.notifications.length
     : pending
   // The local list follows a fresh source (adjusted while rendering; unset so the first render also reconciles the selection).
-  const [syncedSource, setSyncedSource] = useState<{ listPending: boolean; source: InboxProjection[] }>()
-  if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {
-    setSyncedSource({ listPending, source })
+  const selectionPending = listPending || (paged && pagedInbox.selecting)
+  const [syncedSource, setSyncedSource] = useState<{ selectionPending: boolean; source: InboxProjection[] }>()
+  if (syncedSource?.selectionPending !== selectionPending || syncedSource.source !== source) {
+    setSyncedSource({ selectionPending, source })
     setNotifications(source)
-    if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
+    if (!selectionPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
 
   const { replace: replacePaged, reload: reloadPaged } = pagedInbox
@@ -280,7 +281,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     return notifications.filter(notification => matchesInboxTab(notification, scope))
   }, [activeTab, displayOptions.priorityInbox, notifications])
   useEffect(() => {
-    if (listPending) return
+    if (selectionPending) return
     const scope = activeTab === 'all' && displayOptions.priorityInbox ? 'priority' : activeTab
     // The list state lags a fresh source by one render: look the row up in either.
     setSelectedId(current => {
@@ -288,7 +289,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       const projection = tabNotifications.find(notification => notification.id === current) ?? sourceByIdRef.current.get(current)
       return projection && matchesInboxTab(projection, scope) ? current : null
     })
-  }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
+  }, [activeTab, displayOptions.priorityInbox, selectionPending, sourceByIdRef, tabNotifications])
   const now = useCurrentTimeMs()
   const visibleNotifications = useMemo(() => {
     let visible = tabNotifications.filter(notification => {
