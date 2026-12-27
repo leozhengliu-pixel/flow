@@ -182,6 +182,11 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/loop-templates", p.peer.listLoopTemplates)
 	mux.HandleFunc("GET /api/coding/usage", p.peer.getCodingUsage)
 	mux.HandleFunc("GET /api/workspace/ai-credits", p.peer.getAIUsageCredits)
+	mux.HandleFunc("GET /api/account/connections", p.peer.listPersonalConnections)
+	mux.HandleFunc("GET /api/account/identities", p.peer.listAccountIdentities)
+	mux.HandleFunc("GET /api/account/sessions", p.peer.listAccountSessions)
+	mux.HandleFunc("GET /api/account/passkeys", p.peer.listPasskeys)
+	mux.HandleFunc("GET /api/account/signing-key", p.peer.getCommitSigningKey)
 	mux.HandleFunc("GET /api/account/data-exports", p.peer.listPersonalDataExports)
 	mux.HandleFunc("GET /api/coding/environments/{id}/snapshots", p.peer.listCodingSnapshots)
 	mux.HandleFunc("GET /api/coding/snapshots/{id}/logs", p.peer.getCodingSnapshotLogs)
@@ -217,6 +222,11 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/coding/usage",
 		"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z",
 		"/api/workspace/ai-credits",
+		"/api/account/connections",
+		"/api/account/identities",
+		"/api/account/sessions",
+		"/api/account/passkeys",
+		"/api/account/signing-key",
 		"/api/account/data-exports",
 		"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots",
 		"/api/coding/snapshots/" + snapshot.ID + "/logs",

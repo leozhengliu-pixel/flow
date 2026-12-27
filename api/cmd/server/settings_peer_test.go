@@ -136,3 +136,49 @@ func TestUsagePanelsDuringPeerLag(t *testing.T) {
 		})
 	}
 }
+
+func TestAccountPanelsDuringPeerLag(t *testing.T) {
+	for _, tc := range []struct {
+		path, want string
+		handle     func(*server, http.ResponseWriter, *http.Request)
+	}{
+		{"/api/account/connections", "available", (*server).listPersonalConnections},
+		{"/api/account/identities", "panel-reader", (*server).listAccountIdentities},
+		{"/api/account/sessions", `"current":true`, (*server).listAccountSessions},
+		{"/api/account/passkeys", "Reader device", (*server).listPasskeys},
+		{"/api/account/signing-key", "Reader signature", (*server).getCommitSigningKey},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			clients, user := peerReaders(t, p)
+			key := p.data.Workspace.URLKey
+			if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.path {
+			case "/api/account/identities":
+				if err := p.repository.LinkExternalIdentity(t.Context(), user.ID, "oidc", "https://issuer.example.test", user.ID, "panel-reader", "{}"); err != nil {
+					t.Fatal(err)
+				}
+			case "/api/account/signing-key", "/api/account/passkeys":
+				if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.account", "", nil, func(data *domain.Bootstrap) error {
+					if data.UserSettings == nil {
+						data.UserSettings = map[string]domain.UserSettings{}
+					}
+					data.UserSettings[user.ID] = domain.UserSettings{UserID: user.ID, CommitSigningKey: &domain.CommitSigningKey{Name: "Reader signature"}}
+					data.Passkeys = append(data.Passkeys,
+						domain.Passkey{ID: idgen.New("device-"), UserID: user.ID, Name: "Reader device"},
+						domain.Passkey{ID: idgen.New("device-"), UserID: p.data.Viewer.ID, Name: "Other device"},
+					)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			handler := holdBrowserPeer(t, p)
+			checkBrowserPeerPage(t, p, handler, clients[0], tc.path, tc.want, "Other device")
+			comparePeerDetails(t, p, handler, clients, tc.path)
+			revokeBrowserPeerRead(t, p, clients[0], user, tc.path, tc.path, func(w http.ResponseWriter, r *http.Request) { tc.handle(p.peer, w, r) }, tc.want)
+		})
+	}
+}

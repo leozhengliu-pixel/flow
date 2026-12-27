@@ -2,6 +2,14 @@
   "source": "store/account_collection_read.go",
   "unmigrated": 0,
   "consumers": {
+    "BeginSavedSettingsRead": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The pinned settings read selects one viewer and excludes passkeys. Other settings reads retain their own snapshot.",
+      "accessors": ["BeginPinnedAccountRead"],
+      "temperature": "hot",
+      "temperatureReason": "Account settings panel."
+    },
     "BeginAccountCollectionRead": {
       "owner": "P21",
       "status": "reviewed",

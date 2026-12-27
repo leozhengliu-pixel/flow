@@ -159,7 +159,7 @@ func (s *server) listPersonalConnections(w http.ResponseWriter, r *http.Request)
 			response.Notion.Connection = &connections[index]
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	s.writeIssueRead(w, r, response)
 }
 
 // ---------------------------------------------------------------- outbound

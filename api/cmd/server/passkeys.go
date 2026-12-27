@@ -55,15 +55,14 @@ func (s *server) listPasskeys(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
-	passkeys, _, ok := s.accountCollections(r.Context(), workspaceKey(r), actor.ID, true)
+	passkeys, _, ok := s.accountPanel(w, r, actor.ID, true)
 	if !ok {
-		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
 	for _, item := range passkeys {
 		items = append(items, passkeyPublic(item))
 	}
-	writeJSON(w, http.StatusOK, items)
+	s.writeIssueRead(w, r, items)
 }
 
 func webAuthnForRequest(r *http.Request) (*webauthn.WebAuthn, string, error) {
