@@ -67,6 +67,24 @@ func TestSyncChangesUnavailableCarriesRetryAfter(t *testing.T) {
 	}
 }
 
+func TestSyncReadRetryAfter(t *testing.T) {
+	w := httptest.NewRecorder()
+	(&server{}).writeSyncJSON(w, httptest.NewRequest(http.MethodGet, "/api/sync/manifest", nil), "large", 1)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Errorf("page budget: %d %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	w = httptest.NewRecorder()
+	writeSyncError(w, sql.ErrConnDone)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Errorf("database: %d %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	w = httptest.NewRecorder()
+	writeSyncError(w, errors.Join(store.ErrCommitOutcomeUnknown, sql.ErrConnDone))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" {
+		t.Errorf("unknown outcome: %d %q", w.Code, w.Header().Get("Retry-After"))
+	}
+}
+
 func TestWriteSyncErrorMapsBusy(t *testing.T) {
 	logs := captureServerLogs(t)
 	w := httptest.NewRecorder()
