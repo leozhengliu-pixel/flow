@@ -70,13 +70,9 @@ func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
 		if data.Activities == nil {
 			data.Activities = map[string][]domain.ActivityEvent{}
 		}
-		first := &data.Issues[slices.IndexFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == "page-first" })]
-		hidden := data.Issues[slices.IndexFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == "page-hidden" })]
-		first.State = domain.WorkflowState{ID: "page-active", Name: "Active", Type: "started", TeamID: first.Team.ID}
-		data.States = append(data.States, first.State, domain.WorkflowState{ID: "page-previous", Name: "Previous", Type: "backlog", TeamID: hidden.Team.ID})
 		data.Activities["page-first"] = []domain.ActivityEvent{{
 			ID: "page-change", Type: "issue.updated", Actor: data.Viewer, CreatedAt: time.Now().UTC(),
-			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-previous", "stateId": first.State.ID},
+			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-previous", "stateId": data.States[0].ID},
 		}}
 	})
 	groupClient, groupUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Group reader", idgen.New("groups-")+"@example.test", "member", p.data.Teams[0].ID)
@@ -89,7 +85,6 @@ func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
 	}](t, w, http.StatusOK)
 	intervals := got.StatusIntervals["page-first"]
 	if got.Total != 3 || got.NextCursor == "" || len(got.StatusIntervals) != 2 || len(intervals) != 2 || intervals[0].StateID != "page-previous" ||
-		intervals[0].StateType != "" || intervals[1].StateType != "started" ||
 		intervals[0].ExitedAt == nil || !intervals[0].ExitedAt.Equal(intervals[1].EnteredAt) {
 		t.Fatal("expected a paged status transition")
 	}

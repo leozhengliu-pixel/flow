@@ -180,56 +180,41 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	query.Nested = r.URL.Query().Get("nested") == "true"
 	page, err := s.store.QueryIssueRecords(r.Context(), query)
-	if err == nil {
-		page.Items, err = s.projectIssueRecordReferences(r, metadata, query, page.Items)
-	}
-	if err == nil && len(page.Descendants) > 0 {
-		page.Descendants, err = s.projectIssueRecordReferences(r, metadata, query, page.Descendants)
-	}
-	if err == nil && query.Summary && r.URL.Query().Get("includeViewerActivity") == "true" {
-		ids := make([]string, 0, len(page.Items)+len(page.Descendants))
-		for _, items := range [][]domain.Issue{page.Items, page.Descendants} {
-			for _, issue := range items {
-				ids = append(ids, issue.ID)
-			}
-		}
-		page.ViewerActivity, err = s.store.IssueViewerActivity(r.Context(), query.Workspace, requestActor(s, r).ID, ids)
-	}
-	history := r.URL.Query().Get("includeStatusHistory") == "true"
-	var directory *store.PublicDirectoryRead
-	if err == nil && history && len(page.Items) != 0 {
-		if !s.store.BoundedMetadataEnabled() {
-			metadata.Teams = filterOwned(metadata.Teams, func(team domain.Team) bool { return recurringTeamVisible(metadata, query, team.ID) })
-			metadata.States, err = s.issueWorkflowFilterStates(r.Context(), metadata, "")
-		} else if data, read, release, ok := s.boundedPublicDirectory(w, r, publicDirectoryStates); !ok {
-			return
-		} else {
-			defer release()
-			directory, metadata.States = read, data.States
-		}
-		if directory != nil {
-			owners, headers, loadErr := directory.EffectiveWorkflowHeaders(r.Context(), func(domain.Team) bool { return true })
-			err = loadErr
-			for _, owner := range owners {
-				for _, header := range headers[owner] {
-					metadata.States = append(metadata.States, header.State)
-				}
-				delete(headers, owner)
-			}
-		}
-	}
-	var intervals map[string][]store.IssueStatusInterval
-	if err == nil && history {
-		intervals, err = s.store.IssueInsightIntervals(r.Context(), query.Workspace, page.Items, metadata.States)
-	}
-	if err == nil && directory != nil && r.Context().Value(issueReadSnapshotKey{}) == nil && !s.validateDirectoryRead(w, r, directory) {
-		return
-	}
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	if history {
+	page.Items, err = s.projectIssueRecordReferences(r, metadata, query, page.Items)
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
+	if len(page.Descendants) > 0 {
+		if page.Descendants, err = s.projectIssueRecordReferences(r, metadata, query, page.Descendants); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
+	if query.Summary && r.URL.Query().Get("includeViewerActivity") == "true" {
+		ids := make([]string, 0, len(page.Items)+len(page.Descendants))
+		for _, issue := range page.Items {
+			ids = append(ids, issue.ID)
+		}
+		for _, issue := range page.Descendants {
+			ids = append(ids, issue.ID)
+		}
+		page.ViewerActivity, err = s.store.IssueViewerActivity(r.Context(), query.Workspace, requestActor(s, r).ID, ids)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
+	if r.URL.Query().Get("includeStatusHistory") == "true" {
+		intervals, err := s.store.IssueInsightIntervals(r.Context(), query.Workspace, page.Items, metadata.States)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
 		s.writeIssueRead(w, r, struct {
 			store.IssueRecordPage
 			StatusIntervals map[string][]store.IssueStatusInterval `json:"statusIntervals"`

@@ -169,6 +169,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/issue-records", p.peer.listIssueRecords)
 	mux.HandleFunc("GET /api/issue-records/{id}/context", p.peer.getIssueRecordContext)
 	mux.HandleFunc("GET /api/issue-records/{id}/related", p.peer.getIssueRecordRelated)
 	mux.HandleFunc("GET /api/search/semantic", p.peer.semanticSearch)
@@ -182,6 +183,8 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/coding/status", p.peer.getCodingStatus)
 	base := p.peer.authenticate(mux)
 	routed := p.peer.withColdMetadataRouteMux(mux, base)
+	const page = "/api/issue-records?projection=list&q=Orchard&limit=2"
+	const history = page + "&includeStatusHistory=true"
 	count := func(handler http.Handler, path string) int64 {
 		var statements atomic.Int64
 		observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,10 +193,14 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		})
 		if w := browserPeerGET(t, p, observe, p.admin, path); w.Code != 200 {
 			t.Fatalf("%s: status %d", path, w.Code)
+		} else if path == history && (!strings.Contains(w.Body.String(), issue.ID) || !strings.Contains(w.Body.String(), "statusIntervals")) {
+			t.Fatal("expected status history for the issue on the page")
 		}
 		return statements.Load()
 	}
+	count(base, page)
 	for _, path := range []string{
+		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",
 		"/api/projects/" + project.ID + "/history?limit=200", "/api/projects/" + project.ID + "/updates",
@@ -217,6 +224,9 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		count(routed, path)
 		want, got := count(installed, path), count(routed, path)
 		t.Logf("%s: installed %d, browser %d statements", path, want, got)
+		if path == history && want != count(base, page)+1 {
+			t.Error("history should add only the transition query")
+		}
 		if want == 0 || got != want {
 			t.Errorf("%s idle SQL count changed", path)
 		}
