@@ -271,6 +271,7 @@ import {
   newAsksEmailIntakePath,
   membersPath,
   memberProfileHandle,
+  memberByProfile,
   memberProfilePath,
   myIssuesPath,
   newReleasePipelinePath,
@@ -5749,9 +5750,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     )
       canonicalize(membersPath(workspace), { replace: true });
     if (route.kind === "member-profile") {
-      const user = data.users.find(
-        (item) => item.name === route.username || item.username === route.username || item.id === route.username,
-      );
+      const user = memberByProfile(data.users, route.username);
       if (user) {
         // Profiles live at the member's username; links by name or id land there.
         const canonical = memberProfilePath(workspace, memberProfileHandle(user), route.view);
@@ -7341,10 +7340,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {route.kind === "member-profile" &&
           (() => {
-            const user = data.users.find(
-              (item) =>
-                item.name === route.username || item.username === route.username || item.id === route.username,
-            );
+            const user = memberByProfile(data.users, route.username);
             return user ? (
               <MemberProfilePage
                 data={data}

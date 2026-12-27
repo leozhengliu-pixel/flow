@@ -1801,6 +1801,11 @@ export function membersPath(workspaceSlug: string) {
 export function memberProfileHandle(user: Pick<User, "username" | "name">) {
   return user.username || user.name;
 }
+export function memberByProfile(users: User[], handle: string) {
+  return users.find(user => user.username === handle)
+    ?? users.find(user => user.id === handle)
+    ?? users.find(user => user.name === handle);
+}
 export function memberProfilePath(
   workspaceSlug: string,
   username: string,

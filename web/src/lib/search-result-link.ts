@@ -1,5 +1,5 @@
 import type { BootstrapData, SavedView, SearchResult } from '@/types/flow'
-import { customerPath, documentPath, initiativePath, issuePath, memberProfilePath, projectPath, projectSavedViewPath, pulseViewPath, releasePath, releasePipelinesPath, savedViewPathId, teamProjectsSavedViewPath, teamSavedViewPath, projectsSavedViewPath, workspaceSavedViewPath } from './app-routes'
+import { customerPath, documentPath, initiativePath, issuePath, memberProfileHandle, memberProfilePath, projectPath, projectSavedViewPath, pulseViewPath, releasePath, releasePipelinesPath, savedViewPathId, teamProjectsSavedViewPath, teamSavedViewPath, projectsSavedViewPath, workspaceSavedViewPath } from './app-routes'
 
 export function searchResultLink(data: BootstrapData, result: SearchResult): string {
   const workspace=data.workspace.urlKey
@@ -19,7 +19,10 @@ export function searchResultLink(data: BootstrapData, result: SearchResult): str
     if(!document&&!result.slugId&&result.parentId&&result.parentType==='initiative')return initiativePath(workspace,{slugId:data.initiatives.find(item=>item.id===result.parentId)?.slugId??result.parentId})
     return documentPath(workspace,{slugId:result.slugId??document?.slugId??result.id})
   }
-  if(result.type==='member')return memberProfilePath(workspace,data.users.find(item=>item.id===result.id)?.name??result.id)
+  if (result.type === 'member') {
+    const user = data.users.find(item => item.id === result.id)
+    return memberProfilePath(workspace, user ? memberProfileHandle(user) : result.id)
+  }
   if(result.type==='customer')return customerPath(workspace,{id:result.id,name:result.title})
   if(result.type==='release'){
     const release=data.releases.find(item=>item.id===result.id),pipeline=data.releasePipelines.find(item=>item.id===release?.pipelineId)
