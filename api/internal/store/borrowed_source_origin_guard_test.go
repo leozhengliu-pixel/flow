@@ -250,7 +250,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
-		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
+		"../../cmd/server/comment_action_writes.go": "26e28a51cd9eb1d6c5dc02fd36b64c61f69278d79341a75583be14a7d6c94f44",
 		"../../cmd/server/general_bootstrap.go":     "33bf34c2807240c6a04d045d3dc08f541165e5e1a4815e23e527f18a436396e0",
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.

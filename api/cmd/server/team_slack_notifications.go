@@ -104,12 +104,20 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	} else {
 		data, ok = s.store.WorkspaceMetadataFields(workspace, "integrationConnections", "teamSettings", "projects", "initiatives")
 	}
-	if !ok {
+	connection, connected := slackConnection(data)
+	if !ok || !connected {
 		return nil
 	}
 	type delivery struct{ channel, text string }
 	deliveries := []delivery{}
-	messages := s.teamSlackMessages(ctx, workspace, data, event)
+	var issue domain.Issue
+	if event.Type == "comment.created" || event.Type == "issue.created" || event.Type == "issue.updated" {
+		var err error
+		if issue, err = s.store.IssueRecord(ctx, workspace, event.AggregateID); err != nil {
+			return teamAlertReadError(err)
+		}
+	}
+	messages := teamSlackMessages(workspace, data, event, issue)
 	if read != nil {
 		teams := make([]store.SlackNotificationTeam, 0, len(messages))
 		for _, message := range messages {
@@ -137,7 +145,11 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	}
 	// The token is read from encrypted storage only when there is something
 	// to post.
-	token := s.slackBotToken(ctx, workspace, data)
+	tokens, _, err := s.store.IntegrationOAuthTokens(ctx, integrationWorkspace(data, workspace), connection.ID)
+	if err != nil {
+		return teamAlertReadError(err)
+	}
+	token := tokens.AccessToken
 	if token == "" {
 		return nil
 	}
@@ -176,7 +188,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	return nil
 }
 
-func (s *server) teamSlackMessages(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) []teamSlackMessage {
+func teamSlackMessages(workspace string, data domain.Bootstrap, event domain.DomainEvent, issue domain.Issue) []teamSlackMessage {
 	switch {
 	case event.Type == "project.update_created":
 		var project *domain.Project
@@ -225,16 +237,8 @@ func (s *server) teamSlackMessages(ctx context.Context, workspace string, data d
 		}
 		return messages
 	case event.Type == "comment.created":
-		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
-		if err != nil {
-			return nil
-		}
 		return []teamSlackMessage{{teamID: issue.Team.ID, key: slackTeamCommentCreated, text: fmt.Sprintf("New comment on %s", slackIssueLink(workspace, issue))}}
 	case event.Type == "issue.created":
-		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
-		if err != nil {
-			return nil
-		}
 		messages := []teamSlackMessage{{teamID: issue.Team.ID, key: slackTeamIssueCreated, text: fmt.Sprintf("%s was added to %s", slackIssueLink(workspace, issue), issue.Team.Name)}}
 		if issue.State.Type == "triage" {
 			messages = append(messages, teamSlackMessage{teamID: issue.Team.ID, key: slackTeamIssueTriage, text: fmt.Sprintf("%s was added to the triage queue", slackIssueLink(workspace, issue))})
@@ -242,10 +246,6 @@ func (s *server) teamSlackMessages(ctx context.Context, workspace string, data d
 		return messages
 	case event.Type == "issue.updated":
 		if !slackStateChanged(event.PreviousValues) {
-			return nil
-		}
-		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
-		if err != nil {
 			return nil
 		}
 		link := slackIssueLink(workspace, issue)
@@ -285,13 +285,11 @@ func slackConnection(data domain.Bootstrap) (domain.IntegrationConnection, bool)
 	return domain.IntegrationConnection{}, false
 }
 
-// slackBotToken reads the Slack bot token from encrypted storage.
-func (s *server) slackBotToken(ctx context.Context, workspace string, data domain.Bootstrap) string {
-	connection, ok := slackConnection(data)
-	if !ok {
-		return ""
+func teamAlertReadError(err error) error {
+	if storeReadRetryAfter(err) > 0 {
+		return fmt.Errorf("%w: %w", store.ErrEventReceiversUnavailable, err)
 	}
-	return s.integrationAccessToken(ctx, integrationWorkspace(data, workspace), connection)
+	return err
 }
 
 func slackAppURL() string {

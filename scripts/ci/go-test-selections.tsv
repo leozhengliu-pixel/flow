@@ -429,6 +429,7 @@ dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentActionsDuringPeerLag
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
+dialect	./cmd/server	TestCommentProposalAdmitsPromptBeforeClaim
 dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
@@ -956,6 +957,8 @@ dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
 dialect	./cmd/server	TestLoopCommentTargets
 dialect	./cmd/server	TestLoopDraftDiscardAfterPublish
+dialect	./cmd/server	TestLoopEnqueueChecksCommittedRun
+dialect	./cmd/server	TestLoopEnqueueReturnsRecordedFailure
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
@@ -1897,6 +1900,7 @@ dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
+dialect	./cmd/server	TestTeamAlertRetriesBeforePosting
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
