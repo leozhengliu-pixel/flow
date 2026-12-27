@@ -230,6 +230,16 @@ func (w *lookupWorkspace) lookupCases(ctx context.Context, t *testing.T, f *SQLi
 
 const sharedLookupStep = "CROSS JOIN issue_records child WHERE child.workspace_key=? AND child.parent_id=parent.id"
 
+func sharedLookupLateral(t *testing.T, product string) string {
+	t.Helper()
+	if strings.Count(product, sharedLookupStep) != 1 {
+		t.Fatalf("expected one shared child lookup in %s", product)
+	}
+	const lateral = `CROSS JOIN LATERAL (SELECT child.id FROM issue_records child
+		WHERE child.workspace_key=? AND child.parent_id=parent.id AND child.parent_id>'' OFFSET 0) child`
+	return strings.Replace(product, sharedLookupStep, lateral, 1)
+}
+
 func TestSharedIssueLookupStatement(t *testing.T) {
 	prefix, args := issueAccessCTE(IssueRecordQuery{
 		Workspace: "key",
@@ -297,7 +307,13 @@ func TestSharedIssueLookupAnswers(t *testing.T) {
 				}
 			}
 			prefix, args := issueAccessCTE(IssueRecordQuery{Workspace: key, Access: &IssueRecordAccess{UserID: tc.name, WorkspaceID: fixture.data.Workspace.ID}})
-			for _, statement := range sharedLookupStatements(t, f, prefix+"SELECT id FROM shared_issues ORDER BY id") {
+			query := prefix + "SELECT id FROM shared_issues ORDER BY id"
+			pair := sharedLookupStatements(t, f, query)
+			statements := pair[:]
+			if f.dialect == "postgres" {
+				statements = append(statements, sharedLookupLateral(t, query))
+			}
+			for _, statement := range statements {
 				got, err := sharedLookupRows(t.Context(), f, statement, args)
 				if err != nil || !slices.Equal(got, want) {
 					t.Fatalf("%s: got %v, want %v: %v", statement, got, want, err)
@@ -589,9 +605,8 @@ func sharedLookupPostgresPlan(t *testing.T, raw string, roots int) string {
 		visits, child.Kind, child.Index, child.Condition, child.Filter, child.Estimate, child.Rows, child.Removed, child.Loops, child.MS*child.Loops, plans[0].Execution, join)
 }
 
-// TestSharedIssueLookupPlans repeats the high fan-out case. The recursive
-// UNION already deduplicates IDs. Test whether an explicit DISTINCT at the
-// OR predicate makes the planner choose a hashed membership check.
+// TestSharedIssueLookupPlans repeats the high fan-out case. Compare a
+// DISTINCT membership check and a per-parent lateral lookup independently.
 func TestSharedIssueLookupPlans(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	if normalizeDatabaseDriver(config.Driver) != "postgres" {
@@ -622,7 +637,7 @@ func TestSharedIssueLookupPlans(t *testing.T) {
 			}
 			proposal := strings.Replace(product, membership, " OR i.id IN (SELECT DISTINCT id FROM shared_issues)", 1)
 			type lookupArm struct{ name, query string }
-			arms := []lookupArm{{"product", product}, {"distinct", proposal}}
+			arms := []lookupArm{{"product", product}, {"distinct", proposal}, {"lateral", sharedLookupLateral(t, product)}}
 			if kind == "count" && grants == 1000 {
 				// Check the original child filter against the same plan history.
 				arms = append(arms, lookupArm{"child-filter", sharedLookupStatements(t, f, product)[1]})
