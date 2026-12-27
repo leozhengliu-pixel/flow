@@ -27,7 +27,7 @@ server:
       heapProfileDir: /var/lib/flow/telemetry/profiles
 ```
 
-Pass the YAML to `flow --config /path/to/flow.yaml`. The collector authorization
+In the image, run `/app/flow-api --config /path/to/flow.yaml`. The collector authorization
 file holds the full header value, including the `Bearer` prefix if used.
 At enabled startup, Flow reads the file once. The base endpoint appends
 `/v1/metrics`, `/v1/traces`, and `/v1/logs` to its path. An explicit
@@ -78,6 +78,9 @@ browser outcome, or fixed failure reason, depending on the instrument.
 
 | Metrics | Signal and dimensions |
 | --- | --- |
+| `flow.startup.ready`, `flow.startup.ready.duration`, `flow.startup.phase.active`, `flow.startup.phase.duration` | Readiness and phase activity are 0 or 1. Duration gauges use milliseconds. Phase gauges use `flow.kind`. |
+| `flow.document.checkpoint.stuck_documents` | Number of documents whose latest checkpoint was deferred for retry. Look for `document checkpoint fold deferred` in the log. |
+| `flow.document.collaboration.ack.duration` | Seconds from the start of body update handling until the server writes the acknowledgement to the sender’s socket. |
 | `flow.http.server.duration`, `.request.size`, `.response.size` | Seconds and byte histograms by registered `http.route`, `flow.method`, and `flow.status`. Sizes count body bytes read by the handler and written to its response. |
 | `flow.http.server.interactive.duration` | Seconds histogram with the same dimensions, restricted to registered interactive routes. Excludes SSE, realtime sockets, agent streams, and terminal sessions. Long polls count without the time they were only waiting. Use `rate(...[5m])` over the cumulative buckets for rolling percentiles. |
 | `flow.http.server.download.stage.duration` | Compatibility bootstrap and export timing in seconds, by route, method, status class, and stage (`flow.kind`). |
@@ -229,8 +232,10 @@ and from that status through the finished server writes. The
 `flow.http.server.download.stage.duration` histogram uses the same names as
 `flow.kind` labels and records them even for unsampled requests. An aborted
 response does not record a completed body. A saturated slot answers 503 with
-`Retry-After: 3`. The compatibility bootstrap also returns a retryable 503 if
-its 24-second work deadline expires before it commits the status. After the
+`Retry-After: 3`. Each server handles one request per route at a time.
+The work deadline is 24 seconds for bootstrap and five minutes for exports.
+Before the response starts, a timeout returns 503 with `Retry-After: 3`
+and code `BOOTSTRAP_DEADLINE` or `EXPORT_DOWNLOAD_DEADLINE`. After the
 status is committed, a deadline or failed write interrupts the stream.
 
 The paged bootstrap first tries the workspace's shared decoded image and otherwise
