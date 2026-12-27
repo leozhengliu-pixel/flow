@@ -319,7 +319,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
       if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
-      else if (!detail.issue || cache.contains(detail.issue.id) || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) requestRefresh()
+      else if (!detail.issue || cache.contains(detail.issue.id) || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
+        // This refresh covers all groups and marks every cached page in this list for revalidation.
+        if (detail.issueId && edits.current.pending()) edits.current.cancel()
+        requestRefresh()
+      }
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
