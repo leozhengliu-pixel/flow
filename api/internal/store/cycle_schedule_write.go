@@ -516,6 +516,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			// Reserve SQLite's writer before reading the snapshot. Activity writes
 			// can otherwise prevent a read-to-write upgrade without changing the
 			// metadata stamp, forcing the trash selection and callback to rerun.
+			if sessionDelete && ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err := tx.beginRecordJournal(ctx); err != nil {
 				return err
 			}
@@ -942,6 +945,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 					rawBefore[id] = existing[id].raw
 				}
 			}
+		}
+		// Locking the policy can initialize a missing epoch row.
+		if deleting && ctx.Err() != nil {
+			return ctx.Err()
 		}
 		// The inline patch advances the root version. Hold it before policy,
 		// in the same order as document creation.

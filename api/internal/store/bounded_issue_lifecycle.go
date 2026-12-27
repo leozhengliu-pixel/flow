@@ -585,6 +585,9 @@ func (n issueDeleteCollection) nodeChildren(ctx context.Context, visit func(refl
 }
 
 func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ids := slices.Sorted(maps.Keys(p.deleting))
 	deltas := map[issueStatsKey]int64{}
 	for _, id := range ids {
