@@ -270,7 +270,7 @@ type ApplicationWebhookClientsRead struct {
 	// them (ErrBoundedMetadataCoverage), as the original index skips a
 	// workspace it cannot read.
 	Uncovered []string
-	Missing   bool // An installed workspace disappeared or could not be read.
+	Missing   bool // A key disappeared after WorkspaceKeys returned.
 	release   []func()
 	once      sync.Once
 }
@@ -320,7 +320,10 @@ func (s *SQLiteStore) BeginApplicationWebhookClientsRead(ctx context.Context) (_
 			result.Uncovered = append(result.Uncovered, workspace)
 			continue
 		}
-		if err != nil || !found {
+		if err != nil {
+			return nil, err
+		}
+		if !found {
 			result.Missing = true
 			continue
 		}
@@ -341,10 +344,10 @@ func (s *SQLiteStore) BeginApplicationWebhookClientsRead(ctx context.Context) (_
 		})
 		read.Close()
 		if err != nil {
-			result.Missing = true
+			return nil, err
 		}
 	}
-	return result, ctx.Err()
+	return result, nil
 }
 
 // ConfirmWebhookClientRemoval checks clients missing from the installed index across all workspaces.

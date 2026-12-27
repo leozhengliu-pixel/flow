@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -332,6 +333,15 @@ func TestApplicationWebhookClients(t *testing.T) {
 	var want string
 	for _, source := range []string{"legacy", "warm", "reloaded"} {
 		service := f.service(t, source)
+		if service.store.BoundedMetadataEnabled() {
+			index, err := service.applicationWebhookClients(refusedHookRead(t, "BeginInstalledMetadataRead"))
+			if index != nil {
+				index.close()
+			}
+			if index != nil || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s installed read failure returned index=%t err=%v", source, index != nil, err)
+			}
+		}
 		registry, indexErr := service.applicationWebhookClients(t.Context())
 		if indexErr != nil {
 			t.Fatal(indexErr)
