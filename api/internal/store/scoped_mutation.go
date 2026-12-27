@@ -278,6 +278,10 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
 		discover := slaWrite || scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
+		if slaWrite && scope.IssueFilter != nil {
+			refs, match := newIssueReferences(current), scope.IssueFilter
+			scope.IssueFilter = func(issue domain.Issue) bool { return match(refs.resolve(issue)) }
+		}
 		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
@@ -311,7 +315,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			loaded[id], payloads[id] = records[id].issue, records[id].raw
 			current.Issues = append(current.Issues, records[id].issue)
 		}
-		var keys []string
+		keys := scopedResourceKeys(scope.Resources, loaded)
 		if slaWrite {
 			// Rule saves change clocks, not issue fields. Only an existing
 			// clock can breach and need the issue's activity and inbox.
@@ -328,9 +332,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			for _, rule := range current.SLARules {
 				targets = append(targets, RecordKey{"slaRules", rule.ID})
 			}
-			for _, project := range issueProgressProjects(current, current.Issues, current.Issues) {
-				targets = append(targets, RecordKey{"projects", project})
-			}
 			keys = scopedResourceKeys(content, nil)
 			if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+fenceLock(tx, true), workspaceKey); err != nil {
 				return err
@@ -341,12 +342,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			if err := lockIssuePreimages(ctx, tx, workspaceKey, payloads, nil); err != nil {
 				return err
 			}
-		} else {
-			keys = scopedResourceKeys(scope.Resources, loaded)
-			if discover {
-				if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
-					return err
-				}
+		} else if discover {
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
+				return err
 			}
 		}
 		nextIssueNumber := current.NextIssueNumber
@@ -536,6 +534,10 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {
 			return err
+		}
+		if slaWrite {
+			// Issues are read-only inputs. Keep them out of project progress and index writes.
+			next.Issues, loaded, order = nil, nil, nil
 		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, nil)
 		if err != nil {
