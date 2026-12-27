@@ -95,12 +95,20 @@ func TestDocumentListConnectionFilters(t *testing.T) {
 		if page.PageInfo.EndCursor == nil {
 			t.Fatal("missing cursor")
 		}
-		for _, other := range []string{"icon=leaf&q=orchard", creator + "&q=orchard", creator + "&icon=leaf", ""} {
+		for _, other := range []string{
+			"icon=leaf&q=orchard", creator + "&q=orchard", creator + "&icon=leaf", "",
+			all + "&teamId=" + url.QueryEscape(public), all + "&includeArchived=true",
+			all + "&query=orchard", all + "&filter=" + url.QueryEscape(`{"title":{"contains":"notes"}}`),
+		} {
 			for _, direction := range []string{"first=1&after=", "last=1&before="} {
 				if w := read(t, direction+url.QueryEscape(*page.PageInfo.EndCursor)+"&"+other); w.Code != http.StatusBadRequest {
 					t.Errorf("cursor with %q returned %d", other, w.Code)
 				}
 			}
+		}
+		plain := decodeRecorder[connection[domain.Document]](t, read(t, "first=1"), http.StatusOK)
+		if plain.PageInfo.EndCursor == nil || read(t, "first=1&"+all+"&after="+url.QueryEscape(*plain.PageInfo.EndCursor)).Code != http.StatusBadRequest {
+			t.Fatal("expected an unfiltered cursor to be refused on a filtered page")
 		}
 	})
 	t.Run("array", func(t *testing.T) {
