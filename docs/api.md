@@ -105,15 +105,23 @@ only issues the key can read. Labels embedded in issues omit `issueCount`.
 Use `GET /api/issue-labels` for counts. When creating or editing an initiative,
 `projectIds` keeps the first occurrence of each ID in the supplied order.
 
-Issues are queried with `GET /api/issue-records`, an indexed keyset query of at
-most 100 issues per page. With `first`/`after`, `last`/`before`, `orderBy`
-(`createdAt` default, `updatedAt`, `priority`, `title`, `sortOrder`),
-`orderDirection` or `connection=1` it answers with a connection that pages in
-both directions (`totalCount` with `includeTotal=true`); `last` without
-`before` returns the final page. Without them it returns the original page,
-`{items, hasMore, nextCursor, total}`, paged forward with `limit` and `cursor`
-(`sort`, `direction`). `archived` is `false` (default), `true` (only archived)
-or `all`; `includeArchived=true` means `all`. `filter` takes the view filter
+By default, `GET /api/issue-records` returns `{items, hasMore, nextCursor, total}`.
+Page forward with `limit` (default 100, maximum 500) and `cursor`. Use `sort`
+and `direction` to order the results. With `nested=true`, the page size applies
+to top-level items. Up to 1,000 matching sub-issues appear separately in
+`descendants`. Check `descendantsTruncated` for additional matches.
+
+Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` selects
+a connection. The TypeScript SDK's `client.issues()` also uses this form.
+Page forward with `first` and `after` or backward with `last` and `before`
+(default 50, maximum 100). Using `last` alone returns the final page.
+Set `includeTotal=true` for `totalCount`. Use `orderBy` to sort by `createdAt`
+(the default), `updatedAt`, `priority`, `title` or `sortOrder`. Set
+`orderDirection` to `asc` or `desc`. Passing `orderDirection` alone keeps
+the original response shape.
+
+`archived` is `false` (default), `true` (only archived) or `all`.
+`includeArchived=true` means `all`. `filter` takes the view filter
 tree used by saved views (`IssueFilter` in the OpenAPI document). A cursor is
 bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
 accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
