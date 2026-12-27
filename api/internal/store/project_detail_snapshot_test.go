@@ -27,17 +27,20 @@ func TestProjectDetailSnapshotByID(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view := documentPointView(t, f)
-	if _, err := f.db.ExecContext(ctx, "UPDATE metadata_catalog_collections SET phase=0 WHERE workspace_key=? AND field='projects'", ws); err != nil {
+	if _, err := f.BackfillMetadataCatalog(ctx, ws, "projects"); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.ResetMetadataCatalogBackfill(ctx, ws, "projects"); err != nil {
+		t.Fatal(err)
+	}
+	view := documentPointView(t, f)
 	var keys []string
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
-		if !strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field=") || len(args) < 2 {
+		if !strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field=") {
 			return
 		}
-		if strings.Contains(query, "field='projects'") || args[1] == "projects" {
-			if !strings.Contains(query, "record_key=") {
+		if strings.Contains(query, "field='projects'") || len(args) >= 2 && args[1] == "projects" {
+			if len(args) < 2 || !strings.Contains(query, "record_key=") {
 				t.Errorf("expected a project key lookup: %s", query)
 				return
 			}
