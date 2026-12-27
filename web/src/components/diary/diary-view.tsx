@@ -126,8 +126,10 @@ export function DiaryView({
       setEntries(current => current.filter(item => item.id === id || item.id !== updated.id).map(item => item.id === id ? toDiaryEntry(updated) : item))
       const next = latest.current[id]
       if (updated.id !== id) setDraft(id)
-      setDraft(updated.id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
-      if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated))
+      if (updated.id === id || !latest.current[updated.id]) {
+        setDraft(updated.id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
+        if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated))
+      }
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
