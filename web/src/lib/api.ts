@@ -2505,8 +2505,8 @@ export function commitImport(
 export function listImports(): Promise<ImportJob[]> {
   return request("/api/imports");
 }
-export function getImport(id: string): Promise<ImportJob> {
-  return request(`/api/imports/${id}`);
+export function getImport(id: string, signal?: AbortSignal): Promise<ImportJob> {
+  return request(`/api/imports/${id}`, { signal });
 }
 export function cancelImport(id: string): Promise<ImportJob> {
   return request(`/api/imports/${id}/cancel`, { method: "POST" });
