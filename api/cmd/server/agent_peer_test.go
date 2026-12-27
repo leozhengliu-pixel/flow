@@ -149,6 +149,7 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 			}
 			client, viewer := join("Viewer")
 			_, other := join("Other")
+			projectTask := peerProjectTask(t, p, team, viewer.ID)
 			document := authRequest[domain.Document](t, p.admin, "POST", p.host.URL+"/api/documents", map[string]any{"title": "Task document", "teamIds": []string{team}}, key, 201)
 			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "document", ResourceID: document.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
 			if err != nil {
@@ -159,6 +160,7 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			release := holdRouteRefresh(t, p.peer, key)
+			checkSnapshotTask(t, p.peer, p.scalePlatformFixture, client, "/api/agent-tasks/"+projectTask.ID+"?after=")
 			joined := make(chan struct{})
 			v := &p.peer.workspaceVersions
 			v.mu.Lock()

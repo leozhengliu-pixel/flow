@@ -129,6 +129,11 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				enableLocalStoreShadowTest(t)
 			}
 			checkPeerRouteModes(t, s, f.key, tc.pattern, method, target)
+			if tc.pattern == "GET /api/agent-tasks/{id}" {
+				release := holdRouteRefresh(t, s, f.key)
+				checkSnapshotTask(t, s, f.scalePlatformFixture, f.admin, target)
+				release()
+			}
 			run := func(control bool) []string {
 				t.Helper()
 				var mu sync.Mutex
@@ -220,6 +225,26 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				t.Errorf("SQL sequence differs at statement %d (got %d, installed %d)", i+1, len(got), len(want))
 			}
 		})
+	}
+}
+
+func checkSnapshotTask(t *testing.T, s *server, f scalePlatformFixture, client *http.Client, target string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("GET /api/agent-tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Context().Value(issueReadSnapshotKey{}) == nil {
+			t.Fatal("task detail waited for installation")
+		}
+		s.getApplicationAgentTask(w, r)
+	})
+	f.admin = client
+	req := scaleSmallReadRequest(f, target).WithContext(t.Context())
+	w := serveWorkspaceReadRetry(s, mux, req)
+	page := decodeRecorder[struct{ Session domain.AgentTask }](t, w, http.StatusOK)
+	if calls != 1 || req.URL.Path != "/api/agent-tasks/"+page.Session.ID {
+		t.Fatalf("expected one snapshot for %s, got %d calls and task %q", target, calls, page.Session.ID)
 	}
 }
 
