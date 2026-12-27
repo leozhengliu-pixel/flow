@@ -308,6 +308,18 @@ describe('issue writes from one tab', () => {
     }
   })
 
+  it('keeps the version used to calculate each replacement through earlier queued edits', async () => {
+    server.seed('one')
+    server.seed('two')
+    const first = updateIssue('one', { labelIds: ['earlier'], expectedVersion: 1 })
+    const input = { labelIdsByIssue: { one: ['x'], two: ['y', 'x'] }, expectedVersions: { one: 1, two: 1 } }
+    const batch = batchUpdateIssues(['one', 'two'], input, 'workspace', { one: 2, two: 1 })
+    await first
+    await expect(batch).rejects.toMatchObject({ status: 409, staleIds: ['one'] })
+    expect(server.log[1].body).toEqual({ issueIds: ['one', 'two'], update: {}, ...input })
+    expect(server.issues.get('two')?.version).toBe(1)
+  })
+
   it('orders a bulk edit between single edits of the same issues', async () => {
     server.seed('issue-1', { priority: 0 })
     server.seed('issue-2', { priority: 0 })

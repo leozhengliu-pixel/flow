@@ -66,7 +66,7 @@ import type {
   IssueSuggestionPreview,
   IssueTemplate,
   IssueTemplateMutationInput,
-  IssueUpdateInput,
+  IssueBatchEdit, IssueUpdateInput,
   FlowDocument,
   LabelGroup,
   Loop,
@@ -3405,12 +3405,16 @@ export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<s
     onResponse: response => { if (response.ok && response.status !== 204) throw new Error("Could not delete issues"); } }, 1);
 export function batchUpdateIssues(
   issueIds: string[],
-  update: IssueUpdateInput,
+  edit: IssueBatchEdit,
   workspace?: string,
   versions?: Record<string, number>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  return queueIssuesWrite(issueIds, update, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
+  const { labelIdsByIssue, expectedVersions: base, ...update } = edit;
+  const fields = labelIdsByIssue ? { ...update, labelIds: [] } : update;
+  return queueIssuesWrite(issueIds, fields, expectedVersions =>
+    send("/api/issues/batch", jsonRequest("POST", { issueIds, update, labelIdsByIssue, expectedVersions })),
+    workspace, base ?? versions, Boolean(labelIdsByIssue));
 }
 
 export async function createComment(

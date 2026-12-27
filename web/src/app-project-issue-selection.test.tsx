@@ -116,6 +116,13 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const records = '/api/issue-records'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams } = new URL(url, location.origin)
+    if (path === records + '/batch') {
+      const body = JSON.parse(String(init.body))
+      batches.push(body)
+      return Response.json(issues.filter(row => body.issueIds.includes(row.id)).map(row => ({
+        ...row, version: row.version + 1, labels: data.labels.filter(item => body.labelIdsByIssue[row.id].includes(item.id)),
+      })))
+    }
     if (path === records + '/batch/delete') {
       deletes.push(path)
       const body = JSON.parse(String(init.body))
@@ -213,11 +220,19 @@ it.each([
   ['Subscribe', { subscriberIds: [viewer.id, teammate.id] }],
   ['Label', { labelIds: [label.id, 'extra'] }],
 ] as const)('keeps existing values when applying %s from a project summary', async (action, change) => {
-  const { patches } = await openProject()
+  const { patches, batches } = await openProject()
   await selectRow(1)
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
+  if ('labelIds' in change) {
+    expect(patches).toHaveLength(0)
+    expect(batches).toEqual([{
+      issueIds: ['row-1', 'row-2'], update: {}, expectedVersions: { 'row-1': 1, 'row-2': 2 },
+      labelIdsByIssue: { 'row-1': change.labelIds, 'row-2': change.labelIds },
+    }])
+    return
+  }
   expect(patches).toHaveLength(2)
   expect(patches).toEqual(expect.arrayContaining([1, 2].map(number =>
     ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))

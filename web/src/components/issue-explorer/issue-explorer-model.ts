@@ -15,7 +15,7 @@ import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
 import { compareDateFilter, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
-import { labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
+import { batchLabelEdit, labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
 import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy'
 import { estimateOnTeamScale } from '@/lib/estimates'
@@ -504,9 +504,10 @@ export async function deleteIssueSelection(rows: { id: string; version?: number;
     return accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null
   } finally { confirming.delete(session) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, batchLabels = true, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
+  batchLabels?: boolean
   subscribersLoaded?: boolean
   ids: string[]
   value?: string
@@ -523,6 +524,9 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
+    const issues = ids.map(id => issuesById.get(id)!)
+    if (issues.some(issue => !issue)) { toast.error('Could not load issue'); return null }
+    if (batchLabels && issues.length > 1 && issues.every(issue => issue.version > 0)) return onUpdateIssues(ids, batchLabelEdit(issues, data.labels, value, selected))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
   if (action === 'subscribers' && value != null) {

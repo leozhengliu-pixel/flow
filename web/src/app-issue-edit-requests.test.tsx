@@ -110,7 +110,7 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
+type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority?: number }; labelIdsByIssue?: Record<string, string[]> }
 type Probe = {
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
@@ -257,7 +257,10 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       const selected = [issue, ...rest].filter(row => body.issueIds.includes(row.id))
       const current = selected.filter(row => body.expectedVersions && body.expectedVersions[row.id] !== row.version)
       if (current.length) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current, staleIds: current.map(row => row.id) }, { status: 409 })
-      for (const row of selected) Object.assign(row, body.update, { priorityLabel: 'Medium', version: row.version + 1 })
+      for (const row of selected) {
+        if (body.labelIdsByIssue) row.labels = data.labels.filter(label => body.labelIdsByIssue![row.id].includes(label.id))
+        Object.assign(row, body.update, { priorityLabel: body.update.priority ? 'Medium' : row.priorityLabel, version: row.version + 1 })
+      }
       return Response.json(selected)
     }
     if (path === records || path === groups) {
@@ -422,6 +425,30 @@ it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according
   expect(batches).toHaveLength(1)
   if (state === 'unrelated') expect(batches[0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
   else expect(batches[0]).not.toHaveProperty('expectedVersions')
+})
+
+it.each(['list', 'assigned'] as const)('retries the whole label selection with the conflict version on %s', async page => {
+  const batches: Batch[] = []
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  await openPage({ page, local: false, inbox: 'none' }, { batches })
+  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"] [role="checkbox"]`)!)
+  const change = async () => {
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    fireEvent.click(screen.getByText('Change or add labels...'))
+    fireEvent.click(screen.getByRole('option', { name: /Type/ }))
+    fireEvent.click(screen.getByRole('option', { name: /Feature/ }))
+    await advance(500)
+  }
+  await change()
+  const labelIdsByIssue = { 'issue-1': ['label-1'], 'issue-2': ['label-1'] }
+  expect(batches).toHaveLength(1)
+  expect(batches[0]).toMatchObject({ labelIdsByIssue, expectedVersions: { 'issue-1': 1, 'issue-2': 1 } })
+  expect(notice).toHaveBeenCalledExactlyOnceWith('Issue changed in another session', { description: 'Review the selected issues and try again.' })
+  expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+  await change()
+  expect(batches).toHaveLength(2)
+  expect(batches[1]).toMatchObject({ labelIdsByIssue, expectedVersions: { 'issue-1': 2, 'issue-2': 1 } })
+  expect(screen.queryByLabelText('2 selected issues')).toBeNull()
 })
 
 it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { page: 'list', local: true }] as const)(

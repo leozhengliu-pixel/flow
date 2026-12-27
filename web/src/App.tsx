@@ -7488,6 +7488,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onUpdateCycle={(input) => changeCycle(selectedCycle.id, input)}
               onStartCycle={() => startCycle(selectedCycle)}
               onUpdateIssue={updateIssueById}
+              onUpdateIssues={updateIssuesFromPage}
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateIssue={(context) => openCreateIssue({ ...context, teamId: cycleTeam.id, cycleId: selectedCycle.id })}
@@ -8517,6 +8518,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }}
               onOpenIssue={openIssue}
               onUpdateIssue={(id, input, record) => record ? updateIssueById(record, input) : updateIssueFromPage(id, input)}
+              onUpdateIssues={updateIssuesFromPage}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
                 setCreateProjectId(projectId);

@@ -3161,6 +3161,11 @@ export interface FilterCondition {
   value: string;
 }
 
+export type IssueBatchEdit = IssueUpdateInput & {
+  labelIdsByIssue?: Record<string, string[]>
+  expectedVersions?: Record<string, number>
+}
+
 export interface IssueUpdateInput {
   delegateId?: UUID;
   expectedVersion?: number;

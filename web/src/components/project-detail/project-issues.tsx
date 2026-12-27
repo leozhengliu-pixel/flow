@@ -362,6 +362,7 @@ export function ProjectIssues({
   onGroupSummariesChange,
   onOpenIssue,
   onUpdateIssue,
+  onUpdateIssues,
   project,
   projects,
   projectIssues,
@@ -716,11 +717,13 @@ export function ProjectIssues({
             }
             void executeExplorerBulkAction({
               action, ids, deleteRows,
-              value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
+              value, selectLabel, batchLabels: Boolean(onUpdateIssues), subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
-              onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
+              onUpdateIssues: (targets, input) => action === "labels" && targets.length > 1 && onUpdateIssues
+                ? onUpdateIssues(targets, input, targets.map(id => records.get(id)!))
+                : Promise.all(targets.map(id => track(onUpdateIssue(id, input, records.get(id))))),
               onDeleteIssues: async (targets, versions) => {
                 if (session.aborted) return null;
                 if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
