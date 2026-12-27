@@ -120,7 +120,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 				}
 				if s.validateIssueRead(w, r, func() {
 					moved := normalizeWorkspaceKey(idgen.New("moved-"))
-					f.patch(t, "/api/workspaces/"+f.key, map[string]string{"urlKey": moved})
+					f.patch(t, "/api/workspaces/"+f.key, map[string]any{"urlKey": moved})
 					f.resources.workspaces[0] = moved
 					other, err := s.store.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", f.key, "us")
 					if err != nil {
