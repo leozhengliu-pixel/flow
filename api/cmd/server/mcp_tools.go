@@ -635,15 +635,15 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	fields = internalIssueToolFields(name, args, fields)
 	filter := store.IssueProjectFilter{Teams: access.VisibleTeamIDs, Label: stringArg(args, "label"), Data: &data}
-	if name == "list_issues" && s.store.BoundedMetadataEnabled() && filter.Label != "" && !slices.Contains(fields, "projects") {
+	// Keep all requested catalogs on one generation, including joint label and project lookups.
+	if name == "list_issues" && s.store.BoundedMetadataEnabled() && filter.Label != "" && len(fields) == 1 {
 		if err := s.store.IssueFilterLabels(ctx, actor.WorkspaceKey, &filter); err != nil {
 			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
 		}
-		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "labels" })
+		fields = nil
 	}
-	// A selected key also uses the visible project set to filter suggestions.
 	if name == "list_issues" && slices.Contains(fields, "projects") &&
-		!(apiKeyTeamRestrictionSelected(actor.APIKey) && slices.Contains(fields, "issueSuggestions")) {
+		(len(fields) == 1 || len(fields) == 2 && filter.Label != "") {
 		policy, err := s.store.ResolveProjectDirectoryAccess(ctx, actor.WorkspaceKey, userID, &actor.APIKey)
 		if err != nil {
 			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
@@ -658,7 +658,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		}
 		// Without a certified index the ordinary projection reads both together.
 		if id != "" || choices != nil {
-			fields = slices.DeleteFunc(fields, func(field string) bool { return field == "projects" || field == "labels" })
+			fields = nil
 		}
 	}
 	if len(fields) > 0 {

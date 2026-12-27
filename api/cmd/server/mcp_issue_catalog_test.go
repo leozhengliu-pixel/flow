@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -372,6 +373,43 @@ func TestMCPIssueCatalogConsistency(t *testing.T) {
 		data, err := s.mcpWorkspaceDataForTool(read, actor, "list_issues", map[string]any{"label": "Catalog bug", "project": "Apollo"})
 		if err != nil || len(data.Projects) != 1 || data.Projects[0].ID != "rename" || len(data.Labels) != 0 {
 			t.Fatalf("joint lookup returned %d projects and %d labels: %v", len(data.Projects), len(data.Labels), err)
+		}
+	})
+	t.Run("label and release", func(t *testing.T) {
+		label := domain.IssueLabel{ID: "summer-label", Name: "Summer bug", Scope: f.public}
+		mutate(t, func(data *domain.Bootstrap) {
+			data.Labels = append(data.Labels, label)
+		})
+		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			map[string]any{"title": "Summer issue", "teamId": f.public, "labelIds": []string{label.ID}}, ws.URLKey, http.StatusCreated)
+		// Publish the rename and release together just before the catalog read.
+		changed := false
+		defer f.probe.SetSkeletalReadObserverForTesting(nil)
+		f.probe.SetSkeletalReadObserverForTesting(func(accessor string) {
+			if changed || !strings.HasPrefix(accessor, "WorkspaceMetadataFields(") {
+				return
+			}
+			changed = true
+			mutate(t, func(data *domain.Bootstrap) {
+				for i := range data.Labels {
+					if data.Labels[i].ID == label.ID {
+						data.Labels[i].Name = "Summer fix"
+					}
+				}
+				// The old name still resolves, but its new label has no issues.
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: "summer-other", Name: label.Name, Scope: f.public})
+				data.Releases = append(data.Releases, domain.Release{ID: "summer", Name: "Summer", IssueIDs: []string{issue.ID}})
+			})
+		})
+		for _, name := range []string{label.Name, "Summer fix"} {
+			page, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{"label": name, "release": "summer", "fields": []any{"title"}})
+			if err != nil || !changed {
+				t.Fatalf("catalog changed=%t, err=%v", changed, err)
+			}
+			items := issueCatalogPage(t, page)["items"].([]map[string]any)
+			if name == label.Name && len(items) != 0 || name != label.Name && (len(items) != 1 || items[0]["id"] != issue.ID) {
+				t.Fatalf("unexpected release matches for %q: %d", name, len(items))
+			}
 		}
 	})
 	for _, ref := range []string{"Roadmap", "missing"} {
