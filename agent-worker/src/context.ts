@@ -3,7 +3,7 @@
  * serializes it, so a run suspended on an approval or a question resumes with the same policy state in any
  * worker process.
  */
-export type TurnCall = { callId: string; name: string; arguments: string }
+export type TurnCall = { providerId?: string; callId: string; name: string; arguments: string }
 
 export type FlowRunContext = {
   sessionId: string

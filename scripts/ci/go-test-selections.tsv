@@ -398,6 +398,7 @@ dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
+dialect	./cmd/server	TestCodingPromptReceipt
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingStartFreshAuthorization
 dialect	./cmd/server	TestCodingStartReadFailures
@@ -2173,8 +2174,10 @@ dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowScheduledRetryByOccurrence
 dialect	./cmd/server	TestWorkflowScheduledRetryResumes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
+dialect	./cmd/server	TestWorkflowStateCascadeOrder
 dialect	./cmd/server	TestWorkflowStateCopyConcurrentCreate
 dialect	./cmd/server	TestWorkflowStateCopyLimit
+dialect	./cmd/server	TestWorkflowStateCreateReceipt
 dialect	./cmd/server	TestWorkflowStateFirstDefault
 dialect	./cmd/server	TestWorkflowStateFirstReorder
 dialect	./cmd/server	TestWorkflowStateTwoEditors

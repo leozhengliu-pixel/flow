@@ -2,6 +2,7 @@ import { MCPServerStreamableHttp, type CallToolResult, type MCPToolFilterCallabl
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import type { FlowRunContext, TurnCall } from './context.js'
+import { approvalKind } from './policy.js'
 import { isConnectorTool, ToolErrorFlags } from './run-guard.js'
 import { toolOffered, waitingTools } from './tool-groups.js'
 
@@ -80,7 +81,7 @@ function callOccurrence(context: FlowRunContext, call: TurnCall) {
   let occurrence = 0
   for (const earlier of context.turns.flat()) {
     if (earlier === call) break
-    if (earlier.callId === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
+    if ((earlier.providerId ?? earlier.callId) === call.callId && earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
   }
   return occurrence
 }
@@ -90,7 +91,8 @@ export function chatCallId(context: FlowRunContext, call: TurnCall) {
   const occurrence = callOccurrence(context, call)
   if (!occurrence) return call.callId
   const key = idempotencyKey('', call.callId, call.name, parsedArguments(call.arguments), occurrence)
-  return 'call_' + createHash('sha256').update(key).digest('hex').slice(0, 32)
+  const prefix = approvalKind(context, call.name) ? 'call_approval_' : 'call_'
+  return prefix + createHash('sha256').update(key).digest('hex').slice(0, 32)
 }
 
 /**

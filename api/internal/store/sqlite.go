@@ -2549,7 +2549,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			if err != nil {
 				return err
 			}
-			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts)
+			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts, false)
 			if err != nil {
 				return err
 			}

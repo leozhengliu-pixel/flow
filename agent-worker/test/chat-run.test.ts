@@ -3,6 +3,7 @@
  * worker posts for the reply, and a chat run's suspend and resume with per-call decisions. Run: npm test
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,8 @@ import { setTracingDisabled, tool } from '@openai/agents'
 import { ScriptedModel, assistantMessage, functionCall } from '@openai/agents/testing'
 import { ChatActivityPoster, chatConversation, type ChatActivity } from '../src/chat-run.js'
 import type { WorkerConfig } from '../src/config.js'
-import { flowMcpServer } from '../src/flow-mcp.js'
+import type { FlowRunContext, TurnCall } from '../src/context.js'
+import { flowMcpServer, idempotencyKey } from '../src/flow-mcp.js'
 import type { GuardRequest, GuardResponse } from '../src/run-guard.js'
 import { RuntimeApiError } from '../src/runtime-client.js'
 import { MemorySession, type SuspendedStore } from '../src/session-store.js'
@@ -281,4 +283,114 @@ test('a new call after approval reaches the tool once per replay with the same n
   }
   assert.match(String(keys[0]), /^run_first:call_0:[0-9a-f]{16}$/)
   assert.deepEqual(keys, [keys[0], keys[0] + ':1', keys[0] + ':1'])
+})
+
+// Resolver used by c8b45854a.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function parsedArguments(raw: string) {
+  try {
+    return JSON.parse(raw || '{}')
+  } catch {
+    return raw
+  }
+}
+
+const claimedCalls = new WeakMap<FlowRunContext, Set<TurnCall>>()
+function turnCall(context: FlowRunContext, tool: string, args: unknown): TurnCall | undefined {
+  const wanted = canonicalJson(args ?? {})
+  let claimed = claimedCalls.get(context)
+  if (!claimed) claimedCalls.set(context, (claimed = new Set()))
+  for (const turn of [...(context.turns ?? [])].reverse()) {
+    const call = turn.find(call => call.name === tool && !claimed.has(call) && canonicalJson(parsedArguments(call.arguments)) === wanted)
+    if (call) {
+      claimed.add(call)
+      return call
+    }
+  }
+  return undefined
+}
+
+test('an approved repeat keeps its key across worker versions', async () => {
+  const name = 'external_deploy'
+  const repeat = () => functionCall(name, {}, { callId: 'call_0' })
+  let numberedNextId = ''
+  let saved: { state: string } | undefined
+  const suspended: SuspendedStore = {
+    save: async (state, meta) => { saved = { ...meta, state } },
+    load: async () => saved,
+    clear: async () => {},
+  }
+  const keys: unknown[] = []
+  const session = (model: ScriptedModel, version: 'current' | 'numbered' | 'original' = 'current') => {
+    const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused', { name: 'repeat', runId: 'run' }), {
+      connect: async () => {}, close: async () => {},
+      listTools: async () => [{ name, inputSchema: { type: 'object', properties: {} }, _meta: { 'flow/approval': 'always' } }],
+      callToolResult: async (_name: string, _args: unknown, meta?: Record<string, unknown>) => {
+        keys.push(meta?.['flow/idempotency-key'])
+        return { content: [{ type: 'text', text: 'Done' }] }
+      },
+    })
+    if (version !== 'current') server.toolMetaResolver = ({ runContext, toolName, arguments: args }) => {
+      const context = runContext.context as FlowRunContext
+      const call = turnCall(context, toolName, args)
+      if (!call) return undefined
+      const earlier = context.turns.flat()
+      if (version === 'numbered') {
+        // The numbered worker counts saved IDs only, then rewrites the next call for the SDK.
+        const occurrence = earlier.filter(item => item.callId === 'call_0' && item.name === name && item.arguments === '{}').length
+        const next = idempotencyKey('', 'call_0', name, {}, occurrence)
+        numberedNextId = 'call_' + createHash('sha256').update(next).digest('hex').slice(0, 32)
+      }
+      const count = earlier.slice(0, earlier.indexOf(call)).filter(item => item.callId === call.callId && item.name === call.name && item.arguments === call.arguments).length
+      const key = version === 'numbered' ? idempotencyKey('run', call.callId, toolName, args, count) : idempotencyKey('run', call.callId, toolName, args)
+      return { 'flow/approved': true, 'flow/idempotency-key': key }
+    }
+    return new FlowAgentWorker(config(), { model }).session({
+      sessionId: 'chat', chat: version !== 'original', runId: 'run', systemPrompt: 'test', allTools: true,
+      history: new MemorySession('chat'), mcpServers: [server], suspended,
+    })
+  }
+  const first = await session(new ScriptedModel([[repeat()]]), 'original').send('Deploy three times')
+  assert.equal(first.status, 'awaiting')
+  const second = await session(new ScriptedModel([[repeat()]])).resumeWith({ call_0: 'approved' })
+  assert.equal(second.status, 'awaiting')
+  assert.ok(second.elicitation?.kind === 'approval')
+  const id = second.elicitation.callIds[0]!
+  assert.notEqual(id, 'call_0')
+  const resume = async (version: 'current' | 'numbered' | 'original', callId = id) => {
+    const run = session(new ScriptedModel([[assistantMessage('Done.')]]), version)
+    assert.equal((await run.resumeWith({ [callId]: 'approved' })).status, 'response')
+  }
+  await resume('original')
+  await resume('numbered')
+  await resume('current')
+  assert.equal(keys[0], idempotencyKey('run', 'call_0', name, {}))
+  assert.deepEqual(keys.slice(1), Array(3).fill(idempotencyKey('run', id, name, {})))
+
+  assert.ok(saved)
+  const secondApproval = saved
+  assert.ok(numberedNextId)
+  const oldId = numberedNextId
+  const next = functionCall(name, {}, { callId: oldId })
+  const third = await session(new ScriptedModel([[next], [assistantMessage('Done.')]]), 'numbered').resumeWith({ [id]: 'approved' })
+  assert.equal(third.status, 'awaiting')
+  assert.ok(third.elicitation?.kind === 'approval')
+  assert.deepEqual(third.elicitation.callIds, [oldId])
+  assert.notEqual(oldId, id)
+  assert.equal(keys[4], keys[1])
+
+  // The previous numbered worker saved provider IDs in turns and the SDK ID in the interruption.
+  saved = secondApproval
+  saved.state = JSON.stringify(JSON.parse(saved.state.replaceAll(id, oldId)), (key, value) => key === 'turns'
+    ? value.map((turn: TurnCall[]) => turn.map(() => ({ name, callId: 'call_0', arguments: '{}' }))) : value)
+  await resume('numbered', oldId)
+  await resume('current', oldId)
+  assert.deepEqual(keys.slice(5), [keys[0] + ':1', keys[0] + ':1'])
 })

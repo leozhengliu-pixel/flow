@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -102,12 +103,42 @@ func TestWorkflowStateCopyConcurrentCreate(t *testing.T) {
 	}
 }
 
+func TestWorkflowStateCreateReceipt(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
+	s := &server{store: db.repo, authDisabled: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/teams/{id}/states", s.createWorkflowState)
+	h := s.withHTTPCreateReceipts(mux, mux)
+	ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, db.users[0])
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, "POST", "/api/teams/team_test/states", strings.NewReader(`{"name":"Testing","type":"started"}`))
+		r.Header.Set("X-Workspace-Key", db.key)
+		r.Header.Set("Idempotency-Key", "new-status")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	fault := refuseQuery(ctx, ".checkTeamIssueSet")
+	if w := create(fault); !fault.fired.Load() || w.Code < 500 {
+		t.Fatalf("status check returned %d", w.Code)
+	}
+	w := create(ctx)
+	if w.Code != 201 {
+		t.Fatalf("same-key retry returned %d", w.Code)
+	}
+	if replay := create(ctx); replay.Code != 201 || replay.Body.String() != w.Body.String() {
+		t.Fatalf("expected saved status, got %d", replay.Code)
+	}
+}
+
 func TestWorkflowStateFirstReorder(t *testing.T) {
 	db := sharedWorkflowDatabase(t)
 	h := db.handler(t, true)
 	const path = "/api/teams/team_test/states"
 	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD", "parentTeamId": "team_test"}, 201)
-	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress"}, 201)
+	project := requestJSON[domain.Project](t, h, "POST", "/api/projects", map[string]any{"name": "Inherited workflow", "teamIds": []string{child.ID}}, 201)
+	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress", "projectId": project.ID}, 201)
 	ids := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, h, "GET", path, nil, 200))
 	i, j := slices.Index(ids, "state_progress"), slices.Index(ids, "state_review")
 	if i < 0 || j != i+1 {
@@ -142,7 +173,44 @@ func TestWorkflowStateFirstReorder(t *testing.T) {
 		t.Fatalf("inherited issue after rename = %q", got)
 	}
 	order[i], order[j] = order[j], order[i]
-	again := requestJSON[[]domain.WorkflowState](t, h, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
+	locked := map[string]bool{}
+	sequence := false
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && len(args) > 1 {
+				if db.config.Driver != "sqlite" && !strings.Contains(q, " FOR UPDATE") {
+					return
+				}
+				if args[1] == "projects" && slices.Contains(args[2:], any(project.ID)) {
+					locked[project.ID] = true
+				}
+				if args[1] != "states" {
+					return
+				}
+				if !locked[project.ID] {
+					t.Error("status before project")
+				}
+				for _, id := range order {
+					if slices.Contains(args[2:], any(id)) {
+						locked[id] = true
+					}
+				}
+			}
+			if strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") && calledFrom(".checkTeamIssueSet") {
+				sequence = true
+				for _, id := range order {
+					if !locked[id] {
+						t.Errorf("status %q not held before numbering", id)
+					}
+				}
+			}
+		})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	again := requestJSON[[]domain.WorkflowState](t, observe, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
+	if !sequence {
+		t.Fatal("expected the inherited issue set check")
+	}
 	if !slices.Equal(workflowOrderIDs(again), order) || again[i].Name != renamed.Name {
 		t.Fatalf("second order = %+v", again)
 	}
@@ -213,5 +281,42 @@ func TestWorkflowStateCopyLimit(t *testing.T) {
 	edited := authRequest[domain.Issue](t, editor, "PATCH", issues+"/"+small.ID, map[string]string{"title": "After refusal"}, db.key, 200)
 	if edited.Title != "After refusal" {
 		t.Fatal("second editor's change was not saved")
+	}
+}
+
+func TestWorkflowStateCascadeOrder(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
+	h := db.handler(t, true)
+	const path = "/api/teams/team_test"
+	states := requestJSON[[]domain.WorkflowState](t, h, "GET", path+"/states", nil, 200)
+	requestJSON[any](t, h, "POST", path+"/states/reorder", map[string]any{"stateIds": workflowOrderIDs(states)}, 200)
+	parent := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Parent", "key": "PAR"}, 201)
+	var status, settings, sequence bool
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE") && len(args) > 1 {
+				switch args[1] {
+				case "states":
+					status = true
+				case "teamSettings":
+					settings = status && slices.Contains(args[2:], any("team_test")) && slices.Contains(args[2:], any(parent.ID))
+				default:
+					if strings.Contains(q, "field='teamSettings'") && !status {
+						t.Error("settings locked before statuses")
+					}
+				}
+			}
+			if strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") && calledFrom(".checkTeamIssueSet") {
+				sequence = true
+				if db.config.Driver != "sqlite" && !settings {
+					t.Error("team and parent settings not held before numbering")
+				}
+			}
+		})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	requestJSON[any](t, observe, "PATCH", path+"/settings", map[string]string{"parentTeamId": parent.ID}, 200)
+	if !sequence {
+		t.Fatal("missing cascade check")
 	}
 }

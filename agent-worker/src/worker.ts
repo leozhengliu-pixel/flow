@@ -15,7 +15,7 @@ import {
 } from '@openai/agents'
 import { formatActivity, summarizeUsage, type Elicitation, type FlowActivity, type TurnUsage } from './activities.js'
 import type { WorkerConfig } from './config.js'
-import { newRunContext, type FlowRunContext } from './context.js'
+import { newRunContext, type FlowRunContext, type TurnCall } from './context.js'
 import { ConnectorElicitationWatcher, type ElicitationApi } from './connector-elicitation.js'
 import { changeRefs, chatCallId, flowMcpServer } from './flow-mcp.js'
 import { askUserTool, loadToolsTool, parseAskUser } from './host-tools.js'
@@ -317,14 +317,21 @@ export class FlowAgentSession {
       await guard.start(context)
     }
     this.model.observer = (record, output) => {
-      // Keep provider IDs in the saved turns and use the occurrence IDs for SDK execution.
+      const calls: TurnCall[] = record.functionCalls.slice()
+      if (calls.length) context.turns.push(calls)
       if (this.options.chat) {
+        let index = 0
         for (const item of output ?? []) {
-          if (item.type === 'function_call') item.callId = chatCallId(context, item)
+          if (item.type !== 'function_call') continue
+          const call = calls[index++]
+          item.callId = chatCallId(context, call)
+          // Older resolvers use the saved ID directly for an approved call.
+          if (call.callId !== item.callId && approvalKind(context, call.name)) {
+            calls[index - 1] = { ...call, providerId: call.callId, callId: item.callId }
+          }
         }
       }
       outcome.modelCalls.push(record)
-      if (record.functionCalls.length) context.turns.push(record.functionCalls)
       if (guard) guard.round++
     }
     this.model.rewrite = guard?.enabled ? <T extends { type?: string }>(items: T[]) => guard.output(items) : undefined

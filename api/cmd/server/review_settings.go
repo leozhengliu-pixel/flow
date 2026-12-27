@@ -105,6 +105,9 @@ func (s *server) withReviewRemote(ctx context.Context, data domain.Bootstrap, re
 		remote, err = s.reviewRemoteStrictAs(ctx, data, review, actor)
 	} else {
 		remote, err = s.reviewRemoteAs(ctx, data, review, actor, false)
+		if err != nil {
+			return nil, unreadAccess{errors.New("Could not read review access"), err}
+		}
 	}
 	if err != nil {
 		return nil, err

@@ -119,6 +119,9 @@ func TestMigrationPreviewRetriesDirectoryRead(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		key := f.data.Workspace.URLKey
 		ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, f.data.Viewer)
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/migrations/preview", f.service.previewMigration)
+		handler := f.service.withHTTPCreateReceipts(mux, mux)
 		preview := func(ctx context.Context) int {
 			t.Helper()
 			var body bytes.Buffer
@@ -137,7 +140,8 @@ func TestMigrationPreviewRetriesDirectoryRead(t *testing.T) {
 			r.Header.Set("X-Workspace-Key", key)
 			r.Header.Set("Content-Type", form.FormDataContentType())
 			w := httptest.NewRecorder()
-			f.service.previewMigration(w, r)
+			r.Header.Set("Idempotency-Key", "preview")
+			handler.ServeHTTP(w, r)
 			return w.Code
 		}
 		jobs := func() []domain.MigrationJob {

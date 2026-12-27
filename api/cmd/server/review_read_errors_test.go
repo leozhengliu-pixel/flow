@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -112,6 +114,35 @@ func TestReviewCommentRetriesInstallationRead(t *testing.T) {
 	}
 	if ref, err := post(t.Context()); err != nil || ref == nil || ref.ID != "99" || posts.Load() != 1 {
 		t.Fatal("expected one remote comment", err)
+	}
+
+	review.ID, review.Status = "review-receipt", "open"
+	ws := data.Workspace.URLKey
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.review", review.ID, nil, func(next *domain.Bootstrap) error {
+		next.Reviews = append(next.Reviews, review)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/reviews/{id}/submit", f.server.submitReview)
+	handler := f.server.withHTTPCreateReceipts(mux, mux)
+	submit := func(ctx context.Context) int {
+		req := httptest.NewRequestWithContext(ctx, "POST", "/api/reviews/"+review.ID+"/submit", strings.NewReader(`{"decision":"comment","body":"Ready"}`))
+		req.Header.Set("X-Workspace-Key", ws)
+		req.Header.Set("Idempotency-Key", "review-comment")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, data.Viewer)
+	fault = refuseQuery(ctx, ".CodeHostInstallations")
+	if code := submit(fault); !fault.fired.Load() || code < 500 || posts.Load() != 1 {
+		t.Fatalf("review lookup returned %d with %d posts", code, posts.Load())
+	}
+	if code := submit(ctx); code != 200 || posts.Load() != 2 {
+		t.Fatalf("same-key retry returned %d with %d posts", code, posts.Load())
 	}
 }
 

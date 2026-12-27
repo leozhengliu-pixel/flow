@@ -19,13 +19,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Scheduled and event-triggered loops retry starts after temporary read failures.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.
 - Coding sessions stop setup if saved history cannot be read, and keep screenshots in change requests when links cannot be signed.
-- Agent chats reuse saved tool results after approval and keep completed answers when a worker disconnects.
+- Agent chats keep distinct approvals for repeated tool calls across worker updates and keep completed answers when a worker disconnects.
 - Stopped chats dismiss queued questions, and missing reply text now produces a clear error.
 - Agent chats keep earlier text and tool results when a storage read fails during a reply.
 - Loops and delegated tasks wait for saved run details before deciding whether work has stopped.
 - Project reads count each decoded project once against the memory budget, even when readers share a snapshot.
 - Managed webhooks stay in place while application details are unavailable. Webhook deliveries retry temporary read failures.
 - Chat commands and review, release and customer webhooks can retry when required data is temporarily unavailable.
+- Migration previews, review comments, workflow status creation and coding prompts can reuse the same request key after an initial read fails.
+- Reordering workflow statuses and updating inherited settings lock shared rows in the same order as issue creation.
 - Migration downloads and personal archives check that the requested data is available before delivery. Keep the returned mappings if a migration reports a save warning.
 - Review imports and webhooks check linked accounts before updating reviewers. Retried chat replies discard text from interrupted attempts.
 - Profile changes, migration previews, email requests and chat stops report temporary read failures so you can retry.

@@ -718,6 +718,8 @@ type PromptInput struct {
 	// turn too (Turn.IncludeLeftovers); without it Flow still sets it when
 	// the request asks for it in words.
 	IncludeLeftovers bool
+	// OnReadFailure reports a failed check before any activity or inbox write.
+	OnReadFailure func() `json:"-"`
 }
 
 // promptActivity is the anchor's prompt activity for a follow-up.
@@ -741,6 +743,9 @@ func (s *Service) Prompt(ctx context.Context, workspaceKey, id string, in Prompt
 	}
 	session, err := s.store.CodingSession(ctx, workspaceKey, id)
 	if err != nil {
+		if in.OnReadFailure != nil {
+			in.OnReadFailure()
+		}
 		return session, err
 	}
 	switch session.Phase {
@@ -762,6 +767,9 @@ func (s *Service) Prompt(ctx context.Context, workspaceKey, id string, in Prompt
 			}
 			return s.FailSession(ctx, workspaceKey, id, domain.CodingErrQuotaExceeded, err.Error())
 		} else if err != nil {
+			if in.OnReadFailure != nil {
+				in.OnReadFailure()
+			}
 			return session, err
 		}
 	}

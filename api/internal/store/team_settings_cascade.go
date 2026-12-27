@@ -128,7 +128,7 @@ func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, wor
 // the caller already holds the metadata locks.
 func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
-	if len(teams) == 0 {
+	if len(teams) == 0 && (snap == nil || len(snap.moveSettings) == 0) {
 		return nil, nil, nil
 	}
 	ownTx := tx == nil
@@ -173,6 +173,9 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		// Use the callback snapshot, since a cascade can change metadata
 		// for descendants even when their issues need no edits.
 		keys := []RecordKey{{"teams", snap.hintID}, {"teamSettings", snap.hintID}}
+		for _, id := range snap.moveSettings {
+			keys = append(keys, RecordKey{"teamSettings", id})
+		}
 		for _, id := range snap.scopeIDs {
 			keys = append(keys, RecordKey{"teamSettings", id}, RecordKey{"cycleSettings", id})
 		}
@@ -192,6 +195,9 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 			_ = tx.Rollback()
 			return nil, nil, err
 		}
+	}
+	if len(teams) == 0 {
+		return nil, nil, nil
 	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
 	if err == nil && snap != nil {
