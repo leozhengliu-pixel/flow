@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +37,7 @@ func TestSettingsSkipUnrelatedRows(t *testing.T) {
 		}
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: "provider", Provider: "gitlab", Status: "connected", Config: map[string]string{}})
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: app, Name: "Settings", ClientID: idgen.New("settings-client-"), CreatorID: owner.ID})
-		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "settings-hook", CreatorID: owner.ID, TeamRestriction: "selected", TeamIDs: []string{data.Teams[0].ID}})
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "settings-audit", AuditLog: true}, domain.Webhook{ID: "settings-hook", CreatorID: owner.ID, TeamRestriction: "selected", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
 		t.Fatal("settings fixture failed")
@@ -76,6 +79,7 @@ func TestSettingsSkipUnrelatedRows(t *testing.T) {
 		{"GET", application + "/manifest", "", 200},
 		{"GET", application + "/installs", "", 200},
 		{"GET", application + "/developer-token", "", 404},
+		{"POST", "/api/webhooks/settings-audit/test", "", 404},
 		{"POST", "/api/webhooks/settings-hook/deliveries/missing/redeliver", "", 404},
 		{"DELETE", "/api/integrations/gitlab/provider", "", 204},
 	} {
@@ -129,4 +133,93 @@ func TestSettingsSkipUnrelatedRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSettingsScopeDifferential(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := setupPolicyDifferential(t, repo)
+	ws := f.data.Workspace.URLKey
+	app := idgen.New("settings-app-")
+	client := idgen.New("settings-client-")
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.settings_access", "", nil, func(data *domain.Bootstrap) error {
+		index := slices.IndexFunc(data.Projects, func(p domain.Project) bool { return p.ID == "m2-unrelated" })
+		if index < 0 || len(data.Projects[index].TeamIDs) == 0 {
+			return fmt.Errorf("private team fixture missing")
+		}
+		private := data.Projects[index].TeamIDs[0]
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "provider", Name: "Issuer", WorkspaceID: data.Workspace.ID}}
+		data.IntegrationConnections = []domain.IntegrationConnection{{ID: "connection", Provider: "gitlab", Config: map[string]string{"memberOAuthApplicationId": "configured"}}}
+		data.OAuthApplications = []domain.OAuthApplication{{ID: app, ClientID: client, Name: "Settings"}}
+		data.OAuthAuthorizations = []domain.OAuthAuthorization{{ID: "grant", ClientID: client, UserID: f.data.Viewer.ID}}
+		data.OAuthSyncGroupRequests = []domain.OAuthSyncGroupRequest{{ID: "sync", ApplicationID: app, TeamID: private}}
+		data.Webhooks = []domain.Webhook{
+			{ID: "public", ApplicationID: app, CreatorID: f.principals[2].user.ID, TeamRestriction: "selected", TeamIDs: []string{f.public}},
+			{ID: "private", CreatorID: f.principals[3].user.ID, TeamRestriction: "selected", TeamIDs: []string{private}},
+			{ID: "audit", CreatorID: f.data.Viewer.ID, AuditLog: true},
+		}
+		for i := range store.MetadataRecordBatchMaxKeys + 1 {
+			data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: fmt.Sprintf("failure-%d", i), WebhookID: "public"})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal("settings fixture failed")
+	}
+	service := &server{store: repo}
+	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+		r := f.literalRequest(user, key, nil)
+		legacy, err := service.workspaceDataWithError(r)
+		if err != nil || legacy.Viewer.ID != user.ID {
+			t.Fatal("legacy settings projection failed")
+		}
+		w := httptest.NewRecorder()
+		got, ok := service.settingsFields(w, r, "identityProviders", "integrationConnections", "oauthApplications", "oauthAuthorizations", "oauthSyncGroupRequests", "webhookFailureEvents", "webhooks", "viewer")
+		if !ok || got.Viewer.ID != legacy.Viewer.ID || got.ViewerRole != legacy.ViewerRole || !reflect.DeepEqual(got.Workspace, legacy.Workspace) ||
+			!reflect.DeepEqual(got.IdentityProviders, legacy.IdentityProviders) || !reflect.DeepEqual(got.IntegrationConnections, legacy.IntegrationConnections) ||
+			!reflect.DeepEqual(got.OAuthApplications, legacy.OAuthApplications) || !reflect.DeepEqual(got.OAuthAuthorizations, legacy.OAuthAuthorizations) ||
+			!reflect.DeepEqual(got.OAuthSyncGroupRequests, legacy.OAuthSyncGroupRequests) || !reflect.DeepEqual(got.WebhookFailureEvents, legacy.WebhookFailureEvents) ||
+			!reflect.DeepEqual(got.Webhooks, legacy.Webhooks) {
+			t.Fatalf("settings projection changed (HTTP %d)", w.Code)
+		}
+		for _, id := range []string{"public", "private", "audit", "missing"} {
+			r.SetPathValue("id", id)
+			want := slices.ContainsFunc(legacy.Webhooks, func(h domain.Webhook) bool { return h.ID == id && webhookActorCanManage(&legacy, user, h) })
+			response := httptest.NewRecorder()
+			read := service.readWebhookSettingsPoint(response, r, false)
+			if read != nil {
+				defer read.Close()
+			}
+			if want != (read != nil) || !want && response.Code != http.StatusNotFound || want && (response.Code != http.StatusOK || read.Data.Webhooks[0].ID != id) {
+				t.Errorf("webhook %s management changed (HTTP %d)", id, response.Code)
+			}
+		}
+	})
+}
+
+func TestSettingsScopeUnavailable(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	cookie := outageCookie(f.data.Workspace.URLKey, sessionTokenOf(t, f.admin, f.host.URL))
+	req := outageRequest{"GET", "/api/integrations", "", cookie}
+	handler := f.host.Config.Handler
+	t.Run("queue", func(t *testing.T) {
+		repo.SetLegacyViewQueueForTesting(0, time.Second)
+		release := repo.HoldLegacyViewLaneForTesting()
+		defer release()
+		r := req.request(t.Context())
+		ctx, refused, finish := store.WithLegacyViewBusyRecorder(r.Context())
+		defer finish()
+		ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
+		w := httptest.NewRecorder()
+		(&server{store: repo}).listIntegrations(w, r.WithContext(ctx))
+		if !refused() {
+			t.Fatal("settings queue refusal not observed")
+		}
+		assertRetryableOutage(t, w)
+	})
+	t.Run("membership", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, func() { <-ctx.Done() })
+		assertDatabaseOutage(t, w)
+	})
 }

@@ -1660,6 +1660,8 @@ dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
 dialect	./cmd/server	TestSettingsReplicaMatchesInstalled
+dialect	./cmd/server	TestSettingsScopeDifferential
+dialect	./cmd/server	TestSettingsScopeUnavailable
 dialect	./cmd/server	TestSettingsSessionExpiry
 dialect	./cmd/server	TestSettingsSkipUnrelatedRows
 dialect	./cmd/server	TestSettingsStatements
