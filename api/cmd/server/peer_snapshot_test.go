@@ -151,7 +151,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				if control {
 					// Retain the real cold scope and dispatch mux. Give authorization
 					// no snapshot routes. Settings membership needs its exact pattern.
-					if path == "/api/api-keys" {
+					if path == "/api/api-keys" || path == "/api/account/settings" {
 						saved := routeReadModes[tc.pattern]
 						routeReadModes[tc.pattern] = waitSettings
 						defer func() { routeReadModes[tc.pattern] = saved }()
@@ -180,7 +180,10 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				}
 				return slices.Clone(statements)
 			}
-			run(true) // warm caches
+			// Warm caches. A repeated search is only stored after several requests.
+			for range 4 {
+				run(true)
+			}
 			want := run(true)
 			if got := run(false); !slices.Equal(got, want) {
 				i := 0
@@ -238,7 +241,7 @@ func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target s
 	check("idle after refresh", req, false)
 	switch pattern {
 	case "POST /api/recent", "POST /api/realtime/presence":
-		retry = context.WithValue(ctx, writeRestartKey{}, &writeRestart{})
+		retry = context.WithValue(ctx, writeRestartKey{}, &writeRestart{count: 1})
 	case "GET /api/realtime/events":
 		retry = context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{})
 	case "GET /api/search/semantic":
