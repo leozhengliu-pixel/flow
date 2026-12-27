@@ -42,6 +42,7 @@ type snapshotRecoveryKey struct {
 	fields            string
 	normalize         bool
 	scoped            bool
+	deltaOnly         bool
 	projectGeneration string
 }
 

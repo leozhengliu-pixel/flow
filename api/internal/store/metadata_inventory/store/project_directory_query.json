@@ -5,7 +5,7 @@
     "projectDirectoryPageAt": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses an exact installed copy or derives the project directory at the pinned SQL revision from a covered generation. Otherwise reads records or the inline collection in the same transaction. Releases the source after the display overlay and retains only owned output through delivery.",
+      "reason": "Uses an exact installed copy or derives the project directory at the pinned SQL revision from a covered generation. A missing delta or a capacity refusal uses the same transaction for records or the inline collection. Work contention returns to request admission. Releases the source after the display overlay and retains only owned output through delivery.",
       "accessors": ["resident-state", "retainInstalledSourceAt", "recoverDirectoryFields", "recoverDirectorySource"],
       "temperature": "hot",
       "temperatureReason": "Authenticated project directory page.",

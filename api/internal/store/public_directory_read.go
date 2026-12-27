@@ -372,6 +372,7 @@ func (r *ResourceRead) recoverDirectoryFields(ctx context.Context, tx *sqlTx, wo
 		return nil
 	}
 	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode == directoryNormalized)
+	key.deltaOnly = r.deltaOnly
 	// Only unscoped project pages with complete coverage can share a
 	// derivation. Keep them separate from raw reads and other generations.
 	if mode == directoryProjects && !key.scoped && r.store.metadataResidency != nil && r.store.metadataResidency.requireCoverage && r.store.RecordJournalReady() {
@@ -461,7 +462,6 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 				source.fenceState.Store(nil)
 			}
 			source.mu.Unlock()
-			snapshotRecoveryDerived.Add(1)
 			if r.source != nil {
 				r.source.Release()
 			}

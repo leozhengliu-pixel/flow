@@ -358,7 +358,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
-		"project_directory_query.go": "26c6bb37d1261bac15bc6b562172d84a87f343d1689b305e84744f724bc80206",
+		"project_directory_query.go": "e4de5dac379d51ae0f881ce1c92c4cb52aa574d7af20f2f5df47617b22354460",
 		// Issue filters keep copied project headers and validate the lookup policy.
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
@@ -377,7 +377,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
-		"resource_read.go":        "2727795919283a0781e98ee612954e9bc3ae242b34308b22e1a1627711768a57",
+		"resource_read.go":        "453980dfa37ebf460a6a50005dd99bc33373e6cb45a1a94b26a71c23f1ea733e",
 		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":   "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
@@ -388,7 +388,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "8b02705c5abb3b06814bcba18c649b6219e4d3e8bc864f808d5109a92a436512",
+		"public_directory_read.go": "54624ee76de1b0fc4884f2f6931b9ea5065c18cfa8f907914b982e5be80c1fc7",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

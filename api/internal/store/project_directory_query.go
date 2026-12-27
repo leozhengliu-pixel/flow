@@ -179,12 +179,14 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			read.owner.deltaOnly = true
 			err = read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, directoryProjects)
 			read.owner.deltaOnly = false
-			if err == nil {
+			if err == nil && read.owner.source.snapshotDerived {
 				defer derived.End()
-			} else if !errors.Is(err, ErrPeerSnapshotRequired) {
+			} else if err != nil && (MetadataWorkContended(err) || !errors.Is(err, ErrPeerSnapshotRequired) &&
+				!errors.Is(err, ErrMetadataPageBudget) && !errors.Is(err, ErrMetadataWorkBudget)) {
 				return err
 			}
-		} else {
+		}
+		if read.owner.source != nil && !read.owner.source.snapshotDerived {
 			defer telemetry.Begin(ctx, telemetry.ProjectListInstalled).End()
 		}
 	} else {

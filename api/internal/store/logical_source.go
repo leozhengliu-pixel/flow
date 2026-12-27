@@ -91,6 +91,8 @@ type metadataLogicalSource struct {
 	// is missing here. A publication derived from it reloads the generation
 	// from SQL instead (installedGenerationBehind).
 	behind atomic.Bool
+
+	snapshotDerived bool // Private result of a snapshot delta, including shared flights.
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
 	// The exact publication inputs of this generation, when available.
