@@ -182,11 +182,6 @@ func workflowIssueScope(ctx context.Context, teamID string, stateIDs ...string) 
 		}
 		if len(scope.Retires) == 0 {
 			teams = append(teams, teamID)
-			for _, id := range teamDescendantIDs(&data, teamID) {
-				if owner, ok := domain.WorkflowOwner(data.TeamSettings, id); ok && owner == teamID {
-					scope.Retires = append(scope.Retires, store.RecordKey{Kind: "teamSettings", ID: id})
-				}
-			}
 			for _, template := range data.IssueTemplates {
 				if template.TeamID == teamID {
 					scope.Retires = append(scope.Retires, store.RecordKey{Kind: "issueTemplates", ID: template.ID})

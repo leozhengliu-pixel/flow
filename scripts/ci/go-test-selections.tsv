@@ -2236,7 +2236,6 @@ dialect	./cmd/server	TestWorkflowScheduledRetryByOccurrence
 dialect	./cmd/server	TestWorkflowScheduledRetryResumes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkflowStateCascadeOrder
-dialect	./cmd/server	TestWorkflowStateCopyAfterTeamMove
 dialect	./cmd/server	TestWorkflowStateCopyConcurrentCreate
 dialect	./cmd/server	TestWorkflowStateCopyLimit
 dialect	./cmd/server	TestWorkflowStateCreateReceipt

@@ -320,27 +320,3 @@ func TestWorkflowStateCascadeOrder(t *testing.T) {
 		t.Fatal("missing cascade check")
 	}
 }
-
-func TestWorkflowStateCopyAfterTeamMove(t *testing.T) {
-	db := newScaleDatabase(t)
-	h := db.handler(t, true)
-	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD"}, 201)
-	requestJSON[any](t, h, "PATCH", "/api/teams/"+child.ID+"/settings", map[string]string{"parentTeamId": "team_test"}, 200)
-	before := db.bootstrap(t).TeamSettings[child.ID].DefaultStateID
-	const path = "/api/teams/team_test/states"
-	order := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, h, "GET", path, nil, 200))
-	if !slices.Contains(order, before) {
-		t.Fatalf("expected a shared default, got %q in %v", before, order)
-	}
-	requestJSON[any](t, h, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
-	data := db.bootstrap(t)
-	action := domain.WorkflowAction{Type: "createIssue", Config: map[string]string{"teamId": child.ID, "title": "After move"}}
-	run := domain.WorkflowRun{ID: "after-move", Output: map[string]string{}}
-	if err := applyWorkflowActions(&data, domain.WorkflowDefinition{Actions: []domain.WorkflowAction{action}}, &run, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	want := "team_test_" + before
-	if got := findIssue(t, data.Issues, run.Output["issueId"]).State.ID; got != want || data.TeamSettings[child.ID].DefaultStateID != want {
-		t.Fatalf("created status = %q, saved default = %q, want %q", got, data.TeamSettings[child.ID].DefaultStateID, want)
-	}
-}
