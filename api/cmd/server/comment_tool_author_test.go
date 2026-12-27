@@ -438,6 +438,22 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 		}
 	}
 
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+shared.ID, nil, f.key, http.StatusNoContent)
+	for field, ref := range map[string]string{"documentId": shared.ID, "parentId": root.ID, "id": root.ID} {
+		want := "comment not found"
+		if field == "documentId" {
+			want = "comment parent not found"
+		}
+		if _, said := f.tool(t, "admin", "save_comment", map[string]any{field: ref, "body": "Deleted"}); said != want {
+			t.Errorf("deleted document %s: got %q, want %q", field, said, want)
+		}
+	}
+	for kind, update := range map[string]string{"project": f.initiativeUpdate, "initiative": f.projectUpdate} {
+		if _, said := f.tool(t, "author", "save_comment", map[string]any{"statusUpdateId": update, "statusUpdateType": kind, "body": "Wrong type"}); said != "comment parent not found" {
+			t.Errorf("wrong update type %s: %q", kind, said)
+		}
+	}
+
 	// Comments on an initiative need its permission as well.
 	id = f.write(t, f.people["author"], []string{"api", "tool"})
 	authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspace/preferences", map[string]any{"initiativePermission": "admins"}, f.key, http.StatusOK)

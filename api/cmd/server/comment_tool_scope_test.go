@@ -79,8 +79,8 @@ func (f commentToolFixture) changeComment(ctx context.Context, actor mcpActor, k
 	args := map[string]any{"body": "Changed", "bodyData": f.commentBodyData()}
 	switch operation {
 	case "create":
-		field := map[string]string{"document": "documentId", "project update": "statusUpdateId", "initiative update": "statusUpdateId"}[kind]
-		args[field] = f.scopedParents()[kind]
+		field := map[string]string{"initiative": "initiativeId", "document": "documentId", "project update": "statusUpdateId", "initiative update": "statusUpdateId"}[kind]
+		args[field] = firstNonEmpty(f.scopedParents()[kind], f.initiative)
 	case "reply":
 		args["parentId"] = id
 	case "update":
@@ -167,7 +167,9 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 	t.Helper()
 	owner, update := f.document, ""
 	event := "document.comment_" + map[string]string{"create": "created", "reply": "created", "update": "updated", "delete": "deleted"}[op]
-	if kind != "document" {
+	if kind == "initiative" {
+		owner, event = f.initiative, "initiative.comment_deleted"
+	} else if kind != "document" {
 		prefix, _, _ := strings.Cut(kind, " ")
 		owner, update = f.project, f.projectUpdate
 		if kind == "initiative update" {
@@ -176,16 +178,16 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 		event = prefix + ".update_" + map[string]string{"create": "commented", "reply": "commented", "update": "comment_updated", "delete": "comment_deleted"}[op]
 	}
 	// Use the browser handler wherever one exists for the save.
-	if op == "create" || op == "reply" || kind == "document" && op == "update" {
+	if op == "create" || op == "reply" || update == "" && op == "update" {
 		actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: domain.APIKey{Scopes: []string{"read", "write", "initiative:write"}}}
 		ctx := mcpRouteContext(workspaceFixtureContext(t.Context()), actor)
 		method := http.MethodPost
-		handler := map[string]http.HandlerFunc{"document": f.service.createDocumentComment, "project update": f.service.createProjectUpdateComment, "initiative update": f.service.createInitiativeUpdateComment}[kind]
+		handler := map[string]http.HandlerFunc{"initiative": f.service.createInitiativeComment, "document": f.service.createDocumentComment, "project update": f.service.createProjectUpdateComment, "initiative update": f.service.createInitiativeUpdateComment}[kind]
 		input := map[string]any{"body": "Changed", "bodyData": f.commentBodyData()}
 		if op == "reply" {
 			input["parentId"] = id
 		} else if op == "update" {
-			method, handler = http.MethodPatch, f.service.updateDocumentComment
+			method, handler = http.MethodPatch, map[string]http.HandlerFunc{"document": f.service.updateDocumentComment, "initiative": f.service.updateInitiativeComment}[kind]
 		}
 		response, err := invokeJSONHandler(ctx, method, map[string]string{"id": owner, "updateId": update, "commentId": id}, input, handler)
 		if err != nil {
@@ -211,6 +213,12 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 			items := data.Comments[owner]
 			list = store.CommentsOf(&items)
 			defer func() { data.Comments[owner] = items }()
+		case "initiative":
+			item, err := initiativeByID(data, owner)
+			if err != nil {
+				return err
+			}
+			list = store.CommentsOf(&item.Comments)
 		case "project update":
 			if len(data.ProjectUpdates[owner]) != 1 || data.ProjectUpdates[owner][0].ID != update {
 				return errNotFound
@@ -251,7 +259,7 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 	f := commentToolFixtureWithStore(t, repo)
 	reader := scaleTriageWriterFixture{reader: &scaleDatabase{config: config, reader: openOutageVerificationDB(t, config)}}
 	id := f.write(t, f.data.Viewer, []string{"reply", "update", "delete", "refused", "application"})
-	parents := []string{"document", "project update", "initiative update"}
+	parents := []string{"document", "initiative", "project update", "initiative update"}
 	ctx := workspaceFixtureContext(t.Context())
 	baseline, ok := repo.BootstrapForContext(ctx, f.key)
 	if !ok {
@@ -273,6 +281,7 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 	run := func(reference bool) string {
 		t.Helper()
 		if err := repo.MutateWorkspace(ctx, f.key, "test.comment_reset", "", nil, func(data *domain.Bootstrap) error {
+			data.Initiatives = slices.Clone(baseline.Initiatives)
 			data.Notifications, data.NotificationDeliveries = slices.Clone(baseline.Notifications), slices.Clone(baseline.NotificationDeliveries)
 			f.lists(data, func(kind string, items *[]domain.Comment) { *items = slices.Clone(lists[kind]) })
 			data.Webhooks = []domain.Webhook{{ID: "comment-hook", Enabled: true, URL: "https://example.invalid/hook"}}
@@ -378,12 +387,12 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 		written := events()[before:]
 		mu.Lock()
 		defer mu.Unlock()
-		if len(written) != 15 || len(written) != len(hooks) || len(hooks) != len(live) {
+		if len(written) != 20 || len(written) != len(hooks) || len(hooks) != len(live) {
 			t.Fatalf("reference=%t events=%d webhooks=%d realtime=%d", reference, len(written), len(hooks), len(live))
 		}
 		output := discussionRoutesEnvelope(t, []any{
 			replies, written, hooks, live, audit()[priorAudit:],
-			state.Comments, state.ProjectUpdates, state.InitiativeUpdates, state.Notifications, state.NotificationDeliveries,
+			state.Comments, state.Initiatives, state.ProjectUpdates, state.InitiativeUpdates, state.Notifications, state.NotificationDeliveries,
 			rows("SELECT kind,resource_id,id,data FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,id"),
 			rows("SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('projectUpdates','initiativeUpdates','projects','initiatives','documents') ORDER BY field,record_key"),
 			rows("SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? ORDER BY field,record_key"),
