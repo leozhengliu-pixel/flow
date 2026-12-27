@@ -1310,6 +1310,13 @@ dialect	./cmd/server	TestResourceWindowMembersInstalledRetry
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
 dialect	./cmd/server	TestResourceWindowSettingsChanges
 dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads
+dialect	./cmd/server	TestResourceWindowTrashAccessRetry
+dialect	./cmd/server	TestResourceWindowTrashBudgets
+dialect	./cmd/server	TestResourceWindowTrashHeaders
+dialect	./cmd/server	TestResourceWindowTrashInheritedTeams
+dialect	./cmd/server	TestResourceWindowTrashPages
+dialect	./cmd/server	TestResourceWindowTrashReadError
+dialect	./cmd/server	TestResourceWindowTrashRevision
 dialect	./cmd/server	TestRestartedWriteSpendsOneRequest
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
@@ -3870,6 +3877,7 @@ dialect	./internal/store	TestResourcePolicyMemoBindingAndLifetime
 dialect	./internal/store	TestResourcePolicyMemoFailuresAndOwners
 dialect	./internal/store	TestResourceReadInlineCollections
 dialect	./internal/store	TestResourceSlugWarmColdBeforeImage
+dialect	./internal/store	TestResourceWindowTrashInstalledReadError
 dialect	./internal/store	TestResyncFieldVersionLockOrder
 dialect	./internal/store	TestRetainedUploadCurrentGeneration
 dialect	./internal/store	TestRetainedUploadLargeAndFailures

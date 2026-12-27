@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -885,5 +886,21 @@ func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
 	read, err := view.BeginResourceWindowRead(ctx, workspace, "", nil, "documents")
 	if read != nil || !errors.Is(err, ErrMetadataWorkBudget) || !guarded || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("oversized canonical key crossed SQL transfer guard or leaked", guarded, err)
+	}
+}
+
+func TestResourceWindowTrashInstalledReadError(t *testing.T) {
+	const raw = `{"id":"doc","title":"Title"}`
+	failure := errors.New("installed header read failed")
+	for _, cause := range []error{failure, io.ErrUnexpectedEOF} {
+		input := &jsonStringSourceInput{input: strings.NewReader(raw)}
+		// Allow the initial scan and fail the subsequent field read.
+		input.before = func() { input.err = cause }
+		r := &ResourceWindowRead{owner: &ResourceRead{store: &SQLiteStore{metadataResidency: newMetadataResidency()}}}
+		_, err := r.readTrashPayload(t.Context(), input, 0, int64(len(raw)), true)
+		r.Close()
+		if input.reads < 2 || !errors.Is(err, cause) || errors.Is(err, ErrResourceAccessChanged) {
+			t.Errorf("after %d reads got %v, want %v", input.reads, err, cause)
+		}
 	}
 }

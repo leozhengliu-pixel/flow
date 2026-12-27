@@ -42,6 +42,10 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return domain.Bootstrap{}, "", access, false
 	}
+	if kind == "trash" && s.store.BoundedMetadataEnabled() {
+		// TrashWindowPage reads its own revision and needs only the viewer policy.
+		return access.IssueRolePolicy(), "", access, true
+	}
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
@@ -82,6 +86,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 			var payload map[string]json.RawMessage
 			if json.Unmarshal(data.Trash[index].Payload, &payload) == nil && payload != nil {
 				delete(payload, "issue")
+				delete(payload, "inheritedTeamIds")
 				payload["deletedAt"], _ = json.Marshal(data.Trash[index].DeletedAt)
 				data.Trash[index].Payload, _ = json.Marshal(payload)
 			}
@@ -197,6 +202,20 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	q.MaxBytes, err = syncPageNumber(r.URL.Query().Get("maxBytes"), store.MetadataRecordPageMaxBytes, 8<<10, store.MetadataRecordPageMaxBytes)
 	if err != nil || r.URL.Query().Get("filter") != "" || r.URL.Query().Get("order") != "" {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
+		return
+	}
+	if kind == "trash" && s.store.BoundedMetadataEnabled() {
+		page, err := s.store.TrashWindowPage(r.Context(), access, q, s.authDisabled)
+		if deferAuthorizationRetry(r, err) {
+			return
+		}
+		if errors.Is(err, store.ErrMetadataPageBudget) {
+			writeSyncWindowUnavailable(w, "page_budget")
+		} else if err != nil {
+			writeSyncError(w, err)
+		} else if s.validateResourceWindowAccess(w, r, access) {
+			s.writeSyncJSON(w, r, page, q.MaxBytes)
+		}
 		return
 	}
 	start, err := store.ResourceWindowCursor(access, q, revision)
