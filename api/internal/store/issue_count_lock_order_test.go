@@ -25,7 +25,7 @@ func TestImportIssuesSequenceBeforeTotal(t *testing.T) {
 		// Pause the import at its sequence write. Let the workflow take
 		// the sequence and reach the queued total at commit.
 		peer := beginFenceTx(t, f.SQLiteStore)
-		if err := writeWorkflowRunIssueTotals(t.Context(), peer, ws, 1); err != nil {
+		if err := writeWorkflowRunIssueTotals(t.Context(), peer, ws, 1, 0); err != nil {
 			t.Fatal(err)
 		}
 		done = make(chan struct{})
