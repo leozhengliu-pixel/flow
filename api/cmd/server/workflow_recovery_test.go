@@ -80,6 +80,62 @@ func TestWorkflowIssueImportedKeys(t *testing.T) {
 	}
 }
 
+func TestWorkflowIssueKeyBatches(t *testing.T) {
+	env := workflowCloseSetup(t)
+	create := func(title string) domain.WorkflowAction {
+		return workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", title)
+	}
+	observeChecks := func(ctx context.Context, checks *int) context.Context {
+		return store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM issue_records") && strings.Contains(q, "identifier=") {
+				*checks++
+			}
+		})
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			env.reset(t, workflowCloseCase{
+				actions: workflowCloseActions(create("First"), create("Second"), create("Third")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					if full {
+						data.Notifications = append(data.Notifications, domain.Notification{ID: env.workflowID, RecipientID: env.viewer.ID, Type: "comment",
+							IssueID: env.issue.ID, Actor: env.viewer, Category: "comments", LatestActorIDs: []string{}, CreatedAt: env.fixtureClock})
+					}
+				},
+			}, nil)
+			var checks int
+			ctx := observeChecks(t.Context(), &checks)
+			before := store.WorkflowRunFullImageAttemptsForTesting()
+			run, err := (&server{store: env.repo}).executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
+			if err != nil || run.Status != "succeeded" || checks != 1 || (store.WorkflowRunFullImageAttemptsForTesting() > before) != full {
+				t.Fatalf("full=%t status=%q checks=%d err=%v", full, run.Status, checks, err)
+			}
+			data, ok := env.repo.BootstrapFor(env.workspace)
+			if !ok || len(data.Issues) != len(env.baseline.Issues)+3 || data.Issues[0].Title != "Third" || data.Issues[1].Title != "Second" || data.Issues[2].Title != "First" {
+				t.Fatal("expected all three created issues in prepend order")
+			}
+		})
+	}
+	t.Run("first occupied issue", func(t *testing.T) {
+		// The callback prepends 13, 12, 11. The identifier of 12 is the
+		// first match, before the ID of 11. The next attempt starts at 13.
+		env.reset(t, workflowCloseCase{
+			actions: workflowCloseActions(create("First"), create("Second"), create("Third")),
+			seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+				data.Issues = []domain.Issue{{ID: "issue_11", Number: 1, Identifier: env.issue.Team.Key + "-12", Title: "Imported",
+					Team: env.issue.Team, State: env.issue.State, Creator: env.viewer, Version: 1, CreatedAt: env.fixtureClock, UpdatedAt: env.fixtureClock}}
+			},
+		}, nil)
+		metadataReloadSourceExec(t, env.database, "UPDATE issue_number_sequences SET last_number=10 WHERE workspace_key=?", env.workspace)
+		var checks int
+		ctx := observeChecks(t.Context(), &checks)
+		run, err := (&server{store: env.repo}).executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
+		if err != nil || run.Status != "succeeded" || run.Output["issueId"] != "issue_15" || checks != 2 {
+			t.Fatalf("expected two checks ending at issue_15, got %d, %v, %v", checks, run.Output, err)
+		}
+	})
+}
+
 func TestWorkflowIssueReservedKeys(t *testing.T) {
 	env := workflowCloseSetup(t)
 	s := &server{store: env.repo}

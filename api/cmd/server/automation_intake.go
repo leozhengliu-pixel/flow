@@ -298,7 +298,7 @@ func routeTriageIssue(data *domain.Bootstrap, issue *domain.Issue, now time.Time
 		if rule.Priority != nil {
 			issue.Priority, issue.PriorityLabel = *rule.Priority, priorityLabel(*rule.Priority)
 		}
-		issue.Labels = append(issue.Labels, labelsByID(data, rule.LabelIDs)...)
+		issue.Labels = append(issue.Labels, labelsByID(data, keepStrings(rule.LabelIDs, func(id string) bool { return !slicesContainsIssueLabel(issue.Labels, id) }))...)
 		data.TriageAssignments = append(data.TriageAssignments, domain.TriageAssignment{ID: idgen.New("triage_assignment_"), IssueID: issue.ID, RuleID: rule.ID, ResponsibilityID: resp.ID, AssigneeID: userID, CreatedAt: now})
 		applyTriageResponsibility(data, settings, issue, now, initiator)
 		return

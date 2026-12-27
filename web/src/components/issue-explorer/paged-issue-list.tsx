@@ -287,18 +287,38 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
   }, [readController, signature, retry, cache, updateGroups, workspaceKey, settle, readFailed])
+  const invalidateSelection = useLatestRef((target?: string | Issue) => {
+    const { selectedIds, onSelectIssue } = rowProps
+    if (!selectedIds?.size || !onSelectIssue) return
+    if (target) {
+      const id = typeof target === 'string' ? target : target.id
+      if (!selectedIds.has(id)) return
+      if (loadedIssues.some(row => row.id === id)) {
+        if (typeof target === 'string') return
+        if (target.isSummary || target.needsDetailRefresh) return requestRefresh()
+        if (issueMayMatchQuery(target, query, data)) return
+      }
+      return onSelectIssue(id, false, false)
+    }
+    // A general invalidation cannot revalidate selections held only outside the page cache.
+    const known = new Set([...cache.records(), ...data.issues.filter(issue => !issue.needsDetailRefresh)].map(issue => issue.id))
+    for (const id of selectedIds) if (!known.has(id)) onSelectIssue(id, false, false)
+  })
   const forcedEventId = useRef<string>(undefined)
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
+    invalidateSelection.current()
     requestRefresh()
-  }, [data.issueCollectionRevision, requestRefresh])
+  }, [data.issueCollectionRevision, invalidateSelection, requestRefresh])
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
       if (detail.force) edits.current.cancel()
+      else if (detail.issueIds) detail.issueIds.forEach(invalidateSelection.current)
+      else if (!detail.labelIds?.length || queryUsesLabels(queryRef.current)) invalidateSelection.current(detail.issue ?? detail.issueId)
       if (detail.labelIds?.length) {
         const deleted = new Set(detail.labelIds)
         for (const issue of cache.records()) {
@@ -334,7 +354,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-  }, [cache, requestRefresh, updateGroups])
+  }, [cache, invalidateSelection, requestRefresh, updateGroups])
   const observedIssues = useRef(data.issues)
   useEffect(() => {
     if (observedIssues.current === data.issues) return
@@ -348,10 +368,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       const previous = cache.update(issue)
+      const before = previous ?? oldRecord
+      const changed = !before || issueQueryChanged(before, issue, queryRef.current)
+      if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
       if (previous) updated = true
-      const before = previous ?? oldRecord, query = queryRef.current
+      const query = queryRef.current
       if (!previous && !issueMayMatchQuery(issue, query, dataRef.current) && !(oldRecord && issueMayMatchQuery(oldRecord, query, dataRef.current))) continue
-      if (!before || issueQueryChanged(before, issue, query)) refresh = true
+      if (changed) refresh = true
       // A late page can predate the most recent edit in the detail cache.
       if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, true)))) estimatesChanged = true
     }
@@ -364,7 +387,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(80, estimatesChanged); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, requestRefresh, rowProps.selectedIds])
+  }, [cache, data.issues, invalidateSelection, requestRefresh, rowProps.selectedIds])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return

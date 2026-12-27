@@ -2095,8 +2095,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
-      if (detail.eventId && detail.eventId === lastForce) return;
-      lastForce = detail.eventId;
+      const eventId = detail.appliedEventId ?? detail.eventId;
+      if (eventId && eventId === lastForce) return;
+      lastForce = eventId;
       edits.cancel(); active?.abort(); initialHistory.current?.abort();
       if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
     };
@@ -2576,6 +2577,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // consumer, so a parallel SSE patch must not replace its version.
       if (localIssueRoute && localBaselineCursor !== undefined &&
           (action.kind === 'resync' || action.kind === 'refetch' || /^(issue|attachment|comment)\./.test(event.type))) return;
+      if (data.issueCollectionPaged) {
+        const changed = action.kind === 'refetch' ? action.issueIds : action.kind === 'resync' && event.type === 'issue.updated' && event.aggregateId ? [event.aggregateId] : [];
+        const issueIds = Array.isArray(event.payload?.removedIssueIds) ? changed.concat(event.payload.removedIssueIds) : changed;
+        if (issueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds } satisfies IssueQueryInvalidation }));
+      }
       if (action.kind === 'entity') {
         // Documents, projects, initiatives and team renames apply from the viewer's projected payload (realtime-entity-sync).
         await runEntityPlan(action.plan, event, {

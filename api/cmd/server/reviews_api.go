@@ -191,8 +191,8 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 		ctx = reviewActivityScope(ctx, &input, match)
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.Reviews, match)
-		if index < 0 {
+		index := reviewIndex(*data, id)
+		if index < 0 || !match(data.Reviews[index]) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
@@ -645,11 +645,12 @@ func reviewIDIndex(data domain.Bootstrap, id string) int {
 }
 
 func reviewIndex(data domain.Bootstrap, id string) int {
-	return slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == id || item.SlugID == id })
+	exact := reviewIDIndex(data, id) >= 0
+	return slices.IndexFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == id || !exact && r.SlugID == id })
 }
 
 func reviewByID(data domain.Bootstrap, id string) (domain.CodeReview, error) {
-	index := reviewIndex(data, id)
+	index := slices.IndexFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == id || r.SlugID == id }) // Notifications use the first match in storage order.
 	if index < 0 {
 		return domain.CodeReview{}, errNotFound
 	}

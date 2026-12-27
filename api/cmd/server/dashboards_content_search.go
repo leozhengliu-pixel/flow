@@ -783,6 +783,11 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 			return false
 		}
 	}
+	for _, widget := range d.Widgets {
+		if s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget, nil) != true {
+			return false
+		}
+	}
 	results := make([]domain.DashboardWidgetResult, 0, len(d.Widgets))
 	for _, widget := range d.Widgets {
 		value := s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget, &err)
@@ -840,6 +845,9 @@ func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q st
 	if c.SinceDays > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -c.SinceDays)
 		q.Filter.And = append(q.Filter.And, store.IssueFilter{Field: "createdAt", Operator: "gte", Values: []string{cutoff.Format(time.RFC3339Nano)}})
+	}
+	if readErr == nil {
+		return (q.GroupBy != "labels" || len(q.GroupLabelIDs) <= store.MaxIssueGroupLabels) && store.ValidateIssueFilter(q.Filter) == nil
 	}
 	groups, err := s.store.QueryIssueGroups(ctx, q)
 	if lookupReadFailed(readErr, err) {
@@ -1111,7 +1119,12 @@ func dashboardDimensionValues(data domain.Bootstrap, issue *domain.Issue, dimens
 			return []string{"No label"}
 		}
 		labels := make([]string, 0, len(issue.Labels))
+		seen := make(map[string]bool, len(issue.Labels))
 		for _, label := range issue.Labels {
+			if seen[label.ID] {
+				continue
+			}
+			seen[label.ID] = true
 			labels = append(labels, label.Name)
 		}
 		return labels

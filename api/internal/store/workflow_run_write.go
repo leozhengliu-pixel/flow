@@ -30,6 +30,7 @@ type workflowRunAttempt struct {
 	inputs  *workflowRunInputs
 	lookups *issueEditorLookups
 	once    sync.Once
+	taken   [issueRecordBatchSize]bool // Read each page on its first issue to preserve error order.
 }
 
 func (r *workflowRunAttempt) Close() {
@@ -301,7 +302,7 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	// Check each new issue under the replacement locks before persisting any records.
 	created := data.Issues[:len(data.Issues)-len(attempt.inputs.before.Issues)]
 	for i, issue := range created {
-		taken, err := workflowRunIssueKeyTaken(ctx, tx, workspace, issue)
+		taken, err := attempt.issueKeyTaken(ctx, tx, workspace, created, i)
 		if err != nil {
 			return err
 		}

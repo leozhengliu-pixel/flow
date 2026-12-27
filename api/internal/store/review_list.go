@@ -172,6 +172,8 @@ func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, pr
 	if authDisabled {
 		data, _, err := s.WorkspaceMetadataFieldsContext(ctx, workspace, "viewer", "users", "userSettings", "reviews")
 		data.ViewerRole = "admin"
+		exact := slices.ContainsFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == ref })
+		data.Reviews = slices.DeleteFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID != ref && (exact || r.SlugID != ref) })
 		return data, err
 	}
 	access, err := s.ResolveAccess(ctx, workspace, principal, key)

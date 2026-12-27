@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Customer merges keep both customers’ external IDs and domains. If either combined list exceeds 50 entries, the merge stops without changing either customer.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard unchanged.
-- Editing selected project issues now includes selections from earlier pages and preserves existing subscribers and labels when adding new ones. Labels from a single-choice group still replace each other.
+- Project bulk edits include unchanged selections from earlier pages. Loaded issues stay selected when edits change their sort order and they still match the list. When an update has only partial details, the refreshed page determines which issues stay selected. Adding subscribers or labels preserves existing ones. Labels from a single-choice group still replace each other.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
@@ -35,7 +35,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
 - Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
-- Workflow runs and retries skip unrelated issues. New workflow issues follow the workspace sequence after deletions and check imported IDs and identifiers before saving.
+- Workflow runs and retries normally skip unrelated issues. New workflow issues follow the workspace sequence after deletions. If a proposed issue ID or identifier is already in use, the run reads the full workspace before retrying.
+- Dashboards count each issue and its estimate once per label.
 - On dashboards where every widget is a supported issue count, counts now run in the database without loading issue bodies or discussions.
 - Joining a workspace through an invite link skips unrelated issues and comments.
 - Team edits skip unrelated issues and comments. Making a team private checks only that team’s issues for nonmember assignees and subscribers.

@@ -150,6 +150,35 @@ func TestReviewDetailInlineFavorites(t *testing.T) {
 	}
 }
 
+func TestReviewPreviewExactID(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedReviewAction(t, f, func(data *domain.Bootstrap) {
+		data.Reviews = []domain.CodeReview{{ID: "first", SlugID: "target", Status: "open"}, {ID: "target", SlugID: "alias", Status: "open"}}
+	})
+	for _, ref := range []string{"target", "alias"} {
+		data, err := f.repository.ReviewEditMetadata(t.Context(), f.key, ref, "", nil, true, false)
+		if err != nil || len(data.Reviews) != 1 || data.Reviews[0].ID != "target" {
+			t.Fatalf("local review %q did not resolve to target, err=%v", ref, err)
+		}
+	}
+	for _, tc := range []struct{ method, suffix, body string }{
+		{http.MethodGet, "", ""},
+		{http.MethodPut, "/previews", `{"state":"pending"}`},
+		{http.MethodPost, "/reactions", `{"emoji":"ok"}`},
+		{http.MethodPatch, "", `{"favorite":true}`},
+	} {
+		w := f.serve(t.Context(), f.admin, "", tc.method, "/api/reviews/target"+tc.suffix, tc.body)
+		var got domain.CodeReview
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != "target" {
+			t.Errorf("%s %s returned HTTP %d, review %q", tc.method, tc.suffix, w.Code, got.ID)
+		}
+	}
+	data, ok := f.repository.BootstrapFor(f.key)
+	if !ok || len(data.Reviews) != 2 || len(data.Reviews[0].Previews) != 0 || len(data.Reviews[1].Previews) != 1 || reviewIndex(data, "alias") != 1 {
+		t.Fatal("expected the preview only on the selected review")
+	}
+}
+
 func TestReviewSyncExactID(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	connectReviewFixture(t, f.scalePlatformFixture)

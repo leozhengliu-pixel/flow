@@ -188,7 +188,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Retry consults projected team IDs within the installed read.
 		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
-		"workflow_run_write.go": "3b6062fa6f91519202443937b8784870c13c4582a58b568a4595c7fbc71d924d",
+		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "c6b538a753b2fa4abb3885260af09cad914c71a540fd455b2d97c7dce2ed5b1c",
@@ -233,7 +233,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/advanced_features.go": "ddad1d40326ed43f98bcde58930611026b6e5b2e67830d33e657b3ff1fb41a3f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
-		"../../cmd/server/dashboards_content_search.go": "a08269a9e463034749b05b59d9d3bdf4814050f324a20763841a7a3d3f7a3c5a",
+		"../../cmd/server/dashboards_content_search.go": "cdffa9026b1473879142b67126eb0b8d6a5bfb6e397a60223934abc384263d3d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "df7903473d5375827c23b3e2e4a6f39a965bf2de5e960bf74966cab27d2d4b8c",
@@ -449,7 +449,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Edit preflight filters owned fields and rechecks the live policy.
 		// Both favorite layouts return only matching resource IDs.
 		// Coding session starts return only the requested IDs after checking the live policy.
-		"review_list.go": "d9854997514acd9731e0aaf162d2fd125155097d1d93987b606431de380b561b",
+		"review_list.go": "573006e9a8bbbf09c3d6a316ac5669da9bd290272998e8318527a73675eefbad",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",
