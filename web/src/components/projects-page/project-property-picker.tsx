@@ -1,4 +1,5 @@
-import { type ReactNode } from 'react'
+import { useExitPresence } from '@/components/ui/motion'
+import { useState, type ReactNode } from 'react'
 import { PriorityIcon, ProjectStatusIcon } from '@/components/issue/issue-icons'
 import { PropertyMenu, type PropertyOption } from '@/components/property/property-menu'
 import styles from './project-row-menus.module.css'
@@ -38,8 +39,10 @@ export function ProjectPropertyPicker({ buttonClassName = '', children, label, o
 }) {
   const directory = usePeopleDirectory()
   const copy = PICKER_COPY[property]
-  if (property === 'lead') return <PersonPicker ariaLabel={label} label="Lead" emptyTriggerLabel="Lead" emptyOptionLabel="No lead" emptyOptionShortcut="0" selectedId={value} trigger={children} triggerClassName={`lp-project-property-trigger ${buttonClassName}`} surfaceClassName={styles.command} searchPlaceholder={copy.placeholder} searchShortcut="P, then A" onChange={onChange}
-    people={orderProjectPropertyOptions(options,property,value).filter(option=>option.value).map(option=>({...directoryPerson(directory.users,option.value),id:option.value,label:option.label,avatarUrl:option.avatarUrl ?? directory.users.get(option.value)?.avatarUrl,groupLabel:option.group}))}/>
+  const [open, setOpen] = useState(false)
+  const present = useExitPresence(open)
+  if (property === 'lead') return <PersonPicker onOpenChange={setOpen} ariaLabel={label} label="Lead" emptyTriggerLabel="Lead" emptyOptionLabel="No lead" emptyOptionShortcut="0" selectedId={value} trigger={children} triggerClassName={`lp-project-property-trigger ${buttonClassName}`} surfaceClassName={styles.command} searchPlaceholder={copy.placeholder} searchShortcut="P, then A" onChange={onChange}
+    people={orderProjectPropertyOptions(options, property, value, present).filter(option=>option.value).map(option=>({...directoryPerson(directory.users,option.value),id:option.value,label:option.label,avatarUrl:option.avatarUrl ?? directory.users.get(option.value)?.avatarUrl,groupLabel:option.group}))}/>
   const menuOptions: PropertyOption[] = orderProjectPropertyOptions(options, property, value).map(option => ({
     id: option.value,
     label: option.label,
@@ -79,11 +82,12 @@ export function ProjectStatusGlyph({ color: _color, name, progress, type }: { co
   return <ProjectStatusIcon className={styles.statusIcon} color={_color || iconColor} name={name} progress={progress} type={type}/>
 }
 
-function orderProjectPropertyOptions(options: ProjectPropertyOption[], property: ProjectPickerProperty, selected: string) {
+function orderProjectPropertyOptions(options: ProjectPropertyOption[], property: ProjectPickerProperty, selected: string, present = true) {
   if (property !== 'lead') return options
-  const empty = options.find(option => !option.value)
   const selectedMatch = selected ? options.find(option => option.value === selected) : undefined
   const selectedOption = selectedMatch ? { ...selectedMatch, group: undefined } : undefined
+  if (!present) return selectedOption ? [selectedOption] : []
+  const empty = options.find(option => !option.value)
   const rest = options.filter(option => option.value && option.value !== selected).map(option => ({ ...option, group: option.group ?? 'Users from the project team' }))
   return [empty, selectedOption, ...rest].filter((option): option is ProjectPropertyOption => Boolean(option))
 }

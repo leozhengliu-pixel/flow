@@ -1,3 +1,4 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -51,4 +52,19 @@ it('shares personnel rendering for lead filters while retaining project counts a
   expect(row.querySelector('img')).toHaveAttribute('src','https://example.test/avatar.png')
   fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'})
   expect(select).toHaveBeenCalledWith({id:'u-9999',label:'Person 9999',count:2})
+})
+
+it('prepares only the selected project lead until opening and keeps rows on exit', () => {
+  const options = [viewer, teammate].map(user => ({ value: user.id, label: user.displayName }))
+  const filters = vi.spyOn(options, 'filter')
+  const styles = simulateMenuExit()
+  try {
+    render(<I18nProvider><ProjectPropertyPicker label="Lead" property="lead" value={teammate.id} options={options} onChange={vi.fn()}>Lead</ProjectPropertyPicker></I18nProvider>)
+    expect(filters).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('combobox'))
+    const selected = screen.getByRole('option', { name: teammate.displayName })
+    expect(selected).toHaveAttribute('aria-checked', 'true')
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+    expect(selected.closest('[data-state="closed"]')).toBeTruthy()
+  } finally { styles.mockRestore() }
 })
