@@ -576,6 +576,13 @@ func BeginExternal(ctx context.Context, kind, host string) Operation {
 	return op
 }
 
+func MCPError(code int, category string) string {
+	if code >= 400 {
+		return cmp.Or(map[int]string{401: "denied", 403: "denied", 429: "busy", 500: "internal", 503: "busy"}[code], "invalid")
+	}
+	return category
+}
+
 // EndMCP keeps the error with the tool timing, off the metric labels.
 func (op Operation) EndMCP(category string) {
 	if op.stage == MCP || op.stage == MCPProtocol {

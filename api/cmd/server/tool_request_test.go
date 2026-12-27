@@ -457,12 +457,16 @@ func TestToolRequestHTTP(t *testing.T) {
 	handler := newTestHandler(t, s)
 	call := func(t *testing.T, ran bool) string {
 		t.Helper()
+		output := captureServerLogs(t)
 		log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
 		var message string
 		log.request(t.Context(), "/mcp", http.MethodPost, func(ctx context.Context) {
 			message = mcpToolErrorText(t, callMCPReceipt(t, ctx, handler, token, "", "list_issues", map[string]any{}))
 		})
 		values := mcpSlowValues(t, log)
+		if !strings.Contains(output.String(), "flow tool failed") || strings.Contains(output.String(), "mcp request failed") {
+			t.Error("the tool refusal must be reported without a second request warning")
+		}
 		if values["flow.kind"].GetStringValue() != "list_issues" || values["flow.mcp.error"].GetStringValue() != "busy" {
 			t.Error("missing busy tool attribution")
 		}
@@ -638,8 +642,8 @@ func TestToolRequestEarlyAttribution(t *testing.T) {
 				values["flow.mcp.calls"].GetIntValue() != tc.calls {
 				t.Errorf("incorrect attribution for status %d", w.Code)
 			}
-			if tc.category != "none" && !strings.Contains(output.String(), "tool="+tc.kind+" cause="+tc.category) {
-				t.Error("missing classified failure log")
+			if strings.Contains(output.String(), "mcp request failed") {
+				t.Error("unexpected request warning for a protocol response")
 			}
 			if strings.Contains(output.String(), "private_") || log.has(t, "private_") {
 				t.Error("request data in logs")
@@ -661,5 +665,43 @@ func TestToolRequestLoopHandlerFailure(t *testing.T) {
 	publicToolError(ctx, "list_issues", err)
 	if strings.Count(output.String(), "tool=list_issues") != 2 || strings.Count(output.String(), "cause=internal_handler") != 2 || strings.Contains(output.String(), "private_detail") {
 		t.Error("both loop failure logs must identify the tool and the handler category")
+	}
+}
+
+func TestToolRequestUnauthorizedBurst(t *testing.T) {
+	output := captureServerLogs(t)
+	handler := (&server{}).mcpHTTP(false)
+	for range 32 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d", w.Code)
+		}
+	}
+	if strings.Contains(output.String(), "level=WARN") {
+		t.Fatal("unexpected warning for unauthenticated requests")
+	}
+}
+
+func TestToolRequestStatusFallback(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		err    error
+		want   string
+	}{
+		{503, context.DeadlineExceeded, "deadline"},
+		{503, context.Canceled, "canceled"},
+		{503, nil, "busy"},
+		{504, nil, "deadline"},
+		{502, nil, "internal"},
+		{599, nil, "internal"},
+		{403, nil, "denied"},
+		{429, nil, "busy"},
+	} {
+		call := &mcpCallWriter{category: "none"}
+		noteMCPResult(call, nil, tc.err)
+		if got := telemetry.MCPError(tc.status, call.category); got != tc.want {
+			t.Errorf("HTTP %d with %v: got %s, want %s", tc.status, tc.err, got, tc.want)
+		}
 	}
 }

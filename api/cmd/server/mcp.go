@@ -78,9 +78,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		call := &mcpCallWriter{ResponseWriter: status, category: "none"}
 		w = call
 		defer func() {
-			if status.status >= 400 {
-				call.category = firstNonEmpty(map[int]string{401: "denied", 403: "denied", 429: "busy", 500: "internal", 503: "busy"}[status.status], "invalid")
-			}
+			call.category = telemetry.MCPError(status.status, call.category)
 			op.EndMCP(call.category)
 			if call.category != "none" {
 				requestLoggerFrom(r.Context()).WarnContext(r.Context(), "mcp request failed", "tool", logToolName(r.Context(), ""), "cause", call.category)
