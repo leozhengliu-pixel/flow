@@ -418,7 +418,8 @@ type trashHeaderReader struct {
 
 func (r *trashHeaderReader) ReadAt(p []byte, offset int64) (int, error) {
 	n, err := r.ReaderAt.ReadAt(p, offset)
-	if err != nil && r.err == nil {
+	// A complete read may still report io.EOF.
+	if err != nil && n < len(p) && r.err == nil {
 		r.err = err
 	}
 	return n, err
