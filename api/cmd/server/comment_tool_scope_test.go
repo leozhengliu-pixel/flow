@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,16 +71,11 @@ func (f commentToolFixture) commentBodyData() map[string]any {
 	return map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{mention}}}}
 }
 
-// Save's usual catalog omits documents and updates. Exercise its writer
-// with those parents already visible. Delete resolves the target itself.
-func (f commentToolFixture) changeComment(ctx context.Context, actor mcpActor, data domain.Bootstrap, kind, operation, id string) (any, error) {
+func (f commentToolFixture) changeComment(ctx context.Context, actor mcpActor, kind, operation, id string) (any, error) {
 	ctx = mcpRouteContext(ctx, actor)
 	if operation == "delete" {
 		return f.service.callFlowTool(ctx, actor, "delete_comment", map[string]any{"id": id})
 	}
-	ctx, finish := beginMetadataOutputReads(store.WithColdTool(ctx))
-	defer finish()
-	ctx = withToolWriteAccess(ctx, actor, data)
 	args := map[string]any{"body": "Changed", "bodyData": f.commentBodyData()}
 	switch operation {
 	case "create":
@@ -90,7 +86,7 @@ func (f commentToolFixture) changeComment(ctx context.Context, actor mcpActor, d
 	case "update":
 		args["id"] = id
 	}
-	return f.service.saveMCPComment(ctx, actor, data, args)
+	return f.service.callFlowTool(ctx, actor, "save_comment", args)
 }
 
 func TestCommentToolSkipsUnrelatedIssues(t *testing.T) {
@@ -120,10 +116,6 @@ func TestCommentToolSkipsUnrelatedIssues(t *testing.T) {
 			t.Fatalf("seeded %d unrelated rows in %s, want %d", n, table, size)
 		}
 	}
-	data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), f.key)
-	if !ok {
-		t.Fatal("missing fixture")
-	}
 	for kind := range f.scopedParents() {
 		for _, op := range operations {
 			t.Run(kind+"/"+op, func(t *testing.T) {
@@ -140,7 +132,7 @@ func TestCommentToolSkipsUnrelatedIssues(t *testing.T) {
 						reads = append(reads, commentToolRead{q, slices.Clone(args)})
 					}
 				})
-				result, err := f.changeComment(ctx, actor, data, kind, op, id(kind, op))
+				result, err := f.changeComment(ctx, actor, kind, op, id(kind, op))
 				mu.Lock()
 				total, observed := statements, slices.Clone(reads)
 				mu.Unlock()
@@ -168,7 +160,7 @@ func TestCommentToolSkipsUnrelatedIssues(t *testing.T) {
 	}
 }
 
-// Write the expected thread directly, without tool dispatch or a scope.
+// Write the expected thread directly, without tool dispatch.
 // A fixture has one update per parent. The event names and owners below
 // are independent of the tool's resolution of the comment ID.
 func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kind, op, id string) any {
@@ -182,6 +174,32 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 			owner, update = f.initiative, f.initiativeUpdate
 		}
 		event = prefix + ".update_" + map[string]string{"create": "commented", "reply": "commented", "update": "comment_updated", "delete": "comment_deleted"}[op]
+	}
+	// Use the browser handler wherever one exists for the save.
+	if op == "create" || op == "reply" || kind == "document" && op == "update" {
+		actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: domain.APIKey{Scopes: []string{"read", "write", "initiative:write"}}}
+		ctx := mcpRouteContext(workspaceFixtureContext(t.Context()), actor)
+		method := http.MethodPost
+		handler := map[string]http.HandlerFunc{"document": f.service.createDocumentComment, "project update": f.service.createProjectUpdateComment, "initiative update": f.service.createInitiativeUpdateComment}[kind]
+		input := map[string]any{"body": "Changed", "bodyData": f.commentBodyData()}
+		if op == "reply" {
+			input["parentId"] = id
+		} else if op == "update" {
+			method, handler = http.MethodPatch, f.service.updateDocumentComment
+		}
+		response, err := invokeJSONHandler(ctx, method, map[string]string{"id": owner, "updateId": update, "commentId": id}, input, handler)
+		if err != nil {
+			t.Fatalf("reference %s %s: %v", kind, op, err)
+		}
+		if update != "" {
+			comments := response.(map[string]any)["comments"].([]any)
+			response = comments[len(comments)-1]
+		}
+		var comment domain.Comment
+		if err := jsonClone(response, &comment); err != nil {
+			t.Fatal(err)
+		}
+		return comment
 	}
 	payload := &commentEventPayload{CommentID: id, UpdateID: update}
 	var result any
@@ -213,19 +231,10 @@ func (f commentToolFixture) referenceComment(t *testing.T, user domain.User, kin
 			return nil
 		}
 		payload.Body = "Changed"
-		if op == "update" {
-			item := list.Comment(id)
-			now := time.Now().UTC()
-			item.Body, item.BodyData, item.EditedAt, item.Version = payload.Body, f.commentBodyData(), &now, 2
-			result = *item
-			return nil
-		}
-		if op == "reply" {
-			payload.ParentID = &id
-		}
-		item := newMCPComment(data.Viewer, payload.Body, f.commentBodyData(), payload.ParentID)
-		list.AddComment(item)
-		payload.CommentID, result = item.ID, item
+		item := list.Comment(id)
+		now := time.Now().UTC()
+		item.Body, item.BodyData, item.EditedAt, item.Version = payload.Body, f.commentBodyData(), &now, 2
+		result = *item
 		return nil
 	})
 	if err != nil {
@@ -264,6 +273,7 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 	run := func(reference bool) string {
 		t.Helper()
 		if err := repo.MutateWorkspace(ctx, f.key, "test.comment_reset", "", nil, func(data *domain.Bootstrap) error {
+			data.Notifications, data.NotificationDeliveries = slices.Clone(baseline.Notifications), slices.Clone(baseline.NotificationDeliveries)
 			f.lists(data, func(kind string, items *[]domain.Comment) { *items = slices.Clone(lists[kind]) })
 			data.Webhooks = []domain.Webhook{{ID: "comment-hook", Enabled: true, URL: "https://example.invalid/hook"}}
 			return nil
@@ -309,11 +319,10 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 				case reference:
 					result = f.referenceComment(t, actor.User, kind, op, target)
 				case op == "application":
-					result, err = f.changeComment(call, app, baseline, kind, "delete", target)
+					result, err = f.changeComment(call, app, kind, "delete", target)
 				case op == "delete":
-					// The public save catalog omits these edits. Another member
-					// cannot delete the administrator's thread.
-					if got := f.withTool(t, "admin", "edit", id(kind, "refused")); got != "comment not found" {
+					// Another member cannot edit or delete the administrator's thread.
+					if got := f.withTool(t, "colleague", "edit", id(kind, "refused")); got != mcpForbidden().Error() {
 						t.Fatalf("%s edit: %q", kind, got)
 					}
 					if got := f.withTool(t, "colleague", "delete", id(kind, "refused")); got != mcpForbidden().Error() {
@@ -328,7 +337,7 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 					replies = append(replies, response.Result)
 					continue
 				default:
-					result, err = f.changeComment(call, actor, baseline, kind, op, target)
+					result, err = f.changeComment(call, actor, kind, op, target)
 				}
 				if err != nil {
 					t.Fatalf("%s %s: %v", kind, op, err)
@@ -398,5 +407,41 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 	want, got := run(true), run(false)
 	if want != got {
 		t.Fatalf("comment scope changed the result: %s", policyFirstDifference(want, got))
+	}
+}
+
+// Compare dispatch to the original issue-only path on the same warmed store.
+func TestCommentToolIssueStatements(t *testing.T) {
+	f := newCommentToolFixture(t)
+	actor := mcpActor{WorkspaceKey: f.key, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	count := func(tool bool) int64 {
+		t.Helper()
+		var statements atomic.Int64
+		ctx := store.WithSQLStatementObserver(mcpRouteContext(t.Context(), actor), func(string) { statements.Add(1) })
+		args := map[string]any{"issueId": f.issue, "body": "Discussion"}
+		if tool {
+			if _, err := f.service.callFlowTool(ctx, actor, "save_comment", args); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ctx, finish := beginMetadataOutputReads(store.WithColdTool(store.WithToolWriteOutcome(ctx)))
+			defer finish()
+			ctx = context.WithValue(ctx, internalRequesterAuthorizationKey{}, internalRequesterAuthorization{service: f.service, actor: actor})
+			data, err := f.service.mcpWorkspaceDataForTool(ctx, actor, "save_comment", args)
+			if err != nil || len(data.Documents)+len(data.Initiatives)+len(data.ProjectUpdates)+len(data.InitiativeUpdates) != 0 {
+				t.Fatalf("issue projection: %v", err)
+			}
+			if err := f.service.hydrateMCPIssueArguments(ctx, actor, &data, args); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.service.mutateAnyComment(withToolWriteAccess(ctx, actor, data), actor, data, f.issue, "Discussion", nil, "create"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return statements.Load()
+	}
+	count(false)
+	if want, got := count(false), count(true); want == 0 || got != want {
+		t.Fatalf("issue comment statements: tool %d, direct %d", got, want)
 	}
 }

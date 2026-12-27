@@ -314,21 +314,20 @@ func (f commentToolFixture) toolFor(t *testing.T, person, tool string, args map[
 	return err
 }
 
-// commentNotPossible reports what the tools cannot do for anybody, whatever the
-// permission: save_comment loads issues and projects only, and no tool finds a
-// comment on a milestone.
-func commentNotPossible(kind, operation string) bool {
-	return kind == "milestone" || operation == "edit" && slices.Contains([]string{"document", "initiative", "project update", "initiative update"}, kind)
+// Milestone threads have no matching browser route.
+func commentNotPossible(kind string) bool {
+	return kind == "milestone"
 }
 
 // The tools change a comment for whom the API does, and refuse the others with
 // the same words.
 func TestCommentToolsFollowTheAPI(t *testing.T) {
 	f := newCommentToolFixture(t)
-	callers := []string{"author", "colleague", "admin", "guest", "outsider", "app"}
+	f.secrets["limited"] = scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.data.Teams[0].ID})
+	callers := []string{"author", "colleague", "admin", "guest", "outsider", "app", "limited"}
 	operations := []string{"edit", "delete"}
 	// Who may, besides the author. An administrator deletes every comment.
-	others := map[string][]string{"document edit": {"admin"}}
+	others := map[string][]string{"document edit": {"admin", "limited"}}
 	names := []string{}
 	for _, caller := range callers {
 		for _, operation := range operations {
@@ -344,12 +343,12 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 	for _, kind := range commentToolKinds {
 		for _, caller := range callers {
 			for _, operation := range operations {
-				if commentNotPossible(kind, operation) {
+				if commentNotPossible(kind) {
 					continue
 				}
 				may, listed := others[kind+" "+operation]
 				if !listed && operation == "delete" {
-					may = []string{"admin"}
+					may = []string{"admin", "limited"}
 				}
 				o := outcome{when: caller + " " + operation + "s a comment on the " + kind, operation: operation, api: id(kind, caller+" "+operation+" api"), tool: id(kind, caller+" "+operation+" tool"),
 					allowed: caller == "author" || slices.Contains(may, caller), route: slices.Contains([]string{"issue", "document", "project", "initiative"}, kind)}
@@ -376,6 +375,46 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 		checkCommentTool(t, o.when+" with the tool", o.operation, text, o.tool, o.allowed)
 		if o.route {
 			checkCommentTool(t, o.when+" over the API", o.operation, text, o.api, o.allowed)
+		}
+	}
+
+	for _, target := range []struct{ kind, field, ref, path string }{
+		{"document", "documentId", f.document, "/api/documents/" + f.document},
+		{"initiative", "initiativeId", f.initiative, "/api/initiatives/" + f.initiative},
+		{"project update", "statusUpdateId", f.projectUpdate, "/api/projects/" + f.project + "/updates/" + f.projectUpdate},
+		{"initiative update", "statusUpdateId", f.initiativeUpdate, "/api/initiatives/" + f.initiative + "/updates/" + f.initiativeUpdate},
+	} {
+		for _, caller := range callers {
+			for _, reply := range []bool{false, true} {
+				when := target.kind + " " + caller + " reply=" + strconv.FormatBool(reply)
+				parent := ""
+				input := map[string]any{"body": when, "bodyData": f.commentBodyData()}
+				if reply {
+					parent = id(target.kind, caller+" edit api")
+					input["parentId"] = parent
+				}
+				code, response := f.send(t, caller, http.MethodPost, target.path+"/comments", input)
+				if !reply {
+					input[target.field] = target.ref
+				}
+				answer, refused := f.tool(t, caller, "save_comment", input)
+				if code == http.StatusForbidden || code == http.StatusNotFound {
+					var denial struct{ Error string }
+					missing := "comment parent not found"
+					if reply {
+						missing = "comment not found"
+					}
+					if json.Unmarshal([]byte(response), &denial) != nil || refused == "" || refused != denial.Error && refused != missing {
+						t.Errorf("%s: API %d %s, tool %q", when, code, response, refused)
+					}
+					continue
+				}
+				var saved domain.Comment
+				if code != http.StatusCreated || refused != "" || json.Unmarshal([]byte(answer), &saved) != nil || saved.ID == "" ||
+					saved.Body != when || optionalID(saved.ParentID) != parent || !slices.Equal(mentionKinds(saved.BodyData), []string{"user:" + f.people["author"].ID}) {
+					t.Errorf("%s: API %d, tool %q, comment %q parent %q", when, code, refused, saved.ID, optionalID(saved.ParentID))
+				}
+			}
 		}
 	}
 
@@ -434,7 +473,7 @@ func TestCommentToolsOfAnApplicationActingForAPerson(t *testing.T) {
 		for _, kind := range commentToolKinds {
 			for _, person := range people {
 				for _, operation := range []string{"edit", "delete"} {
-					if commentNotPossible(kind, operation) {
+					if commentNotPossible(kind) {
 						continue
 					}
 					name := person + " " + operation
@@ -451,7 +490,7 @@ func TestCommentToolsOfAnApplicationActingForAPerson(t *testing.T) {
 		for _, kind := range commentToolKinds {
 			for _, person := range people {
 				for _, operation := range []string{"edit", "delete"} {
-					if commentNotPossible(kind, operation) {
+					if commentNotPossible(kind) {
 						continue
 					}
 					name := person + " " + operation
@@ -645,7 +684,7 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 		{name: "both teams", in: other, teams: both, scopes: all},
 		{name: "read", in: f, teams: both, scopes: []string{"read"}, may: []string{}},
 		{name: "read and comment", in: f, teams: both, scopes: []string{"read", "create_comments"}, may: []string{"issue create"}},
-		{name: "no initiatives", in: f, teams: both, scopes: []string{"read", "write"}, may: []string{"issue create", "issue edit", "issue delete", "project create", "project edit", "project delete", "document delete"}},
+		{name: "no initiatives", in: f, teams: both, scopes: []string{"read", "write"}, may: []string{"issue create", "issue edit", "issue delete", "project create", "project edit", "project delete", "document create", "document edit", "document delete"}},
 	}
 	for _, c := range cases {
 		if c.joins {
@@ -668,12 +707,10 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 				for _, operation := range []string{"create", "edit", "delete"} {
 					tool, args := "save_comment", map[string]any{"body": mark + kind}
 					switch {
-					case operation != "create" && !commentNotPossible(kind, operation):
+					case operation != "create" && !commentNotPossible(kind):
 						tool, args = commentToolCall(operation, id(kind, operation))
-					case operation == "create" && kind == "issue":
-						args["issueId"] = c.in.issue
-					case operation == "create" && kind == "project":
-						args["projectId"] = c.in.project
+					case operation == "create":
+						args[kind+"Id"] = map[string]string{"issue": c.in.issue, "project": c.in.project, "document": c.in.document, "initiative": c.in.initiative}[kind]
 					default:
 						continue
 					}
@@ -686,7 +723,7 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 			for _, kind := range kinds {
 				when := c.name + ": a comment of " + writer.Name + " on the " + kind
 				for _, operation := range []string{"edit", "delete"} {
-					if !commentNotPossible(kind, operation) {
+					if !commentNotPossible(kind) {
 						checkCommentTool(t, when, operation, text, id(kind, operation), may(kind, operation))
 					}
 				}
@@ -696,7 +733,7 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 						added++
 					}
 				}
-				if creates := kind == "issue" || kind == "project"; creates && (added == 1) != may(kind, "create") || !creates && added > 0 {
+				if (added == 1) != may(kind, "create") || added > 1 {
 					t.Errorf("%s: %d new comments", when, added)
 				}
 			}
