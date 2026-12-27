@@ -158,6 +158,7 @@ dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
 dialect	./cmd/server	TestAgentRunRequeueKeepsNewToken
+dialect	./cmd/server	TestAgentRunTokenActsLikeTheInProcessChatAgent
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
 dialect	./cmd/server	TestAgentSessionDeliveriesJudgeTheirResource
@@ -430,6 +431,10 @@ dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
+dialect	./cmd/server	TestCommentToolDocumentReadRetry
+dialect	./cmd/server	TestCommentToolIssueStatements
+dialect	./cmd/server	TestCommentToolProjectReferences
+dialect	./cmd/server	TestCommentToolReleasesTargetRead
 dialect	./cmd/server	TestCommentToolScopeDifferential
 dialect	./cmd/server	TestCommentToolSkipsUnrelatedIssues
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
@@ -945,6 +950,7 @@ dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
 dialect	./cmd/server	TestLogoInputDifferential
 dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
+dialect	./cmd/server	TestLoopCommentTargets
 dialect	./cmd/server	TestLoopDraftDiscardAfterPublish
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject

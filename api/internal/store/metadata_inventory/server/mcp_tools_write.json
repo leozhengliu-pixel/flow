@@ -56,6 +56,19 @@
         "server/server.callFlowWriteTool"
       ]
     },
+    "saveMCPComment": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "Issue and project comments use the original projection. Other comments select a document policy or update and initiative headers before route authorization. TestCommentToolIssueStatements and TestCommentToolSkipsUnrelatedIssues cover the read scope.",
+      "accessors": [
+        "BeginPulseSourceRead"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "Only requested by the agent comment write tool.",
+      "callers": [
+        "server/server.callFlowWriteTool"
+      ]
+    },
     "saveMCPRelease": {
       "owner": "P18",
       "status": "unmigrated",

@@ -74,7 +74,7 @@ func TestMCPWritesStoreReferencesAsMentions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := f.service.mutateAnyComment(ctx, actor, workspace, issue.ID, "Editor body "+issue.Identifier, supplied, "create")
+	result, err := f.service.mutateAnyComment(ctx, actor, workspace, issue.ID, "Editor body "+issue.Identifier, supplied, "create", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

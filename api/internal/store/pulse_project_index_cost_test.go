@@ -122,3 +122,39 @@ func TestPulseProjectIndexRootReads(t *testing.T) {
 		t.Errorf("project lookup scanned unrelated rows: hits %d -> %d, miss %d -> %d", smallHits, largeHits, smallMiss, largeMiss)
 	}
 }
+
+func TestPulseCommentFirstMatch(t *testing.T) {
+	first := domain.Comment{ID: "match", User: domain.User{ID: "first"}}
+	last := domain.Comment{ID: "match", User: domain.User{ID: "last"}}
+	for _, byUpdate := range []bool{false, true} {
+		data := domain.Bootstrap{ProjectUpdates: map[string][]domain.ProjectUpdate{"project": {
+			{ID: "update", Comments: []domain.Comment{first, last}},
+			{ID: "other", Comments: []domain.Comment{last}},
+		}}}
+		update, comment := "", first.ID
+		if byUpdate {
+			update, comment = "update", ""
+			data.ProjectUpdates["project"][1].ID = update
+		}
+		source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: "pulse-comments", revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: &SQLiteStore{}}
+		t.Cleanup(r.Close)
+		if err := r.LoadCommentTargets(t.Context(), update, comment); err != nil {
+			t.Fatal(err)
+		}
+		got := r.Snapshot.ProjectUpdates["project"]
+		if len(got) != 1 || got[0].ID != "update" {
+			t.Fatalf("by update %t: expected the first update only", byUpdate)
+		}
+		// Selecting an update reserves its parent key and its ID once each.
+		if byUpdate && len(r.releases) != 2 {
+			t.Fatalf("update lookup reserved %d values, want 2", len(r.releases))
+		}
+		if !byUpdate && (len(got[0].Comments) != 1 || got[0].Comments[0].User.ID != first.User.ID) {
+			t.Fatal("expected only the first matching comment")
+		}
+	}
+}

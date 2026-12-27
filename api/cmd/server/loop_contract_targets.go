@@ -325,30 +325,21 @@ func (s *server) loopWriteSubjectOf(ctx context.Context, workspace string, data 
 			}
 		}
 	case "save_comment":
-		id, reply := loopStringArg(args, "id"), loopStringArg(args, "parentId")
-		switch {
-		case id != "":
-			if resource, _, err := s.store.CommentResource(ctx, workspace, id); err == nil {
-				subject.op, subject.itemID = loopOpUpdate, id
-				s.loopSubjectParent(ctx, workspace, data, resource, &subject)
-			} else if mcpCommentVisible(data, id) {
-				subject.op, subject.itemID, subject.found = loopOpUpdate, id, true
-				for resource, comments := range data.Comments {
-					if slices.ContainsFunc(comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-						s.loopSubjectParent(ctx, workspace, data, resource, &subject)
-					}
-				}
-			} else {
-				// An issue passed as the comment id posts a new comment on it.
-				s.loopSubjectParent(ctx, workspace, data, id, &subject)
+		parent := loopStringArg(args, commentParents...)
+		if ref := loopStringArg(args, "id", "parentId"); ref != "" {
+			resource, _, err := s.store.CommentResource(ctx, workspace, ref)
+			if err != nil {
+				// Embedded comments use the same event owner as the write.
+				// An issue passed as id stays a create on that issue.
+				_, owner, update := mcpCommentEvent(data, ref, "reply")
+				resource = firstNonEmpty(update, owner)
 			}
-		case reply != "":
-			if resource, _, err := s.store.CommentResource(ctx, workspace, reply); err == nil {
-				s.loopSubjectParent(ctx, workspace, data, resource, &subject)
+			if resource != ref && loopStringArg(args, "id") != "" {
+				subject.op, subject.itemID = loopOpUpdate, ref
 			}
-		default:
-			s.loopSubjectParent(ctx, workspace, data, loopStringArg(args, "issueId", "projectId", "initiativeId", "documentId", "milestoneId", "statusUpdateId"), &subject)
+			parent = resource
 		}
+		s.loopSubjectParent(ctx, workspace, data, parent, &subject)
 	case "save_status_update":
 		if loopStringArg(args, "id") != "" {
 			subject.op, subject.itemID = loopOpUpdate, loopStringArg(args, "id")

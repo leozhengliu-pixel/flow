@@ -9,7 +9,7 @@
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Owned document detail, comment, subscriber and permission authorization and handler input.",
-      "callers": ["server/server.documentAuthorizationMetadata"]
+      "callers": ["server/server.beginDocumentPolicyRead"]
     }
   }
 }

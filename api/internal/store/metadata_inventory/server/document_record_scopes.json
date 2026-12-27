@@ -2,19 +2,18 @@
   "source": "server/document_record_scopes.go",
   "unmigrated": 0,
   "consumers": {
-    "documentAuthorizationMetadata": {
+    "beginDocumentPolicyRead": {
       "owner": "P17",
       "status": "reviewed",
       "reason": "Bounded document authorization uses the owned typed BeginDocumentRead selection, live membership projection and shared application reader through response encoding; native mutation inputs, trash/private-team rules and API-key filtering retain their existing boundaries. The literal off branch and normal-only projection fallback remain unchanged. Verified by the exact 5,850-case document/resource windows HTTP matrix twice on persistent SQLite, full shared-reader persistent/race proof, actual installed-app identities, queued authority revocation and normal/cancel/panic encoding lifetime cases. Since #278/#279, comment-list and history GETs read the document's header only (AuthorizationOnly; history adds its version list), session viewers skip the reciprocal project scan as the detail read does (keys keep it), and the read is handed to the handler for one live stamp/epoch check; the plain list authorizes through the directory read its handler serves, falling back to the policy read on any failure.",
       "accessors": [
-        "Bootstrap",
-        "PagedWorkspaceMetadata"
+        "BeginDocumentRead"
       ],
       "temperature": "hot",
       "temperatureReason": "Document GET/comment/subscriber read authorization and fallback are reached from normal document views.",
       "callers": [
-        "server/auth.go:resourceAllowedLegacy:996",
-        "server/document_record_scopes.go:readDocumentWorkspaceData:255"
+        "server/server.documentAuthorizationMetadata",
+        "server/server.saveMCPComment"
       ]
     },
     "readDocumentWorkspaceData": {

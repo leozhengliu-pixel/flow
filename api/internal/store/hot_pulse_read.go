@@ -463,7 +463,11 @@ func (r *PulseRead) sources(ctx context.Context, unread bool) error {
 		projectFields = strings.Fields("ID Name Lead MemberIDs TeamIDs Initiatives ArchivedAt")
 		initiativeFields = strings.Fields("ID Name Owner LeadTeamID ContributingTeamIDs ParentInitiativeIDs ProjectIDs")
 	}
-	for _, kind := range []string{"projects", "initiatives"} {
+	return r.sourceHeaders(ctx, projectFields, initiativeFields, "", "projects", "initiatives")
+}
+
+func (r *PulseRead) sourceHeaders(ctx context.Context, projectFields, initiativeFields []string, commentID string, kinds ...string) error {
+	for _, kind := range kinds {
 		err := r.field(kind).Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 			if kind == "projects" {
 				var project domain.Project
@@ -476,14 +480,25 @@ func (r *PulseRead) sources(ctx context.Context, unread bool) error {
 				if err := r.project(ctx, node, reflect.ValueOf(&initiative).Elem(), initiativeFields); err != nil {
 					return err
 				}
+				if commentID != "" {
+					if err := r.findComment(ctx, node, commentID, &initiative.Comments); !errors.Is(err, errPulseFieldsRead) {
+						return err
+					}
+				}
 				r.Snapshot.Initiatives = append(r.Snapshot.Initiatives, initiative)
 			}
 			release, err := r.reserve(ctx, 2048)
 			if err == nil {
 				r.releases = append(r.releases, release)
 			}
+			if err == nil && commentID != "" {
+				return errPulseFieldsRead
+			}
 			return err
 		})
+		if errors.Is(err, errPulseFieldsRead) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -1279,30 +1294,72 @@ func (r *PulseRead) LoadSourceLinks(ctx context.Context) error {
 		return err
 	}
 	reflect.ValueOf(&r.Snapshot.InitiativeRelations).Elem().Set(value)
-	for _, kind := range []string{"projects", "initiatives"} {
-		err := r.field(kind).Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
-			if kind == "projects" {
-				var project domain.Project
-				if err := r.project(ctx, node, reflect.ValueOf(&project).Elem(), pulseLinkProjectFields); err != nil {
-					return err
-				}
-				r.Snapshot.Projects = append(r.Snapshot.Projects, project)
-			} else {
-				var initiative domain.Initiative
-				if err := r.project(ctx, node, reflect.ValueOf(&initiative).Elem(), pulseLinkInitiativeFields); err != nil {
-					return err
-				}
-				r.Snapshot.Initiatives = append(r.Snapshot.Initiatives, initiative)
-			}
-			release, err := r.reserve(ctx, 2048)
-			if err == nil {
-				r.releases = append(r.releases, release)
-			}
-			return err
-		})
-		if err != nil {
+	return r.sourceHeaders(ctx, pulseLinkProjectFields, pulseLinkInitiativeFields, "", "projects", "initiatives")
+}
+
+func (r *PulseRead) findComment(ctx context.Context, node metadataLogicalNode, id string, result *[]domain.Comment) error {
+	comments, err := issueHotField(ctx, node, "Comments")
+	if err != nil || comments.typ == nil {
+		return err
+	}
+	return comments.Children(ctx, func(_ reflect.Value, item metadataLogicalNode) error {
+		if match, err := pulseRecordIDEqual(ctx, item, id); err != nil || !match {
 			return err
 		}
+		var comment domain.Comment
+		if err := r.project(ctx, item, reflect.ValueOf(&comment).Elem(), []string{"ID", "User"}); err != nil {
+			return err
+		}
+		*result = append(*result, comment)
+		return errPulseFieldsRead
+	})
+}
+
+// LoadCommentTargets reads only update identities, the requested comment
+// and the initiative fields used to resolve names and check access.
+func (r *PulseRead) LoadCommentTargets(ctx context.Context, updateID, commentID string) error {
+	if r.source == nil {
+		return nil
 	}
-	return nil
+	if updateID != "" || commentID != "" {
+		for _, kind := range []string{"project", "initiative"} {
+			err := r.field(kind+"Updates").MapEntries(ctx, func(key, items metadataLogicalNode) error {
+				return items.Children(ctx, func(_ reflect.Value, item metadataLogicalNode) error {
+					var comments []domain.Comment
+					if commentID != "" {
+						if err := r.findComment(ctx, item, commentID, &comments); !errors.Is(err, errPulseFieldsRead) {
+							return err
+						}
+					} else if match, err := pulseRecordIDEqual(ctx, item, updateID); err != nil || !match {
+						return err
+					}
+					parent, err := r.value(ctx, key)
+					if err != nil {
+						return err
+					}
+					var header struct{ ID string }
+					if err := r.project(ctx, item, reflect.ValueOf(&header).Elem(), []string{"ID"}); err != nil {
+						return err
+					}
+					if kind == "project" {
+						r.Snapshot.ProjectUpdates = map[string][]domain.ProjectUpdate{parent.String(): {{ID: header.ID, Comments: comments}}}
+					} else {
+						r.Snapshot.InitiativeUpdates = map[string][]domain.InitiativeUpdate{parent.String(): {{ID: header.ID, Comments: comments}}}
+					}
+					return errPulseFieldsRead
+				})
+			})
+			if errors.Is(err, errPulseFieldsRead) {
+				if kind == "project" {
+					return nil
+				}
+				commentID = ""
+				break
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return r.sourceHeaders(ctx, nil, strings.Fields("ID Name SlugID PreviousSlugIDs LeadTeamID ContributingTeamIDs ProjectIDs"), commentID, "initiatives")
 }

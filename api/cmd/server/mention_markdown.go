@@ -34,6 +34,10 @@ type mentionAttrs struct {
 }
 
 func (attrs mentionAttrs) node() map[string]any {
+	// The stored body outlives the document or initiative read used to resolve the link.
+	if attrs.Kind == "document" || attrs.Kind == "initiative" {
+		attrs.ID, attrs.Label = strings.Clone(attrs.ID), strings.Clone(attrs.Label)
+	}
 	return map[string]any{"type": "mention", "attrs": map[string]any{"mentionType": attrs.Kind, "id": attrs.ID, "label": attrs.Label, "title": attrs.Title, "href": attrs.Href}}
 }
 

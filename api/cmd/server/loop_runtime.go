@@ -1058,6 +1058,7 @@ func loopToolArgsSummary(args map[string]any) string {
 
 // loopScope enforces a loop's permissions on the tools a run may use.
 type loopScope struct {
+	targets    domain.Bootstrap
 	s          *server
 	workspace  string
 	loop       domain.Loop
@@ -1068,7 +1069,7 @@ type loopScope struct {
 }
 
 func (s *server) newLoopScope(data domain.Bootstrap, loop domain.Loop, trigger loopTrigger) *loopScope {
-	scope := &loopScope{s: s, workspace: data.Workspace.URLKey, loop: loop, trigger: trigger, teams: loopTeams(data, loop), codeAccess: "disabled"}
+	scope := &loopScope{targets: data, s: s, workspace: data.Workspace.URLKey, loop: loop, trigger: trigger, teams: loopTeams(data, loop), codeAccess: "disabled"}
 	if data.WorkspaceSettings.FeatureSettings.RepositoryAccess != nil && data.WorkspaceSettings.FeatureSettings.RepositoryAccess.AllowAutomationAccess {
 		scope.codeAccess = loopCodeAccess(loop)
 	}
@@ -1212,6 +1213,10 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 		}
 	}
 	target := loopStringArg(args, "issueId", "issue", "id")
+	if name == "save_comment" && (target == "" || loopStringArg(args, "id", "parentId") != "") {
+		normalizeAgentToolArgs(name, args)
+		target = scope.s.loopWriteSubjectOf(ctx, scope.workspace, scope.targets, name, args).parentID
+	}
 	if slices.Contains([]string{"save_issue", "save_comment", "create_attachment", "delete_attachment", "delete_comment", "triage_issue"}, name) && target != "" {
 		issue, err := scope.s.store.IssueRecord(ctx, scope.workspace, target)
 		if err != nil {
