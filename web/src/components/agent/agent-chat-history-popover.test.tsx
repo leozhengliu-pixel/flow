@@ -218,6 +218,71 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByText('Saved chat')).toBeInTheDocument()
   })
 
+  it.each([true, false])('fills short history pages and finds older related chats (related %s)', async related => {
+    const older = session('old', 'Older notes', 20 * DAY, { documentIds: ['doc-1'] })
+    api.listAgentSessions.mockResolvedValueOnce({ items: sessions.slice(0, 3), nextCursor: 'two' })
+      .mockResolvedValueOnce({ items: [], nextCursor: 'three' }).mockResolvedValueOnce([older])
+    renderPopover({ sessions: [], related: related ? { type: 'document', id: 'doc-1' } : undefined })
+    const view = screen.getByRole('listbox').parentElement!
+    Object.defineProperties(view, { clientHeight: { value: 300 }, scrollHeight: { value: related ? 600 : 300 } })
+    await act(async () => {})
+    expect(api.listAgentSessions.mock.calls).toEqual(related ? [[''], ['two'], ['three']] : [[''], ['two']])
+    if (!related) await act(async () => { fireEvent.wheel(view, { deltaY: 1 }) })
+    expect(screen.getAllByRole('option')[related ? 0 : 3]).toHaveTextContent(older.title)
+  })
+
+  it('bounds history opening to 200 rows, scrolls one page and searches through 1,000 chats', async () => {
+    const chats = Array.from({ length: 1000 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
+    let rows = 0
+    api.listAgentSessions.mockImplementation(async (cursor: string) => {
+      const end = Number(cursor) + 200
+      const items = chats.slice(Number(cursor), end)
+      rows += items.length
+      return { items, nextCursor: end < chats.length ? String(end) : '' }
+    })
+    const { onSelect } = renderPopover({ sessions: [sessions[5]], toolbarSessionIds: [sessions[5].id] })
+    Object.defineProperties(screen.getByRole('listbox').parentElement!, { clientHeight: { value: 200 }, scrollHeight: { get: () => 328 + rows * 2 } })
+    await act(async () => {})
+    const cost = { requests: api.listAgentSessions.mock.calls.length, rows }
+    console.info('history open', cost)
+    expect(cost).toEqual({ requests: 1, rows: 200 })
+    const open = screen.getByText('Toolbar').closest('[role=option]')
+    expect(open).toHaveAttribute('data-unread', 'true')
+    const viewport = screen.getByRole('listbox').parentElement!
+    await act(async () => { fireEvent.scroll(viewport, { target: { scrollTop: 400 } }) })
+    expect(screen.getByText('History 399')).toBeVisible()
+    expect(screen.getByText('Toolbar').closest('[role=option]')).toBe(open)
+    expect(viewport.scrollTop).toBe(400)
+    expect(api.listAgentSessions).toHaveBeenCalledTimes(2)
+    const input = screen.getByRole('combobox')
+    await act(async () => { fireEvent.change(input, { target: { value: 'History 999' } }) })
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['200'], ['400'], ['600'], ['800']])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith(chats[999])
+  })
+
+  it('keeps a search started during the first read ranked as older replies arrive', async () => {
+    const newer = session('recent', 'Latest plan', MINUTE)
+    const older = session('older', 'Plan review', DAY, { lastReadAt: new Date(NOW.getTime() - 2 * DAY).toISOString() })
+    const interrupted = { ...older, messages: [{ id: 'reply', role: 'assistant', createdAt: older.updatedAt,
+      content: 'Partial', outcome: { status: 'interrupted' } }] }
+    let finish!: () => void
+    api.listAgentSessions.mockResolvedValueOnce({ items: [newer], nextCursor: 'more' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: [interrupted], nextCursor: '' }) }))
+    const { onSelect } = renderPopover({ sessions: [] })
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'plan' } })
+    expect(await screen.findByText(newer.title)).toBeVisible()
+    expect(screen.getByRole('option')).toHaveAttribute('data-focused', 'true')
+    await act(async () => finish())
+    const top = screen.getAllByRole('option')[0]
+    expect(top).toHaveTextContent('Stopped responding')
+    expect(top).toHaveAttribute('data-unread', 'true')
+    expect(top).toHaveAttribute('data-focused', 'true')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith(interrupted)
+  })
+
   it('searches all 60 chats automatically and waits for the oldest before showing no matches', async () => {
     const chats = Array.from({ length: 60 }, (_, i) => session(String(i), 'History ' + i, i * MINUTE))
     let finish!: () => void
@@ -246,6 +311,7 @@ describe('AgentChatHistoryPopover', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: sessions.slice(0, 3), nextCursor: '' }) }))
     const { update } = renderPopover({ sessions: sessions.slice(0, 2) })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     const edited = session('a', 'Renamed', MINUTE)
     update({ sessions: [edited] })
     await act(async () => finish())
@@ -260,6 +326,7 @@ describe('AgentChatHistoryPopover', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: [], nextCursor: 'oldest' }) }))
     const { update } = renderPopover({ sessions: [] })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     update({ sessions: [], removed: new Set([sessions[0].id]) })
     expect(screen.queryByText(sessions[0].title)).toBeNull()
     update({ open: false })
@@ -272,6 +339,7 @@ describe('AgentChatHistoryPopover', () => {
       .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[0], sessions[2]], nextCursor: '' })
     renderPopover({ sessions: [] })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
     expect(screen.getByText(sessions[0].title)).toBeVisible()
     fireEvent.click(screen.getByText('Retry'))
@@ -286,6 +354,8 @@ describe('AgentChatHistoryPopover', () => {
     api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'more' })
       .mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ items: [sessions[1]], nextCursor: '' })
     const { onSelect } = renderPopover({ sessions: [] })
+    expect(await screen.findByText(sessions[0].title)).toBeVisible()
+    fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     const retry = await screen.findByRole('button', { name: 'Retry' })
     await user.keyboard('{ArrowDown}{Tab}')
     expect(retry).toHaveFocus()

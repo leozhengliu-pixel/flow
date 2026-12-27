@@ -35,6 +35,51 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('bounds cycle arrival reads at 20,000 rows and keeps query order and membership', async () => {
+  const query = { teamId: 'team-1', archived: 'false' as const, filter: { field: 'cycle', values: ['current'] } }
+  const matches = (issue: typeof data.issues[number]) => issue.cycleId === 'current' && !issue.archivedAt
+  const template = makeIssue({ cycleId: 'current' })
+  const members = Array.from({ length: 19999 }, (_, i) => ({ ...template, id: 'row-' + i, sortOrder: i }))
+  const joined = { ...template, cycleId: 'current', id: 'new', sortOrder: 10000, version: 2 }
+  let records = members
+  let rows = 0
+  const requests = vi.fn(async (url: string) => {
+    const params = new URL(url, location.href).searchParams
+    const filter = JSON.parse(params.get('filter')!)
+    const ids: string[] | undefined = filter.and?.find((term: { field: string }) => term.field === 'id')?.values
+    const source = ids ? records.filter(issue => ids.includes(issue.id)) : records
+    const start = Number(params.get('cursor'))
+    const items = source.slice(start, start + Number(params.get('limit')))
+    rows += items.length
+    const end = start + items.length
+    return Response.json({ items, hasMore: end < source.length, nextCursor: String(end) })
+  })
+  vi.stubGlobal('fetch', requests)
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: [{ ...joined, cycleId: 'other', version: 1 }] })
+  await advance(0)
+  expect(result.current.issues).toHaveLength(19999)
+  expect(requests).toHaveBeenCalledTimes(80)
+  requests.mockClear()
+  rows = 0
+  records = [...members.slice(0, 10000), joined, ...members.slice(10000)]
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issueIds: [joined.id] } })) })
+  rerender([joined])
+  expect(result.current.loading).toBe(false)
+  await advance(300)
+  expect(result.current.issues.map(issue => issue.id)).toEqual(records.map(issue => issue.id))
+  const cost = { requests: requests.mock.calls.length, rows }
+  console.info('cycle arrival', cost)
+  expect(cost).toEqual({ requests: 1, rows: 1 })
+  rerender([{ ...joined, cycleId: 'other', version: 3 }])
+  expect(result.current.issues).toHaveLength(19999)
+  expect(result.current.issues.some(issue => issue.id === joined.id)).toBe(false)
+  records = members.slice(1)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', removedIssueIds: ['row-0'] } })) })
+  await advance(300)
+  expect(result.current.issues.map(issue => issue.id)).toEqual(records.map(issue => issue.id))
+})
+
 it('reads a newly joined issue into an open paged cycle without adding stale cached members', async () => {
   const member = makeIssue({ id: 'original', cycleId: 'current' })
   const stale = makeIssue({ id: 'stale', cycleId: 'current' })

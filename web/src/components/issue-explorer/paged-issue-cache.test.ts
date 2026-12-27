@@ -1,8 +1,61 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { makeIssue } from '@/test/fixtures'
 import { PagedIssueCache } from './paged-issue-cache'
 
 describe('bounded issue page cache', () => {
+  it.each([[0, 0, 0], [40, 2000, 0], [40, 2000, 1]])('bounds page insertion with %i pages, %i details and %i overlaps', (pages, count, overlaps) => {
+    const cache = new PagedIssueCache()
+    const reads = { cached: 0, detail: 0, incoming: 0 }
+    const watch = (issue: ReturnType<typeof makeIssue>, kind: keyof typeof reads) => {
+      const id = issue.id
+      Object.defineProperty(issue, 'id', { enumerable: true, get() { reads[kind]++; return id } })
+      return issue
+    }
+    const details = Array.from({ length: count }, (_, i) => watch(makeIssue({ id: 'detail-' + i }), 'detail'))
+    const page = (index: number) => Array.from({ length: 100 }, (_, i) => makeIssue({ id: index + '-' + i, version: 1 }))
+    for (let i = 0; i < pages; i++) cache.put('a', i, { items: page(i), hasMore: true }, undefined, undefined, details)
+    expect(cache.retainedEntities).toBe(pages * 100)
+    for (let i = 0; i < pages; i++) for (const issue of cache.peek('a', i)!.items) watch(issue, 'cached')
+    const items = page(pages)
+    if (overlaps) items[0] = makeIssue({ id: '1-99', version: 2 })
+    for (const issue of items) watch(issue, 'incoming')
+    reads.detail = 0
+    const stringify = vi.spyOn(JSON, 'stringify')
+    let serializations: number
+    try {
+      cache.put('a', pages, { items, hasMore: false }, undefined, undefined, details)
+      serializations = stringify.mock.calls.filter(([value]) => value?.items).length
+    } finally { stringify.mockRestore() }
+    console.info('page insertion', { pages, overlaps, ...reads, serializations })
+    expect(serializations).toBe(1 + overlaps)
+    expect(reads.incoming).toBeLessThanOrEqual(400)
+    expect(reads.detail).toBe(0)
+    expect(reads.cached).toBeLessThanOrEqual(100 + overlaps * 600)
+    if (overlaps) expect(cache.peek('a', 1)!.items[99].version).toBe(2)
+  })
+
+  it('tracks relatives through page replacement, eviction and clearing', () => {
+    const cache = new PagedIssueCache(2)
+    const parent = makeIssue({ id: 'parent', version: 1 })
+    const child = makeIssue({ id: 'child' })
+    const details = [{ ...parent, version: 3 }]
+    const first = cache.put('a', 0, { items: [child], related: [parent], hasMore: false }, undefined, undefined, details)
+    expect(first.related?.[0].version).toBe(3)
+    expect(cache.contains(parent.id)).toBe(true)
+    cache.put('b', 0, { items: [parent], hasMore: false })
+    cache.put('a', 0, { items: [], hasMore: false })
+    expect(cache.contains(child.id)).toBe(false)
+    expect(cache.contains(parent.id)).toBe(true)
+    cache.put('c', 0, { items: [child], hasMore: false })
+    expect(cache.contains(parent.id)).toBe(false)
+    cache.put('b', 0, { items: [parent], hasMore: false }, undefined, undefined, [{ ...parent, version: 4 }])
+    expect(cache.peek('b', 0)?.items[0].version).toBe(4)
+    cache.clear()
+    expect(cache.contains(parent.id)).toBe(false)
+    expect(cache.contains(child.id)).toBe(false)
+    expect(cache.retainedBytes).toBe(0)
+  })
+
   it('navigates in group page order rather than LRU access order and stops at evicted gaps', () => {
     const cache = new PagedIssueCache(4)
     for (const [group, page, id] of [['a',0,'one'],['a',1,'two'],['a',2,'three'],['b',0,'other']] as const) cache.put(group,page,{items:[makeIssue({id})],hasMore:false})
@@ -87,6 +140,7 @@ describe('bounded issue page cache', () => {
     cache.truncateAfter('a', 0)
     expect(cache.pageKeys().map(key => JSON.parse(key))).toEqual([['a', 0], ['b', 0]])
     expect(cache.hasCursor('a', 1)).toBe(true)
+    expect(cache.contains('a2')).toBe(false)
     expect(cache.hasCursor('a', 2)).toBe(false)
     expect(cache.start('a', 2)).toBe(0)
   })
@@ -95,6 +149,7 @@ describe('bounded issue page cache', () => {
     cache.put('a', 0, { items: [makeIssue({ id: 'a0' })], hasMore: false })
     cache.put('b', 0, { items: [makeIssue({ id: 'b0' })], hasMore: false })
     cache.retainGroups(new Set(['b']))
+    expect(cache.contains('a0')).toBe(false)
     expect(cache.records().map(issue => issue.id)).toEqual(['b0'])
     expect(cache.retainedEntities).toBe(1)
   })

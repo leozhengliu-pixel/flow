@@ -1,3 +1,4 @@
+import { issueIndex } from './issue-index'
 import { abortableDelay, currentReadSession } from '@/lib/api-client'
 import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
@@ -35,7 +36,6 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
   id: String(id), label, kind: 'priority', priority: id as 0 | 1 | 2 | 3 | 4,
 }))
 
-const ISSUE_INDEX_CACHE = new WeakMap<Issue[], Map<string, Issue>>()
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
@@ -185,14 +185,6 @@ export function createExplorerRowCache() {
     previous = { dependencies, byId, rows }
     return result
   }
-}
-
-function issueIndex(issues: Issue[]) {
-  const cached = ISSUE_INDEX_CACHE.get(issues)
-  if (cached) return cached
-  const index = new Map(issues.map(issue => [issue.id, issue]))
-  ISSUE_INDEX_CACHE.set(issues, index)
-  return index
 }
 
 function explorerDataIndex(data: BootstrapData) {
