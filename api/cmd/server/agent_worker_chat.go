@@ -1854,18 +1854,14 @@ func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, inf
 	next.Resume = &workerChatResume{Decisions: decisions}
 	next.PartsBefore = len(message.Parts)
 	raw, _, found, err := s.agentRunStateOf(ctx, current.ID, workerChatBudgetKey)
-	if ctx.Err() != nil || retryAgentRead(err, current.Attempts) && message.UpdatedAt != nil && time.Since(*message.UpdatedAt) < agentLiveStaleAfter {
+	temporary := storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err)
+	if ctx.Err() != nil || temporary && message.UpdatedAt != nil && time.Since(*message.UpdatedAt) < agentLiveStaleAfter {
 		return // The reply sweep retries the suspended run.
 	}
-	budget := new(workerChatBudgetState)
-	if err != nil || found && (json.Unmarshal(raw, &budget) != nil || budget == nil || budget.Turns < 0 || budget.Calls < 0) {
-		if s.store.FailAwaitingChat(ctx, current) == nil {
-			run.Status = store.AgentRunFailed
-			s.settleWorkerChatRun(ctx, *run, info, run.Status, "Could not read the reply budget.")
-		}
-		return
+	var budget workerChatBudgetState
+	if err == nil && found && json.Unmarshal(raw, &budget) == nil && budget.Calls >= 0 && budget.Turns > next.TurnsBefore {
+		next.TurnsBefore = budget.Turns
 	}
-	next.TurnsBefore = max(next.TurnsBefore, budget.Turns)
 	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {
 		log.Printf("resume worker chat reply %s: %v", info.MessageID, err)
 		return false
