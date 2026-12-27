@@ -377,7 +377,8 @@ func TestMCPIssueCatalogConsistency(t *testing.T) {
 	for _, ref := range []string{"Roadmap", "missing"} {
 		t.Run("issue scope/"+ref, func(t *testing.T) {
 			set := func(member bool) {
-				if err := repo.SetTeamMembership(t.Context(), ws.ID, private, actor.User.ID, "member", member); err != nil {
+				// Cleanup runs after the test context is canceled.
+				if err := repo.SetTeamMembership(context.WithoutCancel(t.Context()), ws.ID, private, actor.User.ID, "member", member); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.probe.ReloadWorkspace(ctx, ws.URLKey); err != nil {
@@ -411,7 +412,7 @@ func TestMCPIssueCatalogConsistency(t *testing.T) {
 								t.Fatal(err)
 							}
 							t.Cleanup(func() {
-								if err := repo.ResumeMember(t.Context(), ws.ID, tc.user); err != nil {
+								if err := repo.ResumeMember(context.WithoutCancel(t.Context()), ws.ID, tc.user); err != nil {
 									t.Error(err)
 								}
 							})
