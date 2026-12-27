@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Public MCP database reads now report a retryable timeout after one minute. Waiting for a tool slot takes at most one minute and leaves running writes alone.
 - MCP issue lists and issue details skip unrelated workspace catalogs.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh.
+- Inbox, Pulse unread counts and capabilities, draft lists, presence, recent items, issue visibility, project summaries, issue tasks and coding sessions, agent status, viewer details, API keys and workspace access can continue loading while another server’s changes are installed.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.

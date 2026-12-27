@@ -55,6 +55,13 @@ func (s *server) endRealtimeSessionRead(w http.ResponseWriter, r *http.Request, 
 		issueRecordsErrorFor(w, r, err)
 		return false
 	}
+	// Inbox and drafts own separate SQL reads. Keep the policy for delivery.
+	if r.URL.Path != "/api/realtime/events" {
+		attempt.detached = live
+		ctx := context.WithValue(live, issueRequestAccessKey{}, r.Context().Value(issueRequestAccessKey{}))
+		*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
+		return true
+	}
 	session := &realtimeSession{workspaceID: data.Workspace.ID, read: attempt.IssueReadSnapshot, metadata: data, access: access}
 	*r = *r.WithContext(context.WithValue(live, realtimeSessionKey{}, session))
 	return true

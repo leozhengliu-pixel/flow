@@ -1010,7 +1010,10 @@ dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalDataExportCleanup
 dialect	./cmd/server	TestPersonalDataExportCleanupPastFailedPage
+dialect	./cmd/server	TestPersonalInboxFirstInstall
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
+dialect	./cmd/server	TestPersonalReadRetry
+dialect	./cmd/server	TestPersonalRoutesDuringPeerLag
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
 dialect	./cmd/server	TestPinnedDocumentWorkspaceMissing
@@ -1948,6 +1951,11 @@ dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
 dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
+dialect	./cmd/server	TestWorkspaceReadAdmission
+dialect	./cmd/server	TestWorkspaceReadAgentRun
+dialect	./cmd/server	TestWorkspaceReadCodingFallback
+dialect	./cmd/server	TestWorkspaceReadRetryIdentity
+dialect	./cmd/server	TestWorkspaceReadsDuringPeerLag
 dialect	./cmd/server	TestWorkspaceReloadRunsAsPeerInstall
 dialect	./cmd/server	TestWorkspaceReloadSuccessor
 dialect	./cmd/server	TestWorkspaceRenameBack
@@ -3542,6 +3550,7 @@ dialect	./internal/store	TestPulseSummaryRefresh
 dialect	./internal/store	TestPulseSummaryRefreshRefusal
 dialect	./internal/store	TestPulseSummaryStandalonePolicy
 dialect	./internal/store	TestPulseSummaryStoredIDs
+dialect	./internal/store	TestPulseUnreadConstructionPanic
 dialect	./internal/store	TestPurgeLifecycleDifferential
 dialect	./internal/store	TestPurgeMeasurement
 dialect	./internal/store	TestPurgeMissingAndCancellation

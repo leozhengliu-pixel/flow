@@ -46,7 +46,9 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+	stamp, epoch, pinned := s.pinnedSnapshotStamp(ctx, nil, workspace)
+	snapshot, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if snapshot.database == s.db && (!pinned || recovery == nil || recovery.recent == nil) {
 		return nil, errors.Join(ErrPointAuthorizationSource, ErrResourceAccessChanged)
 	}
 	if workspace == "" {
@@ -64,16 +66,22 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	if err := r.owner.reserve(ctx, allowance); err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
-	policy := s.workspaces[workspace]
-	r.owner.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
-	s.mu.RUnlock()
-	if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
-		return nil, err
-	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
-	if err != nil {
-		return nil, err
+	var recentTx *sqlTx
+	policy := snapshot.metadata
+	if pinned {
+		recentTx = snapshot.reader
+	} else {
+		s.mu.RLock()
+		policy = s.workspaces[workspace]
+		r.owner.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+		s.mu.RUnlock()
+		if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
+			return nil, err
+		}
+		stamp, epoch, err = s.accessStampAndEpoch(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if policy.Workspace.ID != "" && policy.Workspace.ID != stamp.workspaceID {
 		return nil, ErrAuthForbidden
@@ -90,12 +98,11 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	if recovery == nil && (!current || epoch == "") {
 		return nil, ErrPointAuthorizationSource
 	}
-	var recentTx *sqlTx
 	if current {
 		r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	} else if epoch == "" {
 		return nil, errors.Join(ErrPointAuthorizationSource, ErrResourceAccessChanged)
-	} else {
+	} else if !pinned {
 		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
 			return nil, err

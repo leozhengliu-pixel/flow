@@ -18,6 +18,9 @@ func (s *server) pointRoute(r *http.Request) bool {
 
 func pointWorkspaceQuery(r *http.Request) bool {
 	query, err := url.ParseQuery(r.URL.RawQuery)
+	if r.URL.Path == "/api/realtime/presence" && len(query["issues"]) == 1 && query.Get("issues") == "paged" && len(query["workspace"]) <= 1 {
+		query.Del("issues")
+	}
 	return err == nil && (len(query) == 0 || len(query) == 1 && query.Has("workspace"))
 }
 

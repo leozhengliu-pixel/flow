@@ -3009,7 +3009,11 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 
 	// Only the canonical workspace key is needed: notifications are records,
 	// not part of the metadata snapshot, so the snapshot is not copied.
-	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	access, cached := r.Context().Value(issueRequestAccessKey{}).(issueRequestAccess)
+	data, ok := access.metadata, cached && access.err == nil
+	if r.Context().Value(issueReadSnapshotKey{}) == nil {
+		data, ok = s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	}
 	if !ok {
 		writeError(w, 404, "workspace not found")
 		return
@@ -3043,6 +3047,9 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		result, err = s.queryReadableNotifications(r.Context(), query)
+		if (err == nil || errors.Is(err, store.ErrResourceAccessChanged)) && !s.validateIssueRead(w, r, nil) {
+			return
+		}
 		if err != nil && s.writePolicyMoved(w, r, &err) {
 			return
 		}

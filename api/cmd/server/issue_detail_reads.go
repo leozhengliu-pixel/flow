@@ -102,5 +102,5 @@ func (s *server) issueRecordVisibility(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, id)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
+	s.writeIssueRead(w, r, map[string]any{"ids": ids})
 }

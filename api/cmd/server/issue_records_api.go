@@ -552,7 +552,7 @@ func (s *server) issueRecordProjectSummary(w http.ResponseWriter, r *http.Reques
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, summary)
+	s.writeIssueRead(w, r, summary)
 }
 
 func (s *server) getIssueRecord(w http.ResponseWriter, r *http.Request) {

@@ -224,10 +224,7 @@ func recentPointRequest(r *http.Request) bool {
 }
 
 func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-	}
+	var input struct{ Type, ID string }
 	if !decodeJSON(w, r, &input) {
 		return
 	}
@@ -280,6 +277,9 @@ func (s *server) recordRecentResource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (string, bool, error) {
+	if a := writeAdmissionFrom(r.Context()); a != nil && a.rule == personalPointWrite {
+		return a.workspaceID, kind == strings.TrimSpace(a.recent.Type) && id == strings.TrimSpace(a.recent.ID), nil
+	}
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
 	for attempt := 1; ; attempt++ {
 		workspace, visible, err := s.checkRecentResource(r, kind, id)

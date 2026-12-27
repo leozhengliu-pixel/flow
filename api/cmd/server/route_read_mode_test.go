@@ -18,8 +18,17 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 37, waitSettings.reason: 75,
+		waitEvents.reason:    8, waitResources.reason: 35, waitSettings.reason: 66,
 		waitAccount.reason: 10, waitPublic.reason: 36,
+	}
+	extra := map[string]string{
+		"POST /api/issue-records/visibility":               "hot",
+		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
+	}
+	for pattern, want := range extra {
+		if scaleRouteTemperature[pattern] != want || routeReadModes[pattern].mode != snapshotOnly {
+			t.Errorf("expected a registered %s snapshot read for %s", want, pattern)
+		}
 	}
 	for pattern, temperature := range scaleRouteTemperature {
 		if temperature == "hot" && strings.HasPrefix(pattern, "GET ") {
@@ -30,7 +39,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	}
 	waits := map[string]int{}
 	for pattern, rule := range routeReadModes {
-		if scaleRouteTemperature[pattern] != "hot" || !strings.HasPrefix(pattern, "GET ") {
+		if _, ok := extra[pattern]; !ok && (scaleRouteTemperature[pattern] != "hot" || !strings.HasPrefix(pattern, "GET ")) {
 			t.Errorf("unexpected read registration %s", pattern)
 		}
 		switch rule.mode {
@@ -49,9 +58,10 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	// The inbox checks visibility against installed workspace policy.
-	if rule := routeReadModes["GET /api/notifications"]; rule.mode != installedWait || rule.reason != waitSettings.reason {
-		t.Error("review the inbox wait when its access check changes")
+	for _, path := range []string{"notifications", "drafts", "pulse/unread", "pulse/capabilities"} {
+		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie {
+			t.Errorf("%s needs browser snapshot admission", path)
+		}
 	}
 	if !maps.Equal(waits, expected) {
 		t.Errorf("installed wait registrations %v, reviewed %v", waits, expected)
@@ -68,7 +78,12 @@ func TestRouteReadModeVariants(t *testing.T) {
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
+		"POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
+		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
+		"GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
+		"GET /api/coding/sessions", "GET /api/coding/sessions/{id}", "GET /api/workspaces/{workspaceKey}/access-status",
 		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
@@ -95,6 +110,18 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}{
 		{"/api/notifications", nil, installedWait},
 		{"/api/notifications", &selected, installedWait},
+		{"/api/agent-tasks?issueId=i", nil, snapshotOnly},
+		{"/api/agent-tasks?resourceType=project&resourceId=p", nil, installedWait},
+		{"/api/agent-tasks?resourceType=document&resourceId=d", nil, installedWait},
+		{"/api/agent-tasks", &app, installedWait},
+		{"/api/agent/status", nil, snapshotOnly},
+		{"/api/api-keys", nil, snapshotOnly},
+		{"/api/coding/sessions", nil, snapshotOnly},
+		{"/api/coding/sessions/id", nil, snapshotOnly},
+		{"/api/issue-records/project-summary?projectId=p", &selected, snapshotOnly},
+		{"/api/issue-records/project-summary?projectId=p&releaseId=r", nil, installedWait},
+		{"/api/viewer", nil, snapshotOnly},
+		{"/api/workspaces/workspace/access-status", nil, snapshotOnly},
 		{"/api/projects", nil, snapshotOnly},
 		{"/api/projects?limit=2&cursor=page&includeTotal=true", &domain.APIKey{}, snapshotOnly},
 		{"/api/projects?connection=false", nil, snapshotOnly},
@@ -164,6 +191,12 @@ func TestRouteReadModeVariants(t *testing.T) {
 		}
 		check(r, "workspace", test.want)
 	}
+	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records/visibility", nil), "workspace", snapshotOnly)
+	check(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", nil), "workspace", installedWait)
+	run := withAgentRun(ctx, store.AgentRun{WorkspaceKey: "workspace"})
+	check(httptest.NewRequestWithContext(run, http.MethodGet, "/api/agent-tasks?issueId=i", nil), "workspace", installedWait)
+	anchor := context.WithValue(ctx, issueReadRetryKey{}, issueReadRetry{workspaceID: "ws", anchorRetry: true})
+	check(httptest.NewRequestWithContext(anchor, http.MethodGet, "/api/coding/sessions/id", nil), "workspace", installedWait)
 	for _, user := range []domain.User{{App: true}, {ID: "app_sync"}} {
 		appCtx := context.WithValue(ctx, authUserContextKey{}, user)
 		check(httptest.NewRequestWithContext(appCtx, http.MethodGet, "/api/sync/changes", nil), "workspace", installedWait)
@@ -183,10 +216,27 @@ func TestRouteReadModeVariants(t *testing.T) {
 	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
 	check(inbox, "workspace", installedWait)
 	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
-	check(inbox, "workspace", installedWait)
+	check(inbox, "workspace", snapshotOnly)
 	check(inbox.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
 	check(inbox.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "other", Active: true})), "workspace", installedWait)
+	for _, path := range []string{"/api/drafts", "/api/pulse/capabilities", "/api/pulse/unread"} {
+		req := inbox.Clone(session)
+		req.URL.Path = path
+		check(req, "workspace", snapshotOnly)
+		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+	}
+	for _, path := range []string{"/api/recent", "/api/realtime/presence"} {
+		req := httptest.NewRequestWithContext(session, http.MethodPost, path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+		if rule := svc.routeWriteRule(req); rule == nil || rule.keys || rule.grant == nil {
+			t.Errorf("%s needs browser write admission", path)
+		}
+		req.URL.RawQuery = "other=1"
+		if svc.routeWriteRule(req) != nil {
+			t.Errorf("%s admitted outside the point route", path)
+		}
+	}
 	state := inbox.Clone(session)
 	state.URL.Path = "/api/notifications/state"
 	check(state, "workspace", installedWait)

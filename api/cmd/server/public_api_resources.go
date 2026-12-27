@@ -176,7 +176,7 @@ func (s *server) getViewer(w http.ResponseWriter, r *http.Request) {
 		response.ExpiresAt = key.ExpiresAt
 	}
 	if workspaceKey(r) != "" {
-		if data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r)); ok {
+		if data, ok := s.store.IssueAccessMetadata(r.Context(), workspaceKey(r)); ok {
 			workspace := data.Workspace
 			response.Workspace = &workspace
 			if s.authDisabled {
@@ -193,7 +193,7 @@ func (s *server) getViewer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	s.writeIssueRead(w, r, response)
 }
 
 // GET /api/organization

@@ -1304,6 +1304,9 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 		}
 		var err error
 		point, err = s.presencePointAuthority(r, issueID, documentID)
+		if s.restartWrite(r, err) {
+			return
+		}
 		if err != nil {
 			writePresenceAuthorizationError(w, err)
 			return

@@ -957,6 +957,18 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
+		if _, tool := w.(*toolRecorder); rule.early && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+			limiter := s.apiRateLimits()
+			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) && !limiter.check(r.Context(), r, subject).write(w) {
+				return false
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records/visibility" && bufferedAuthorizationJSON(r) == nil {
+			body := prepareAuthorizationBody(r)
+			body.afterAccess = true
+			body.err = json.NewDecoder(&jsonNULReader{source: http.MaxBytesReader(w, r.Body, jsonRequestLimit())}).Decode((*json.RawMessage)(&body.raw))
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
@@ -1025,6 +1037,16 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			if repository != nil {
 				data.Trash = repository.TrashSnapshot(key)
 			}
+		}
+	}
+	if retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); again && !snapshot {
+		id, err := s.store.WorkspaceIDForKey(r.Context(), key)
+		if writeAuthorizationReadFailure(w, r, err) {
+			return false
+		}
+		if !retry.anchorRetry || r.Context().Value(installedAnchorKey{}) == nil || id == "" || id != retry.workspaceID || data.Workspace.ID != id {
+			writeError(w, http.StatusForbidden, "Workspace access required")
+			return false
 		}
 	}
 	// The membership selection precedes both the settings snapshot and
@@ -1198,7 +1220,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
-	if streamRead {
+	if streamRead || snapshot && (r.URL.Path == "/api/notifications" || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
@@ -1625,7 +1647,7 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
-	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) {
+	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.
 	}
 	if _, matched := scaleEscapedRouteParts(r, "/api/teams/{id}/default-favorites"); matched {

@@ -450,11 +450,13 @@ func apiRateLimitedRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/uploads/") || path == "/mcp" || path == "/mcp/readonly" || strings.HasPrefix(path, "/oauth/")
 }
 
+type readRateChargedKey struct{}
+
 // limitAuthenticatedAPI runs after authentication so the bucket belongs to
 // the resolved user or application rather than to an individual token.
 func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.authDisabled || r.Method == http.MethodOptions || r.URL.Path == "/api/health" || !apiRateLimitedRoute(r.URL.Path) {
+		if s.authDisabled || r.Context().Value(readRateChargedKey{}) != nil || r.Method == http.MethodOptions || r.URL.Path == "/api/health" || !apiRateLimitedRoute(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
