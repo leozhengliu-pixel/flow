@@ -1102,6 +1102,8 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProjectChildDirectoryReferences
+dialect	./cmd/server	TestProjectChildFallbackMembership
 dialect	./cmd/server	TestProjectChildMemberCounts
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
@@ -4444,6 +4446,7 @@ dialect	./internal/store	TestStoredViewerJoinOrder
 dialect	./internal/store	TestStoredViewerLastOwner
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary
 dialect	./internal/store	TestStreamCounterIsPayloadLength
+dialect	./internal/store	TestStreamedDirectoryLockOrder
 dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
