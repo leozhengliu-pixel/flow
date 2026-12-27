@@ -67,7 +67,7 @@ func issueAccessMetadata(data domain.Bootstrap) domain.Bootstrap {
 			settings.EstimateCountUnestimated = new(*settings.EstimateCountUnestimated)
 		}
 		result.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: settings.ParentTeamID, Access: settings.Access, MembershipRestriction: settings.MembershipRestriction, SettingsPermission: settings.SettingsPermission, LabelPermission: settings.LabelPermission, MemberPermission: settings.MemberPermission, LoopPermission: settings.LoopPermission,
-			EstimateType: settings.EstimateType, EstimateAllowZero: settings.EstimateAllowZero,
+			EstimateType: settings.EstimateType, EstimateExtended: settings.EstimateExtended, EstimateAllowZero: settings.EstimateAllowZero,
 			EstimateCountUnestimated: settings.EstimateCountUnestimated, InheritIssueEstimation: settings.InheritIssueEstimation,
 			// Agents working an issue follow its team chain's guidance (Team settings › Agents).
 			AgentGuidance: settings.AgentGuidance,

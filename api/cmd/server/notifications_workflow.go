@@ -1301,7 +1301,7 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 				data.Issues[index].SubscriberIDs = slices.DeleteFunc(data.Issues[index].SubscriberIDs, func(id string) bool { return !memberIDs[id] })
 			}
 		}
-		updated = domain.EffectiveEstimates(data.TeamSettings, teamID)
+		updated = access.ProjectSettings(*data, teamID)
 		return nil
 	})
 	respondWorkflowMutation(w, err, http.StatusOK, updated)

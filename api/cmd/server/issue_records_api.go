@@ -1289,10 +1289,7 @@ func sameStringSet(left, right []string) bool {
 }
 
 func sameEstimate(current *float64, requested float64) bool {
-	if current == nil {
-		return requested == -1
-	}
-	return *current == requested
+	return current == nil && requested == -1 || current != nil && *current == requested
 }
 
 // A move applies the destination's rules after validating the new team.

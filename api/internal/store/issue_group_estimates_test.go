@@ -194,6 +194,11 @@ func TestEstimateSettingsAtVisibilityBoundary(t *testing.T) {
 	if len(got) != 1 || child.ParentTeamID != "" || child.Description != "" || child.Timezone != "Asia/Tokyo" || child.EstimateType != "fibonacci" || !child.EstimateAllowZero || !child.EstimateExtended || child.EstimateCountUnestimated == nil || *child.EstimateCountUnestimated {
 		t.Fatal("expected only the child's settings with its inherited scale")
 	}
+	access := &TeamSettingsPatchAuthorization{Key: &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"child"}}}
+	policy := domain.Bootstrap{Teams: []domain.Team{{ID: "child"}, {ID: "mid"}, {ID: "root"}}, TeamSettings: settings, ViewerRole: "admin"}
+	if updated := access.ProjectSettings(policy, "child"); updated.ParentTeamID != "" || updated.EstimateType != "fibonacci" || !updated.EstimateExtended {
+		t.Fatal("patch response and settings read disagree")
+	}
 	if settings["child"].EstimateType != "flow" {
 		t.Fatal("stored settings changed")
 	}

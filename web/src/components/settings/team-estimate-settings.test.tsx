@@ -32,6 +32,14 @@ describe('team estimate settings', () => {
     api.updateStructuredTeamSettings.mockImplementation(async (teamId: string, patch: Partial<TeamSettings>) => ({ teamId, timezone: 'Etc/UTC', ...patch }))
   })
 
+  it('shows the inherited scale without a parent row or identifier', () => {
+    mount({ estimateType: 'fibonacci', inheritIssueEstimation: true })
+    expect(screen.getByText('Fibonacci')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Inherit estimate settings from parent team' })).toBeChecked()
+    expect(screen.queryByRole('combobox', { name: 'Issue estimation' })).toBeNull()
+    expect(screen.queryByText('Allow zero estimates')).toBeNull()
+  })
+
   it('offers the scales with their values as a muted hint and links the docs', async () => {
     const user = userEvent.setup()
     const team = mount({ estimateType: 'notUsed' })

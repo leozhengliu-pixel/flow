@@ -1533,6 +1533,13 @@ func sanitizeBootstrap(data *domain.Bootstrap) {
 	data.Favorites = slices.DeleteFunc(data.Favorites, func(item domain.Favorite) bool { return item.UserID != data.Viewer.ID })
 	data.ProjectEstimates()
 	store.OmitDirectoryExcludedTeams(data)
+	for id, settings := range data.TeamSettings {
+		if _, visible := data.TeamSettings[settings.ParentTeamID]; settings.InheritIssueEstimation && settings.ParentTeamID != "" && !visible {
+			settings.ParentTeamID = ""
+			data.TeamSettings[id] = settings
+			delete(data.TeamParents, id)
+		}
+	}
 	data.FavoriteFolders = slices.DeleteFunc(data.FavoriteFolders, func(item domain.FavoriteFolder) bool { return item.UserID != data.Viewer.ID })
 	// Passkey credentials are account-scoped. Expose only public metadata for
 	// the current viewer and never serialize in-flight registration sessions.

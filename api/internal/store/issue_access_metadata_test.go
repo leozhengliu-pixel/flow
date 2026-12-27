@@ -174,14 +174,14 @@ func TestIssueAccessMetadataKeepsTeamAgentContext(t *testing.T) {
 
 func TestIssueAccessMetadataKeepsCycleEstimates(t *testing.T) {
 	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{
-		"parent": {EstimateType: "fibonacci", EstimateAllowZero: true, EstimateCountUnestimated: new(false)},
+		"parent": {EstimateType: "fibonacci", EstimateExtended: true, EstimateAllowZero: true, EstimateCountUnestimated: new(false)},
 		"child":  {ParentTeamID: "parent", InheritIssueEstimation: true, EstimateType: "notUsed"},
 	}}
 	short := issueAccessMetadata(data)
 	short.ProjectEstimates()
 	delete(short.TeamSettings, "parent")
 	got := short.TeamSettings["child"]
-	if got.EstimateType != "fibonacci" || !got.EstimateAllowZero || got.EstimateCountUnestimated == nil || *got.EstimateCountUnestimated {
+	if got.EstimateType != "fibonacci" || !got.EstimateExtended || !got.EstimateAllowZero || got.EstimateCountUnestimated == nil || *got.EstimateCountUnestimated {
 		t.Fatal("missing estimate options for cycle capacity")
 	}
 	*got.EstimateCountUnestimated = true
