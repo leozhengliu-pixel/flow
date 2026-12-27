@@ -176,6 +176,11 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
 		id, epoch := read.Authority()
 		if id != access.WorkspaceID || id != data.Workspace.ID || epoch != access.AuthzEpoch {
+			// Match the installed window's credential check before retrying a policy change.
+			if err := s.validateReadCredential(r); err != nil {
+				writeSyncError(w, err)
+				return
+			}
 			if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
 				writeSyncError(w, store.ErrAuthForbidden)
 			}
