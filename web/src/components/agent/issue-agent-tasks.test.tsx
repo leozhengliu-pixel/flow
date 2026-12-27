@@ -179,3 +179,19 @@ it('reveals the copied reply within its agent session', async () => {
     expect(scroll.mock.contexts).toContain(reply)
   } finally { scroll.mockRestore(); history.replaceState(null, '', before) }
 })
+
+it('reveals a legacy reply bookmark using the session-qualified article', async () => {
+  const done = { ...task, status: 'complete' as const, pendingTool: undefined }
+  const id = '00000000000000000003'
+  vi.mocked(listApplicationTasks).mockResolvedValue([done])
+  vi.mocked(getApplicationTask).mockResolvedValue({ session: done, activities: [{ id, sessionId: done.id, actorId: app.id, type: 'response', body: 'Delivered', createdAt: '' }] })
+  const before = location.href
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  try {
+    history.replaceState(null, '', '#agent-activity-' + id)
+    render(<I18nProvider><IssueAgentTasks issue={makeIssue({ delegate: app })} data={makeBootstrap({ users: [viewer, app] })}/></I18nProvider>)
+    const reply = (await screen.findByText('Delivered')).closest('article')
+    expect(scroll.mock.contexts).toContain(reply)
+    expect(document.getElementById(location.hash.slice(1))).toBeNull()
+  } finally { scroll.mockRestore(); history.replaceState(null, '', before) }
+})

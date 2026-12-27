@@ -229,10 +229,16 @@ function AgentTaskThread({ task, data, onChanged, onUpload, threadControls, team
   // "<Agent> Working…" row (the current phase, shimmering), and its answer then lands as a reply.
   const shown = items.filter(item => item.kind === 'message' && !(generating && item.output))
   const anchor = location.hash.slice(1)
-  const target = anchor === `agent-session-${task.id}` || shown.some(item => anchor === `agent-activity-${task.id}:${item.id}`)
+  const activity = anchor.startsWith('agent-activity-') ? anchor.slice('agent-activity-'.length) : ''
+  const legacy = activity && !activity.includes(':') ? activity : ''
+  const replyId = legacy || (activity.startsWith(task.id + ':') ? activity.slice(task.id.length + 1) : '')
+  const target = replyId && shown.some(item => item.id === replyId)
+    ? `agent-activity-${task.id}:${replyId}` : anchor === `agent-session-${task.id}` ? anchor : ''
   useEffect(() => {
-    if (target) document.getElementById(anchor)?.scrollIntoView({ block: 'center' })
-  }, [target, anchor])
+    if (!target) return
+    if (legacy && document.querySelectorAll(`.issue-agent-message[data-message-id="${CSS.escape(legacy)}"]`).length !== 1) return
+    document.getElementById(target)?.scrollIntoView({ block: 'center' })
+  }, [target, legacy])
   const phase = generating ? agentWorkingPhase(activities, t) : ''
   const canDelete = data.viewer.id === task.creatorId || data.viewerRole === 'admin' || data.viewerRole === 'owner'
   // The whole session (every message in it, people's replies included) can be archived by whoever started it or an
