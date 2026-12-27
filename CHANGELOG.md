@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Priority notification settings and counts follow edits from other tabs.
 - Project menus scroll to the highlighted option during keyboard navigation.
 - Sub-issues keep their indentation in long project lists with grouping turned off.
 - Copying or updating issues grouped by label includes each selected issue once.

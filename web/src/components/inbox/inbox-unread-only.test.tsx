@@ -700,3 +700,30 @@ it.each(['full', 'private'])('keeps Inbox choices with %s storage and a second t
     expect(titles()[0]).toBe(mode === 'private' ? 'Alpha' : 'Charlie')
   } finally { get.mockRestore(); set.mockRestore() }
 })
+
+it('keeps priority rule edits from both tabs before and after storage events', async () => {
+  priorityOn()
+  const { toggle } = await renderSettings()
+  expect(toggle).toBeChecked()
+  await userEvent.click(screen.getByText('Priority notifications'))
+  const rules = defaultPriorityInboxRuleState()
+  writePriorityInboxRuleState({ ...rules, mentions: false })
+  await userEvent.click(screen.getByRole('switch', { name: 'Disable Reviews' }))
+  expect.soft(JSON.parse(localStorage.getItem(PRIORITY_INBOX_RULES_STORAGE_KEY)!)).toMatchObject({ mentions: false, reviews: false })
+  writePriorityInboxRuleState({ ...rules, mentions: false, reviews: true })
+  fireEvent(window, new StorageEvent('storage', { key: PRIORITY_INBOX_RULES_STORAGE_KEY }))
+  expect(screen.getByRole('switch', { name: 'Enable Mentions' })).not.toBeChecked()
+  expect(screen.getByRole('switch', { name: 'Disable Reviews' })).toBeChecked()
+})
+
+it('keeps two priority edits with unavailable storage', async () => {
+  priorityOn()
+  await renderSettings()
+  await userEvent.click(screen.getByText('Priority notifications'))
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full') })
+  try {
+    await userEvent.click(screen.getByRole('switch', { name: 'Disable Mentions' }))
+    await userEvent.click(screen.getByRole('switch', { name: 'Disable Reviews' }))
+    expect(screen.getByRole('switch', { name: 'Enable Mentions' })).not.toBeChecked()
+  } finally { write.mockRestore() }
+})
