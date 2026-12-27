@@ -94,9 +94,13 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	})
 	for len(keys) > 0 {
 		end := 1
-		for end < min(len(keys), recordFenceBatch) && (!tx.batchIssueJournal && keys[end].resource == keys[0].resource ||
+		for end < min(len(keys), recordFenceBatch) && (keys[end].resource == keys[end-1].resource ||
 			tx.batchIssueJournal && (changes[keys[end]] < 0) == (changes[keys[0]] < 0)) {
 			end++
+		}
+		// Keep each resource in one SQL lock order unless it fills a page alone.
+		for end < len(keys) && keys[end].resource != keys[0].resource && keys[end].resource == keys[end-1].resource {
+			end--
 		}
 		if err := writeInboxPart(ctx, tx, workspace, kind, keys[:end], base, changes, items); err != nil {
 			return err
@@ -139,7 +143,8 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	if err := readInboxLocks(ctx, tx, where, args, resource, base, owner, keep); err != nil {
 		return err
 	}
-	batch, release := issueContentPage(ctx, tx, changes[part[0]] >= 0)
+	deletePage := tx.batchIssueJournal && !slices.ContainsFunc(part, func(k contentRecordKey) bool { return changes[k] >= 0 })
+	batch, release := issueContentPage(ctx, tx, !deletePage)
 	defer release()
 	for _, key := range part {
 		resource, id := key.resource, key.id
@@ -159,13 +164,13 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], before); err != nil {
 				return err
 			}
-		} else if !tx.batchIssueJournal {
+		} else if !deletePage {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
 				return err
 			}
 		}
 	}
-	if tx.batchIssueJournal && changes[part[0]] < 0 {
+	if deletePage {
 		_, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND `+where, args...)
 		return err
 	}
@@ -207,9 +212,7 @@ func readInboxLocks(ctx context.Context, tx *sqlTx, where string, args []any, re
 		}
 		// The callback can write outside the loaded window, including
 		// notices for a parent. Only loaded rows have a preimage to check.
-		if before, ok := base[key]; !ok && tx.batchIssueJournal && base != nil {
-			return ErrConcurrentWrite
-		} else if ok && before.stored == sha256.Sum256(raw) {
+		if before, ok := base[key]; ok && before.stored == sha256.Sum256(raw) {
 			delete(base, key)
 		}
 		if owner != nil {
