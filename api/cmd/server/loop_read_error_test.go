@@ -39,9 +39,10 @@ func refuseLoopField(t *testing.T, repo *store.SQLiteStore, workspace, field str
 func TestLoopDocumentReadRecovery(t *testing.T) {
 	db := newScaleDatabase(t)
 	s := &server{store: db.repo}
+	s.agent.WriteTools, s.agent.ToolsEnabled = true, true
 	ctx := t.Context()
 	doc := domain.Document{ID: "daily", Title: "Daily notes", Content: "First", Version: 1}
-	save := func() {
+	save := func(t *testing.T) {
 		t.Helper()
 		if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.notes", doc.ID, nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{doc}
@@ -50,18 +51,34 @@ func TestLoopDocumentReadRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save()
+	save(t)
 	contract := appendContract()
 	rec := &loopRunRecorder{workspace: db.key, run: domain.LoopRun{ID: "first", LoopID: "daily-loop", Occurrence: "2026-12-23"}}
 	other := &loopRunRecorder{workspace: db.key, run: rec.run}
 	other.run.ID = "second"
 	replace := domain.AgentToolCall{Name: "save_document", Arguments: json.RawMessage(`{"id":"daily","content":"Replacement"}`)}
+	scope := &loopScope{s: s, workspace: db.key}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := scope.check(cancelled, replace); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled document check: %v", err)
+	}
+	if err := scope.check(ctx, replace); err != nil {
+		t.Fatal(err)
+	}
+	remove := domain.AgentToolCall{Name: "delete_document", Arguments: replace.Arguments}
+	if _, err := s.loopContractCallRefusal(cancelled, rec, domain.Bootstrap{}, contract, remove); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled contract check: %v", err)
+	}
+	if _, err := s.loopContractCallRefusal(ctx, rec, domain.Bootstrap{}, contract, remove); err != nil {
+		t.Fatal(err)
+	}
 	refuseLoopField(t, db.repo, db.key, "documents", func() {
-		if _, err := s.prepareLoopDocumentWrite(rec, domain.Bootstrap{}, contract, replace); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
-			t.Fatalf("save with unreadable document: %v", err)
+		if _, err := s.prepareLoopDocumentWrite(t.Context(), rec, domain.Bootstrap{}, contract, replace); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+			t.Errorf("save with unreadable document: %v", err)
 		}
 	})
-	if _, err := s.prepareLoopDocumentWrite(rec, domain.Bootstrap{}, contract, replace); err == nil || !strings.Contains(err.Error(), "existing content") {
+	if _, err := s.prepareLoopDocumentWrite(t.Context(), rec, domain.Bootstrap{}, contract, replace); err == nil || !strings.Contains(err.Error(), "existing content") {
 		t.Fatalf("replacement after recovery: %v", err)
 	}
 	for _, outcome := range []string{"completed", "error"} {
@@ -70,13 +87,13 @@ func TestLoopDocumentReadRecovery(t *testing.T) {
 			rec.run.Occurrence = outcome
 			other.run.Occurrence = rec.run.Occurrence
 			call := domain.AgentToolCall{Name: "save_document", Arguments: json.RawMessage(strings.TrimPrefix(loopAppendCall(doc.ID, entry), "tool:save_document "))}
-			write, err := s.prepareLoopDocumentWrite(rec, domain.Bootstrap{}, contract, call)
+			write, err := s.prepareLoopDocumentWrite(t.Context(), rec, domain.Bootstrap{}, contract, call)
 			if err != nil || write.claim == nil {
 				t.Fatalf("first append: %+v %v", write, err)
 			}
 			doc.Content += entry
 			doc.Version++
-			save()
+			save(t)
 			refuseLoopField(t, db.repo, db.key, "documents", func() {
 				if outcome == "completed" {
 					s.verifyLoopDocumentWrite(db.key, write, nil)
@@ -93,16 +110,16 @@ func TestLoopDocumentReadRecovery(t *testing.T) {
 				}
 			}
 			check(store.LoopAppendPending)
-			if retry, err := s.prepareLoopDocumentWrite(other, domain.Bootstrap{}, contract, call); err == nil || retry.record.ExistingRunID != rec.run.ID {
+			if retry, err := s.prepareLoopDocumentWrite(t.Context(), other, domain.Bootstrap{}, contract, call); err == nil || retry.record.ExistingRunID != rec.run.ID {
 				t.Fatalf("second run: %+v %v", retry, err)
 			}
 			check(store.LoopAppendAppended)
 			rec.run.ToolCalls = []domain.LoopRunToolCall{{Document: write.record, Status: outcome}}
-			if retry, err := s.prepareLoopDocumentWrite(rec, domain.Bootstrap{}, contract, call); err != nil || retry.applied == "" {
+			if retry, err := s.prepareLoopDocumentWrite(t.Context(), rec, domain.Bootstrap{}, contract, call); err != nil || retry.applied == "" {
 				t.Fatalf("same run: %+v %v", retry, err)
 			}
-			if got := db.bootstrap(t).Documents[0].Content; got != doc.Content || strings.Count(got, entry) != 1 {
-				t.Fatalf("stored content %q", got)
+			if got, err := mcpFindDocument(db.bootstrap(t), doc.ID); err != nil || got.Content != doc.Content || strings.Count(got.Content, entry) != 1 {
+				t.Fatalf("stored content %q: %v", got.Content, err)
 			}
 		})
 	}
@@ -151,6 +168,9 @@ func TestLoopAppendOwnerReadRecovery(t *testing.T) {
 	if retry, err := claim("other"); err != nil || retry.claim != nil {
 		t.Fatalf("second takeover: %+v %v", retry, err)
 	}
+	if retry, err := claim("next"); err != nil || retry.claim == nil {
+		t.Fatalf("missing owner: %+v %v", retry, err)
+	}
 }
 
 func TestLoopExternalSyncReadRecovery(t *testing.T) {
@@ -176,11 +196,14 @@ func TestLoopExternalSyncReadRecovery(t *testing.T) {
 		err := check(attempt, ref)
 		cancel()
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled lookup %s: %v", ref, err)
+			t.Errorf("cancelled lookup %s: %v", ref, err)
 		}
-		if err := check(t.Context(), "scp-1"); err == nil || !strings.Contains(err.Error(), "externally synced") {
-			t.Fatalf("synced issue by identifier: %v", err)
+		if err := check(t.Context(), ref); ref == "missing" && err != nil || ref == "scope-issue" && (err == nil || !strings.Contains(err.Error(), "externally synced")) {
+			t.Fatalf("recovered lookup %s: %v", ref, err)
 		}
+	}
+	if err := check(t.Context(), "scp-1"); err == nil || !strings.Contains(err.Error(), "externally synced") {
+		t.Fatalf("synced issue by identifier: %v", err)
 	}
 	refuseLoopField(t, f.reader, f.workspace, "asks", func() {
 		if err := check(t.Context(), "scope-issue"); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
@@ -251,7 +274,7 @@ func TestLoopContractReadRecovery(t *testing.T) {
 	for _, field := range []string{"users", "documents"} {
 		refuseLoopField(t, db.repo, db.key, field, func() {
 			if err := prepare(); !errors.Is(err, store.ErrBoundedMetadataCoverage) || rec.run.OutputContract != nil {
-				t.Fatalf("%s: contract=%+v err=%v", field, rec.run.OutputContract, err)
+				t.Errorf("%s: contract=%+v err=%v", field, rec.run.OutputContract, err)
 			}
 		})
 	}
@@ -268,7 +291,7 @@ func TestLoopContractReadRecovery(t *testing.T) {
 }
 
 func TestLoopScheduleReadRecovery(t *testing.T) {
-	for _, refusal := range []string{"budget", "previous run"} {
+	for _, refusal := range []string{"budget", "generation", "previous run"} {
 		t.Run(refusal, func(t *testing.T) {
 			db := newScaleDatabase(t)
 			s := newEventLoopServer(db.repo)
@@ -284,10 +307,22 @@ func TestLoopScheduleReadRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var recoverRead func()
-			if refusal == "budget" {
+			if refusal != "previous run" {
 				db.repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-					if event.Type == "loop.scheduled" && recoverRead == nil {
+					if event.Type != "loop.scheduled" || recoverRead != nil {
+						return
+					}
+					if refusal == "budget" {
 						recoverRead = db.repo.SetMetadataWorkLimitForTesting(1)
+						return
+					}
+					if err := db.repo.WithdrawInstalledWorkspaceForTesting(db.key); err != nil {
+						t.Fatal(err)
+					}
+					recoverRead = func() {
+						if err := db.repo.ReloadWorkspaceFromSQLForTesting(t.Context(), db.key); err != nil {
+							t.Fatal(err)
+						}
 					}
 				})
 			} else {
@@ -308,6 +343,11 @@ func TestLoopScheduleReadRecovery(t *testing.T) {
 			s.runDueLoops(db.key, tick)
 			if recoverRead == nil {
 				t.Fatal("schedule was not stamped")
+			}
+			if refusal == "previous run" && len(q.events) == 1 {
+				if err := s.routeLoopStart(t.Context(), q.events[0], false); !errors.Is(err, store.ErrEventReceiversUnavailable) {
+					t.Fatalf("second failed read must request backoff: %v", err)
+				}
 			}
 			recoverRead()
 			if len(q.events) != 1 || !q.events[0].start.trigger.ScheduledAt.Equal(due) {

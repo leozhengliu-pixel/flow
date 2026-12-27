@@ -182,7 +182,7 @@ func TestLoopDocumentAppendRetryAfterLostResult(t *testing.T) {
 	updated := requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+document.ID, map[string]any{"content": "Existing entry" + entry}, http.StatusOK)
 	rec := &loopRunRecorder{s: srv, workspace: "test-workspace", run: domain.LoopRun{ID: "loop_run_lost", ToolCalls: []domain.LoopRunToolCall{{Name: "save_document", Status: "error", Error: "timeout", Document: &domain.LoopRunDocumentWrite{ID: document.ID, Mode: "append", Key: key, VersionBefore: document.Version}}}}}
 	call := domain.AgentToolCall{ID: "call_retry", Name: "save_document", Arguments: json.RawMessage(strings.TrimPrefix(loopAppendCall(document.ID, entry), "tool:save_document "))}
-	prepared, err := srv.prepareLoopDocumentWrite(rec, domain.Bootstrap{}, appendContract(), call)
+	prepared, err := srv.prepareLoopDocumentWrite(t.Context(), rec, domain.Bootstrap{}, appendContract(), call)
 	if err != nil || prepared == nil || prepared.applied == "" || !prepared.record.Changed || prepared.record.VersionAfter != updated.Version {
 		t.Fatalf("retry after a lost result = %+v err %v", prepared, err)
 	}
