@@ -767,6 +767,8 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 	return ctx.Err()
 }
 
+type PulseMentionDecodeForTesting struct{}
+
 // LoadMentions releases decoded text before returning. Following also
 // bounds cumulative work, so a sparse page can resume at the last check.
 func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) (bool, error) {
@@ -786,6 +788,9 @@ func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) (bo
 	err := r.project(ctx, *node, reflect.ValueOf(&update).Elem(), []string{"Body", "BodyData"})
 	if err != nil {
 		return false, err
+	}
+	if observe, ok := ctx.Value(PulseMentionDecodeForTesting{}).(func()); ok {
+		observe()
 	}
 	entry.Mentions = PulseMentions(update.Body, update.BodyData, p.handles)
 	p.remaining -= 4096 + int64(len(update.Body)) + decodedValueBytes(reflect.ValueOf(update.BodyData))

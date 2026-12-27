@@ -1189,6 +1189,7 @@ dialect	./cmd/server	TestPulseFeedDuringPeerLag
 dialect	./cmd/server	TestPulseFeedRetryUsesInstallation
 dialect	./cmd/server	TestPulseFeedWaitsForInstallation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
+dialect	./cmd/server	TestPulseLightLargeBody
 dialect	./cmd/server	TestPulseLightPages
 dialect	./cmd/server	TestPulseLightRoom
 dialect	./cmd/server	TestPulseLightSparseFollowing
