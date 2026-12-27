@@ -644,14 +644,13 @@ export function ProjectsPage({
     })
   }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const dates = useContext(ProjectUpdateDates)
-  const [previewDates] = useState(() => new WeakMap<Project, string>())
   const items = useMemo(() => scopedProjects.map(project => ({
-    ...toPageItem(project, projectHref?.(project), itemIndexes, previewDates.get(project) ?? (projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)), milestoneProgress, dateFormats),
+    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id), milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),
-  })), [blockedByIds, customerSource, dateFormats, dates, previewDates, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
+  })), [blockedByIds, customerSource, dateFormats, dates, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
@@ -772,17 +771,12 @@ export function ProjectsPage({
     await onUpdateProject(project.id, propertyMutation(projects, property, value, availableProjectStatuses))
   }
 
-  const openUpdates = (item: ProjectPageItem) => {
-    const project = projectById.get(item.id)
-    if (project && item.updatedAt && !projectUpdates[item.id]) previewDates.set(project, item.updatedAt)
-    setUpdatesProjectId(item.id)
-  }
   const projectAction = async (item: ProjectPageItem, action: ProjectAction) => {
     const project = projectById.get(item.id)
     if (!project) return
     if (action === 'delete' && onDeleteProject && await confirmAction(`Delete ${project.name}?`,{confirmLabel:'Delete project'})) await onDeleteProject(project.id)
     if (action === 'copy') await navigator.clipboard?.writeText(project.name)
-    if (action === 'comment') openUpdates(item)
+    if (action === 'comment') setUpdatesProjectId(project.id)
     if (action === 'rename' && onUpdateProject) {
       const name = (await promptAction('Rename project', project.name))?.trim()
       if (name && name !== project.name) await onUpdateProject(project.id, { name })
@@ -1058,7 +1052,7 @@ export function ProjectsPage({
           const project = projectById.get(item.id)
           if (project) onOpenProjectIssues?.(project)
         }}
-        onOpenProjectUpdates={openUpdates}
+        onOpenProjectUpdates={item => setUpdatesProjectId(item.id)}
         onProjectAction={projectAction}
         onProjectVisualChange={(item, icon, color) => {
           const project = projectById.get(item.id)

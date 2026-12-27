@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
@@ -24,7 +24,7 @@ function Harness({ initial }: { initial: BootstrapData }) {
   return null
 }
 
-afterEach(() => { vi.mocked(listProjectUpdates).mockReset(); vi.mocked(listInitiativeUpdates).mockReset() })
+afterEach(() => { vi.useRealTimers(); vi.mocked(listProjectUpdates).mockReset(); vi.mocked(listInitiativeUpdates).mockReset() })
 
 describe('paged project/initiative updates', () => {
   it('loads requested entities in paged mode and refreshes them on realtime update events', async () => {
@@ -98,4 +98,98 @@ it('loads both Team Updates reports from project 61 in bounded requests', async 
   window.removeEventListener('flow:entity-updates-request', record)
   expect(latest?.projectUpdates[ids[60]]).toEqual(reports)
   expect(batches).toEqual([60, 1])
+})
+
+it('accepts the first answer when activity precedes dispatch of a queued read', async () => {
+  let release!: (rows: ProjectUpdate[]) => void
+  const gate = new Promise<ProjectUpdate[]>(resolve => { release = resolve })
+  let attempts = 0
+  vi.mocked(listProjectUpdates).mockImplementation(id => id !== project.id ? gate :
+    ++attempts === 1 ? Promise.resolve([update]) : Promise.reject(Error('offline')))
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true, projectUpdates: {} })}/>)
+  await act(async () => {
+    requestEntityUpdates('project', ['1', '2', '3', '4', project.id])
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: { type: 'project.update_updated', aggregateId: project.id } }))
+    expect(listProjectUpdates).toHaveBeenCalledTimes(4)
+    release([])
+  })
+  expect(latest?.projectUpdates[project.id]).toEqual([update])
+  expect(attempts).toBe(1)
+})
+
+it('delivers all 300 Team Updates in bounded renders and flushes the tail on drain', async () => {
+  vi.useFakeTimers()
+  const ids = Array.from({ length: 300 }, (_, i) => 'project-' + i)
+  const pending: (() => void)[] = []
+  vi.mocked(listProjectUpdates).mockImplementation(id => new Promise(resolve => {
+    pending.push(() => resolve([{ ...update, projectId: id }]))
+  }))
+  let calls = 0
+  const { result } = renderHook(() => {
+    calls++
+    const [data, setData] = useState<BootstrapData | null>(() => makeBootstrap({ issueCollectionPaged: true }))
+    useEntityUpdatesLoader(data, setData)
+    return data!.projectUpdates
+  })
+  await act(async () => { requestEntityUpdates('project', ids, 'team') })
+  for (let i = 0; i < 75; i++) {
+    expect(pending).toHaveLength(4)
+    await act(async () => {
+      pending.splice(0).forEach(finish => finish())
+      await vi.advanceTimersByTimeAsync(5)
+    })
+  }
+  expect(Object.keys(result.current)).toHaveLength(300)
+  expect(result.current[ids[299]][0].projectId).toBe(ids[299])
+  expect(calls).toBeLessThanOrEqual(20)
+})
+
+it('flushes at 100 ms and serves preview reads immediately during team loading', async () => {
+  vi.useFakeTimers()
+  let finish!: (updates: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockImplementation(id => id === 'held'
+    ? new Promise(resolve => { finish = resolve }) : Promise.resolve([update]))
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true })}/>)
+  await act(async () => { requestEntityUpdates('project', ['a', 'b', 'held'], 'team') })
+  await act(async () => {
+    requestEntityUpdates('project', ['a'])
+    requestEntityUpdates('project', ['preview'])
+    await vi.advanceTimersByTimeAsync(99)
+  })
+  expect(latest?.projectUpdates.a).toEqual([update])
+  expect(latest?.projectUpdates.preview).toEqual([update])
+  expect(latest?.projectUpdates.b).toBeUndefined()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  expect(latest?.projectUpdates.b).toEqual([update])
+  await act(async () => finish([]))
+  expect(latest?.projectUpdates.held).toEqual([])
+  expect(listProjectUpdates).toHaveBeenCalledTimes(4)
+})
+
+it('drops a collected team answer on activity before the next flush', async () => {
+  vi.useFakeTimers()
+  let release!: (rows: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockResolvedValueOnce([update])
+    .mockReturnValueOnce(new Promise(resolve => { release = resolve })).mockRejectedValueOnce(Error('offline'))
+  render(<Harness initial={makeBootstrap({ issueCollectionPaged: true })}/>)
+  await act(async () => { requestEntityUpdates('project', [project.id, 'held'], 'team') })
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: { type: 'project.update_deleted', aggregateId: project.id } }))
+    await vi.advanceTimersByTimeAsync(100)
+    release([])
+  })
+  expect(latest?.projectUpdates[project.id]).toBeUndefined()
+  expect(listProjectUpdates).toHaveBeenCalledTimes(3)
+})
+
+it.each(['sign-out', 'switch'])('discards collected team answers at workspace %s', async change => {
+  vi.useFakeTimers()
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const setData = vi.fn()
+  vi.mocked(listProjectUpdates).mockResolvedValueOnce([update]).mockReturnValueOnce(new Promise(() => {}))
+  const { rerender } = renderHook((value: BootstrapData | null) => useEntityUpdatesLoader(value, setData), { initialProps: data as BootstrapData | null })
+  await act(async () => { requestEntityUpdates('project', ['a', 'b'], 'team') })
+  rerender(change === 'switch' ? { ...data, workspace: { ...data.workspace, urlKey: 'other' } } : null)
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(setData).not.toHaveBeenCalled()
 })

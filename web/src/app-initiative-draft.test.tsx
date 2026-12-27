@@ -19,10 +19,11 @@ vi.mock('@/components/layout/sidebar', async original => ({
   Sidebar: () => <><Link to="/workspace/initiative/second/activity">Second initiative</Link>
     {['pulse/all', 'initiative/roadmap/projects', 'initiatives', 'projects/all'].map(path => <Link key={path} to={'/workspace/' + path}>{path}</Link>)}</>,
 }))
+let detail: Parameters<typeof InitiativeDetailPage>[0]
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
-    InitiativeDetailPage: Object.assign((props: Parameters<typeof InitiativeDetailPage>[0]) => <InitiativeDetailPage {...props}/>, { preload: page.preload }),
+    InitiativeDetailPage: Object.assign((props: Parameters<typeof InitiativeDetailPage>[0]) => { detail = props; return <InitiativeDetailPage {...props}/> }, { preload: page.preload }),
     PulsePage: Object.assign(({ data, onReactProject }: { data: BootstrapData; onReactProject: (id: string, update: string, emoji: string) => Promise<unknown> }) =>
       <button onClick={() => void onReactProject('p0', 'u', 'heart')}>{data.projectUpdates?.p0 ? 'Loaded' : 'React'}</button>, { preload: page.preload }),
     InitiativesPage: Object.assign((props: Parameters<typeof InitiativesPage>[0]) => <InitiativesPage {...props}/>, { preload: page.preload }),
@@ -105,7 +106,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
 
-async function visitInitiative(history?: () => Promise<Response>, unsupported = false, direct = false) {
+async function visitInitiative(history?: () => Promise<Response>, unsupported = false, direct = false, closed = false) {
   stubEditorEnvironment()
   Element.prototype.scrollTo = vi.fn()
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
@@ -113,8 +114,8 @@ async function visitInitiative(history?: () => Promise<Response>, unsupported = 
     initiatives: [initiative.id], updatedAt: i ? '2026-11-01T00:00:00Z' : new Date().toISOString() }))
   const data = makeBootstrap({ favorites: [], projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
   const report = { id: 'u', projectId: 'p0', body: 'September report', user: viewer, health: 'onTrack', createdAt: '2026-09-01T00:00:00Z', reactions: {}, comments: [] }
-  localStorage.setItem('flow:initiative:' + initiative.id + ':details', 'true')
-  vi.stubGlobal('fetch', async (url: string) => {
+  localStorage.setItem('flow:initiative:' + initiative.id + ':details', String(!closed))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
@@ -123,14 +124,17 @@ async function visitInitiative(history?: () => Promise<Response>, unsupported = 
       versions: { p0: '1', p1: '1', p2: '1' }, latestUpdates: { p0: report.createdAt },
     })
     if (url.startsWith('/api/projects?')) return Response.json({ items: projects, total: 3, hasMore: false })
+    if (url.startsWith('/api/projects/p0/updates') && ['POST', 'PATCH'].includes(init.method ?? '')) {
+      return Response.json({ ...freshReport, ...JSON.parse(String(init.body)) })
+    }
     if (url === '/api/projects/p0/updates') return history?.() ?? Response.json([report])
     if (url.includes('/updates/u/')) return Response.json(report)
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[direct ? '/workspace/projects/all' : '/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[direct ? '/workspace/projects/all' : closed ? '/workspace/initiative/roadmap/activity' : '/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
   })
-  if (!direct) expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+  if (!direct && !closed) expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
 }
 
 it('keeps the posted count when reacting in Pulse before any live echo', async () => {
@@ -147,7 +151,7 @@ it('preserves the missing count in the initiative list without an aggregate', as
   expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
 })
 
-it.each([false, true])('keeps project order and age on preview (direct visit: %s)', async direct => {
+it.each([false, true])('uses the latest report date after preview and posting (direct visit: %s)', async direct => {
   localStorage.setItem('flow:projects:view:workspace:workspace:all', JSON.stringify({ ordering: 'Updated', orderingDirection: 'desc', properties: ['Health', 'Lead'] }))
   await visitInitiative(undefined, false, direct)
   if (!direct) await userEvent.click(screen.getByText('projects/all'))
@@ -157,8 +161,12 @@ it.each([false, true])('keeps project order and age on preview (direct visit: %s
   const before = rows()
   await userEvent.click(screen.getByText('Project 0').closest('.lp-project-row')!.querySelector('.lp-project-row__health')!)
   expect(await screen.findByText('September report')).toBeVisible()
-  expect(rows()).toEqual(before)
   expect(before.at(direct ? 0 : -1)?.[0]).toBe('Project 0')
+  if (!direct) expect(rows()).toEqual(before)
+  expect(rows().at(-1)?.[0]).toBe('Project 0')
+  await postReport()
+  expect(rows()[0][0]).toBe('Project 0')
+  expect(rows()[0][1]).toContain('now')
 })
 
 it('checks histories instead of editable health when grouped reads are unavailable', async () => {
@@ -195,4 +203,73 @@ it.each(['online', 'click'])('recovers a failed first preview on %s', async acti
   else await act(async () => { window.dispatchEvent(new Event('online')) })
   expect(await screen.findByText('August report')).toBeVisible()
   expect(load).toHaveBeenCalledTimes(2)
+})
+
+it('resolves linked project marks on Activity with details closed before visiting Initiatives', async () => {
+  await visitInitiative(undefined, false, false, true)
+  expect(document.querySelector('.li-progress-summary')).toBeNull()
+  await userEvent.click(screen.getByText('initiatives'))
+  expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
+})
+
+it('keeps keyboard navigation inside the preview while Retry loads', async () => {
+  let release!: (response: Response) => void
+  const load = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 500 }))
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  await visitInitiative(load)
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  retry.focus()
+  await userEvent.keyboard('{Enter}{Shift>}{ArrowUp}{/Shift}')
+  const panel = screen.getByRole('dialog', { name: 'Project 0 project updates' })
+  expect(panel).toHaveFocus()
+  await act(async () => release(Response.json(previewReports)))
+  expect(panel.querySelector('article.is-active')).toHaveTextContent('August report')
+  await userEvent.keyboard('{Shift>}{ArrowUp}{/Shift}')
+  expect(panel.querySelector('article.is-active')).toHaveTextContent('September report')
+})
+
+const freshReport = { ...previewReports[0], id: 'new', body: 'Fresh report', createdAt: new Date().toISOString() }
+
+async function postReport() {
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Write project update' }))
+  await user.click(screen.getByRole('textbox', { name: 'Project update' }))
+  await user.keyboard(freshReport.body)
+  await user.click(screen.getByRole('button', { name: 'Post update' }))
+  expect(await screen.findByText(freshReport.body)).toBeVisible()
+}
+
+it('shows the confirmed post while recovering the full history after a failed preview', async () => {
+  let release!: (response: Response) => void
+  const load = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 500 }))
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  await visitInitiative(load)
+  await userEvent.click(screen.getByLabelText('Open updates for Project 0'))
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
+  await postReport()
+  expect(detail.data.projectUpdates.p0).toBeUndefined()
+  expect(load).toHaveBeenCalledTimes(2)
+  await act(async () => release(Response.json([freshReport, ...previewReports])))
+  expect(screen.getAllByText(freshReport.body)).toHaveLength(1)
+  expect(screen.getByText('September report')).toBeVisible()
+  expect(screen.getByText('August report')).toBeVisible()
+  await act(async () => detail.onDeleteProjectUpdate('p0', 'new'))
+  expect(detail.data.projectUpdates.p0).toEqual(previewReports)
+  expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+})
+
+it.each(['edit', 'delete'])('requests full history on %s of an unloaded report', async action => {
+  let release!: (response: Response) => void
+  const load = vi.fn(() => new Promise<Response>(resolve => { release = resolve }))
+  await visitInitiative(load)
+  await act(async () => {
+    if (action === 'edit') await detail.onUpdateProjectUpdate('p0', 'new', { body: 'Edited' })
+    else await detail.onDeleteProjectUpdate('p0', 'new')
+  })
+  expect(detail.data.projectUpdates.p0).toBeUndefined()
+  expect(load).toHaveBeenCalledTimes(1)
+  const reports = action === 'edit' ? [{ ...freshReport, body: 'Edited' }, ...previewReports] : previewReports
+  await act(async () => release(Response.json(reports)))
+  expect(detail.data.projectUpdates.p0).toEqual(reports)
 })

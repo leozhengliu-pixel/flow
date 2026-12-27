@@ -41,7 +41,9 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   const remote = useProjectUpdateWindow(project.id, legacyUpdates)
   const history = useProjectHistory(remote.enabled ? undefined : project.id)
   const window = remote.enabled ? remote : { ...remote, ...history }
-  const updates = window.items
+  const [posted, setPosted] = useState<ProjectUpdate[]>([])
+  const partial = !remote.enabled && !legacyUpdates.length && (history.loading || history.error)
+  const updates = partial ? posted : window.items
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const reactionRef = useRef<HTMLDivElement>(null)
@@ -87,8 +89,9 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     if (mode === 'edit' && (!onUpdate || !editingId)) return
     setSaving(true)
     try {
-      if (mode === 'edit') await onUpdate!(project.id, editingId!, { body: body.trim(), health })
-      else await onCreate!(project.id, { body: body.trim(), health })
+      const input = { body: body.trim(), health }
+      const saved = mode === 'edit' ? await onUpdate!(project.id, editingId!, input) : await onCreate!(project.id, input)
+      if (partial) setPosted(rows => mode === 'edit' ? rows.map(row => row.id === saved.id ? saved : row) : [saved, ...rows])
       refreshAfterConfirmedWrite(async () => window.reload())
       setBody('')
       setMode('list')
@@ -103,6 +106,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     setDeleting(true)
     try {
       await onDelete(project.id, deleteTarget.id)
+      if (partial) setPosted(rows => rows.filter(row => row.id !== deleteTarget.id))
       refreshAfterConfirmedWrite(async () => window.reload())
       setDeleteTarget(undefined)
     } catch (error) {
@@ -134,7 +138,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
       <div className="lp-project-updates-preview__body">
         {mode !== 'list' && <ProjectUpdateComposer body={body} health={health} mode={mode} saving={saving} setBody={setBody} setHealth={setHealth} onCancel={() => setMode('list')} onSubmit={() => void submit()} viewer={viewer}/>} 
         {mode === 'list' && window.loading && <div role="status">{t('Loading…')}</div>}
-        {mode === 'list' && window.error && <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button>}
+        {mode === 'list' && window.error && <button type="button" onClick={() => { ref.current?.focus(); void window.reload() }}>{t('Retry')}</button>}
         {mode === 'list' && !window.loading && !window.error && updates.length === 0 && <ProjectUpdatesEmptyState onCreate={beginCreate}/>}
         {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
       </div>
