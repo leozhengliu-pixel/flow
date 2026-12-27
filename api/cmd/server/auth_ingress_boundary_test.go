@@ -60,6 +60,7 @@ func hasStatement(t *testing.T, function *ast.FuncDecl, expected string) bool {
 func TestAuthorizationIngressBoundaries(t *testing.T) {
 	t.Run("production-snapshot-producer-callset", func(t *testing.T) {
 		expected := map[string]int{
+			"dashboards_content_search.go:serveDashboardCounts:BeginWorkspaceRead":   1,
 			"main.go:bootstrap:BeginWorkspaceRead":                                   1,
 			"advanced_features.go:downloadExport:BeginWorkspaceRead":                 1,
 			"personal_data.go:writeWorkspacePersonalData:BeginWorkspaceRead":         1,
