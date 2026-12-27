@@ -44,7 +44,7 @@ func TestFingerprintDecision(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer source.Release()
-				ctx := ContextWithAdvancedScheduleMaintenance(t.Context(), now, 30*24*time.Hour)
+				ctx := ContextWithAdvancedScheduleMaintenance(t.Context(), now, 30*24*time.Hour, nil)
 				owner := &ResourceRead{store: bounded}
 				defer owner.Close()
 				profile := advancedScheduleImageProfile{}
@@ -126,7 +126,7 @@ func TestFingerprintCancellationAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
-	ctx := ContextWithAdvancedScheduleMaintenance(t.Context(), time.Now().UTC(), 30*24*time.Hour)
+	ctx := ContextWithAdvancedScheduleMaintenance(t.Context(), time.Now().UTC(), 30*24*time.Hour, nil)
 	owner := &ResourceRead{store: bounded}
 	defer owner.Close()
 	profile := advancedScheduleImageProfile{}

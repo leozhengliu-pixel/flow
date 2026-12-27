@@ -9,7 +9,7 @@
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "The minute delivery sweep checks advanced schedules.",
-      "callers": ["server/advanced_features.go:maintainAdvancedSchedulesAt"]
+      "callers": ["server/advanced_features.go:runAdvancedSchedulePass"]
     }
   }
 }

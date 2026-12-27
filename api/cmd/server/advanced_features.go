@@ -4584,6 +4584,15 @@ func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string 
 }
 
 func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
+	err := s.runAdvancedSchedulePass(ctx, key, now, nil)
+	if !errors.Is(err, store.ErrMetadataWorkBudget) || store.MetadataWorkContended(err) || store.MayHaveCommitted(err) || !s.store.BoundedMetadataEnabled() {
+		return err
+	}
+	// Release the first pass before checking for due SLAs without project inputs.
+	return s.runAdvancedSchedulePass(ctx, key, now, err)
+}
+
+func (s *server) runAdvancedSchedulePass(ctx context.Context, key string, now time.Time, refusal error) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
 	var headers *store.AdvancedScheduleRead
@@ -4591,6 +4600,11 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		var closeOutputs func()
 		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
 		defer closeOutputs()
+		var projects map[string]bool
+		if refusal != nil {
+			projects = map[string]bool{}
+		}
+		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0, projects)
 		read, found, err := s.store.BeginAdvancedScheduleRead(ctx, key)
 		if err != nil || !found {
 			return err
@@ -4674,10 +4688,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		data = domain.Bootstrap{}
 	}
 	if !needsMutation {
-		return nil
-	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
+		return refusal
 	}
 	// Resolve the scope from the write snapshot so an intervening edit to a
 	// project schedule or an SLA takes effect immediately.

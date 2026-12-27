@@ -14,6 +14,7 @@ import (
 type advancedScheduleState struct {
 	now       time.Time
 	retention time.Duration
+	noProject bool
 	source    *metadataLogicalSource
 	owner     *ResourceRead
 	before    domain.Bootstrap

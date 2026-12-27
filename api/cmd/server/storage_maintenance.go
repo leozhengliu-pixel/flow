@@ -239,7 +239,7 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 		var closeOutputs func()
 		if s.store.BoundedMetadataEnabled() {
 			scope, closeOutputs = beginIndependentMetadataOutputReads(scope)
-			scope = store.ContextWithAdvancedScheduleMaintenance(scope, now, trashRetention)
+			scope = store.ContextWithAdvancedScheduleMaintenance(scope, now, trashRetention, map[string]bool{})
 		}
 		scope, postCommit := store.WithPostCommitPlan(scope, "schedules.maintained")
 		removed := 0

@@ -383,10 +383,10 @@
         "BootstrapFor"
       ]
     },
-    "maintainAdvancedSchedulesAt": {
+    "runAdvancedSchedulePass": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The delivery sweep passes one clock. Bounded dispatch reads installed scheduler headers through BeginAdvancedScheduleRead and releases preflight ownership before the closed mutation. Both modes select at most 100 due SLA issue IDs from the write snapshot and recheck project settings in the callback. TestDeliverySweepMaintainsAdvancedSchedules covers multiple workspaces, idempotence, and read-only bootstrap in both SQLite modes. The advanced schedule differential covers warm and reloaded bounded headers, native writes and publication.",
+      "reason": "The delivery sweep uses the same clock for the common pass and the single SLA-only pass after a size refusal. Bounded dispatch reads installed scheduler headers through BeginAdvancedScheduleRead and releases preflight ownership before the closed mutation. Both modes select at most 100 due SLA issue IDs from the write snapshot and recheck project settings in the callback. TestDeliverySweepMaintainsAdvancedSchedules covers multiple workspaces, idempotence, and read-only bootstrap in both SQLite modes. The advanced schedule differential covers warm and reloaded bounded headers, native writes and publication.",
       "accessors": [
         "BeginAdvancedScheduleRead",
         "Bootstrap",
@@ -396,7 +396,7 @@
       "temperature": "hot",
       "temperatureReason": "The delivery scheduler checks advanced schedules every minute for each workspace.",
       "callers": [
-        "startDeliveryScheduler -> runDeliverySchedulerTick -> processDueDeliveries -> maintainAdvancedSchedulesAt"
+        "startDeliveryScheduler -> runDeliverySchedulerTick -> processDueDeliveries -> maintainAdvancedSchedulesAt -> runAdvancedSchedulePass"
       ]
     },
     "previewImport": {
