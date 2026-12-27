@@ -64,11 +64,11 @@ func notificationSourceOf(id string, raw []byte) (domain.Notification, error) {
 }
 
 type notificationRow struct {
-	listed   int // the place on the page, from 1
-	cursor   contentCursor
-	item     domain.Notification
-	judged   bool
-	rejected bool
+	listed int // the place on the page, from 1
+	cursor contentCursor
+	item   domain.Notification
+	judged bool
+	raw    []byte
 }
 
 // readNotificationPage reads rows of the page and, on request, all unread rows
@@ -81,9 +81,9 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 		return nil, 0, nil, err
 	}
 	statement := rows.prefix + "SELECT ROW_NUMBER() OVER (ORDER BY p.created_at DESC,p.id DESC) AS listed,p.id,p.created_at,p.judged,p.data FROM (SELECT n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open() + " ORDER BY n.created_at DESC,n.id DESC LIMIT ?) p"
-	original, originalArgs := statement, slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	var keySQL string
+	var bindings []any
 	if keys {
-		// Limit by owner and cursor before testing bodies and issue access.
 		// Keep rejected positions so a short window proves exhaustion.
 		window := NotificationQuery{Workspace: q.Workspace, UserID: q.UserID, Cursor: q.Cursor,
 			IncludeSnoozed: true, IncludeArchived: true, IncludeDeleted: true}
@@ -96,61 +96,78 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 			// MySQL otherwise scans the workspace primary key and sorts the owner's rows.
 			table += " FORCE INDEX (content_owner_idx)"
 		}
-		statement = rows.prefix + `SELECT ROW_NUMBER() OVER (ORDER BY k.created_at DESC,k.id DESC) AS listed,
+		keySQL = rows.prefix + `SELECT ROW_NUMBER() OVER (ORDER BY k.created_at DESC,k.id DESC) AS listed,
 			k.id,k.created_at,` + notificationJudged + `,CASE WHEN ` + where + rows.open() + ` THEN n.data END AS data
 			FROM (SELECT n.workspace_key,n.kind,n.resource_id,n.id,n.created_at
 				FROM ` + table + ` WHERE ` + keyWhere + `
-				ORDER BY n.created_at DESC,n.id DESC LIMIT ?) k
+				ORDER BY n.created_at DESC,n.id DESC LIMIT ? OFFSET ?) k
 			JOIN workspace_content_records n ON n.workspace_key=k.workspace_key AND n.kind=k.kind
 				AND n.resource_id=k.resource_id AND n.id=k.id` + rows.join
-		args = slices.Concat(rows.prefixArgs, args, rows.args, keyArgs, []any{q.pageSize() + 1})
-	} else {
-		args = originalArgs
+		bindings = slices.Concat(rows.prefixArgs, args, rows.args, keyArgs)
 	}
-	if count {
-		where, unreadArgs := s.notificationWhere(q, "readAt")
-		statement += " UNION ALL SELECT 0,n.id,n.created_at," + notificationJudged + "," + notificationSource + rows.from + where + rows.open()
-		args = slices.Concat(args, unreadArgs, rows.args)
+	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	// Allow one rejection in three, then one larger window before falling back.
+	first := (3*size + 1) / 2
+	for attempt, width := range [...]int{first, 2 * size, 0} {
+		query, values := statement, args
+		if keys && width > 0 {
+			query, values = keySQL, append(bindings, width, attempt*first)
+		}
+		if count && attempt == 0 {
+			where, unreadArgs := s.notificationWhere(q, "readAt")
+			query += " UNION ALL SELECT 0,n.id,n.created_at," + notificationJudged + "," + notificationSource + rows.from + where + rows.open()
+			values = slices.Concat(values, unreadArgs, rows.args)
+		}
+		batch, scanned, n, other, err := s.scanNotificationPage(ctx, query, values)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		if attempt == 0 {
+			unread, sources = n, other
+		}
+		if !keys || width == 0 {
+			page = batch
+			break
+		}
+		page = append(page, batch[:min(len(batch), size-len(page))]...)
+		if len(page) == size || scanned < width {
+			break
+		}
 	}
-	page, unread, sources, err = s.scanNotificationPage(ctx, q.UserID, statement, args)
-	if err != nil || !keys {
-		return
-	}
-	// Fall back once, from the original cursor, to preserve the spare rows
-	// and the exact source-check budget. The unread branch already ran.
-	if len(page) == q.pageSize()+1 && slices.ContainsFunc(page, func(row notificationRow) bool { return row.rejected || row.judged }) {
-		page, _, _, err = s.scanNotificationPage(ctx, q.UserID, original, originalArgs)
-	} else {
-		page = slices.DeleteFunc(page, func(row notificationRow) bool { return row.rejected })
+	// Keep exactly the original source budget, including the spare rows.
+	for i := range page {
+		if page[i].item, err = decodeListedNotification(page[i].raw, q.UserID); err != nil {
+			return nil, 0, nil, err
+		}
+		page[i].raw = nil
 	}
 	return
 }
 
-func (s *SQLiteStore) scanNotificationPage(ctx context.Context, owner, statement string, args []any) (page []notificationRow, unread int, sources []domain.Notification, err error) {
+func (s *SQLiteStore) scanNotificationPage(ctx context.Context, statement string, args []any) (page []notificationRow, scanned, unread int, sources []domain.Notification, err error) {
 	result, err := s.db.QueryContext(ctx, statement, args...)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, 0, nil, err
 	}
 	defer result.Close()
 	for result.Next() {
 		var row notificationRow
 		var raw []byte
 		if err := result.Scan(&row.listed, &row.cursor.ID, &row.cursor.Date, &row.judged, &raw); err != nil {
-			return nil, 0, nil, err
+			return nil, 0, 0, nil, err
 		}
 		if row.listed > 0 {
-			if raw == nil {
-				row.rejected = true
-			} else if row.item, err = decodeListedNotification(raw, owner); err != nil {
-				return nil, 0, nil, err
+			scanned++
+			if raw != nil {
+				row.raw = raw
+				page = append(page, row)
 			}
-			page = append(page, row)
 		} else if !row.judged {
 			unread++
 		} else {
 			source, err := notificationSourceOf(row.cursor.ID, raw)
 			if err != nil {
-				return nil, 0, nil, err
+				return nil, 0, 0, nil, err
 			}
 			sources = append(sources, source)
 		}
@@ -158,7 +175,7 @@ func (s *SQLiteStore) scanNotificationPage(ctx context.Context, owner, statement
 	// A union keeps no order. The database's own is kept, because the cursor
 	// is compared there: it can sort IDs in another way than Go.
 	slices.SortFunc(page, func(a, b notificationRow) int { return a.listed - b.listed })
-	return page, unread, sources, result.Err()
+	return page, scanned, unread, sources, result.Err()
 }
 
 func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
