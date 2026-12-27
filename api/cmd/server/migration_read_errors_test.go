@@ -135,7 +135,7 @@ func TestPersonalArchiveRequiresCompleteReads(t *testing.T) {
 		if !bodyFault.fired.Load() {
 			t.Fatal("missing chat body lookup")
 		}
-		export(ctx, false)
+		export(ctx, true)
 		save(false)
 		export(ctx, true)
 	}

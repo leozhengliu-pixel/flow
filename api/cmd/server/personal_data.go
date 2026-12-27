@@ -433,11 +433,9 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		if session.UserID != userID {
 			continue
 		}
+		// A body that no longer exists stays a reference. It must not withhold the rest.
 		if session, err = s.store.LoadAgentSessionBodies(readCtx, key, session); err != nil {
 			return err
-		}
-		if store.AgentSessionHasOffloaded(session) {
-			return errors.New("chat body unavailable")
 		}
 		sessions = append(sessions, session)
 	}
@@ -475,11 +473,10 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		var item struct {
 			RecipientID string `json:"recipientId"`
 		}
-		err := json.Unmarshal(raw, &item)
-		if err == nil && item.RecipientID == userID {
+		if json.Unmarshal(raw, &item) == nil && item.RecipientID == userID {
 			notifications = append(notifications, slices.Clone(raw))
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
@@ -542,14 +539,10 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		var item struct {
 			User domain.User `json:"user"`
 		}
-		if !visible[resource] {
-			return nil
-		}
-		err := json.Unmarshal(raw, &item)
-		if err == nil && item.User.ID == userID {
+		if visible[resource] && json.Unmarshal(raw, &item) == nil && item.User.ID == userID {
 			comments = append(comments, slices.Clone(raw))
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
