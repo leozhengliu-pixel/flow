@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"flow/api/internal/coding"
-
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -207,13 +206,12 @@ func (s *server) codingRuntimeGetHarnessState(w http.ResponseWriter, r *http.Req
 		return
 	}
 	reader, _, size, err := s.objectStore.Open(r.Context(), key)
-	var missing *types.NoSuchKey
-	if errors.Is(err, fs.ErrNotExist) || errors.As(err, &missing) {
-		w.WriteHeader(http.StatusNoContent) // nothing saved yet
+	if _, missing := errors.AsType[*types.NoSuchKey](err); err != nil && !missing && !errors.Is(err, fs.ErrNotExist) {
+		writeError(w, http.StatusServiceUnavailable, "Could not load saved harness state")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "Could not load saved harness state")
+		w.WriteHeader(http.StatusNoContent) // nothing saved yet
 		return
 	}
 	defer reader.Close()
