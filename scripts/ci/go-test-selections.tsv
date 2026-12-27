@@ -2427,6 +2427,9 @@ dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
 dialect	./internal/store	TestCycleHeadersIgnoreBodies
+dialect	./internal/store	TestCycleHistoryConcurrentCreation
+dialect	./internal/store	TestCycleHistoryFreshWorkspace
+dialect	./internal/store	TestCycleHistoryKeyReuse
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle
 dialect	./internal/store	TestDefaultViewerNoSQLOrWork
