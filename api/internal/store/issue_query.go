@@ -357,6 +357,12 @@ func issueAccessFromPolicy(data domain.Bootstrap, userID, role string) IssueReco
 	return IssueRecordAccess{UserID: userID, WorkspaceID: data.Workspace.ID, Admin: admin && len(visible) == active, WorkspaceAdmin: admin, VisibleTeamIDs: visible, ArchivedTeamIDs: ArchivedTeamIDs(data)}
 }
 
+// With few distinct parents MySQL can read the workspace at every level.
+// rewriteSQL adds the parent index hint only to this recursive join.
+const sharedIssueChild = "FROM shared_issues parent CROSS JOIN issue_records child"
+const sharedIssueChildJoin = sharedIssueChild + " WHERE"
+const mysqlSharedIssueChildJoin = sharedIssueChild + mysqlIssueParentIndex + " WHERE"
+
 func issueAccessCTE(query IssueRecordQuery) (string, []any) {
 	access := query.Access
 	if access == nil || access.Admin {
@@ -370,7 +376,7 @@ func issueAccessCTE(query IssueRecordQuery) (string, []any) {
 	// and is an inner join elsewhere.
 	prefix := `WITH RECURSIVE shared_issues(id) AS (
 	 SELECT p.issue_id FROM issue_permission_records p WHERE ` + grant + `
-	 UNION SELECT child.id FROM shared_issues parent CROSS JOIN issue_records child WHERE child.workspace_key=? AND child.parent_id=parent.id
+	 UNION SELECT child.id ` + sharedIssueChildJoin + ` child.workspace_key=? AND child.parent_id=parent.id
 	) `
 	return prefix, append(grantArgs, query.Workspace)
 }

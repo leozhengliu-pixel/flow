@@ -192,7 +192,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "c6b538a753b2fa4abb3885260af09cad914c71a540fd455b2d97c7dce2ed5b1c",
-		"issue_query.go":         "7fa7f8c979f9c71121c2b4f606c9c2be1f56f8013a6b54a5e17d5fd5a65dca58",
+		"issue_query.go":         "6058f6d3749775f57ae71eea4c5ef2a49a600d0e48d49f1e8580a1f3a7741764",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -268,7 +268,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "50f9563481b04d61cdd4a9a10169630f44d6344e1211bdc0aec11ad049330349",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "45e67c80ed543f8519cd03c82f6cf5d748f5fd03d9382ff4fc6d27e4a72a5ff5",
-		"database.go":                                         "04cac519c641c044e12647761650fbe6687190dc4e090c861ce71ddd2827f322",
+		"database.go":                                         "dd12a26de5241498c28b71866d5c90026607a338ba5bd03302c1c150fa216a0f",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
