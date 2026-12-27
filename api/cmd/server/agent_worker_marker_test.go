@@ -51,6 +51,8 @@ func TestWorkerLoopRequiresWriteMarker(t *testing.T) {
 				if listedRunTools(t, h.handler, token)[name] == nil {
 					t.Fatal("missing connector tool")
 				}
+				// The first request reads and stores the loop's output contract in the background.
+				h.s.loopContractFor(t.Context(), workspace, loop)
 
 				var marker, injected atomic.Bool
 				repo.SetWriteCommitForTesting(t, false, func() error {
