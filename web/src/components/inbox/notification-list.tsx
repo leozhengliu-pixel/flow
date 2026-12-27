@@ -90,9 +90,9 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     }}>
     <InboxNotificationRow
       {...rowActions}
-      notification={notification}
+      notification={pending?.[notification.id] === 'open' ? { ...notification, read: true } : notification}
       active={selectedId === notification.id}
-      disabled={Boolean(pending?.[notification.id])}
+      disabled={Boolean(pending?.[notification.id] && pending[notification.id] !== 'open')}
       pending={Boolean(pending?.[notification.id])}
       onMoveFocus={moveFocus}
       onFocus={(focused) => {

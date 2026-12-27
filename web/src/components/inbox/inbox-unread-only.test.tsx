@@ -806,3 +806,42 @@ it('returns through the phone header and opens another notification', async () =
   fireEvent.click(row('Bravo'))
   expect(screen.getByTestId('issue-detail')).toHaveTextContent('Bravo')
 })
+
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+const writes = vi.mocked(updateInboxNotification)
+
+it.each(['u', 'Delete'])('keeps the explicit %s when returning to a row with an outstanding receipt', async key => {
+  let finish!: (result: Notification) => void
+  writes.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockImplementation(async (id, input) => ({
+      ...unread.find(item => item.id === id)!, updatedAt: READ_AT,
+      readAt: input.read === false ? undefined : READ_AT, deletedAt: input.deleted ? READ_AT : undefined,
+    }))
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  press('ArrowDown')
+  await act(async () => {})
+  press(titles()[0] === 'Alpha' ? 'ArrowUp' : 'ArrowDown')
+  expect(row('Alpha')).toHaveFocus()
+  press(key)
+  const expected = key === 'u' ? 'false' : undefined
+  expect(queryRow('Alpha')?.dataset.read).toBe(expected)
+  await act(async () => finish({ ...unread[0], updatedAt: READ_AT, readAt: READ_AT }))
+  expect(queryRow('Alpha')?.dataset.read).toBe(expected)
+  expect(writes.mock.calls).toEqual([['n-1', { read: true }], ['n-2', { read: true }], ['n-1', key === 'u' ? { read: false } : { deleted: true }]])
+})
+
+it.each(['Delete', 'Backspace', 'h', 'u'])('handles %s immediately after moving to an unread notification', async key => {
+  let finish!: (result: Notification) => void
+  writes.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  renderInbox()
+  await screen.findByText('Alpha')
+  act(() => row('Alpha').focus())
+  press('ArrowDown')
+  expect(press(key)).toBe(false)
+  expect(writes).toHaveBeenCalledTimes(1)
+  await act(async () => finish({ ...unread[1], readAt: READ_AT }))
+  if (key === 'h') expect(screen.getByRole('textbox', { name: 'Snooze time' })).toBeVisible()
+  else expect(writes.mock.calls).toEqual([['n-2', { read: true }], ['n-2', key === 'u' ? { read: false } : { deleted: true }]])
+})

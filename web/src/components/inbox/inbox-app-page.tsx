@@ -254,7 +254,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     }
     return {
     setRead: async (id, read) => {
-      applied(await updateInboxNotification(id, { read }))
+      const updated = await updateInboxNotification(id, { read })
+      return () => applied(updated)
     },
     delete: async id => {
       applied(await updateInboxNotification(id, { deleted: true }))

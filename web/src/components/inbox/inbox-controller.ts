@@ -3,10 +3,10 @@ import { useLatestRef } from '@/hooks/use-latest-ref'
 
 import type { InboxNotificationRowData, InboxSnoozePreset } from './notification-row'
 
-export type InboxMutationKind = 'read' | 'delete' | 'snooze' | 'favorite'
+export type InboxMutationKind = 'open' | 'read' | 'delete' | 'snooze' | 'favorite'
 
 export interface InboxPersistenceAdapter {
-  setRead: (id: string, read: boolean) => Promise<void>
+  setRead: (id: string, read: boolean) => Promise<void | (() => void)>
   delete: (id: string) => Promise<void>
   snooze: (id: string, preset: InboxSnoozePreset) => Promise<void>
   setFavorite: (id: string, favorite: boolean) => Promise<void>
@@ -31,6 +31,7 @@ export function useInboxController(options: InboxControllerOptions) {
   const [pending, setPending] = useState<Record<string, InboxMutationKind | undefined>>({})
   const [error, setError] = useState<InboxMutationError | null>(null)
   const retryRef = useRef<null | (() => Promise<void>)>(null)
+  const writes = useRef(new Map<string, ReturnType<InboxPersistenceAdapter['setRead']>>())
   const latestRef = useLatestRef(notifications)
 
   const commit = useCallback((items: InboxNotificationRowData[]) => {
@@ -51,7 +52,7 @@ export function useInboxController(options: InboxControllerOptions) {
     kind: InboxMutationKind,
     optimistic: (items: InboxNotificationRowData[]) => InboxNotificationRowData[],
     rollback: (items: InboxNotificationRowData[]) => InboxNotificationRowData[],
-    persist: () => Promise<void>,
+    persist: () => ReturnType<InboxPersistenceAdapter['setRead']>,
   ) => {
     const previousSelected = selectedId
     setPendingFor(id, kind)
@@ -59,13 +60,21 @@ export function useInboxController(options: InboxControllerOptions) {
     commit(optimistic(latestRef.current))
 
     const attempt = async () => {
+      if ((kind === 'delete' || kind === 'snooze') && previousSelected === id) onSelectedIdChange(null)
+      // Serialize writes per row. Only the latest action can publish a response or roll back.
+      const prior = writes.current.get(id)
+      const write = prior ? prior.then(persist, persist) : persist()
+      writes.current.set(id, write)
       try {
-        await persist()
+        const apply = await write
+        if (writes.current.get(id) !== write) return
+        apply?.()
         retryRef.current = null
         setError(null)
       } catch (cause) {
+        if (writes.current.get(id) !== write) return
         commit(rollback(latestRef.current))
-        if (kind !== 'read') onSelectedIdChange(previousSelected)
+        if (kind !== 'read' && kind !== 'open') onSelectedIdChange(previousSelected)
         const nextError = {
           id,
           kind,
@@ -79,7 +88,10 @@ export function useInboxController(options: InboxControllerOptions) {
         }
         throw cause
       } finally {
-        setPendingFor(id)
+        if (writes.current.get(id) === write) {
+          writes.current.delete(id)
+          setPendingFor(id)
+        }
       }
     }
     await attempt()
@@ -88,18 +100,16 @@ export function useInboxController(options: InboxControllerOptions) {
   const actions = useMemo(() => ({
     open: (notification: InboxNotificationRowData) => {
       onSelectedIdChange(notification.id)
-      if (!notification.read) {
-        void run(notification.id, 'read', items => patchItem(items, notification.id, { read: true }), items => patchItem(items, notification.id, { read: notification.read }), () => persistence.setRead(notification.id, true)).catch(() => undefined)
+      if (!notification.read && !writes.current.has(notification.id)) {
+        void run(notification.id, 'open', items => patchItem(items, notification.id, { read: true }), items => patchItem(items, notification.id, { read: notification.read }), () => persistence.setRead(notification.id, true)).catch(() => undefined)
       }
     },
     close: () => onSelectedIdChange(null),
     setRead: (notification: InboxNotificationRowData, read: boolean) => run(notification.id, 'read', items => patchItem(items, notification.id, { read }), items => patchItem(items, notification.id, { read: notification.read }), () => persistence.setRead(notification.id, read)),
     delete: (notification: InboxNotificationRowData) => run(notification.id, 'delete', items => items.filter(item => item.id !== notification.id), items => restoreItem(items, notification, notifications.findIndex(item => item.id === notification.id)), async () => {
-      if (selectedId === notification.id) onSelectedIdChange(null)
       await persistence.delete(notification.id)
     }),
     snooze: (notification: InboxNotificationRowData, preset: InboxSnoozePreset) => run(notification.id, 'snooze', items => items.filter(item => item.id !== notification.id), items => restoreItem(items, notification, notifications.findIndex(item => item.id === notification.id)), async () => {
-      if (selectedId === notification.id) onSelectedIdChange(null)
       await persistence.snooze(notification.id, preset)
     }),
     setFavorite: (notification: InboxNotificationRowData, favorite: boolean) => run(notification.id, 'favorite', items => patchItem(items, notification.id, { favorite }), items => patchItem(items, notification.id, { favorite: notification.favorite }), () => persistence.setFavorite(notification.id, favorite)),
