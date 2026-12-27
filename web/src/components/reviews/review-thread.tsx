@@ -1,6 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, ArrowUp, ChevronsUpDown, CircleCheck, LoaderCircle, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { MentionBody } from "@/components/editor/mentions/mention-body";
 import { UserAvatar } from "@/components/ui/user-avatar";
@@ -22,12 +22,14 @@ type SuggestionTarget = { path: string; line: number; content?: string };
 export function ReviewThread({
   review,
   thread,
+  reveal,
   originalLine,
   viewer,
   onReload,
 }: {
   review: CodeReview;
   thread: ReviewThreadModel;
+  reveal?: () => void;
   /** The person replying (shown next to the reply box). */
   viewer?: Pick<User, "id" | "displayName" | "avatarUrl">;
   /** The commented line's current content, shown as the removed side of suggestions. */
@@ -36,6 +38,12 @@ export function ReviewThread({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(!thread.resolved);
+  if (reveal && !expanded) setExpanded(true);
+  useEffect(() => {
+    if (!reveal) return;
+    const frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [reveal]);
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const comments = [thread.root, ...thread.replies];
