@@ -27,6 +27,7 @@ type toolCallLimiter struct {
 }
 
 type toolCallSlotKey struct{}
+type publicToolSlotKey struct{}
 
 func newToolCallLimiter(limit int) *toolCallLimiter {
 	if limit <= 0 {
@@ -43,6 +44,7 @@ func toolCallConcurrencyFromEnv() int {
 	return limit
 }
 
+var errPublicReadTimeout = &toolBusyError{cause: context.DeadlineExceeded, message: "The tool timed out. Please retry."}
 var errToolSlotBusy = errors.New("The server is busy with other tool calls, retry in a moment")
 
 // acquire bounds only the wait for a slot. Nested calls reuse the slot
@@ -74,6 +76,8 @@ func (l *toolCallLimiter) acquire(ctx context.Context) (context.Context, func(),
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		expired = timer.C
+	} else if ctx.Value(publicToolSlotKey{}) != nil {
+		expired = time.After(time.Minute)
 	}
 	select {
 	case <-expired:
@@ -81,6 +85,9 @@ func (l *toolCallLimiter) acquire(ctx context.Context) (context.Context, func(),
 	case l.slots <- struct{}{}:
 		return take()
 	case <-ctx.Done():
+		if context.Cause(ctx) == errPublicReadTimeout {
+			return ctx, func() {}, errToolSlotBusy
+		}
 		return ctx, func() {}, ctx.Err()
 	}
 }
