@@ -586,21 +586,6 @@ type pulseSelection struct {
 	viewer                         string
 }
 
-// LoadUnreadFeed only loads rule inputs if a newer update from someone else
-// exists. The sidebar does not need search, engagement or source details.
-func (r *PulseRead) LoadUnreadFeed(ctx context.Context, since time.Time, viewer string) error {
-	if r.Snapshot == nil {
-		return errMetadataLogicalClosed
-	}
-	if r.source == nil {
-		return nil
-	}
-	if err := r.index(ctx, &pulseSelection{since: since, viewer: viewer, sidebar: true, eager: true, compare: ComparePulseRecent}); err != nil || len(r.Snapshot.Recent) == 0 {
-		return err
-	}
-	return r.sources(ctx, true)
-}
-
 func (r *PulseRead) mentionHandles(ctx context.Context) (map[string]string, error) {
 	// Handles are the only user fields used by PulseMentions.
 	handles := map[string]string{}
@@ -754,7 +739,7 @@ func (r *PulseRead) index(ctx context.Context, p *pulseSelection) error {
 	} else {
 		slices.SortFunc(r.Snapshot.Recent, ComparePulseRecent)
 	}
-	if p.eager && !p.sidebar {
+	if p.eager {
 		r.Snapshot.Popular = slices.Clone(r.Snapshot.Recent)
 		slices.SortFunc(r.Snapshot.Popular, ComparePulsePopular)
 	}

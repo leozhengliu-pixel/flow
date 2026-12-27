@@ -197,7 +197,7 @@ func TestScaleHotPulseUnreadEmptySkipsSources(t *testing.T) {
 			t.Fatal(key, found, err)
 		}
 		defer read.Close()
-		if err := read.LoadUnreadFeed(t.Context(), time.Time{}, "viewer"); err != nil {
+		if _, err := read.LoadFeedPage(t.Context(), "", nil, time.Time{}, "viewer"); err != nil {
 			t.Fatal(err)
 		}
 		snapshot := read.Snapshot
@@ -249,7 +249,7 @@ func TestScaleHotPulseUnreadSkipsOldAndOwnUpdates(t *testing.T) {
 	t.Cleanup(read.Close)
 	limit := view.metadataResidency.work.limit
 	view.metadataResidency.work.limit = 512 << 10
-	if err := read.LoadUnreadFeed(ctx, now.Add(-time.Hour), viewer.ID); err != nil {
+	if _, err := read.LoadFeedPage(ctx, "", nil, now.Add(-time.Hour), viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 	if len(read.Snapshot.Projects) != 0 || len(read.Snapshot.Recent) != 0 {
@@ -262,12 +262,18 @@ func TestScaleHotPulseUnreadSkipsOldAndOwnUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if err := read.LoadUnreadFeed(ctx, now.Add(-90*time.Minute), viewer.ID); err != nil {
+	if _, err := read.LoadFeedPage(ctx, "", nil, now.Add(-90*time.Minute), viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 	entries := read.Snapshot.Recent
-	if len(entries) != 1 || entries[0].ItemID() != "initiative:mention" || !slices.Equal(entries[0].Mentions, []string{viewer.ID}) {
-		t.Fatalf("unread entries = %+v", entries)
+	if len(entries) != 1 || entries[0].ItemID() != "initiative:mention" || entries[0].Mentions != nil {
+		t.Fatalf("unread candidates before mention lookup = %+v", entries)
+	}
+	if err := read.LoadMentions(ctx, entries[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(entries[0].Mentions, []string{viewer.ID}) {
+		t.Fatalf("unread mentions = %v", entries[0].Mentions)
 	}
 	if read.Snapshot.Popular != nil || !slices.Equal(read.Snapshot.Projects[0].TeamIDs, []string{"team"}) ||
 		!slices.Equal(read.Snapshot.Initiatives[0].ProjectIDs, []string{"project"}) {
