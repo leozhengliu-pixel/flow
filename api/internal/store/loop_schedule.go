@@ -49,6 +49,8 @@ func (r *LoopScheduleRead) Close() {
 	}
 }
 
+const LoopScheduleConfigFields = "startDate starting interval unit time weekdays timezone"
+
 // BeginLoopScheduleRead selects schedule, event, or event-probe inputs from
 // the same physical/default installed registry as WorkspaceMetadataFields.
 func (s *SQLiteStore) BeginLoopScheduleRead(ctx context.Context, workspace, mode string) (_ *LoopScheduleRead, found bool, err error) {
@@ -117,7 +119,7 @@ func (s *SQLiteStore) BeginLoopScheduleRead(ctx context.Context, workspace, mode
 		}
 		loop := domain.Loop{}
 		fields := "ID Enabled Status TriggerType CreatedAt NextRunAt"
-		configFields := "startDate starting interval unit time weekdays timezone"
+		configFields := LoopScheduleConfigFields
 		if mode == "event" {
 			fields = "ID Enabled Status TriggerType TeamID TeamAccess Level TrustedSourceKeys"
 			configFields = "event action includeCreated value filters filter filterField filterOperator filterValue teamIds"

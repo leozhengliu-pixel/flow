@@ -37,6 +37,10 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	if loop == nil {
 		return domain.LoopRun{}, errNotFound
 	}
+	if !trigger.scheduleNext.IsZero() && (loop.TriggerType != "schedule" || !loopLive(*loop) ||
+		loop.NextRunAt == nil || !loop.NextRunAt.Equal(trigger.scheduleNext) || loopScheduleKey(*loop) != trigger.scheduleConfig) {
+		return domain.LoopRun{}, errConflict
+	}
 	if err := s.loopRunnable(data, *loop); err != nil {
 		return domain.LoopRun{}, err
 	}
@@ -101,6 +105,9 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 			item := loopByID(data, loopID)
 			if item == nil {
 				return errNotFound
+			}
+			if !trigger.scheduleNext.IsZero() && (item.NextRunAt == nil || !item.NextRunAt.Equal(trigger.scheduleNext)) {
+				return errConflict
 			}
 			version := ensureLoopVersion(data, item)
 			run.VersionID, run.Version = version.ID, version.Version

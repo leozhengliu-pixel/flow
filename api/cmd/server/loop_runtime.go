@@ -53,6 +53,9 @@ type loopTrigger struct {
 	// ScheduledAt is the occurrence a schedule trigger starts (its scheduled
 	// time, which may be earlier than now).
 	ScheduledAt time.Time
+	// The tick advances NextRunAt before starting this occurrence.
+	scheduleNext   time.Time
+	scheduleConfig string
 	// Occurrence is the run's occurrence (LoopRun.Occurrence).
 	Occurrence string
 }
@@ -1496,6 +1499,17 @@ func loopSystemPrompt(data domain.Bootstrap, loop domain.Loop, trigger loopTrigg
 	return prompt.String()
 }
 
+func loopScheduleKey(loop domain.Loop) string {
+	config := map[string]any{}
+	for _, key := range strings.Fields(store.LoopScheduleConfigFields) {
+		if value, ok := loop.TriggerConfig[key]; ok {
+			config[key] = value
+		}
+	}
+	raw, _ := json.Marshal(normalizeLoopTriggerConfig("schedule", config))
+	return string(raw)
+}
+
 // runDueLoops starts scheduled loops whose next run time has passed.
 func (s *server) runDueLoops(workspace string, now time.Time) {
 	read, ok, err := s.store.BeginLoopScheduleRead(context.Background(), workspace, "schedule")
@@ -1512,10 +1526,11 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 			continue
 		}
 		next := loop.NextRunAt
-		if !s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now), &loop) || next == nil {
+		advance := nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now)
+		if !s.setLoopNextRun(workspace, loop.ID, advance, &loop) || next == nil {
 			continue
 		}
-		trigger := loopTrigger{Kind: "schedule", ScheduledAt: *next}
+		trigger := loopTrigger{Kind: "schedule", ScheduledAt: *next, scheduleNext: advance, scheduleConfig: loopScheduleKey(loop)}
 		_, err = s.startLoopRun(context.Background(), workspace, loop.ID, trigger, "")
 		if !store.MayHaveCommitted(err) && (errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) ||
 			errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, store.ErrLoopStartChanged)) {
