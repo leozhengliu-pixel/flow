@@ -105,7 +105,7 @@ function escapeUrl(value: string) {
 /** What markdown and plain-text projections carry: people as `@name`, everything else as `[label](path)` (just the label without a path). */
 export function mentionMarkdown(attrs: Partial<MentionAttrs>) {
   const label = String(attrs.label ?? '')
-  if ((attrs.mentionType ?? 'user') === 'user') return `@${label}`
+  if (!attrs.href && (attrs.mentionType ?? 'user') === 'user') return `@${label}`
   return attrs.href ? `[${escapeLabel(label)}](${escapeUrl(String(attrs.href))})` : label
 }
 
@@ -189,6 +189,7 @@ export type MentionConversionOptions = {
    * that read as a bare reference (the URL, the identifier or the resource's title, which is what a person's editor keeps).
    */
   anyText?: boolean
+  preserveLinks?: boolean
 }
 
 export type MentionConversion = { content: JSONContent; changed: boolean; unresolved: AgentEntityTarget[] }
@@ -270,7 +271,8 @@ export function convertMentionLinks(content: JSONContent, data: BootstrapData | 
         const target = run.href ? linkMentionTarget(data, run.href, text, options.anyText) : undefined
         if (target) {
           if (needsFetch(target)) unresolved.push(target)
-          output.push(mentionNode(mentionAttrsForTarget(data, target, target.kind === 'review' ? undefined : relativeHref(run.href))))
+          const attrs = mentionAttrsForTarget(data, target, target.kind === 'review' ? undefined : relativeHref(run.href))
+          output.push(mentionNode(options.preserveLinks ? { ...attrs, href: run.href, label: text } : attrs))
           changed = true
           continue
         }
