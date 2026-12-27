@@ -1752,6 +1752,7 @@ export class FlowApi {
   /**
    * `DELETE /api/issues/{id}`
    * Delete an issue
+   * Moves the issue and editable sub-issues to trash. Use subIssues=keep to detach direct children instead. For a selection, the web app sends issueIds and expectedVersions to the internal POST /api/issue-records/batch/delete route. Each version must match exactly. A mismatch returns 409 with staleIds and leaves the whole selection intact.
    */
   deleteIssuesId(request: DeleteIssuesIdRequest, options?: RequestOptions): Promise<void> {
     return this.transport.request({ method: "DELETE", path: "/api/issues/{id}", pathParams: request.path, expect: 'none', ...options })

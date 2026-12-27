@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
@@ -487,4 +488,17 @@ describe('paged explorer row sources', () => {
     expect(rows(page, { ...settings, reviews: [review] as never })[0].pullRequestLifecycle).toBe('open')
     expect(rows(page, { ...settings, reviews: [{ ...review, status: 'merged' }] as never })[0].pullRequestLifecycle).toBe('merged')
   })
+
+it('refuses an oversized deletion before reading or writing any issue', async () => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const read = vi.spyOn(api, 'fetchIssueRecord')
+  const onDeleteIssues = vi.fn()
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: Array.from({ length: 1001 }, (_, i) => String(i)),
+      data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues })
+    expect(onDeleteIssues).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1,000'))
+  } finally { confirm.mockRestore(); error.mockRestore(); read.mockRestore() }
 })

@@ -441,6 +441,23 @@ describe('server-backed issue groups', () => {
     expect(screen.getByText('New detail')).toBeVisible()
   })
 
+  it('does not reopen a removed first preview while its page reloads', async () => {
+    const issue = makeIssue({ state: backlog })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const open = vi.fn()
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], hasMore: false, total: 1 })
+    const view = (id?: string) => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }}
+      activeIssueId={id} keyboardPreview onOpenIssueRecord={open}/></I18nProvider>
+    const { rerender } = render(view())
+    await waitFor(() => expect(open).toHaveBeenCalledOnce())
+    rerender(view(issue.id))
+    open.mockClear()
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: [issue.id] } })) })
+    rerender(view())
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('selects the newest row and excludes a removal during the group read', async () => {
     const issue = makeIssue({ version: 2, state: backlog })
     const gone = makeIssue({ id: 'gone', state: backlog })

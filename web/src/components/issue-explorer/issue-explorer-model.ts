@@ -1,6 +1,6 @@
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
-import { abortableDelay, currentReadSession } from '@/lib/api-client'
+import { abortableDelay, ApiError, currentReadSession } from '@/lib/api-client'
 import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
@@ -468,21 +468,37 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
   return [...changes].map(([estimate, ids]) => ({ ids, estimate }))
 }
 
-export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined, onGone?: (id: string) => T) {
   const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal])
   const deadline = abortableDelay(30_000, signal).then(() => { throw new Error('Issue read timed out') })
   const load = async () => {
     const results: T[] = []
     for (let i = 0; i < ids.length; i += 6) {
       signal.throwIfAborted()
-      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)))))
+      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => {
+        try { return pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)) }
+        catch (error) { if (onGone && error instanceof ApiError && error.status === 404) return onGone(id); throw error }
+      })))
     }
     return results
   }
   return Promise.race([load(), deadline]).finally(() => timer.abort())
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
+const confirming = new WeakSet<AbortSignal>()
+type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
+export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
+  const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
+  if (!versions.size || confirming.has(session)) return null
+  if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
+  confirming.add(session)
+  try {
+    const accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
+    return accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null
+  } finally { confirming.delete(session) }
+}
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
   subscribersLoaded?: boolean
@@ -492,13 +508,11 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
   issuesById: Map<string, Issue>
   onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
-  onDeleteIssues?: (ids: string[]) => Promise<void>
+  deleteRows?: MyIssuesRowData[]
+  onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
-  if (action === 'delete') {
-    if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
-    return
-  }
+  if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
