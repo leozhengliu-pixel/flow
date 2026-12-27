@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -309,4 +310,52 @@ func TestRealtimeSummaryResetAfterFrameRefusal(t *testing.T) {
 	if budget.peak.Load() != budget.limit || flushes != 1 || strings.Count(rec.Body.String(), "workspace.resync_required") != 1 || !strings.Contains(rec.Body.String(), `"cursor":"0"`) {
 		t.Fatalf("expected one flushed reset at the original cursor, got %d flushes", flushes)
 	}
+}
+
+func TestRealtimeProjectSessionReadFailure(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws := p.data.Workspace
+	task := peerProjectTask(t, p, p.data.Teams[0].ID, p.data.Viewer.ID)
+	session := peerTaskSession(t, p.repository, task)
+	if err := p.peer.store.ReloadPeerWorkspace(t.Context(), ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	r := scaleRequest(ws.URLKey, p.data.Viewer)
+	event := domain.RealtimeEvent{ID: "project-progress", Type: "coding_session.updated", AggregateID: session.ID, Payload: []byte("{}")}
+	check := func(t *testing.T, r *http.Request, wantVisible bool, failed func(error) bool) {
+		t.Helper()
+		_, visible, err := p.peer.legacyPagedRealtimeEvent(r, event)
+		if visible != wantVisible || errors.Is(err, store.ErrAuthForbidden) || (failed == nil && err != nil) || (failed != nil && !failed(err)) {
+			t.Fatalf("session visibility = %v, read error = %v", visible, err)
+		}
+	}
+	check(t, r, true, nil)
+	t.Run("database", func(t *testing.T) {
+		check(t, r.WithContext(interruptStoreLookup(t, r.Context(), "ReadAgentTaskResource")), false, databaseReadUnavailable)
+	})
+
+	t.Run("memory", func(t *testing.T) {
+		repo := p.peer.store
+		release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		check(t, r, false, func(err error) bool { return errors.Is(err, store.ErrMetadataWorkBudget) })
+
+		stream := r.Clone(store.WithStreamWorkspace(r.Context(), ws.URLKey, ws.ID))
+		stream.URL.RawQuery += "&issues=paged&sync=2&workspaceId=" + ws.ID
+		stream = stream.WithContext(context.WithValue(stream.Context(), realtimeSessionKey{}, &realtimeSession{workspaceID: ws.ID}))
+		stream = p.peer.attachSyncStream(stream, ws.ID, 0)
+		state := stream.Context().Value(syncV2StreamKey{}).(*syncV2Stream)
+		w := httptest.NewRecorder()
+		if p.peer.writeSyncV2Batch(w, stream, state, []domain.RealtimeEvent{event}) ||
+			!strings.Contains(w.Body.String(), "retry:") || strings.Count(w.Body.String(), "workspace.resync_required") != 1 ||
+			strings.Contains(w.Body.String(), event.ID) || strings.Contains(w.Body.String(), session.ID) {
+			t.Fatal("expected a retry and a reset without session data")
+		}
+	})
+	check(t, r, true, nil)
+	event.AggregateID = "missing"
+	check(t, r, false, nil)
 }

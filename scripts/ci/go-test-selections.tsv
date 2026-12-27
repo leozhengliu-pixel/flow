@@ -90,6 +90,7 @@ dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountNotificationWorkspace
+dialect	./cmd/server	TestAccountPanelWorkThroughWrite
 dialect	./cmd/server	TestAccountPanelsDuringPeerLag
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountReceiptInTwoWorkspaces
@@ -583,6 +584,7 @@ dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
 dialect	./cmd/server	TestDocumentPanelsDuringPeerLag
 dialect	./cmd/server	TestDocumentPanelsWaitForInstallation
+dialect	./cmd/server	TestDocumentPermissionsRetryWork
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount
@@ -1216,6 +1218,7 @@ dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
 dialect	./cmd/server	TestRealtimePersonalStreamReconnect
 dialect	./cmd/server	TestRealtimePersonalWorkspaceIdentity
+dialect	./cmd/server	TestRealtimeProjectSessionReadFailure
 dialect	./cmd/server	TestRealtimeRegistrationProjectJournal
 dialect	./cmd/server	TestRealtimeReplayAboveHead
 dialect	./cmd/server	TestRealtimeReplayFinalPage

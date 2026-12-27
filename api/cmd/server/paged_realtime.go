@@ -178,7 +178,8 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 	if strings.HasPrefix(event.Type, "coding_session.") {
 		// The payload names the session's issue, phase and state: only viewers
 		// who may open the session (GET /api/coding/sessions/{id}) get it.
-		return event, s.codingSessionRealtimeVisible(r, event.AggregateID), nil
+		visible, err := s.readCodingSessionVisibility(r, event.AggregateID)
+		return event, visible, err
 	}
 	if event.Type == "workspace_preferences.updated" {
 		metadata, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
@@ -477,8 +478,13 @@ func (s *server) agentTaskRealtimeVisible(r *http.Request, taskID string) bool {
 // (codingSessionAccess) to a coding_session.* push: a guest sees only their
 // own sessions, everyone else the sessions whose anchor task they can see.
 func (s *server) codingSessionRealtimeVisible(r *http.Request, sessionID string) bool {
+	visible, _ := s.readCodingSessionVisibility(r, sessionID)
+	return visible
+}
+
+func (s *server) readCodingSessionVisibility(r *http.Request, sessionID string) (bool, error) {
 	if sessionID == "" {
-		return false
+		return false, nil
 	}
 	workspace := workspaceKey(r)
 	if workspace == "" {
@@ -487,10 +493,13 @@ func (s *server) codingSessionRealtimeVisible(r *http.Request, sessionID string)
 		}
 	}
 	session, err := s.store.CodingSession(r.Context(), workspace, sessionID)
-	if err != nil {
-		return false
+	if err == nil {
+		err = s.lookupCodingSessionAnchor(r, session, false)
 	}
-	return s.codingSessionAnchorAccess(r, session, false) == nil
+	if err != store.ErrCodingNotFound && accessReadFailed(err) {
+		return false, err
+	}
+	return err == nil, nil
 }
 
 // maxBatchProjection caps how many projected issues a batch event carries;
