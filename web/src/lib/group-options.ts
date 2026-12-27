@@ -13,12 +13,3 @@ export function groupOptionSections<T extends { id: string; groupId?: string; gr
   }
   return sections
 }
-
-export function projectOptionSections<T extends { id: string }>(options: T[], selected: ReadonlySet<string>) {
-  const projects = options.filter(option => option.id)
-  return {
-    noProject: options.filter(option => !option.id),
-    selectedProjects: projects.filter(option => selected.has(option.id)),
-    otherProjects: projects.filter(option => !selected.has(option.id)),
-  }
-}
