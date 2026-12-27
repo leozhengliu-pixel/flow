@@ -197,6 +197,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/push-subscriptions", p.peer.listPushSubscriptions)
 	mux.HandleFunc("GET /api/resource-windows/trash", p.peer.scaleTrash)
 	mux.HandleFunc("GET /api/application-installations", p.peer.listApplicationInstallations)
+	mux.HandleFunc("GET /api/initiatives/{id}/relations", p.peer.listInitiativeRelations)
 	mux.HandleFunc("GET /api/documents/{id}/subscribers", p.peer.listDocumentSubscribers)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
@@ -257,6 +258,7 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/push-subscriptions",
 		"/api/resource-windows/trash?collection=trash&limit=50",
 		"/api/application-installations",
+		"/api/initiatives/panel-initiative/relations",
 		"/api/documents/panel-doc/subscribers",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",

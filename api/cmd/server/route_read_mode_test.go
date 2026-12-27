@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 20, waitSettings.reason: 38,
+		waitEvents.reason:    7, waitResources.reason: 19, waitSettings.reason: 38,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -85,6 +85,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"push-subscriptions",
 		"resource-windows/trash",
 		"application-installations",
+		"initiatives/{id}/relations",
 		"documents/{id}/subscribers",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
 		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
@@ -134,6 +135,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/push-subscriptions",
 		"GET /api/resource-windows/trash",
 		"GET /api/application-installations",
+		"GET /api/initiatives/{id}/relations",
 		"GET /api/documents/{id}/subscribers",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
 		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
@@ -395,6 +397,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/trash?resourceId=d", installedWait},
 		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
 		{"/api/application-installations", snapshotOnly},
+		{"/api/initiatives/i/relations", snapshotOnly},
+		{"/api/initiatives/i/relations?extra=1", installedWait},
 		{"/api/documents/d/subscribers", snapshotOnly},
 		{"/api/documents/d/subscribers?extra=1", installedWait},
 		{"/api/application-installations?extra=1", installedWait},
@@ -577,7 +581,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
-		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || req.URL.Path == "/api/initiatives/panel-initiative/history" {
+		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || strings.HasPrefix(req.URL.Path, "/api/initiatives/") {
 			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
 		}
 		release = holdRouteRefresh(t, svc, "workspace")

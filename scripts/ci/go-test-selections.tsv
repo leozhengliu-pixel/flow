@@ -752,6 +752,7 @@ dialect	./cmd/server	TestInitiativeLinkPermissionOfApplications
 dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
+dialect	./cmd/server	TestInitiativeRelationsDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag

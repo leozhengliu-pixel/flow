@@ -58,7 +58,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	_, pattern := mux.Handler(r)
 	switch pattern {
 	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
-		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/initiatives/{id}/history",
+		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/relations",
 		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions", "GET /api/documents/{id}/subscribers",
 		"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}":
 		if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.anchorRetry {
@@ -312,7 +312,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},
 	"GET /api/initiatives/{id}":                      browserPeerSnapshot(`^$`),
 	"GET /api/initiatives/{id}/history":              browserPeerSnapshot(`^limit=200$`),
-	"GET /api/initiatives/{id}/relations":            waitResources,
+	"GET /api/initiatives/{id}/relations":            browserPeerSnapshot(`^$`),
 	"GET /api/initiatives/{id}/updates":              browserPeerSnapshot(`^(window=1&(limit=20|update=[A-Za-z0-9_.-]+)(&cursor=[A-Za-z0-9_-]+)?)?$`),
 	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
 	"GET /api/issue-labels/{id}":                     waitResources,

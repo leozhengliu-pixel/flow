@@ -1289,7 +1289,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		switch pattern {
 		case "GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions", "GET /api/documents/{id}/subscribers",
 			"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}",
-			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
+			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/relations", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
 			"GET /api/teams/{id}/settings", "GET /api/integrations", "GET /api/push-subscriptions",
 			"GET /api/webhooks", "GET /api/webhooks/{id}/deliveries":
 			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
