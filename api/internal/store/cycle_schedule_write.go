@@ -820,8 +820,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if restoreFence != nil && (len(attempt.data.Documents) != 1 || attempt.data.Documents[0].ID != restoreFence.id || !standaloneRestoredDocument(attempt.data.Documents[0]) || len(attempt.data.Favorites)+len(attempt.data.Drafts)+len(attempt.data.Subscriptions) != 0) {
 			return ErrBoundedMetadataCoverage
 		}
-		noticesOnly := pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data)
-		if deleteFence != nil && (!noticesOnly ||
+		if deleteFence != nil && (!portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) ||
 			!reflect.DeepEqual(attempt.before.Notifications, attempt.data.Notifications) ||
 			!reflect.DeepEqual(attempt.before.NotificationDeliveries, attempt.data.NotificationDeliveries) ||
 			len(attempt.data.Favorites)+len(attempt.data.Subscriptions)+len(attempt.data.Drafts) != 0) {
@@ -831,7 +830,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			exactDelete = true
 			return errMutationCopyStale
 		}
-		if createFence != nil && (!noticesOnly ||
+		if createFence != nil && (!portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) ||
 			!reflect.DeepEqual(attempt.before.Notifications, attempt.data.Notifications) ||
 			!reflect.DeepEqual(attempt.before.NotificationDeliveries, attempt.data.NotificationDeliveries)) {
 			return ErrBoundedMetadataCoverage
@@ -964,10 +963,16 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		// Recheck the editor's epoch before the first policy change.
+		// Recheck the editor's epoch under the exclusive lock immediately
+		// before removing grants. A mismatch requires fresh authorization.
 		lockFamily := func() error {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if deletion.inlineRoot && tx.database.journalReady.Load() {
+				if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+					return err
+				}
 			}
 			if sessionDelete {
 				if tx.dialect == "sqlite" {
@@ -1016,6 +1021,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		// Lock changed notices before the authorization epoch. The point
 		// fences above require unchanged notices and can reopen SQLite's tx.
+		noticesOnly := pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data)
 		if noticesOnly && createFence == nil && deleteFence == nil {
 			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
 				return err
@@ -1091,27 +1097,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 					return err
 				}
 				defer releaseEncoding()
-				// Family removals and relation edits leave the epoch unchanged.
-				// A surviving child that changes parent can move it itself.
-				lockAfterRecords := false
 				if deleting && !simpleDelete {
-					if err := ctx.Err(); err != nil {
+					if err := lockFamily(); err != nil {
 						return err
-					}
-					if deletion.inlineRoot && tx.database.journalReady.Load() {
-						if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
-							return err
-						}
-					}
-					lockAfterRecords = len(deletion.family) > 0 && !slices.ContainsFunc(persistData.Issues, func(issue domain.Issue) bool {
-						before, ok := loaded[issue.ID]
-						return !ok || before.Team.ID != issue.Team.ID || before.Creator.ID != issue.Creator.ID ||
-							optionalString(before.ParentID) != optionalString(issue.ParentID) || !slices.Equal(before.Permissions, issue.Permissions)
-					})
-					if !lockAfterRecords {
-						if err := lockFamily(); err != nil {
-							return err
-						}
 					}
 				}
 				if deleting {
@@ -1119,23 +1107,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 					if err != nil {
 						return err
 					}
-					// Only deleted IDs have been written since the sorted lock pass.
-					// History for surviving endpoints can use rawBefore directly.
-					writeContext = context.WithValue(writeContext, issueDeleteHistoryKey{}, true)
 				}
 				changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys)
 				if err != nil {
 					return err
-				}
-				if lockAfterRecords {
-					if err := lockFamily(); err != nil {
-						return err
-					}
-				}
-				if deleting {
-					if err := deleteRowsByIDs(ctx, tx, "issue_permission_records", "issue_id", workspace, deleted); err != nil {
-						return err
-					}
 				}
 				traceMark(ctx, "records")
 				return nil

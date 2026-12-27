@@ -151,27 +151,24 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil, err
 	}
 	add := func(ids []string, raw bool) error {
-		missing := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
-		if len(missing) != 0 {
-			found, err := attempt.issueRecords(ctx, missing, false)
-			if err != nil {
-				return err
-			}
-			maps.Copy(records, found)
-		}
 		if !raw {
+			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		}
+		if len(ids) == 0 {
 			return nil
 		}
-		// A child may already be a selected endpoint. Use its stored
-		// preimage for the child view without fetching the row again.
-		for _, id := range ids {
-			record, ok := records[id]
-			if !ok {
-				continue
-			}
-			record.issue = domain.Issue{}
-			if err := json.Unmarshal(record.raw, &record.issue); err != nil {
-				return err
+		found, err := attempt.issueRecords(ctx, ids, false)
+		if err != nil {
+			return err
+		}
+		for id, record := range found {
+			if raw {
+				// The legacy scoped writer takes the child row as stored,
+				// even when it replaces an already selected issue.
+				record.issue = domain.Issue{}
+				if err := json.Unmarshal(record.raw, &record.issue); err != nil {
+					return err
+				}
 			}
 			records[id] = record
 		}
@@ -624,7 +621,6 @@ func (n issueDeleteCollection) nodeChildren(ctx context.Context, visit func(refl
 	})
 }
 
-// The caller removes grants for the returned IDs under the policy lock.
 func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -642,7 +638,7 @@ func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, worksp
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
-	for _, table := range []string{"issue_label_records", "issue_subscriber_records", "issue_actor_records",
+	for _, table := range []string{"issue_label_records", "issue_permission_records", "issue_subscriber_records", "issue_actor_records",
 		"issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
 		if err := deleteRowsByIDs(ctx, tx, table, "issue_id", workspace, ids); err != nil {
 			return nil, err

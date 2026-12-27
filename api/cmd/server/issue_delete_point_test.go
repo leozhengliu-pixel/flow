@@ -49,9 +49,6 @@ func TestIssueDeleteDescendantEndpointEdit(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-				if strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records ") && slices.Contains(args, any(other)) {
-					t.Error("field history fetched the locked endpoint again")
-				}
 				if strings.Contains(q, ",collection_order,") && strings.Contains(q, " FROM issue_records ") && len(args) == 3 && args[2] == other {
 					reads++
 				}
@@ -68,14 +65,16 @@ func TestIssueDeleteDescendantEndpointEdit(t *testing.T) {
 				}
 				if reads == 2 {
 					switch {
-					case strings.HasPrefix(q, "DELETE FROM issue_records WHERE"):
-						order = append(order, "family")
-					case strings.HasPrefix(q, "INSERT INTO issue_records("):
-						order = append(order, "endpoint")
 					case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"):
 						order = append(order, "policy")
 					case strings.HasPrefix(q, "DELETE FROM issue_permission_records WHERE"):
 						order = append(order, "grants")
+					case strings.HasPrefix(q, "DELETE FROM issue_records WHERE"):
+						order = append(order, "family")
+					case strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records ") && slices.Contains(args, any(other)):
+						order = append(order, "history")
+					case strings.HasPrefix(q, "INSERT INTO issue_records("):
+						order = append(order, "endpoint")
 					}
 				}
 				if !edited && (lock || driver == "sqlite" && plan) {
@@ -97,7 +96,7 @@ func TestIssueDeleteDescendantEndpointEdit(t *testing.T) {
 			if w.Code != http.StatusNoContent || !edited || reads != 2 || locks != wantLocks || plans != wantPlans {
 				t.Fatalf("status=%d edited=%t endpoint reads=%d locks=%d document plans=%d", w.Code, edited, reads, locks, plans)
 			}
-			if !slices.Equal(order, []string{"family", "endpoint", "policy", "grants"}) {
+			if !slices.Equal(order, []string{"policy", "grants", "family", "history", "endpoint"}) {
 				t.Fatalf("family write order=%v", order)
 			}
 			for _, id := range []string{parent, child} {

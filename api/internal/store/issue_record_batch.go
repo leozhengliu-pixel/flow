@@ -12,9 +12,6 @@ import (
 // issueRecordBatchSize bounds the ids bound into one IN (...) lookup.
 const issueRecordBatchSize = 200
 
-// The deletion writer has locked and compared every surviving issue.
-type issueDeleteHistoryKey struct{}
-
 // storedIssueRecord is an issue record as loaded for a write: its decoded
 // value, its stored payload (for change detection) and its collection order.
 type storedIssueRecord struct {
@@ -183,14 +180,7 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
-	batchCtx := ctx
-	if deleting, _ := ctx.Value(issueDeleteHistoryKey{}).(bool); deleting {
-		if err := s.recordIssueFieldHistory(ctx, tx, workspace, changed, previous); err != nil {
-			return nil, err
-		}
-		batchCtx = context.WithValue(ctx, legacyIssueHistoryPreparedKey{}, true)
-	}
-	if err := s.importIssueRecordBatch(batchCtx, tx, workspace, changed); err != nil {
+	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
 		return nil, err
 	}
 	for _, issue := range changed {
