@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
 // Recheck the identity guarantees and differential tests before changing the 3.0.10 digest.
+// The name carries the rewrite, because the dev server keeps its bundled packages until a plugin name changes.
 export const positionMigration = () => ({
-  name: 'flow-position-migration',
+  name: `flow-position-migration-${createHash('sha256').update(String(rewritePositionMigration)).digest('hex').slice(0, 8)}`,
   enforce: 'pre' as const,
   load(id: string) {
     const path = id.split(/[?#]/, 1)[0].replaceAll('\\', '/')
-    if (!path.endsWith('/@tiptap/y-tiptap/dist/index.js') && !path.endsWith('/@tiptap/y-tiptap/dist/index.cjs')) return
-    if (path.endsWith('.cjs') || /[?#]/.test(id)) throw new Error('Expected the standard ESM binding')
+    if (!/\/@tiptap\/y-tiptap\/dist\/.*\.[cm]?js$/.test(path)) return
+    if (!path.endsWith('/dist/index.js') || /[?#]/.test(id)) throw new Error('Expected the standard ESM binding')
     const code = readFileSync(id, 'utf8')
     if (createHash('sha256').update(code).digest('hex') !== '050de77f3c6aab61c1e92830c3ef4406151cbeecb200cc84b5d68c12af2af169')
       throw new Error('Review position migration for the new binding')
