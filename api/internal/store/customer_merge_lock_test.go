@@ -79,7 +79,7 @@ func TestCustomerMergeProjectSummaryLockOrder(t *testing.T) {
 		started = true
 		go func() {
 			defer close(done)
-			mergeErr = f.MutateWorkspaceScoped(merge, ws, "customer.merged", source, map[string]string{"targetCustomerId": target}, scope, move)
+			mergeErr = f.MutateWorkspaceScopedWithFallback(merge, ws, "customer.merged", source, map[string]string{"targetCustomerId": target}, scope, move)
 		}()
 		select {
 		case <-projectLock:
