@@ -15,12 +15,6 @@ const (
 	userDraftsMaxBytes = 4 << 20
 )
 
-// UserDrafts returns the first page of the caller's own drafts.
-func (s *SQLiteStore) UserDrafts(ctx context.Context, access AccessContext) ([]domain.Draft, error) {
-	drafts, _, err := s.UserDraftPage(ctx, access, "")
-	return drafts, err
-}
-
 // UserDraftPage returns the caller's own drafts, the same records the bootstrap
 // carries for its viewer, without loading the workspace snapshot. The owner
 // predicate is applied in SQL and every decoded record is checked again, so a
