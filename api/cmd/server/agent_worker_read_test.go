@@ -436,6 +436,13 @@ func TestWorkerChatExpiryKeepsSavedAnswer(t *testing.T) {
 			}
 			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "response", "body": "Ready."}, 200)
 			expiry := time.UnixMilli(run.LeaseUntil + 1)
+			refused := refuseWorkerRead(t, "FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions'", "")
+			if _, _, err := repo.ReleaseExpiredAgentRuns(refused, expiry, 2); err == nil {
+				t.Error("expiry did not report the refused reply read")
+			}
+			if held, err := repo.AgentRun(ctx, run.ID); err != nil || !store.AgentRunHeld(held.Status) {
+				t.Fatalf("after refused expiry: %s err=%v", held.Status, err)
+			}
 			for range 2 {
 				queued, interrupted, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
 				if err != nil || len(queued) != 0 || len(interrupted) != 0 {

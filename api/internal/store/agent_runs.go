@@ -170,8 +170,9 @@ type AgentRunResult struct {
 	ConsumeState *AgentSessionState
 	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
 	ConfirmLoopFinish func([]byte) (bool, error)
-	// IfReplyCompleted leaves an open reply leased and returns a zero run.
+	// IfReplyCompleted leaves an open reply leased unless its last attempt expired.
 	IfReplyCompleted *AgentRunReply
+	expired          bool
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -638,7 +639,8 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled'
 		WHEN kind='loop' AND cancel_requested=1 THEN 'canceled' ELSE ? END,
 		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN kind='loop' AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
-		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)
+		AND (? OR (lease_until<? AND cancel_requested=0))`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt, !outcome.expired, at)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -663,7 +665,12 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		if err != nil || session.ID != reply.SessionID || !slices.ContainsFunc(session.Messages, func(m domain.AgentMessage) bool {
 			return m.ID == reply.MessageID && m.Status == "" && m.Outcome != nil && m.Outcome.Status == "completed"
 		}) {
-			return AgentRun{}, nil // Roll back the provisional finish.
+			if !outcome.expired {
+				return AgentRun{}, nil // Roll back the provisional finish.
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='interrupted',error_text=? WHERE id=?`, agentRunExpiredMessage, id); err != nil {
+				return AgentRun{}, err
+			}
 		}
 	}
 	if outcome.ConfirmLoopFinish != nil {
@@ -813,6 +820,8 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 	return err
 }
 
+const agentRunExpiredMessage = "The worker stopped responding (lease expired)."
+
 // ReleaseExpiredAgentRuns recovers runs whose lease expired while leased or
 // running: a run that wrote nothing and has attempts left is queued again;
 // the others become interrupted (returned, so the caller can tell the
@@ -864,9 +873,30 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 				tx.Rollback()
 			}
 		} else {
-			status, message := AgentRunInterrupted, "The worker stopped responding (lease expired)."
+			status, message := AgentRunInterrupted, agentRunExpiredMessage
 			if run.CancelRequested {
 				status, message = AgentRunCanceled, ""
+			} else if run.Kind == AgentRunKindChat {
+				var principal struct{ UserID string }
+				var payload struct{ Chat struct{ MessageID string } }
+				if json.Unmarshal(run.Principal, &principal) == nil && principal.UserID != "" && json.Unmarshal(run.Payload, &payload) == nil && payload.Chat.MessageID != "" {
+					outcome := AgentRunResult{Status: AgentRunDone, Attempt: run.Attempts, expired: true,
+						IfReplyCompleted: &AgentRunReply{run.WorkspaceKey, run.SessionID, principal.UserID, payload.Chat.MessageID}}
+					if parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix); resume {
+						outcome.ConsumeState = &AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: parent}
+					}
+					current, err := s.FinishAgentRun(ctx, run.ID, run.LeaseOwner, outcome, now)
+					if errors.Is(err, ErrAgentRunLeaseLost) || errors.Is(err, ErrAgentRunNotFound) {
+						continue
+					}
+					if err != nil {
+						return requeued, interrupted, err
+					}
+					if current.Status == AgentRunInterrupted {
+						interrupted = append(interrupted, current)
+					}
+					continue
+				}
 			}
 			result, err = s.cancelOrExpireAgentRun(ctx, run.ID, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, status, at, message, at, run.ID, run.Status, run.LeaseOwner, at)
 		}
