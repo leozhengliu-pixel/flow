@@ -1154,6 +1154,7 @@ dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
+dialect	./cmd/server	TestProjectReadsDuringPeerEdits
 dialect	./cmd/server	TestProjectSummaryAdmissionRace
 dialect	./cmd/server	TestProjectSummaryDisplayCommitBoundary
 dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange

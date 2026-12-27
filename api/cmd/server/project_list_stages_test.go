@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,44 +112,7 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 			t.Fatal("the slow project request was not logged")
 		}
 		t.Logf("%s %v", path, event)
-		stage := func(name string) int64 {
-			t.Helper()
-			elapsed, ok := event["flow.stage."+name+"_us"]
-			if !ok {
-				t.Errorf("the slow log has no %s", name)
-			}
-			return elapsed
-		}
-		write := stage("project.write")
-		if write < w.elapsed.Microseconds() {
-			t.Errorf("recorded %d us for %v of response writes", write, w.elapsed)
-		}
-		// Freshness and selection occur inside authorization. The issue count
-		// is part of the page. Count each outer interval exactly once.
-		auth := stage("authorization")
-		policy := stage("project.policy") + event["flow.stage.authorization.workspace_freshness_us"]
-		accounted := stage("authentication") + write
-		if detail {
-			if read := stage("project.detail.point_read"); read <= 0 || read > auth {
-				t.Errorf("detail selection took %d us of %d us authorization", read, auth)
-			}
-			policy += stage("project.detail.point_read")
-			accounted += stage("resource.credential_check") + stage("project.detail.access_check") + stage("project.detail.encode")
-		} else {
-			if counts, page := stage("project.list.issue_counts"), stage("project.list.page"); counts > page {
-				t.Errorf("issue counts took %d us of a page of %d us", counts, page)
-			}
-			for _, name := range []string{"access", "page", "customers", "access_check", "encode"} {
-				accounted += stage("project.list." + name)
-			}
-		}
-		if policy > auth || auth-policy > 3 {
-			t.Errorf("policy steps cover %d of %d us", policy, auth)
-		}
-		accounted += policy
-		if total := event["flow.duration_ms"] * 1000; accounted < total*9/10 || accounted > total+1000 {
-			t.Errorf("the stages account for %d of %d us", accounted, total)
-		}
+		checkProjectStages(t, event, detail, w.elapsed)
 	}
 	for _, refused := range []bool{false, true} {
 		mux := http.NewServeMux()
@@ -183,6 +148,148 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("missing project response timings")
+		}
+	}
+}
+
+func checkProjectStages(t *testing.T, event map[string]int64, detail bool, elapsed time.Duration) {
+	t.Helper()
+	stage := func(name string) int64 {
+		t.Helper()
+		elapsed, ok := event["flow.stage."+name+"_us"]
+		if !ok {
+			t.Errorf("the slow log has no %s", name)
+		}
+		return elapsed
+	}
+	write := stage("project.write")
+	if write < elapsed.Microseconds() {
+		t.Errorf("recorded %d us for %v of response writes", write, elapsed)
+	}
+	// Freshness and selection occur inside authorization. The issue count
+	// is part of the page. Count each outer interval exactly once.
+	auth := stage("authorization")
+	policy := stage("project.policy") + event["flow.stage.authorization.workspace_freshness_us"]
+	accounted := stage("authentication") + write
+	if detail {
+		if read := stage("project.detail.point_read"); read <= 0 || read > auth {
+			t.Errorf("detail selection took %d us of %d us authorization", read, auth)
+		}
+		policy += stage("project.detail.point_read")
+		accounted += stage("resource.credential_check") + stage("project.detail.access_check") + stage("project.detail.encode")
+	} else {
+		if counts, page := stage("project.list.issue_counts"), stage("project.list.page"); counts > page {
+			t.Errorf("issue counts took %d us of a page of %d us", counts, page)
+		}
+		for _, name := range []string{"access", "page", "customers", "access_check", "encode"} {
+			accounted += stage("project.list." + name)
+		}
+	}
+	if policy > auth || auth-policy > 3 {
+		t.Errorf("policy steps cover %d of %d us", policy, auth)
+	}
+	accounted += policy
+	if total := event["flow.duration_ms"] * 1000; total <= 0 || accounted < total*9/10 || accounted > total+1000 {
+		t.Errorf("the stages account for %d of %d us", accounted, total)
+	}
+}
+
+// Keep the page full at both sizes. An edit commits while both requests
+// are reading the workspace and the peer cannot install either change.
+func TestProjectReadsDuringPeerEdits(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	base := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, base, map[string]string{"teamId": team, "title": "Before"}, ws, http.StatusCreated)
+	peer := projectDetailPeer(t, config, ws)
+	blocked := make(chan struct{})
+	defer close(blocked)
+	peer.workspaceVersions.mu.Lock()
+	peer.workspaceVersions.loading = map[string]*workspaceReload{ws: {done: blocked}}
+	peer.workspaceVersions.mu.Unlock()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects", peer.listProjectRecords)
+	mux.HandleFunc("GET /api/projects/{id}", peer.getProjectRecord)
+	handler := peer.withColdMetadataRouteMux(mux, peer.authenticate(mux))
+	var baseline [2]int64
+	for _, size := range []int{150, 2500} {
+		title := fmt.Sprintf("Visible at %d", size)
+		if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.peer_projects", "", nil, func(data *domain.Bootstrap) error {
+			for i := len(data.Projects); i < size; i++ {
+				data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("peer-%04d", i), Name: "Peer", TeamIDs: []string{team}})
+			}
+			data.Projects[0].Name = title
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		var counts [2]atomic.Int64
+		var logs [2]*slowRequestLog
+		var responses [2]*httptest.ResponseRecorder
+		ready, done := make(chan bool, 2), make(chan struct{}, 2)
+		for i, route := range []string{"/api/projects", "/api/projects/{id}"} {
+			logs[i] = newSlowRequestLog(t, time.Nanosecond, route)
+			serve := telemetryHandler(logs[i].rec, mux, handler, false)
+			r := scaleSmallReadRequest(f, strings.ReplaceAll(route, "{id}", "peer-0000"))
+			w := httptest.NewRecorder()
+			responses[i] = w
+			go func() {
+				var paused atomic.Bool
+				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+					counts[i].Add(1)
+					if (strings.Contains(q, "workspace_states") || strings.Contains(q, "workspace_metadata_records")) && paused.CompareAndSwap(false, true) {
+						ready <- true
+						<-release
+					}
+				})
+				serve.ServeHTTP(w, r.WithContext(ctx))
+				if !paused.Load() {
+					ready <- false
+				}
+				done <- struct{}{}
+			}()
+		}
+		func() {
+			defer func() {
+				close(release)
+				<-done
+				<-done
+			}()
+			for range 2 {
+				if !<-ready {
+					t.Fatal("project read ended before reaching the workspace snapshot")
+				}
+			}
+			edit := authRequest[domain.Issue](t, f.admin, http.MethodPatch, base+"/"+issue.ID, map[string]string{"title": title}, ws, http.StatusOK)
+			if edit.Title != title || edit.Version <= issue.Version {
+				t.Fatal("issue edit did not advance")
+			}
+			issue = edit
+		}()
+		for i, w := range responses {
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), title) {
+				t.Fatalf("size %d route %d: expected committed project, got %d", size, i, w.Code)
+			}
+			if n := counts[i].Load(); size == 150 {
+				baseline[i] = n
+			} else if n != baseline[i] {
+				t.Errorf("route %d statements at 150 and 2500 projects: %d and %d", i, baseline[i], n)
+			}
+			event := map[string]int64{}
+			for k, v := range mcpSlowValues(t, logs[i]) {
+				event[k] = v.GetIntValue()
+			}
+			checkProjectStages(t, event, i == 1, 0)
+		}
+		if state, err := peer.store.WorkspacePeerState(t.Context(), ws); err != nil || state.Current {
+			t.Fatalf("expected pending installation, current=%t err=%v", state.Current, err)
 		}
 	}
 }
