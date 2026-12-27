@@ -2822,6 +2822,7 @@ dialect	./internal/store	TestIssueNoticeInputStatementCount
 dialect	./internal/store	TestIssueNoticeInputsDuringJournalGap
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit
 dialect	./internal/store	TestIssueOccurrenceWaitsForTheEdit
+dialect	./internal/store	TestIssuePageSharedPublication
 dialect	./internal/store	TestIssuePayloadCancellationAndRemainingQuota
 dialect	./internal/store	TestIssuePayloadOneSnapshotPer64Targets
 dialect	./internal/store	TestIssuePayloadTransferEnvelope

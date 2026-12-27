@@ -115,10 +115,40 @@ func TestIssueGroupCountSharedPublication(t *testing.T) {
 	}
 }
 
-func checkIssueGroupCountPublication(t *testing.T, f scaleFixture) {
+func TestIssuePageSharedPublication(t *testing.T) {
+	f, peer, _, _ := projectQueryCacheCached(t)
+	replace := issueCacheReplacement(t, f)
+	query := IssueRecordQuery{Workspace: f.data.Workspace.URLKey}
+	read := func(s *SQLiteStore, priority, statements int) IssueRecordPage {
+		t.Helper()
+		count := 0
+		ctx := WithSQLStatementObserver(t.Context(), func(string) { count++ })
+		page, err := s.QueryIssueRecords(ctx, query)
+		if err != nil || len(page.Items) != 1 || page.Items[0].Priority != priority {
+			t.Fatalf("expected one issue with priority %d, got %v, %v", priority, page.Items, err)
+		}
+		// Both paths read the revision and references. Only a miss reads the page.
+		if count != statements {
+			t.Fatalf("page statements = %d, want %d", count, statements)
+		}
+		return page
+	}
+	_, key, hit := f.cacheGetIssueQuery(t.Context(), query)
+	if hit || key == "" {
+		t.Fatal("expected a shared cache miss")
+	}
+	first := read(f.SQLiteStore, 1, 3)
+	read(peer, 1, 2)
+	replace()
+	read(peer, 2, 3)
+	// A reader that started before the replacement finishes publishing.
+	f.cacheSetIssueQuery(t.Context(), key, first)
+	read(f.SQLiteStore, 2, 2)
+}
+
+func issueCacheReplacement(t *testing.T, f scaleFixture) func() {
 	t.Helper()
 	key := f.data.Workspace.URLKey
-	query := IssueRecordQuery{Workspace: key, GroupBy: "priority"}
 	seed := func(priority int) int64 {
 		t.Helper()
 		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "test.group_counts", "", nil, func(data *domain.Bootstrap) error {
@@ -140,7 +170,7 @@ func checkIssueGroupCountPublication(t *testing.T, f scaleFixture) {
 	}
 	revision := seed(1)
 	generation := f.cacheGeneration(t.Context(), f.issueQueryGenKey(key))
-	ctx := context.WithValue(t.Context(), cachePublishHookKey{}, func() {
+	return func() {
 		replaceCacheWorkspace(t, f)
 		if next := seed(2); next != revision {
 			t.Fatalf("expected the same issue revision, got %d then %d", revision, next)
@@ -148,7 +178,13 @@ func checkIssueGroupCountPublication(t *testing.T, f scaleFixture) {
 		if next := f.cacheGeneration(t.Context(), f.issueQueryGenKey(key)); next != generation {
 			t.Fatalf("expected the same shared generation, got %d then %d", generation, next)
 		}
-	})
+	}
+}
+
+func checkIssueGroupCountPublication(t *testing.T, f scaleFixture) {
+	t.Helper()
+	query := IssueRecordQuery{Workspace: f.data.Workspace.URLKey, GroupBy: "priority"}
+	ctx := context.WithValue(t.Context(), cachePublishHookKey{}, issueCacheReplacement(t, f))
 	for _, read := range []struct {
 		ctx  context.Context
 		want string
