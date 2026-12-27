@@ -1299,6 +1299,7 @@ dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
+dialect	./cmd/server	TestReviewCodingSessionPrefersID
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance

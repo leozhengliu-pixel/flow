@@ -559,3 +559,21 @@ func TestCodingTriggerErrorStatus(t *testing.T) {
 		t.Fatalf("an unknown error stays an opaque 500: %d %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestReviewCodingSessionPrefersID(t *testing.T) {
+	f := newCodingTriggerFixture(t, githubEnvironment("e-web", "acme/web"))
+	if err := mutateTestWorkspace(t, f.repo, func(data *domain.Bootstrap) {
+		first := domain.CodeReview{ID: "earlier", SlugID: "target", Provider: "github", Number: 1, Title: "First", Status: "open",
+			RepositoryOwner: "acme", RepositoryName: "web", HeadBranch: "first", BaseBranch: "main"}
+		exact := first
+		exact.ID, exact.SlugID, exact.HeadBranch, exact.Number = "target", "second", "second", 2
+		exact.Description = strings.Repeat("x", (2<<20)+1)
+		data.Reviews = []domain.CodeReview{first, exact}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := f.post(t, "/api/reviews/target/coding-session", map[string]any{"kind": "fix"}, nil)
+	if code != http.StatusCreated || len(f.fake.links) != 1 || f.fake.links[0].ReviewID != "target" {
+		t.Fatalf("status=%d links=%+v body=%.200s", code, f.fake.links, body)
+	}
+}

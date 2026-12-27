@@ -309,7 +309,11 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 	if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery) || err == nil && len(selected.Reviews) == 0 {
 		selected, _, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "reviews")
 	}
-	review, lookupErr := reviewByID(selected, ref)
+	index := reviewIndex(selected, ref)
+	var review domain.CodeReview
+	if index >= 0 {
+		review = selected.Reviews[index]
+	}
 	linked := len(review.IssueIDs) != 0
 	if err == nil && linked && !s.authDisabled {
 		review.IssueIDs, err = s.store.VisibleReviewIssueIDs(r.Context(), workspace, actor.ID, documentRecordCredential(r), review.IssueIDs)
@@ -318,7 +322,7 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
 		return
 	}
-	if lookupErr != nil || linked && len(review.IssueIDs) == 0 {
+	if index < 0 || linked && len(review.IssueIDs) == 0 {
 		writeError(w, http.StatusNotFound, "Review not found")
 		return
 	}
