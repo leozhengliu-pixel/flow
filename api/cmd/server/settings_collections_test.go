@@ -589,31 +589,23 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 }
 
 func TestProjectDisplayDefaultDirectory(t *testing.T) {
-	collectionPageCases(t, checkProjectDisplayDefaultDirectory)
-}
-
-func checkProjectDisplayDefaultDirectory(t *testing.T, size int) {
-	display := map[string]any{}
+	display := map[string]int{}
 	for i := range 60 {
-		display[fmt.Sprintf("column%02d", i)] = float64(i)
-	}
-	if size != 0 {
-		display["left"], display["right"] = strings.Repeat("x", size/2), ""
-		display["right"] = collectionPadding(t, size, display)
+		display[fmt.Sprintf("column%02d", i)] = i
 	}
 	raw, err := json.Marshal(display)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) { data.ProjectDisplayDefault = raw })
-	display["column59"] = float64(100)
+	display["column59"] = 100
 	body, err := json.Marshal(map[string]any{"display": display})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]any
+	var got map[string]int
 	callCollectionHandler(t, db, s, (*server).updateProjectDisplayDefault, string(body), 200, &got)
-	var saved map[string]any
+	var saved map[string]int
 	if err := json.Unmarshal(savedCollectionData(t, s.store, db.key).ProjectDisplayDefault, &saved); err != nil || !maps.Equal(got, display) || !maps.Equal(saved, display) {
 		t.Fatal("incomplete display defaults")
 	}

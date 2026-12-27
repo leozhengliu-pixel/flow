@@ -454,12 +454,8 @@ func TestScaleDecodedContainersAreBudgeted(t *testing.T) {
 				data.ProjectDisplayDefault = json.RawMessage(`{"column":"` + strings.Repeat("x", n) + `"}`)
 				return nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _, err = view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
 			if delta < 0 && err != nil || delta > 0 && !errors.Is(err, ErrMetadataPageBudget) {
-				t.Fatalf("point read at %+d bytes: %v", delta, err)
+				t.Fatalf("saving a display object at %+d bytes: %v", delta, err)
 			}
 		})
 	}

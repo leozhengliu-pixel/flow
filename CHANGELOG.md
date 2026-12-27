@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Loop and coding settings, project display defaults, audit streams, app webhooks and chat disconnections can be saved with larger settings collections.
+- Loop and coding settings, audit streams, app webhooks and chat disconnections can be saved with larger settings collections.
 - Personal API keys can be restricted to larger sets of teams.
 - Invitation links work in larger workspaces with an empty member list.
 - Administrators can load installed apps in a signed-in browser during a workspace refresh.

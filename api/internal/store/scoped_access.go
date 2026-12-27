@@ -953,7 +953,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			output := &ResourceRead{store: s}
 			defer output.Close()
-			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), !streamedScoped && !completeSettingsWrite(scope))
+			// One display object is read back as a single value, so it keeps
+			// the page limit. The other complete fields are read in pages.
+			paged := !streamedScoped && (!completeSettingsWrite(scope) || slices.Contains(scope.Fields, "projectDisplayDefault"))
+			root, shapes, _, err := splitMetadataImage(ctx, output, reflect.ValueOf(next), paged)
 			if err != nil {
 				return err
 			}
