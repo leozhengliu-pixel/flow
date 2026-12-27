@@ -923,6 +923,9 @@ func TestIssueRowWriteInlineFallbackOnCopyPath(t *testing.T) {
 	if _, err := f.view.UpdateIssueRecord(f.authCtx(t), f.workspace, issue.ID, nil, IssueMutationScope{
 		Payload: domain.IssueUpdateInput{TeamID: &f.teamB.ID},
 	}, func(data *domain.Bootstrap, item *domain.Issue) error {
+		if len(data.Documents) != 2 || data.Documents[0].ID != "inline-dup-doc" || data.Documents[1].ID != "inline-dup-doc" {
+			return fmt.Errorf("inline move inputs: %+v", data.Documents)
+		}
 		item.Team = f.teamB
 		item.State = f.stateB1
 		for i := range data.Documents {

@@ -52,8 +52,15 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	if writeAuthorityFrom(ctx) != nil {
 		return s.updateIssueRows(ctx, workspace, id, expected, scope, mutate)
 	}
+	input, _ := scope.Payload.(domain.IssueUpdateInput)
+	var points *documentPointIndex
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
+		if src, err := s.issueInputSource(ctx, workspace, nil); err == nil {
+			src.prepareIssueRows(ctx, "issueSlas")
+			points = src.prepareMoveDocuments(ctx, input.TeamID)
+			src.Release()
+		}
 		if s.webhookConfigured() {
 			err := s.retryMetadataWriteWork(ctx, func(ctx context.Context, _ func()) error {
 				var err error
@@ -118,7 +125,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	var publicationWork *ResourceRead
 	defer func() { publicationWork.Close() }()
 	var progressMetadata *domain.Bootstrap
-	input, _ := scope.Payload.(domain.IssueUpdateInput)
 	lockReferences := s.planIssueReferences(workspace, input.CycleID, input.ProjectID, input.StateID, input.LabelIDs, nil, nil)
 	metadataWritten := false
 	// written: the issues this write changed (the target and its family).
@@ -502,7 +508,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				defer inputs.close()
 				inputs.install(&metadata, &storedMetadata)
 			} else if issueProjectInputsSupported(*target, input) {
-				if projectInputs, err = s.loadIssueProjectInputsFrom(ctx, workspace, &metadata, *target, input, source); err != nil {
+				if projectInputs, err = s.loadIssueProjectInputsFrom(ctx, workspace, &metadata, *target, input, source, points); err != nil {
 					return err
 				}
 				defer projectInputs.close()
