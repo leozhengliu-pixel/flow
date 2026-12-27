@@ -529,8 +529,9 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
 	}
 	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
-		attempt.Close()
-		if !s.requireCurrentWorkspace(w, &attempt.request, workspaceKey(r)) || s.retryIssueRead(w, attempt.request.Context(), attempt) {
+		// The installed attempt has its own allowance after a policy retry.
+		attempt.anchorRetry = err
+		if s.retryIssueRead(w, attempt.request.Context(), attempt) {
 			return nil, nil, pulseViewer{}, false
 		}
 		err = store.ErrResourceAccessChanged

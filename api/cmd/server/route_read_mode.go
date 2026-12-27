@@ -57,6 +57,10 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	_, pattern := mux.Handler(r)
 	switch pattern {
+	case "GET /api/pulse/feed", "GET /api/pulse/unread":
+		if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.anchorRetry {
+			return waitSettings
+		}
 	case "GET /api/realtime/events", "GET /api/issue-records/bootstrap", "POST /api/recent", "POST /api/realtime/presence":
 		return routeReadRule{mode: installedWait, probe: true, reason: "check session admission before waiting"}
 	}
