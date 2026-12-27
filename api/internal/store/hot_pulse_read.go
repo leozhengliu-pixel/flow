@@ -140,13 +140,7 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 		}
 		owner := &ResourceRead{store: s, deltaOnly: true}
 		read.releases = append(read.releases, owner.Close)
-		var fields []string
-		if selection == pulseReadSources {
-			owner.deltaOnly = false
-			fields = []string{"workspace", "workspaceSettings", "teams", "teamSettings", "users", "userSettings", "subscriptions", "savedViews",
-				"initiatives", "initiativeRelations", "projects", "projectUpdates", "initiativeUpdates"}
-		}
-		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, fields)
+		err = owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, nil)
 		read.source, owner.source = owner.source, nil
 	} else if read.owner, found, err = s.BeginInstalledMetadataRead(ctx, workspace); err != nil || !found {
 		return nil, found, err

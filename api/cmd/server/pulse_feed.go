@@ -525,15 +525,15 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	var err error
 	if unreadAt != nil {
 		read, found, err = s.store.BeginPulseUnreadRead(r.Context(), workspaceKey(r))
-		if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
-			attempt.Close()
-			if !s.requireCurrentWorkspace(w, &attempt.request, workspaceKey(r)) || s.retryIssueRead(w, attempt.request.Context(), attempt) {
-				return nil, nil, pulseViewer{}, false
-			}
-			err = store.ErrResourceAccessChanged
-		}
 	} else {
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
+	}
+	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
+		attempt.Close()
+		if !s.requireCurrentWorkspace(w, &attempt.request, workspaceKey(r)) || s.retryIssueRead(w, attempt.request.Context(), attempt) {
+			return nil, nil, pulseViewer{}, false
+		}
+		err = store.ErrResourceAccessChanged
 	}
 	if err != nil {
 		issueRecordsError(w, err)
