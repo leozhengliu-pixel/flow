@@ -22,6 +22,7 @@ import (
 type settingsReadFault struct {
 	context.Context
 	method   string
+	caller   string
 	fallback bool
 	cause    error
 	done     chan struct{}
@@ -35,7 +36,7 @@ func failSettingsRead(ctx context.Context, method string, cause error) *settings
 }
 
 func (c *settingsReadFault) matches() bool {
-	return !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && (!c.fallback || outageInWriter("deliverNow"))
+	return !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && (c.caller == "" || outageInWriter(c.caller)) && (!c.fallback || outageInWriter("deliverNow"))
 }
 
 func (c *settingsReadFault) Done() <-chan struct{} {

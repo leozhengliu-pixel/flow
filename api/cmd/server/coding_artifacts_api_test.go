@@ -21,7 +21,7 @@ import (
 	"flow/api/internal/coding"
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
-
+	"flow/api/internal/objectstore"
 	"flow/api/internal/store"
 )
 
@@ -502,3 +502,114 @@ func TestCodingArtifactUploadChunkedTooLarge(t *testing.T) {
 }
 
 var _ = errors.New
+
+type harnessReadStore struct{ coding.CoreStore }
+
+func (harnessReadStore) AuthenticateSandboxToken(context.Context, string) (coding.SandboxGrant, error) {
+	return coding.SandboxGrant{WorkspaceKey: "ws", SessionID: "session", SandboxID: "sandbox"}, nil
+}
+
+func (harnessReadStore) CodingSession(context.Context, string, string) (domain.CodingSession, error) {
+	return domain.CodingSession{ID: "session", SandboxID: "sandbox", Phase: domain.CodingPhaseRunning}, nil
+}
+
+type timedOutHarnessStore struct{ objectstore.Store }
+
+func (timedOutHarnessStore) Open(context.Context, string) (io.ReadCloser, string, int64, error) {
+	return nil, "", 0, &objectstore.Error{Op: "open", Err: context.DeadlineExceeded}
+}
+
+func TestCodingHarnessStateReadRecovery(t *testing.T) {
+	s := &server{uploadPath: t.TempDir(), coding: &codingServices{config: appconfig.CodingConfig{Enabled: true}, service: coding.NewService(coding.Options{Store: harnessReadStore{}})}}
+	objects, err := s.storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(status int) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer "+coding.SandboxTokenPrefix+"fixture")
+		w := httptest.NewRecorder()
+		s.codingRuntimeGetHarnessState(w, r)
+		if w.Code != status {
+			t.Fatalf("GET state returned %d, want %d", w.Code, status)
+		}
+		return w.Body.String()
+	}
+	s.objectStore = objects
+	read(204)
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{403, "<Error><Code>AccessDenied</Code></Error>"},
+		{403, ""},
+		{404, "<Error><Code>NoSuchKey</Code></Error>"},
+		{404, ""},
+	} {
+		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		t.Cleanup(endpoint.Close)
+		remote, err := objectstore.Open(t.Context(), objectstore.Config{
+			Driver: "s3", Bucket: "state", Region: "us-east-1", Endpoint: endpoint.URL,
+			PathStyle: true, AccessKeyID: "fixture", SecretAccessKey: "fixture",
+		})
+		if err != nil {
+			t.Fatal("could not configure test storage")
+		}
+		s.objectStore = remote
+		read(204)
+	}
+	if _, err := objects.Put(t.Context(), coding.HarnessStateObjectKey("ws", "session"), strings.NewReader("saved"), "application/zstd"); err != nil {
+		t.Fatal(err)
+	}
+	s.objectStore = &failedMCPObjectStore{}
+	read(503)
+	s.objectStore = timedOutHarnessStore{objects}
+	read(503)
+	s.objectStore = objects
+	if read(200) != "saved" {
+		t.Fatal("expected the saved state on retry")
+	}
+}
+
+func TestCodingArtifactSigningRecovery(t *testing.T) {
+	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "")
+	repo := selectedFixtureStore(t)
+	env := artifactTestEnvForStore(t, repo)
+	ws := env.workspace
+	artifact := domain.CodingArtifact{ID: "capture", SessionID: "s1", Kind: coding.ArtifactKindScreenshot, Label: "Captured"}
+	if err := repo.AddCodingArtifact(t.Context(), ws, artifact, "capture.png"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = repo.DeleteCodingArtifacts(context.Background(), ws, "s1") })
+	for _, method := range []string{".CodingArtifactObjectKeys", ".SigningSecret"} {
+		t.Run(method, func(t *testing.T) {
+			fault := func() context.Context {
+				c := &outageContext{Context: t.Context(), done: make(chan struct{})}
+				var once sync.Once
+				return store.WithSQLStatementObserver(c, func(string) {
+					if calledFrom(method) {
+						once.Do(func() { close(c.done) })
+					}
+				})
+			}
+			before := coding.MergeArtifactSection("Summary", coding.ArtifactSectionStart+"\nPrevious\n"+coding.ArtifactSectionEnd)
+			env.host.bodies[12], env.host.writes = before, nil
+			env.server.syncCodingArtifactsToChangeRequests(fault(), ws, "s1", "https://flow.example")
+			if len(env.host.writes) != 0 || env.host.bodies[12] != before {
+				t.Error("expected unchanged body until signing recovers")
+			}
+			if _, err := env.server.CodingArtifactMarkdown(fault(), ws, "s1", ""); err == nil {
+				t.Error("missing signing error")
+			}
+			env.server.syncCodingArtifactsToChangeRequests(t.Context(), ws, "s1", "https://flow.example")
+			if len(env.host.writes) != 1 || !strings.Contains(env.host.bodies[12], "capture.png") {
+				t.Fatal("expected one signed update")
+			}
+		})
+	}
+}

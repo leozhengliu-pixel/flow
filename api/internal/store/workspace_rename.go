@@ -654,9 +654,14 @@ func (s *SQLiteStore) workspaceCredentialPairs(ctx context.Context, data domain.
 // workspace's per-member, provider and integration credentials can have under
 // its URL key.
 func (s *SQLiteStore) WorkspaceCredentialSecretIDs(ctx context.Context, workspaceKey string) ([]string, error) {
-	data, ok := s.WorkspaceMetadata(workspaceKey)
+	data, ok, err := s.WorkspaceMetadataFieldsContext(ctx, workspaceKey, "integrationConnections", "users", "settings")
+	if !ok && err == nil {
+		if _, lookupErr := s.WorkspaceIDForKey(ctx, workspaceKey); !errors.Is(lookupErr, ErrAuthForbidden) {
+			err = ErrBoundedMetadataCoverage
+		}
+	}
 	if !ok {
-		return nil, nil
+		return nil, err
 	}
 	pairs, err := s.workspaceCredentialPairs(ctx, data)
 	if err != nil {

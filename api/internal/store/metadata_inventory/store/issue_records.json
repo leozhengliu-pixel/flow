@@ -96,7 +96,6 @@
         "store/SQLiteStore.BeginInstalledTeamsWireRead",
         "store/SQLiteStore.WorkspaceMetadataScoped",
         "store/SQLiteStore.MustWorkspaceID",
-        "store/SQLiteStore.WorkspaceCredentialSecretIDs",
         "store/SQLiteStore.adoptWorkspaceKey"
       ]
     },

@@ -2164,6 +2164,7 @@ type OAuthClient struct {
 	AllowedScopes           []string  `json:"allowed_scopes,omitempty"`
 	HomeWorkspaceKey        string    `json:"-"`
 	PublicEnabled           bool      `json:"-"`
+	Realtime                bool      `json:"-"`
 	ClientURI               string    `json:"client_uri,omitempty"`
 	LogoURI                 string    `json:"logo_uri,omitempty"`
 	RedirectURIs            []string  `json:"redirect_uris"`

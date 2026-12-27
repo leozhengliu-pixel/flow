@@ -197,6 +197,7 @@ dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationNotificationsOfAnUnreadIssue
 dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
+dialect	./cmd/server	TestApplicationSigningReadRecovery
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
@@ -376,8 +377,10 @@ dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
+dialect	./cmd/server	TestCodeHostLinkReadRecovery
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
+dialect	./cmd/server	TestCodingArtifactSigningRecovery
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
@@ -448,6 +451,7 @@ dialect	./cmd/server	TestConcurrentCreationDifferential
 dialect	./cmd/server	TestConcurrentWorkers
 dialect	./cmd/server	TestConnectorRegistrationReplay
 dialect	./cmd/server	TestConnectorRegistrationWithHeadersRollsBack
+dialect	./cmd/server	TestConsentClientReadRecovery
 dialect	./cmd/server	TestConsentWireMatrix
 dialect	./cmd/server	TestConsentWireShapes
 dialect	./cmd/server	TestConsentWireTimestampErrors
@@ -778,6 +782,7 @@ dialect	./cmd/server	TestIntegrationHTTPRawUTF8
 dialect	./cmd/server	TestIntegrationHotspotSQL
 dialect	./cmd/server	TestIntegrationOAuthDifferential
 dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
+dialect	./cmd/server	TestIntegrationRevocationReadRecovery
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
 dialect	./cmd/server	TestInternalConversationIdentityGolden
 dialect	./cmd/server	TestInvitationAdministrativeRoles
@@ -1014,6 +1019,7 @@ dialect	./cmd/server	TestMemberDirectoryDifferential
 dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
+dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
@@ -1822,6 +1828,7 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestShutdownRoutesWaitingEvents
+dialect	./cmd/server	TestSigningKeyRemovalReadRecovery
 dialect	./cmd/server	TestSingleRecordActionsSkipUnrelatedIssues
 dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestSmallReadProjectionRefusal
@@ -4756,6 +4763,7 @@ dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspaceLockCommitAndRelease
 dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
+dialect	./internal/store	TestWorkspacePurgeMetadataRecovery
 dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
 dialect	./internal/store	TestWorkspacePurgePostgresUpdatedRow

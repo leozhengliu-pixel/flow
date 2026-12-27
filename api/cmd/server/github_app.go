@@ -265,6 +265,9 @@ func (s *server) removeGitHubAppAuthorization(w http.ResponseWriter, r *http.Req
 			return
 		}
 		s.auditCodeHostAccount(r.Context(), r, workspaceKey(r), "code_host_account.unlinked", account)
+	} else if !errors.Is(err, store.ErrCodeHostAccountNotFound) {
+		writeStoreFailure(w, store.PreWriteDatabaseError(err), "could not read the account")
+		return
 	}
 	if err := s.store.DeleteConnectorSecret(r.Context(), githubhost.UserLinkSecretID(host.HostName(), user.ID)); err != nil {
 		writeStoreFailure(w, err, "could not unlink the account")
