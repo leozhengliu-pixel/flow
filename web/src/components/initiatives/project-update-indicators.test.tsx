@@ -6,10 +6,10 @@ import { useProjectHasUpdates, useProjectUpdateIndicators } from './project-upda
 
 afterEach(() => vi.unstubAllGlobals())
 
-function page(ids: string[], latestUpdates = {}, nextCursor?: string) {
+function page(ids: string[], latestUpdates = {}, nextCursor?: string, offset = 0, total = ids.length) {
   return Response.json({
-    schema: 1, revision: '1', authzEpoch: 'epoch', items: ids.map(id => ({ id })), offset: 0,
-    total: ids.length, hasMore: Boolean(nextCursor), nextCursor, latestUpdates,
+    schema: 1, revision: '1', authzEpoch: 'epoch', items: ids.map(id => ({ id })), offset,
+    total, hasMore: Boolean(nextCursor), nextCursor, latestUpdates,
     versions: Object.fromEntries(ids.map(id => [id, '1'])),
   })
 }
@@ -68,4 +68,33 @@ it('cancels on a viewer change and skips full bootstraps, hidden rows and loaded
   rerender({ data: paged, ids: [] })
   rerender({ data: makeBootstrap(), ids: ['one'] })
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('follows every shortened page until all 100 independently rated projects are counted', async () => {
+  const ids = Array.from({ length: 100 }, (_, i) => 'p' + i)
+  const fetch = vi.fn()
+  const ends = [25, 43, 71, 100]
+  let start = 0
+  for (const end of ends) {
+    fetch.mockResolvedValueOnce(page(ids.slice(start, end), {}, end < 100 ? String(end) : undefined, start, 100))
+    start = end
+  }
+  vi.stubGlobal('fetch', fetch)
+  const { result } = renderHook(() => useProjectHasUpdates(useProjectUpdateIndicators(paged, ids)))
+  await waitFor(() => expect(result.current({ ...project, id: 'p42', health: 'atRisk' }, {})).toBe(false))
+  expect(ids.filter(id => !result.current({ ...project, id, health: 'atRisk' }, {}))).toHaveLength(100)
+  expect(fetch).toHaveBeenCalledTimes(4)
+})
+
+it('runs two groups at once and drains the final linked project while the first is pending', async () => {
+  const ids = Array.from({ length: 301 }, (_, i) => 'p' + i)
+  let finish!: (response: Response) => void
+  const fetch = vi.fn().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(page(['p100'])).mockResolvedValueOnce(page(['p200'])).mockResolvedValueOnce(page(['p300']))
+  vi.stubGlobal('fetch', fetch)
+  const { result } = renderHook(() => useProjectUpdateIndicators(paged, ids))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(result.current?.get('p300')).toBe(false))
+  await act(async () => finish(page(['p0'])))
+  expect(result.current?.size).toBe(4)
 })

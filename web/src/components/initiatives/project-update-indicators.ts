@@ -35,15 +35,19 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, currentReadSession()])
     const pending = new Set(requested)
+    const active = new Map<string, string[]>()
     async function load(values: string[]) {
+      for (const id of values) active.set(id, values)
       const query = { schema: 1 as const, display: { grouping: 'No grouping', subGrouping: 'No grouping', showClosed: 'All' },
         filters: [{ field: 'project', operator: 'is', values }] }
       let cursor: string | undefined
-      // A large row can shorten the first page to fit the byte budget.
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let offset = -1
+      do {
         const page = await singleReadAttempt(signal, () => readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query, cursor, signal))
         if (signal.aborted || (epoch && page.authzEpoch !== epoch)) return
-        const entries = page.items.filter(({ id }) => values.includes(id) && !pending.has(id))
+        if (page.hasMore && page.offset <= offset) return
+        offset = page.offset
+        const entries = page.items.filter(({ id }) => active.get(id) === values)
         for (const { id } of entries) dates?.set(id, page.latestUpdates?.[id] ?? null)
         if (entries.length) setState(previous => {
           const next = new Map(previous?.key === key ? previous.values : undefined)
@@ -52,15 +56,13 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
         })
         if (!page.hasMore) break
         cursor = page.nextCursor
-      }
+      } while (offset + 1 < values.length)
     }
     // Coalesce activity received during a read. A newer event takes
     // precedence over the outstanding answer for just that project.
-    let running = false
-    async function drain() {
-      if (running) return
-      running = true
-      while (pending.size && !signal.aborted) {
+    let running = 0
+    function drain() {
+      while (pending.size && running < 2 && !signal.aborted) {
         const values: string[] = []
         for (const id of pending) {
           pending.delete(id)
@@ -68,13 +70,15 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
           if (values.length === 100) break
         }
         // Unavailable windows keep the usual health fallback for those rows.
-        if (values.length) await load(values).catch(() => undefined)
+        if (!values.length) continue
+        running++
+        void load(values).catch(() => undefined).finally(() => { running--; drain() })
       }
-      running = false
     }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
       if (target?.kind !== 'project' || !requested.has(target.id)) return
+      active.delete(target.id)
       pending.add(target.id)
       queueMicrotask(drain)
     }
