@@ -2,6 +2,8 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
+import { cyclePath } from '@/lib/app-routes'
+import { issueBreadcrumbs } from '@/lib/issue-navigation-context'
 import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
@@ -33,13 +35,16 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
+  const { AuthPage } = await import('./components/auth/auth-page')
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
     CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
       ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
-    AuthPage: () => <div>Signed out</div>,
+    AuthPage: (props: Parameters<typeof AuthPage>[0]) => useLocation().pathname.startsWith('/invite/') ? <AuthPage {...props}/> : <div>Signed out</div>,
+    CycleDetailPage: ({ cycle }: { cycle: { name: string } }) => <h1 data-testid="cycle-title">{cycle.name}</h1>,
+    WorkspaceOnboarding: () => <div>Create workspace</div>,
     MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
       data: ReturnType<typeof makeBootstrap>
       onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
@@ -820,4 +825,45 @@ it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async ac
   await finish()
   expect(screen.getByText(action === 'switch' ? /other Test issue/ : 'Signed out')).toBeVisible()
   expect(screen.queryByText(saved.body, { exact: false })).toBeNull()
+})
+
+it('opens the first workspace from a mail invitation after sign-in', async () => {
+  const data = makeBootstrap({ userSettings: {} })
+  const membership = { workspace: data.workspace, role: 'Member' }
+  let joined = false
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: joined ? [membership] : [] })
+    if (url === '/api/auth/providers') return Response.json({ email: true, providers: [] })
+    if (url === '/api/invitations/preview/mail') return Response.json({ ...membership, email: viewer.email, role: 'member' })
+    if (url === '/api/invitations/accept') {
+      joined = JSON.parse(String(init.body)).token === 'mail'
+      return Response.json(membership)
+    }
+    if (joined && url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/invite/mail']}><I18nProvider><Location/><App/></I18nProvider></MemoryRouter>)
+  })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Join workspace' })) })
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues/assigned')
+  expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
+})
+
+it('opens a numbered cycle link in its team and keeps the cycle in the issue trail', async () => {
+  const data = makeBootstrap({ userSettings: {}, teamSettings: {}, cycleSettings: {}, teamMembers: [], members: [], favorites: [], savedViews: [], documents: [] })
+  const team = data.teams[0]
+  const other = { ...team, key: 'OTH', id: 'other' }
+  data.teams = [other, team]
+  const cycle = {
+    id: 'release', teamId: team.id, number: 1, name: 'Release week', status: 'current' as const,
+    description: '', startsAt: '2026-08-01', endsAt: '2026-08-07', capacity: 5, resources: [],
+    favorite: false, createdAt: '2026-07-31', updatedAt: '2026-07-31',
+  }
+  data.cycles = [{ ...cycle, id: 'planning', name: 'Planning week', teamId: other.id }, cycle]
+  const path = cyclePath(data.workspace.urlKey, team.key, cycle)
+  await openPage(path, async () => Response.json(data))
+  expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
+  expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
 })

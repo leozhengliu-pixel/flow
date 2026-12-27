@@ -2754,7 +2754,7 @@ func authUser(r *http.Request) domain.User {
 }
 
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Name, Email, Password string }
+	var input struct{ Name, Email, Password, InvitationToken string }
 	if !decodeJSON(w, r, &input) {
 		return
 	}
@@ -2769,7 +2769,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"user": user, "verificationRequired": true}
 	if s.mailer != nil {
-		if err := s.mailer.sendVerification(requestMailContext(r), user.Email, token); err != nil {
+		if err := s.sendVerification(requestMailContext(r), user.Email, token, input.InvitationToken); err != nil {
 			writeError(w, http.StatusBadGateway, "Account created, but the verification email could not be sent")
 			return
 		}
@@ -2782,7 +2782,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Email string `json:"email"`
+		Email           string `json:"email"`
+		InvitationToken string `json:"invitationToken"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
@@ -2793,7 +2794,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendVerification(requestMailContext(r), input.Email, token); err != nil {
+		if err := s.sendVerification(requestMailContext(r), input.Email, token, input.InvitationToken); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send verification email")
 			return
 		}

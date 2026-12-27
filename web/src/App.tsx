@@ -1415,7 +1415,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Route bootstrap can replace the workspace and viewer together.
     const setData = dispatchData;
     if (!account) return;
-    if (oauthPath || connectPath) return;
+    if (authPath || oauthPath || connectPath) return;
     if (
       account.workspaces.length === 0 &&
       route.kind !== "workspace-onboarding"
@@ -1680,7 +1680,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
-  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  }, [account, authPath, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -2282,6 +2282,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       ? data.projects.filter((project) => project.initiatives.includes(selectedInitiative.id) || selectedInitiative.projectIds?.includes(project.id)).map((project) => project.id)
       : [],
   );
+  const cycleTeam =
+    "teamKey" in route &&
+    (route.kind === "team-cycles" ||
+      route.kind === "cycle" ||
+      route.kind === "cycle-upcoming")
+      ? data?.teams.find(
+          (team) => team.key.toLowerCase() === route.teamKey.toLowerCase(),
+        )
+      : undefined;
   const selectedCycle =
     route.kind === "cycle"
       ? route.cycleId === "active"
@@ -2289,24 +2298,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             .filter(
               (cycle) =>
                 cycle.status === "current" &&
-                data?.teams.find(
-                  (team) =>
-                    team.key.toLowerCase() === route.teamKey.toLowerCase(),
-                )?.id === cycle.teamId,
+                cycleTeam?.id === cycle.teamId,
             )
             .sort((a, b) => a.startsAt.localeCompare(b.startsAt))[0] ?? null)
         : data?.cycles.find(
-            (cycle) => String(cycle.number) === route.cycleId,
+            (cycle) => cycle.teamId === cycleTeam?.id && String(cycle.number) === route.cycleId,
           ) || null
       : route.kind === "cycle-upcoming"
         ? ([...(data?.cycles ?? [])]
             .filter(
               (cycle) =>
                 cycle.status === "upcoming" &&
-                data?.teams.find(
-                  (team) =>
-                    team.key.toLowerCase() === route.teamKey.toLowerCase(),
-                )?.id === cycle.teamId,
+                cycleTeam?.id === cycle.teamId,
             )
             .sort((a, b) => a.startsAt.localeCompare(b.startsAt))[0] ?? null)
         : null;
@@ -6701,15 +6704,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       onOpenSidebar={() => setMobileSidebarOpen(true)}
       onBack={() => navigateTo(documentReturnPath || documentsRedirectPath(data))}/>
   );
-  const cycleTeam =
-    "teamKey" in route &&
-    (route.kind === "team-cycles" ||
-      route.kind === "cycle" ||
-      route.kind === "cycle-upcoming")
-      ? data.teams.find(
-          (team) => team.key.toLowerCase() === route.teamKey.toLowerCase(),
-        )
-      : undefined;
   const openCycle = (cycle: Cycle) =>
     cycleTeam &&
     navigateTo(cyclePath(data.workspace.urlKey, cycleTeam.key, cycle));

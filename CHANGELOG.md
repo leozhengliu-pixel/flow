@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Numbered cycle links and issue breadcrumbs use the cycle from the team in the URL.
+- Opening a copied issue template link selects the template’s team and workflow.
+- Verification emails for invited accounts return to the pending invitation after sign-in.
+- New accounts can accept a mailed workspace invitation before creating a workspace.
+- Public links to issues and views return the shared content again; the copied address led nowhere.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.

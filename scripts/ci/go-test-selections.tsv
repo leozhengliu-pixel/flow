@@ -760,6 +760,7 @@ dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
 dialect	./cmd/server	TestEmailIntakeRetriesWorkspaceRead
 dialect	./cmd/server	TestEmailIssueTriageStaysInItsTeam
+dialect	./cmd/server	TestEmailPreferenceControlsNewMentionMail
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
@@ -811,6 +812,7 @@ dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
 dialect	./cmd/server	TestFormerMemberDocumentDifferential
 dialect	./cmd/server	TestFormerMemberProductionCallers
+dialect	./cmd/server	TestFormerMemberReopensWorkspaceFromNewInvitation
 dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
@@ -875,6 +877,7 @@ dialect	./cmd/server	TestInitiativeLinkPermissionOfApplications
 dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
+dialect	./cmd/server	TestInitiativeOwnerOpensNewInitiativeBySlug
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
@@ -913,6 +916,7 @@ dialect	./cmd/server	TestInviteJoinWelcomeLargeAnnouncement
 dialect	./cmd/server	TestInviteJoinWorkspaceIssueCount
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestInviteLinkPreviewReadsNoRecords
+dialect	./cmd/server	TestInvitedSignupOpensWorkspaceFromVerificationMail
 dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchAccessChange
@@ -1001,6 +1005,7 @@ dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
 dialect	./cmd/server	TestIssueReminderSetAgainAfterDismissal
+dialect	./cmd/server	TestIssueReturnedLink
 dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
@@ -1149,11 +1154,13 @@ dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
 dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
+dialect	./cmd/server	TestMemberSeesRoleAfterGuestRoundTrip
 dialect	./cmd/server	TestMemberTokenRefreshIsSerializedAcrossReplicas
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
+dialect	./cmd/server	TestMentionedMemberOpensCommentFromInbox
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
@@ -1323,6 +1330,7 @@ dialect	./cmd/server	TestProjectListCustomerAccess
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
+dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
@@ -1514,6 +1522,7 @@ dialect	./cmd/server	TestRestartedWriteSpendsOneRequest
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
 dialect	./cmd/server	TestResultAdmissionFailureBeforeRetryCommit
+dialect	./cmd/server	TestResumedMemberReopensWorkspace
 dialect	./cmd/server	TestResyncFrameAccessReuse
 dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
@@ -1584,6 +1593,7 @@ dialect	./cmd/server	TestSQLiteUploadQueueBudget
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestSaveRetryRetirement
+dialect	./cmd/server	TestSavedViewReturnedLink
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
@@ -2116,6 +2126,8 @@ dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
+dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
+dialect	./cmd/server	TestTeammateFindsNewViewBySlug
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
@@ -2388,6 +2400,7 @@ dialect	./cmd/server	TestWorkspaceStreamHeartbeatDuringMemberChanges
 dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect
+dialect	./cmd/server	TestWorkspaceSwitchReopensSelectedWorkspace
 dialect	./cmd/server	TestWorkspaceTemplateDifferential
 dialect	./cmd/server	TestWorkspaceTemplateScope
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
