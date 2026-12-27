@@ -14,8 +14,7 @@ import (
 type advancedScheduleState struct {
 	now       time.Time
 	retention time.Duration
-	projects  map[string]bool
-	ordinals  []int // Source position of each selected project, in callback order.
+	noProject bool
 	source    *metadataLogicalSource
 	owner     *ResourceRead
 	before    domain.Bootstrap

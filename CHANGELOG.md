@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Project update reminders run in batches so SLA checks and expired Trash cleanup can continue in large workspaces.
+- SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project can take fewer database reads in large workspaces.

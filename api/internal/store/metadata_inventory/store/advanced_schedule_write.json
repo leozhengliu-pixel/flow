@@ -5,7 +5,7 @@
     "mutateBoundedAdvancedSchedule": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The scoped writer reserves the selected project occurrences and maps health changes back to their original positions. Only the first update can change its due date and missing flag. SLA-only and expired Trash writes omit project inputs. The existing SLA selection, exact fingerprints and event writer apply to each batch.",
+      "reason": "The common pass reserves all project occurrences. SLA-only and expired Trash writes omit project inputs. The existing SLA selection, exact fingerprints and event writer apply to both passes.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "The delivery and storage sweeps write due work.",

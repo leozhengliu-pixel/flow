@@ -177,7 +177,7 @@
         "server/server.purgeTrashEntry",
         "server/server.commitImport",
         "server/server.commitImportSync",
-        "server/server.writeAdvancedScheduleBatch",
+        "server/server.runAdvancedSchedulePass",
         "server/server.beginAgentSession",
         "server/server.appendAgentSessionMessage",
         "server/server.replaceAgentSessionMessage",
