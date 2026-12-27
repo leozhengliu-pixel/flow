@@ -724,7 +724,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("codingTriggerRequestContext", "developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
+		cold:    compatWrapperBoundaryCounts("startIssueCodingSession", "developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),

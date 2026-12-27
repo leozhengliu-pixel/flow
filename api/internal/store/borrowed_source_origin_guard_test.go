@@ -251,7 +251,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
+		// Coding starts keep output ownership while acquiring a fresh installed policy.
+		"../../cmd/server/issue_record_authorization_read.go": "df43b7468a3f5d0b9d5229d887effb25cbdab0062e8909ba0e9101297ec90287",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "8491f90427799123e87b286bfdcd80c9095ed7d208eb06ebf6dbb4662bf47ee4",
@@ -320,7 +321,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "722b170b93445377ff750c448329efafa9771ebd216eee56aa33a096edf825b0",
-		"issue_authorization_rows.go":      "edaebf3f030fc281144a8b35797dfbc88390fc9a36f1f4c8d0c7ec40e57de584",
+		"issue_authorization_rows.go":      "9573010f982612c9ebce61e60551b3d958d37ff8ef2d2c8701576af932ce9ab9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
 		// rows of the request's own snapshot and never the installed source.
@@ -436,7 +437,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The review list binds its own SQL reader and owns the policy memo.
 		// The shared query copies the team scope. Only decoded reviews outlive the request.
 		// Coding session starts return only the requested IDs after checking the live policy.
-		"review_list.go": "3fd963f1c3552aa1bf51c5d08674d803dd4ea8a010c58e7a7024d8535203bbfc",
+		"review_list.go": "664419e3fa301bceddcdec0ebd8e6f5b9917a865f3f5d37bec7512c47df241ea",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",

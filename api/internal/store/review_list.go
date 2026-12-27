@@ -165,9 +165,8 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 	return page, rows.Err()
 }
 
-// VisibleBootstrapIssueIDs applies the review list's viewer and credential
-// policy to just the supplied issue references.
-func (s *SQLiteStore) VisibleBootstrapIssueIDs(ctx context.Context, workspace, principal string, key *domain.APIKey, ids []string) (map[string]bool, error) {
+// VisibleReviewIssueIDs filters owned review links in place using the review list policy.
+func (s *SQLiteStore) VisibleReviewIssueIDs(ctx context.Context, workspace, principal string, key *domain.APIKey, ids []string) ([]string, error) {
 	access, err := s.ResolveAccess(ctx, workspace, principal, key)
 	if err != nil {
 		return nil, err
@@ -176,7 +175,7 @@ func (s *SQLiteStore) VisibleBootstrapIssueIDs(ctx context.Context, workspace, p
 	if err != nil {
 		return nil, err
 	}
-	return visible, s.ValidateAccess(ctx, access)
+	return slices.DeleteFunc(ids, func(id string) bool { return !visible[id] }), s.ValidateAccess(ctx, access)
 }
 
 // Match bootstrap visibility, including unknown teams for admins and the

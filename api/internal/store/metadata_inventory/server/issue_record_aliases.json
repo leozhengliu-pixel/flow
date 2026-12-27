@@ -15,6 +15,7 @@
       "callers": [
         "resourceAllowed -> issueRecordAuthorizationData",
         "issueRecordAlias -> issueRecordAuthorizationData",
+        "server/server.startIssueCodingSession",
         "POST/PATCH /api/issue-records/*"
       ]
     },
