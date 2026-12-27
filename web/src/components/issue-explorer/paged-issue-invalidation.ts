@@ -35,7 +35,7 @@ export function issueMayMatchQuery(issue: Issue, query: IssueQueryInput, data: P
     if (node.not && unchanged && !unchanged()) return false
     const field = String(node.field ?? '')
     const properties: Record<string, string[]> = {
-      subscribers: issue.subscriberIds ?? [],
+      subscribers: issue.subscriberIds?.length ? issue.subscriberIds : [''],
       id: [issue.id], status: [issue.state.id, issue.state.type], statusType: [issue.state.type], stateId: [issue.state.id], priority: [String(issue.priority)],
       assignee: [issue.assignee?.id ?? ''], assigneeId: [issue.assignee?.id ?? ''], creator: [issue.creator.id], creatorId: [issue.creator.id],
       team: [issue.team.id], teamId: [issue.team.id], project: [issue.project?.id ?? ''], projectId: [issue.project?.id ?? ''],
