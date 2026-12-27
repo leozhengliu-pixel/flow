@@ -1011,6 +1011,8 @@ dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPeerSnapshotAtRest
+dialect	./cmd/server	TestPeerSnapshotInstalledRetry
+dialect	./cmd/server	TestPeerSnapshotLateWrite
 dialect	./cmd/server	TestPeerSnapshotRefreshRace
 dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
