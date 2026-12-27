@@ -195,12 +195,12 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 					catalogs := map[string]int{"users": len(data.Users), "members": len(data.Members), "labels": len(data.Labels), "cycles": len(data.Cycles), "cycleSettings": len(data.CycleSettings), "projects": len(data.Projects), "releases": len(data.Releases), "issueSuggestions": len(data.IssueSuggestions)}
 					t.Logf("issue and reference SQL rows=%d views=%d catalog rows=%v", rows, views, catalogs)
 					for field, n := range catalogs {
-						if field != tc.catalog && n != 0 || field == tc.catalog && n == 0 || field == "projects" && n > 1 {
+						if field != tc.catalog && n != 0 || field == tc.catalog && n == 0 || (field == "projects" || field == "labels") && n > 1 {
 							t.Errorf("%s projected %d rows, requested catalog %q", field, n, tc.catalog)
 						}
 					}
 					var wantViews int64
-					if tc.name == "workflow" || tc.name == "label" || tc.name == "triage" {
+					if tc.name == "workflow" || tc.name == "triage" {
 						wantViews = 1
 					}
 					if views != wantViews {
@@ -261,14 +261,19 @@ func TestMCPIssueListsAdmitWrite(t *testing.T) {
 	case err := <-write:
 		t.Fatalf("save returned before a slot opened: %v", err)
 	}
+	// Leave the other three lists in their slots through the save.
+	resume <- struct{}{}
+	if err := <-write; err != nil {
+		t.Error(err)
+	}
+	if n := len(s.toolCalls().slots); n != 3 {
+		t.Errorf("save finished with %d list slots held, want 3", n)
+	}
 	release()
 	for range 4 {
 		if err := <-lists; err != nil {
 			t.Error(err)
 		}
-	}
-	if err := <-write; err != nil {
-		t.Error(err)
 	}
 	if n := len(s.toolCalls().slots); n != 0 {
 		t.Errorf("%d slots still held", n)

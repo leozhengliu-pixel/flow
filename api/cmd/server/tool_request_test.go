@@ -70,7 +70,7 @@ func TestToolRequestViewWait(t *testing.T) {
 			args := map[string]any{}
 			if tc.tool == "list_issues" {
 				// Exercise the catalog lane with a filter that needs it.
-				args["label"] = "Bug"
+				args["assignee"] = "Alex"
 			}
 			go func() { _, err := s.callFlowTool(ctx, actor, tc.tool, args); done <- err }()
 			if tc.name == "cancel" {
@@ -372,7 +372,7 @@ func TestToolRequestCreateAfterCommit(t *testing.T) {
 			release := sync.OnceFunc(s.store.HoldLegacyViewLaneForTesting())
 			defer release()
 			defer time.AfterFunc(2*time.Second, release).Stop()
-			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{"label": "Bug"})
+			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{"assignee": "Alex"})
 			if !errors.Is(err, store.ErrColdMetadataBusy) {
 				t.Fatalf("nested read: %v", err)
 			}
@@ -462,7 +462,7 @@ func TestToolRequestHTTP(t *testing.T) {
 	handler := newTestHandler(t, s)
 	call := func(t *testing.T) string {
 		t.Helper()
-		response := callMCPReceipt(t, t.Context(), handler, token, "", "list_issues", map[string]any{"label": "Bug"})
+		response := callMCPReceipt(t, t.Context(), handler, token, "", "list_issues", map[string]any{"assignee": "Alex"})
 		return mcpToolErrorText(t, response)
 	}
 	t.Run("view", func(t *testing.T) {
