@@ -162,6 +162,20 @@ describe('typing references', () => {
 })
 
 describe('the @ menu', () => {
+  it('updates people and projects in an open issue mention menu', async () => {
+    const user = userEvent.setup()
+    const data = mentionFixture()
+    const view = (workspace: BootstrapData) => <Shell data={workspace}><IssueDescriptionEditor value="" users={workspace.users}/></Shell>
+    const { rerender } = render(view(data))
+    await user.click(await screen.findByRole('textbox'))
+    await user.keyboard('@')
+    expect(await screen.findByRole('option', { name: /Teammate/ })).toBeVisible()
+    expect(screen.getByRole('option', { name: /Project one/ })).toBeVisible()
+    rerender(view({ ...data, users: [data.viewer, { ...teammate, displayName: 'Renamed' }], projects: [] }))
+    expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+    expect(screen.queryByRole('option', { name: /Teammate|Project one/ })).toBeNull()
+  })
+
   it('checks who can be mentioned only when the menu opens', async () => {
     const people = [
       { ...teammate, id: 'allowed-helper', displayName: 'Allowed helper', app: true, appScopes: ['app:mentionable'] },

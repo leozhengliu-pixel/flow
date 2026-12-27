@@ -81,6 +81,25 @@ function titlePane() {
   return { props, view, key }
 }
 
+it('follows the assignee and project directory while keeping the issue labels', () => {
+  const { props, view } = titlePane()
+  const person = props.data.users[1]
+  const issue = { ...props.issue, assignee: person, project: props.data.projects[0], subscriberIds: [person.id] }
+  const { rerender, container } = render(view(issue))
+  const check = (name: string, project: string) => {
+    const rail = within(container.querySelector<HTMLElement>('aside.issue-properties')!)
+    expect(rail.getByRole('combobox', { name: `Change assignee. ${name} is assigned` })).toHaveTextContent(name)
+    expect(within(screen.getByRole('button', { name: 'Change subscribers' })).getByLabelText(name)).toBeVisible()
+    expect(rail.getByRole('combobox', { name: /^(Change project|Add to project)/ })).toHaveTextContent(project)
+    expect(rail.getByRole('button', { name: 'Change or add labels. Feature selected' })).toHaveTextContent('Feature')
+  }
+  check('Teammate', 'Project one')
+  const renamed = { ...person, name: 'Renamed', displayName: 'Renamed' }
+  props.data = { ...props.data, users: [props.data.viewer, renamed], projects: [] }
+  rerender(view({ ...issue, assignee: renamed }))
+  check('Renamed', 'Add to project')
+})
+
 it('does not repeat the comment draft effect on unchanged detail renders', async () => {
   const real = await vi.importActual<typeof import('@/components/editor/composer')>('@/components/editor/composer')
   const { props, view } = titlePane()
