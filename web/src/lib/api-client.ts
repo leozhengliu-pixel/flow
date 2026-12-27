@@ -11,6 +11,7 @@ const issuePatchPath = /^\/api\/(?:issue-records|issues)\/[^/]+$/
 export class ApiError<T = unknown> extends Error {
   status: number
   staleIds?: string[]
+  missingErrorBody?: boolean
   retryAfterMs?: number
   code?: string
   current?: T
@@ -232,6 +233,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const payload = await response.json().catch(() => null)
 		const error = new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
+		if (payload === null) error.missingErrorBody = true
 		if (Array.isArray(payload?.staleIds)) error.staleIds = payload.staleIds
 		const header = response.headers?.get('Retry-After')
 		const delay = header && !Number.isFinite(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
