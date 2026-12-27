@@ -233,7 +233,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The PostgreSQL inbox probe and page share a reader through source and actor lookups.
 		// The page releases its own reader before the caller checks access again.
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
-		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
+		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "beb802b427c197225152bc1c21f4e6af95588db039be187d0ed7d56f83910a76",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
@@ -276,7 +276,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "1f8f81a8b85295c0032b4ff3042aafa4b6a1ecbda4f680318054385fcf0ad5ac",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "45e67c80ed543f8519cd03c82f6cf5d748f5fd03d9382ff4fc6d27e4a72a5ff5",
+		"content_records.go":                                  "ffcde06819fd6dceca89a5b6582dd68bbdfa7e752c9d21055b576d522b0f0282",
 		"database.go":                                         "13dbb2b0dfd9f79d37835d7737d825d1b1e4c7d58a482a74db94cdc17046a67c",
 		"issue_access_metadata.go":                            "719a52bbd06adb8e2f3c050c489162df0434afc678ee3d690bc5f07edb2f95f7",
 		"metadata_decode.go":                                  "50179ea2502b18fbd6b8c1b9546376d7e0c095533492047be06097c85cd9dcc8",
