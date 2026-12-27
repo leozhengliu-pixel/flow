@@ -4,8 +4,12 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import * as panels from '@/components/issue-explorer/saved-view-panels'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
+import { MyIssuesRow } from './my-issues-list'
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import * as model from '@/components/issue-explorer/issue-explorer-model'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import * as bulk from './my-issues-bulk-action-bar'
 import * as surface from './my-issues-surface'
@@ -15,6 +19,37 @@ import { MyIssuesPage } from './my-issues-page'
 import { myIssuesMembership } from './use-my-issues-controller'
 
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => true }))
+
+it('keeps the team status choices of a mounted My issues row across page edits', () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {}, issueSlas: [], slaRules: [] })
+  const row = issueToExplorerRow(makeIssue(), data.workspace.urlKey)
+  let reads = 0
+  const watched = { ...row, get title() { reads++; return row.title } }
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+    <MyIssuesRow issue={watched} propertyOptions={propertyOptions}/>)
+  onTestFinished(() => list.mockRestore())
+  const view = (next: typeof data) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <ApplicationStoreContext.Provider value={{ data: next, session: null, account: null, userSettings: undefined, workspaceSettings: next.workspaceSettings }}>
+      <MyIssuesPage data={next} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/>
+    </ApplicationStoreContext.Provider>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view(data))
+  const props = () => list.mock.calls.at(-1)![0]
+  const other = makeIssue({ id: 'other' })
+  act(() => props().onLoadedIssuesChange!([makeIssue(), other]))
+  expect(reads).toBeGreaterThan(0)
+  const initial = props().propertyOptions!.status
+  reads = 0
+  const edited = { ...other, title: 'Updated' }
+  rerender(view({ ...data, issues: [edited] }))
+  act(() => props().onLoadedIssuesChange!([makeIssue(), edited]))
+  expect(props().propertyOptions!.status).toBe(initial)
+  expect(reads).toBe(0)
+  rerender(view({ ...data, states: [{ ...other.state, name: 'New status' }] }))
+  expect(reads).toBeGreaterThan(0)
+  expect(props().propertyOptions!.status[0].label).toBe('New status')
+})
 
 it.each(['success', 'conflict', 'disabled', 'moved'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
   localStorage.clear()
@@ -97,4 +132,67 @@ it('persists a team filter from Teams summary and keeps the matching issue after
   unmount()
   render(page)
   expect(screen.getByRole('link', { name: /TST-1 Test issue/ })).toBeInTheDocument()
+})
+
+it('projects only the changed My issues page record and defers menu counts', () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, issueSlas: [], teamSettings: {} })
+  let reads = 0
+  const unchanged = { ...makeIssue(), get description() { reads++; return 'Unedited' } }
+  const other = makeIssue({ id: 'other' })
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+  const counts = vi.spyOn(model, 'explorerPropertyOptions')
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore() })
+  const view = (next: typeof data) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <MyIssuesPage data={next} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view(data))
+  const load = (item: typeof other) => act(() => { list.mock.calls.at(-1)![0].onLoadedIssuesChange!([unchanged, item]) })
+  load(other)
+  expect(reads).toBeGreaterThan(0)
+  counts.mockClear()
+  reads = 0
+  const updated = { ...other, title: 'Edited', state: data.states[0] }
+  rerender(view({ ...data, issues: [updated] }))
+  load(updated)
+  expect.soft(reads).toBe(0)
+  expect.soft(counts).not.toHaveBeenCalled()
+  const options = toolbar.mock.calls.at(-1)![0].filterOptions!
+  expect(options('status')?.find(option => option.id === updated.state.id)?.count).toBe(1)
+  expect(options('dates')?.length).toBeGreaterThan(0)
+  expect(counts).toHaveBeenCalledTimes(1)
+  rerender(view({ ...data, states: [...data.states] }))
+  expect(reads).toBeGreaterThan(0)
+})
+
+it('keeps delete pending until the server confirms it', async () => {
+  localStorage.clear()
+  const data = makeBootstrap({ issueSlas: [] })
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  onTestFinished(() => { confirm.mockRestore(); bar.mockRestore() })
+  let finish!: () => void
+  const remove = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  render(<MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onDeleteIssues={remove} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  fireEvent.click(screen.getAllByRole('checkbox', { name: 'Select issue' })[0])
+  const props = () => bar.mock.calls.at(-1)![0]
+  const start = () => props().onAction('delete', props().selectedIssues)
+  await act(async () => { start() })
+  expect(remove).toHaveBeenCalledOnce()
+  expect.soft(screen.getByRole('button', { name: 'Open command menu' })).toBeDisabled()
+  await act(async () => { await model.deleteIssueSelection(props().selectedIssues, vi.fn().mockResolvedValue(null)) })
+  expect.soft(confirm).toHaveBeenCalledOnce()
+  await act(async () => finish())
+  expect(props().selectedIssues).toHaveLength(0)
+})
+
+it('uses local calendar dates for My issues bulk actions late in the evening', () => {
+  vi.setSystemTime(new Date(2026, 11, 23, 20))
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  onTestFinished(() => { bar.mockRestore(); vi.useRealTimers() })
+  const data = makeBootstrap({ issueSlas: [] })
+  render(<MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  const choices = bar.mock.lastCall![0].actionOptions
+  expect(typeof choices === 'function' && choices('dueDate')?.map(option => option.id)).toEqual(['', '2026-12-23', '2026-12-24', '2026-12-30'])
 })

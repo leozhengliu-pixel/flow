@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -205,3 +206,87 @@ func TestCycleGraphEndpointTracksRemovedIssues(t *testing.T) {
 }
 
 func pointerTime(value time.Time) *time.Time { return &value }
+
+func TestCycleGraphUsesInheritedEstimateOptions(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{
+		"parentTeamId": f.teamA.ID, "timezone": "Asia/Tokyo", "estimateType": "notUsed", "inheritCycles": false,
+	}, http.StatusOK)
+	now := time.Now().UTC()
+	if err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.bootstrap.Workspace.URLKey, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, domain.Cycle{ID: "graph-child", Number: 101, TeamID: f.teamB.ID, Status: "completed", StartsAt: now.AddDate(0, 0, -10), EndsAt: now.AddDate(0, 0, -3)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scale := range []string{"fibonacci", "notUsed"} {
+		requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamA.ID+"/settings", map[string]any{"estimateType": scale}, http.StatusOK)
+		graph := requestJSON[cycleGraph](t, f.handler, http.MethodGet, "/api/cycles/graph-child/graph", nil, http.StatusOK)
+		if graph.Estimates != (scale == "fibonacci") || graph.Timezone != "Asia/Tokyo" {
+			t.Fatalf("scale=%s timezone=%s estimates=%v", scale, graph.Timezone, graph.Estimates)
+		}
+	}
+}
+
+func TestCycleGraphEmptyAndZeroEstimateHistory(t *testing.T) {
+	issue := graphIssue("resized", "cycle", "unstarted", float(5))
+	events := []domain.ActivityEvent{
+		graphEvent("2026-09-02T06:00:00Z", "issue.updated", map[string]string{"estimateBefore": "", "estimate": "0"}),
+		graphEvent("2026-09-03T06:00:00Z", "issue.updated", map[string]string{"estimateBefore": "0", "estimate": "5"}),
+	}
+	tracker := newCycleGraphTracker(issue, events, nil, 1)
+	for day, want := range map[string]float64{"01": 1, "02": 0, "03": 5} {
+		if got := tracker.weightAt(graphTime("2026-09-" + day + "T12:00:00Z")); got != want {
+			t.Errorf("day %s: got %v, want %v", day, got, want)
+		}
+	}
+}
+
+func TestCycleGraphFormerIssueLimit(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	ws := f.bootstrap.Workspace.URLKey
+	now := time.Now().UTC()
+	cycle := domain.Cycle{ID: "graph-limit", Number: 777, TeamID: f.teamA.ID, Status: "completed", StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -5)}
+	state := stateForTeamByType(&f.bootstrap, f.teamA.ID, "started")
+	if state == nil {
+		t.Fatal("missing started state")
+	}
+	issue := func(n int) domain.Issue {
+		id := fmt.Sprintf("graph-limit-%05d", n)
+		return domain.Issue{ID: id, Number: 100000 + n, Identifier: fmt.Sprintf("LIMIT-%d", n), Title: id, Team: f.teamA, Creator: f.bootstrap.Viewer, State: *state, CreatedAt: now.AddDate(0, 0, -10), UpdatedAt: now, Version: 1}
+	}
+	if err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, cycle)
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		for i := 0; i < 2; i++ {
+			item := issue(i)
+			data.Issues = append(data.Issues, item)
+			data.Activities[item.ID] = []domain.ActivityEvent{{ID: "left-" + item.ID, Type: "issue.updated", Actor: data.Viewer, CreatedAt: now, Metadata: domain.ActivityMetadata{"cycleBefore": cycle.ID, "cycle": ""}}}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		graph := requestJSON[cycleGraph](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
+		if len(graph.Days) == 0 || graph.Days[0].Scope != want {
+			t.Fatalf("want %d, days=%v", want, graph.Days)
+		}
+	}
+	check(2)
+	for start := 2; start < cycleGraphMaxIssues+1; start += 1000 {
+		var batch []domain.Issue
+		for i := start; i < min(start+1000, cycleGraphMaxIssues+1); i++ {
+			item := issue(i)
+			item.CycleID = &cycle.ID
+			batch = append(batch, item)
+		}
+		if err := f.store.ImportIssues(t.Context(), ws, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(cycleGraphMaxIssues)
+}

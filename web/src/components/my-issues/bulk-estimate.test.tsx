@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import { simulateMenuExit } from '@/test/menu-exit'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { Issue, IssueUpdateInput, TeamSettings } from '@/types/flow'
 import { executeExplorerBulkAction, explorerEstimateBulkOptions } from '@/components/issue-explorer/issue-explorer-model'
@@ -74,4 +75,33 @@ describe('bulk "Set estimate…"', () => {
     await executeExplorerBulkAction({ action: 'estimate', ids: ['a', 'c'], value: '-1', data, issuesById: new Map(issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues })
     expect(onUpdateIssues.mock.calls.map(([ids, input]) => [ids, input])).toEqual([[['a'], { estimate: -1 }]])
   })
+})
+
+it('closes the bulk command immediately and keeps its last choices during exit without preparing another menu', async () => {
+  const user = userEvent.setup()
+  const issues = Array.from({ length: 30 }, (_, i) => row(String(91 + i), 'fib'))
+  const onAction = vi.fn()
+  const options = vi.fn((action: string) => action === 'status' ? [{ id: 'done', label: 'Done' }] : undefined)
+  const styles = simulateMenuExit('dialog')
+  try {
+    const bar = (selectedIssues: MyIssuesRowData[]) => <I18nProvider><MyIssuesBulkActionBar selectedIssues={selectedIssues} onAction={onAction} onClear={vi.fn()} actionOptions={options}/></I18nProvider>
+    const view = render(bar(issues))
+    const trigger = screen.getByRole('button', { name: 'Open command menu' })
+    await user.click(trigger)
+    await user.click(await screen.findByRole('option', { name: /Change status/ }))
+    const done = await screen.findByRole('option', { name: 'Done' })
+    options.mockClear()
+    await user.click(done)
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('status', issues, 'done')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(options).not.toHaveBeenCalled()
+    expect(done).toBeInTheDocument()
+    expect(done.closest('[data-state="closed"]')).toHaveAttribute('inert')
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(trigger.closest('[role="toolbar"]')).toHaveAccessibleName('30 selected issues')
+    view.rerender(bar([]))
+    expect(trigger).not.toBeInTheDocument()
+    expect(done).toBeInTheDocument()
+    expect(options).not.toHaveBeenCalled()
+  } finally { styles.mockRestore() }
 })

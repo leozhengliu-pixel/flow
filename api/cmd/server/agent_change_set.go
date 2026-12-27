@@ -108,6 +108,7 @@ func agentChangeTarget(tool string, args map[string]any) (entity, action string,
 }
 
 type agentEntitySnapshot struct {
+	teamID   string
 	ID       string
 	ParentID string
 	Label    string
@@ -220,6 +221,8 @@ func agentToolResultParts(part domain.AgentMessagePart) []domain.AgentMessagePar
 	return parts
 }
 
+const agentMoveNote = "An issue team change cannot be replayed in full, so the move was left alone."
+
 func finishAgentChange(workspace string, capture *agentChangeCapture, result []byte) *domain.AgentChange {
 	var receipt map[string]any
 	_ = json.Unmarshal(result, &receipt)
@@ -248,6 +251,10 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 	case "deleted":
 		change.Undoable = change.EntityID != "" && agentChangeTrashTypes[capture.entity]
 	case "updated":
+		if capture.entity == "issue" && capture.before != nil && capture.after != nil && capture.before.teamID != capture.after.teamID {
+			change.Note = agentMoveNote
+			break
+		}
 		after := capture.after
 		if capture.before == nil || after == nil {
 			break
@@ -416,7 +423,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
-		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Fields: map[string]any{
+		snapshot = agentEntitySnapshot{ID: issue.ID, teamID: issue.Team.ID, Label: issue.Identifier, Fields: map[string]any{
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
@@ -758,6 +765,32 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
+	if change.EntityType == "issue" && change.Action == "updated" {
+		// Earlier cards omit the team. Check for renumbering, implicit move edits and changes of workflow owner.
+		var args, after map[string]any
+		moved := change.Note == agentMoveNote || slices.Contains(change.Fields, "team")
+		if !moved && json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" && json.Unmarshal(change.After, &after) == nil {
+			id := normalizeAgentReference(stringArg(args, "id"), true)
+			moved = issueIdentifierPattern.MatchString(id) && issueIdentifierPattern.MatchString(change.Label) && !strings.EqualFold(id, change.Label)
+			for _, field := range []string{"estimate", "cycle", "project", "labels"} {
+				implicit := slices.Contains(change.Fields, field) && !hasAnyArg(args, field)
+				moved = moved || implicit && (field == "labels" || after[field] == nil || after[field] == "")
+			}
+			var before struct{ State string }
+			if !moved && slices.Contains(change.Fields, "state") && json.Unmarshal(change.Before, &before) == nil {
+				catalog, err := s.issueWorkflowCatalog(ctx, actor.WorkspaceKey)
+				if err != nil {
+					return change, err
+				}
+				from := findWorkflowState(catalog.States, before.State, "")
+				to := findWorkflowState(catalog.States, stringArg(after, "state"), "")
+				moved = from != nil && to != nil && from.TeamID != to.TeamID
+			}
+		}
+		if moved {
+			return change, agentChangeConflict{agentMoveNote}
+		}
+	}
 	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
 	var err error
 	switch {

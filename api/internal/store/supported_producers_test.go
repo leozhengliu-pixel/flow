@@ -174,9 +174,10 @@ func TestScaleSupportedProducerCodecs(t *testing.T) {
 		// bounded logical reader see the unchanged wire format.
 		"internal/store.*projectMetadataHeader.UnmarshalJSON":  unmarshal,
 		"internal/store.*skippedProjectProgress.UnmarshalJSON": unmarshal,
-		// The expected versions of a bulk edit request: decoded from the request
+		// The version and label maps of a bulk edit request: decoded from the request
 		// body only. The metadata type closure below never reaches the type.
-		"internal/domain.*IssueVersions.UnmarshalJSON": unmarshal,
+		"internal/domain.*IssueVersions.UnmarshalJSON":  unmarshal,
+		"internal/domain.*IssueLabelSets.UnmarshalJSON": unmarshal,
 		// The notification reader rejects duplicate IDs and never encodes its temporary value.
 		"internal/store.*workflowNotifyID.UnmarshalJSON": unmarshal,
 	}

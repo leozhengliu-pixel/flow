@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -127,24 +128,104 @@ func newAssetFallback(config appconfig.AssetsConfig) *assetFallback {
 
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// Only a regular original in this release can select a sibling encoding.
+func serveDiskAsset(w http.ResponseWriter, r *http.Request, dir assetDir, name string) bool {
+	base, err := os.OpenRoot(dir.path)
+	if err != nil {
+		return false
+	}
+	defer base.Close()
+	root, err := base.OpenRoot("assets")
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	file, err := root.Open(name)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	writeAssetHeaders(w, name, "", dir.source)
+	serveAssetContent(w, r, name, file, info.ModTime(), info.Size(), root)
+	return true
+}
+
+type storedAssetResponse struct{ http.ResponseWriter }
+
+func (w storedAssetResponse) WriteHeader(status int) {
+	if status == http.StatusPreconditionFailed {
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Encoding")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func serveAssetContent(w http.ResponseWriter, r *http.Request, name string, content io.ReadSeeker, modified time.Time, size int64, root *os.Root) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Method == http.MethodHead && r.Header.Get("Range") != "" {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+	}
+	accept := strings.Join(r.Header.Values("Accept-Encoding"), ",")
+	identity := encodingQuality(accept, "identity")
+	br, gz := encodingQuality(accept, "br"), encodingQuality(accept, "gzip")
+	if !compressibleStaticType(w.Header().Get("Content-Type")) || r.Header.Get("Range") != "" {
+		br, gz = 0, 0
+	}
+	encoding := "identity"
+	// The build only encodes files over 1 KiB. Prefer Brotli on a tie.
+	if root != nil && size > 1024 {
+		for _, variant := range []struct {
+			coding, suffix string
+			quality        float64
+		}{{"br", ".br", br}, {"gzip", ".gz", gz}} {
+			if variant.quality <= 0 || variant.quality < max(identity, gz) {
+				continue
+			}
+			f, err := root.Open(name + variant.suffix)
+			if err != nil {
+				continue
+			}
+			stored, err := f.Stat()
+			if err != nil || !stored.Mode().IsRegular() {
+				f.Close()
+				continue
+			}
+			defer f.Close()
+			content, modified, size, encoding = f, stored.ModTime(), stored.Size(), variant.coding
+			w = storedAssetResponse{w}
+			w.Header().Set("Content-Encoding", encoding)
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			break
+		}
+	}
+	if encoding == "identity" && gz > 0 && gz >= identity {
+		encoding = "dynamic-gzip"
+		var finish func()
+		w, finish = gzipStaticResponse(w, r)
+		defer finish()
+	}
+	if encoding == "identity" && identity == 0 {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotAcceptable)
+		return
+	}
+	w.Header().Set("ETag", fmt.Sprintf(`"%s-%s-%d"`, name, encoding, size))
+	http.ServeContent(w, r, name, modified, content)
+}
+
 // serveFallbackAsset answers r with another release's copy of name; false when no source
 // has it (the caller answers 404).
 func (s *server) serveFallbackAsset(w http.ResponseWriter, r *http.Request, name string) bool {
 	f := s.assets
 	for _, dir := range f.dirs {
-		file, err := os.Open(filepath.Join(dir.path, "assets", name))
-		if err != nil {
-			continue
+		if serveDiskAsset(w, r, dir, name) {
+			return true
 		}
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			file.Close()
-			continue
-		}
-		writeAssetHeaders(w, name, "", dir.source)
-		http.ServeContent(w, r, name, info.ModTime(), file)
-		file.Close()
-		return true
 	}
 	if r.Header.Get(assetPeerHeader) != "" {
 		return false
@@ -154,7 +235,7 @@ func (s *server) serveFallbackAsset(w http.ResponseWriter, r *http.Request, name
 		return false
 	}
 	writeAssetHeaders(w, name, asset.contentType, asset.source)
-	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(asset.body))
+	serveAssetContent(w, r, name, bytes.NewReader(asset.body), time.Time{}, int64(len(asset.body)), nil)
 	return true
 }
 
@@ -166,7 +247,9 @@ func writeAssetHeaders(w http.ResponseWriter, name, contentType, source string) 
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", assetImmutableCache)
-	w.Header().Set(assetSourceHeader, source)
+	if source != "" {
+		w.Header().Set(assetSourceHeader, source)
+	}
 }
 
 // fetchFallbackAsset asks the peers, then the fallback URLs. Concurrent requests for one

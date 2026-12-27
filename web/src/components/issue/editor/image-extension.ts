@@ -461,13 +461,15 @@ async function downloadImage(src: string, name: string) {
   URL.revokeObjectURL(href)
 }
 
+let closeFallbackLightbox: (() => void) | undefined
+
 export function openDescriptionLightbox(src: string, alt = '', siblings?: LightboxItem[], at?: number) {
   // Prefer React LightboxEditorProvider portal when mounted (LS-0382).
   const items = siblings?.length ? siblings : [{ src, alt }]
   // A picture's document position names it; its src may be relative while the element's is absolute.
   const index = at ?? Math.max(0, items.findIndex(item => item.src === src))
+  closeFallbackLightbox?.()
   if (openLightbox(items, index === -1 ? 0 : index)) return
-  document.querySelector('.description-image-lightbox')?.remove()
   const overlay = document.createElement('div')
   overlay.className = 'description-image-lightbox'
   overlay.setAttribute('role', 'dialog')
@@ -476,13 +478,16 @@ export function openDescriptionLightbox(src: string, alt = '', siblings?: Lightb
   img.src = src
   img.alt = alt
   overlay.append(img)
-  const close = () => overlay.remove()
-  overlay.addEventListener('click', close)
-  document.addEventListener('keydown', function onKey(event) {
-    if (event.key !== 'Escape') return
-    close()
+  const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+  const close = () => {
     document.removeEventListener('keydown', onKey)
-  })
+    overlay.removeEventListener('click', close)
+    overlay.remove()
+    closeFallbackLightbox = undefined
+  }
+  closeFallbackLightbox = close
+  overlay.addEventListener('click', close)
+  document.addEventListener('keydown', onKey)
   document.body.append(overlay)
 }
 

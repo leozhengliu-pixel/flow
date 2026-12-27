@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { resolvedTeamSettings, sortTeamSiblings, teamHierarchy, teamRowTree, treeGuideLevels } from './team-hierarchy'
-import type { Team } from '@/types/flow'
+import type { Team, TeamSettings } from '@/types/flow'
 
 const teams: Team[] = Array.from({length:6},(_,i)=>({id:`t${i}`,name:`Level ${i+1}`,key:`T${i}`,color:'#888888'}))
 const settings = Object.fromEntries(teams.slice(1,5).map((team,i)=>[team.id,{parentTeamId:`t${i}`}]))
 
 describe('team hierarchy',()=>{
+  it('keeps the original scale through a missing or cyclic grandparent', () => {
+    for (const parentTeamId of ['missing','mid']) {
+      const chain = {
+        child: { inheritIssueEstimation:true, parentTeamId:'mid', estimateType:'flow' } as TeamSettings,
+        mid: { inheritIssueEstimation:true, parentTeamId, estimateType:'notUsed' } as TeamSettings,
+      }
+      expect(resolvedTeamSettings(chain,'child')?.estimateType).toBe('flow')
+    }
+  })
+
   it('counts the root as level one and validates a moved subtree',()=>{
     const h=teamHierarchy(teams,settings)
     expect(h.parentError('', 't3')).toBeUndefined()

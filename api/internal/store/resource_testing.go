@@ -41,6 +41,15 @@ func SetResidentImageWaitCapForTesting(t testing.TB, wait time.Duration) {
 	t.Cleanup(func() { residentImageWaitCap = previous })
 }
 
+// HoldWorkspaceCatalogForTesting keeps the catalog busy until release.
+func (s *SQLiteStore) HoldWorkspaceCatalogForTesting() func() {
+	if !testing.Testing() {
+		panic("workspace catalog fixture used outside a test")
+	}
+	s.mu.Lock()
+	return s.mu.Unlock
+}
+
 // SetDefaultViewerForTesting selects this test server's viewer until cleanup.
 func (s *SQLiteStore) SetDefaultViewerForTesting(t testing.TB, viewer domain.User) {
 	if !testing.Testing() {
@@ -156,6 +165,27 @@ func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func
 			b.observeAdmission = nil
 		}
 		return requested, refused
+	}
+}
+
+// ObserveMetadataWorkForTesting reports snapshot requests under the budget
+// mutex, before admission. Stop observing before reading the collected counts.
+func (s *SQLiteStore) ObserveMetadataWorkForTesting(visit func(held, requested int, refused bool)) func() {
+	if !testing.Testing() || s.metadataResidency == nil {
+		return func() {}
+	}
+	b := s.metadataResidency.work
+	observe := func(_ context.Context, bytes int, denied bool) { visit(b.used, bytes, denied) }
+	b.mu.Lock()
+	previous := b.observeAdmission
+	b.observeAdmission = &observe
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.observeAdmission == &observe {
+			b.observeAdmission = previous
+		}
 	}
 }
 

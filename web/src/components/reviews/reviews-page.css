@@ -251,6 +251,7 @@ article>header .review-diff-counts{margin-left:auto;margin-right:4px}
 .review-file-actions{width:24px;height:24px;flex-basis:24px}
 .review-diff-empty{margin:8px;padding:28px 12px;border:1px dashed var(--review-card-border);border-radius:8px;color:var(--review-fg-muted);font-size:12px;text-align:center}
 .review-diff-table{overflow-x:auto;border-radius:0 0 8px 8px;font:12px/20px var(--font-code)}
+@media screen{.review-diff-block{content-visibility:auto}}
 .review-diff-row{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
 .review-diff-table.is-split .review-diff-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .review-diff-cell{position:relative;display:grid;grid-template-columns:50px minmax(0,1fr);align-items:stretch;min-height:20px;white-space:pre;color:var(--review-fg)}

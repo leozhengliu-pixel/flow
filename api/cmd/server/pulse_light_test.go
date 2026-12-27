@@ -488,7 +488,8 @@ func TestPulseLightLargeBody(t *testing.T) {
 			t.Fatal(status)
 		}
 		peak := f.probe.MetadataWorkPeakForTesting()
-		if page(peak) != http.StatusOK || page(peak-1) != http.StatusServiceUnavailable {
+		// Keeping a resolved author is optional and gives way first; the text itself must fit.
+		if page(peak) != http.StatusOK || page(peak-4<<10) != http.StatusServiceUnavailable {
 			t.Fatal("single-text room", peak)
 		}
 	}

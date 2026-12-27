@@ -1,3 +1,4 @@
+import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileText, Lightbulb } from 'lucide-react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
@@ -29,7 +30,7 @@ import { ProjectIcon, StatusIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useI18n } from '@/i18n/i18n'
 import { AgentPanel } from './agent-panel'
-import { EntityAgentThread, type AgentContextEntity } from './entity-agent-thread'
+import { EntityAgentThread, type EntityAgentThreadProps, type AgentContextEntity } from './entity-agent-thread'
 import { clearEntityThreadDraft } from './entity-thread-draft'
 import styles from './agent-chat-panel.module.css'
 import { conversationDraftKeyFor } from './agent-drafts'
@@ -172,7 +173,6 @@ export function AgentChatPanel({
     return draft ? [[message.id, draft]] : []
   })), [draftFence, messages])
   const pageContexts = useMemo(() => pageContext ? Array.isArray(pageContext) ? pageContext : [pageContext] : [], [pageContext])
-  const card = draftCard ?? { context: pageContexts[0]?.label ?? session?.title ?? t('Project'), title: 'Update draft' }
   const autoSubmitted = useRef(false)
   const splitDraft = (content: string) => splitAgentDraft(content, draftFence)
   const displayMessages = useMemo(() => draftFence
@@ -495,6 +495,27 @@ export function AgentChatPanel({
     void submit()
   })
 
+  const send = useStableCallback(submit)
+  const closeChat = useStableCallback(close)
+  const historyActions = useMemo(() => ({
+    onRetry: target => void send(target?.content ?? retryMessage.current, undefined, target ?? session?.messages.findLast(item => item.role === 'user')),
+    onSendSuggestion: message => void send(message),
+    onAnswer: (part, choice) => void send(choice.label, { partId: part.id, value: choice.value }),
+    onSessionChange: next => { setSession(next); setMessages(next.messages); onSessionChange?.(next) },
+    renderMessageAttachment: message => {
+      const draft = drafts[message.id]
+      if (!draft) return <ChatCodingSessionCards message={message} data={data}/>
+      const card = draftCard ?? { context: pageContexts[0]?.label ?? session?.title ?? t('Project'), title: 'Update draft' }
+      // The editor can reformat the draft. Check whether the opening words are still present.
+      const opening = draft.replace(/[#*_>`-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24)
+      const current = (card.current ?? '').replace(/<[^>]+>/g, ' ').replace(/[#*_>`-]/g, '').replace(/\s+/g, ' ')
+      const outdated = Boolean(onDraft) && card.current !== undefined && !current.includes(opening)
+      return <AgentDraftCard context={card.context} draft={draft} icon={'icon' in card ? card.icon : undefined} onRestore={onDraft ? () => onDraft(draft) : undefined} outdated={outdated} title={card.title} />
+    },
+    renderMessageActions: onUseResponse ? (message, index) => message.role === 'assistant' && message.content.trim() && !(replyRunning && index === messages.length - 1) ? (
+      <button className={styles.useResponse} onClick={() => { onUseResponse(splitAgentSuggestions(message.content).prose.trim()); closeChat() }} type="button">{t(useResponseLabel)}</button>
+    ) : null : undefined,
+  } satisfies Partial<EntityAgentThreadProps>), [send, session, onSessionChange, drafts, data, draftCard, pageContexts, t, onDraft, onUseResponse, replyRunning, messages.length, closeChat, useResponseLabel])
   return (
     <>
     <AgentPanel
@@ -530,21 +551,7 @@ export function AgentChatPanel({
       variant="floating"
     >
       <EntityAgentThread
-        renderMessageAttachment={message => {
-          const draft = drafts[message.id]
-          // coding sessions (track G): a session the reply started shows as a live card.
-          if (!draft) return <ChatCodingSessionCards message={message} data={data}/>
-          // The editor may reformat markdown, so compare loosely: outdated once the host no longer holds the draft's opening words.
-          const opening = draft.replace(/[#*_>`-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24)
-          const current = (card.current ?? '').replace(/<[^>]+>/g, ' ').replace(/[#*_>`-]/g, '').replace(/\s+/g, ' ')
-          const outdated = Boolean(onDraft) && card.current !== undefined && !current.includes(opening)
-          return <AgentDraftCard context={card.context} draft={draft} icon={'icon' in card ? card.icon : undefined} onRestore={onDraft ? () => onDraft(draft) : undefined} outdated={outdated} title={card.title} />
-        }}
-        renderMessageActions={onUseResponse ? (message, index) => message.role === 'assistant' && message.content.trim() && !(replyRunning && index === messages.length - 1) ? (
-          <button className={styles.useResponse} onClick={() => { onUseResponse(splitAgentSuggestions(message.content).prose.trim()); close() }} type="button">
-            {t(useResponseLabel)}
-          </button>
-        ) : null : undefined}
+        {...historyActions}
         approvalBusy={approvalBusy}
         addedContext={attachedContext}
         contextEntities={pageContextEntities}
@@ -618,14 +625,10 @@ export function AgentChatPanel({
         // The reply runs on the server even without this panel, so Stop ends it there too.
         onStop={() => { void follow.stop(abortRef.current?.messageId()); abortRef.current?.controller.abort() }}
         onSubmit={() => void submit()}
-        onRetry={target => void submit(target?.content ?? retryMessage.current, undefined, target ?? session?.messages.findLast(item => item.role === 'user'))}
         // A send the server never took is sent again from the composer; a chat that is gone has nothing to retry.
         onRetryError={retryApproval ?? (error && unsent && status?.enabled ? () => void submit() : !error && follow.lost?.kind === 'gone' ? null : !status?.enabled ? () => { void fetchAgentStatus().then(next => { setStatus(next); setError(next.enabled ? undefined : t('Flow Agent is not configured')) }).catch(reason => setError(String(reason))) } : undefined)}
-        onSendSuggestion={message => void submit(message)}
-        onAnswer={(part, choice) => void submit(choice.label, { partId: part.id, value: choice.value })}
         sessionId={session?.id}
-        onSessionChange={next => { setSession(next); setMessages(next.messages); onSessionChange?.(next) }}
-        onToolApproval={(call, decision) => void decideToolApproval(call, decision)}
+        onToolApproval={decideToolApproval}
         streamParts={streamParts}
         scrollRequest={scrollRequest}
       />

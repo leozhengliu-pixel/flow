@@ -37,3 +37,32 @@ describe("split diff", () => {
     expect(old[1].scrollLeft).toBe(40);
   });
 });
+
+it("reserves space for split runs on either side of a thread and synchronizes only matching columns", () => {
+  const { container } = render(
+    <I18nProvider>
+      <DiffContentRows layoutBlocks path="a.ts" mode="split" lines={lines} splitRows={rows} renderAfterLine={(n, side) => n === 1 && side === "LEFT" ? <p>thread</p> : null} />
+    </I18nProvider>,
+  );
+  const runs = container.querySelectorAll<HTMLElement>(".review-diff-split");
+  const right = [...runs].map(run => run.querySelector<HTMLElement>('.review-diff-split-code[data-side="new"]')!);
+  right[1].scrollLeft = 84;
+  fireEvent.scroll(right[1]);
+  expect(right[0].scrollLeft).toBe(84);
+  expect(runs[0].querySelector('.review-diff-split-code[data-side="old"]')!.scrollLeft).toBe(0);
+  expect([...runs].map(run => run.style.containIntrinsicBlockSize)).toEqual(["1lh", "1lh"]);
+  expect(container.querySelector(".review-diff-block p")).toBeNull();
+});
+
+it("keeps every line searchable across unified blocks and sizes the last block by its actual row count", () => {
+  const source = Array.from({ length: 301 }, (_, i) => line("add", undefined, i + 1, `text ${i}`));
+  const { container } = render(
+    <I18nProvider><DiffContentRows layoutBlocks path="a.txt" mode="unified" lines={source} splitRows={[]} /></I18nProvider>,
+  );
+  expect([...container.querySelectorAll("code")].map(node => node.textContent)).toEqual(source.map(row => row.content));
+  const blocks = container.querySelectorAll<HTMLElement>(".review-diff-block");
+  expect(blocks.length).toBeGreaterThan(1);
+  for (const block of blocks) {
+    expect(block.style.containIntrinsicBlockSize).toBe(`${block.querySelectorAll("code").length}lh`);
+  }
+});

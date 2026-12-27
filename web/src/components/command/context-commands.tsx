@@ -32,7 +32,7 @@ import { changePulseSubscription, projectPulseSubscribed, sessionPulseChoice } f
 import { estimatePickerOptions } from '@/lib/estimates'
 import { EstimateIcon, EstimateValueIcon } from '@/components/issue/estimate-icon'
 import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
-import { labelTeamScopeIds, labelsForResource, setGroupedLabelSelected } from '@/lib/labels'
+import { batchLabelEdit, labelTeamScopeIds, labelsForResource, setGroupedLabelSelected } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { statesForTeams, teamStateChanges } from '@/lib/team-workflow'
@@ -41,6 +41,7 @@ import type { CommandContext, CommandIssueRef, IssueCommandContext } from './com
 import type { LabelCommandLabel, LabelCommandState } from './label-command-items'
 import { useI18n } from '@/i18n/i18n'
 import { issueReleaseCommands } from './release-commands'
+import { deleteIssueSelection } from '@/components/issue-explorer/issue-explorer-model'
 import { issueDeleteConfirmation } from '@/lib/issue-delete-confirmation'
 
 export type CommandPageId =
@@ -109,7 +110,7 @@ export interface PageOption {
 export interface ContextCommandHandlers {
   onUpdateIssue?: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
   onUpdateIssues?: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
-  onDeleteIssues?: (issueIds: string[]) => Promise<void>
+  onDeleteIssues?: (issueIds: string[], versions?: Record<string, number>) => Promise<void>
   onCreateRelation?: (issueId: string, type: IssueRelationType, relatedIssueId: string) => Promise<void>
   onCreateIssueWith?: (context: MyIssuesCreateContext) => void
   /** Reload release membership after "Add to release…" / "Remove from release…". */
@@ -282,6 +283,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     { id: 'ctx-archive', label: 'Archive', icon: <Archive/>, keywords: 'close', run: choose(() => apply({ archived: true })) },
     ...(handlers.onDeleteIssues || (single && context.onDelete) ? [{ id: 'ctx-delete', label: 'Delete', icon: <Trash2/>, shortcut: ['⌘', '⌫'], keywords: 'remove', run: choose(async () => {
       const { title, ...options } = issueDeleteConfirmation(single && first ? first : { title: `${t('Delete')} ${ids.length} ${t('issues')}?`, issues }, t, data)
+      if (context.source === 'selection' && handlers.onDeleteIssues) return deleteIssueSelection(refs, handlers.onDeleteIssues, () => confirmAction(title, options)).catch(() => undefined)
       if (!await confirmAction(title, options)) return
       if (single && context.onDelete) await context.onDelete().catch(() => undefined)
       else await handlers.onDeleteIssues?.(ids).catch(() => undefined)
@@ -302,7 +304,15 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
       labels: labels.map(label => ({ id: label.id, name: label.name, color: label.color, scope: label.scope, groupId: label.groupId && groups.has(label.groupId) ? label.groupId : undefined, groupLabel: label.groupId ? groups.get(label.groupId)?.name : undefined, groupColor: label.groupId ? groups.get(label.groupId)?.color : undefined })),
       state,
       // Picking a label of a group sets it on every issue (replacing the group's other label) and closes the menu.
-      toggle: labelId => { const grouped = Boolean(labels.find(label => label.id === labelId)?.groupId); const run = () => applyEach(issue => ({ labelIds: setGroupedLabelSelected(issue.labels.map(item => item.id), labelId, labels, state(labelId) !== true) })); if (grouped) void choose(run)(); else void run() },
+      toggle: labelId => {
+        if (issues.length !== ids.length) { toast.error(t('Could not load issue')); return }
+        const selected = state(labelId) !== true
+        const run = () => !single && handlers.onUpdateIssues && issues.every(issue => issue.version > 0)
+          ? apply(batchLabelEdit(issues, labels, labelId, selected))
+          : applyEach(issue => ({ labelIds: setGroupedLabelSelected(issue.labels.map(item => item.id), labelId, labels, selected) }))
+        if (labels.find(label => label.id === labelId)?.groupId) void choose(run)()
+        else void run()
+      },
       removeAll: issues.some(issue => issue.labels.length) ? () => void choose(() => apply({ labelIds: [] }))() : undefined,
     }
   }

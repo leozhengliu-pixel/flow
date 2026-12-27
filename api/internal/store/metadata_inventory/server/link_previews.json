@@ -2,7 +2,7 @@
   "source": "server/link_previews.go",
   "unmigrated": 1,
   "consumers": {
-    "getLinkPreview": {
+    "writeLinkPreview": {
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
@@ -11,6 +11,7 @@
       "temperature": "cold",
       "temperatureReason": "Notion integration's inbound /api/notion/link-preview endpoint is not a normal Flow document/project view.",
       "callers": [
+        "server/server.getLinkPreview",
         "GET /api/notion/link-preview (server/personal_connections.go)"
       ]
     }

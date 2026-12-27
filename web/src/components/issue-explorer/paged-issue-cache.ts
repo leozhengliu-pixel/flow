@@ -150,21 +150,28 @@ export class PagedIssueCache {
   update(issue: Issue): Issue | undefined {
     issue = listIssue(issue)
     let previous: Issue | undefined
+    const owners = this.owners.get(issue.id)
+    if (!owners) return
     for (const [key, page] of this.pages) {
+      if (!owners.has(key)) continue
       const index = page.items.findIndex(item => item.id === issue.id)
       const relativeIndex = page.related?.findIndex(item => item.id === issue.id) ?? -1
-      if (index < 0 && relativeIndex < 0) continue
+      // Replacing a row leaves the array length and page metadata unchanged.
+      let delta = 0
+      const replace = (before: Issue, after: Issue) => {
+        delta += (JSON.stringify(after).length - JSON.stringify(before).length) * 2
+        return after
+      }
       if (index >= 0 && (!issue.version || (page.items[index].version ?? 0) <= issue.version)) {
         previous = page.items[index]
-        page.items = page.items.map((item, i) => i === index ? { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt } : item)
+        page.items = page.items.map((item, i) => i === index ? replace(item, { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt }) : item)
       }
       if (relativeIndex >= 0 && page.related && (!issue.version || (page.related[relativeIndex].version ?? 0) <= issue.version)) {
         previous ??= page.related[relativeIndex]
-        page.related = page.related.map((item, i) => i === relativeIndex ? issue : item)
+        page.related = page.related.map((item, i) => i === relativeIndex ? replace(item, issue) : item)
       }
-      this.bytes -= this.sizes.get(key) ?? 0
-      const size = blockBytes(page)
-      this.sizes.set(key, size); this.bytes += size
+      this.sizes.set(key, this.sizes.get(key)! + delta)
+      this.bytes += delta
     }
     while (this.bytes > this.maxBytes && this.pages.size > 1) this.drop(this.pages.keys().next().value!)
     return previous

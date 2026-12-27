@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BootstrapData, ProjectTemplate } from '@/types/flow'
+import type { BootstrapData, ProjectTemplate, TeamSettings } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
   createProjectTemplate: vi.fn(),
@@ -131,6 +131,66 @@ describe('project template editor', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createProjectTemplate).toHaveBeenCalled())
     expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Sized issue', estimate: 5 })
+  })
+
+  it('saves an inherited zero separately from no estimate', async () => {
+    const user = userEvent.setup()
+    const base = fixture()
+    const data = { ...base, teamSettings: {
+      [base.teams[0].id]: { estimateType: 'notUsed', parentTeamId: 'parent', inheritIssueEstimation: true } as TeamSettings,
+      parent: { estimateType: 'fibonacci', estimateAllowZero: true, estimateExtended: true } as TeamSettings,
+    } }
+    render(settings(data, 'new'))
+    await user.type(screen.getByPlaceholderText('Add a descriptive name…'), 'Estimated')
+    await user.type(screen.getByPlaceholderText('Project name'), 'Estimated project')
+    await user.click(within(document.querySelector('.pt-pills') as HTMLElement).getByRole('button', { name: 'Add issue' }))
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Issue title' }), 'Sized issue')
+    await user.click(screen.getByRole('combobox', { name: 'Set estimate' }))
+    expect(await screen.findByRole('option', { name: /21 Points/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'No estimate' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: /0 Points/ }))
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toHaveTextContent('0 Points')
+    await user.click(within(document.querySelector('.pt-issue-composer') as HTMLElement).getByRole('button', { name: 'Add issue' }))
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(api.createProjectTemplate).toHaveBeenCalled())
+    expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Sized issue', estimate: 0 })
+  })
+
+  it('counts off-scale estimates like project creation after an inherited scale change', () => {
+    const template = projectTemplate({ issues: [0, 21, 3].map(estimate => ({
+      id: String(estimate), title: 'Item ' + estimate, priority: 0, labelIds: [], teamId: 'team-1', estimate,
+    })) })
+    const data = fixture([template])
+    data.teamSettings = {
+      'team-1': { parentTeamId: 'parent', inheritIssueEstimation: true } as TeamSettings,
+      parent: { estimateType: 'fibonacci', estimateCountUnestimated: true } as TeamSettings,
+    }
+    render(settings(data, 'edit', template.id))
+    expect(screen.getByLabelText('Estimate 5')).toBeInTheDocument()
+  })
+
+  it.each(['composer', 'row'])('clears zero on a template team change in the %s', async surface => {
+    const user = userEvent.setup()
+    const template = projectTemplate({ issues: [{ id: 'one', title: 'Sized', priority: 0, labelIds: [], teamId: 'team-1', estimate: 0 }] })
+    const data = fixture([template])
+    data.teams = [...data.teams, { ...data.teams[0], id: 'other', key: 'OTH', name: 'Other team' }]
+    data.teamSettings = {
+      'team-1': { estimateType: 'flow', estimateAllowZero: true } as TeamSettings,
+      other: { estimateType: 'flow', estimateAllowZero: false } as TeamSettings,
+    }
+    render(settings(data, 'edit', template.id))
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
+    const edit = () => user.click(screen.getByRole('button', { name: 'Sized' }))
+    if (surface === 'composer') await edit()
+    await user.click(screen.getByRole('combobox', { name: 'Set team' }))
+    await user.click(await screen.findByRole('option', { name: /Other team/ }))
+    if (surface === 'row') {
+      expect(screen.getByLabelText('Estimate 1')).toBeInTheDocument()
+      await edit()
+    }
+    expect(screen.getByRole('combobox', { name: 'Set estimate' })).toHaveTextContent(/^Estimate$/)
   })
 
   it('saves every preset, milestones, issues, dependencies and the team visibility', async () => {
@@ -285,4 +345,18 @@ describe('project template issue composer status', () => {
     await waitFor(() => expect(api.createProjectTemplate).toHaveBeenCalled())
     expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Starts in progress', stateId: 's-progress' })
   })
+})
+
+it('keeps an existing estimate when only the template issue title changes', async () => {
+  const user = userEvent.setup()
+  const template = projectTemplate({ issues: [{ id: 'one', title: 'Sized', priority: 0, labelIds: [], teamId: 'team-1', estimate: 21 }] })
+  const data = fixture([template])
+  data.teamSettings = { 'team-1': { estimateType: 'fibonacci' } as TeamSettings }
+  render(settings(data, 'edit', template.id))
+  await user.click(screen.getByRole('button', { name: 'Sized' }))
+  await user.type(screen.getByRole('textbox', { name: 'Issue title' }), ' again')
+  await user.click(screen.getByRole('button', { name: 'Save issue' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateProjectTemplate).toHaveBeenCalled())
+  expect(api.updateProjectTemplate.mock.calls[0][1].issues[0]).toMatchObject({ title: 'Sized again', estimate: 21 })
 })

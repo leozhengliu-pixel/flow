@@ -4,6 +4,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { forwardRef, useState } from 'react'
 
 import { MentionBody } from '@/components/editor/mentions/mention-body'
+import { CycleProgressContext, useCycleIssueProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { IssueOptionsMenu } from '@/components/issue/issue-options-menu'
 import { RelationPicker } from '@/components/issue/relation-picker'
 import { PulseIcon } from '@/components/pulse/pulse-icon'
@@ -61,6 +62,14 @@ export function InboxDetailPreview(props: InboxDetailPreviewProps) {
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
 
+  // The inline and rail pickers show the same team counts. Keep their read
+  // mounted across issue selections so it follows the usual query invalidations.
+  const { issue, data } = props
+  const teamId = issue?.team.id
+  const showCycles = Boolean(props.fullBleed && data?.issueCollectionPaged && teamId && data.cycleSettings?.[teamId]?.enabled &&
+    data.cycles.some(cycle => cycle.id === issue?.cycleId || cycle.teamId === teamId && cycle.status !== 'completed'))
+  const progress = useCycleIssueProgress(data, teamId ?? '', data?.issues ?? [], showCycles, notification.id)
+
   // Selecting another notification closes whatever was open for the previous one (adjusted while rendering).
   const [shownId, setShownId] = useState(notification.id)
   if (shownId !== notification.id) {
@@ -113,7 +122,9 @@ export function InboxDetailPreview(props: InboxDetailPreviewProps) {
         {props.issue && !props.minimalHeader ? <IssueDetailCopyStrip issue={props.issue} data={props.data} onUpdate={props.onUpdateIssue} href={notification.href} onCopyLink={props.onCopyLink ? () => props.onCopyLink?.(notification) : undefined} /> : null}
       </header>}
       <div className={`flow-inbox-detail__body ${props.fullBleed ? 'flow-inbox-detail__body--full-bleed' : ''}`}>
-        {props.fullBleed ? props.children : <div className="flow-inbox-detail__scroll">{props.children}</div>}
+        {props.fullBleed ? <CycleProgressContext.Provider value={showCycles && data && teamId ? { data, teamId, progress } : undefined}>
+          {props.children}
+        </CycleProgressContext.Provider> : <div className="flow-inbox-detail__scroll">{props.children}</div>}
         {props.pending ? <div className="flow-inbox-detail__pending" role="status" aria-label="Updating notification"><GridLoader size={14} /></div> : null}
       </div>
       {relationType && props.issue && props.issues && props.onCreateRelation ? <RelationPicker open onOpenChange={open => { if (!open) setRelationType(null) }} type={relationType} issueId={props.issue.id} issues={props.issues} data={props.data} onSelect={relatedIssueId => props.onCreateRelation?.(relationType, relatedIssueId)}/>: null}

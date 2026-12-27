@@ -20,7 +20,7 @@ import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import type { BootstrapData, Issue, IssueRelation, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesCreateContext, MyIssuesRowData } from './my-issues-list'
-import { IssueRowActionContext, useIssueRowActions, type IssueRowActionContextValue } from './use-issue-row-actions'
+import { IssueRowActionContext, useIssueRowActions, useTeamEstimateSettings, type IssueRowActionContextValue } from './use-issue-row-actions'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
@@ -57,8 +57,8 @@ function useRowHelpers(row: MyIssuesRowData) {
 /** Estimate item, shown between Project and Cycle when the row's team uses estimates. */
 export function IssueRowEstimateItem({ row }: { row: MyIssuesRowData }) {
   const context = useIssueRowActions()
+  const settings = useTeamEstimateSettings()(row.teamId)
   if (!context) return null
-  const settings = context.data.teamSettings?.[row.teamId ?? '']
   const values = estimateValues(settings)
   if (!values.length) return null
   const type = settings?.estimateType ?? 'notUsed'

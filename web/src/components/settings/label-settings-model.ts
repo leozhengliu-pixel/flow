@@ -82,24 +82,33 @@ export function labelRulesVisible(data: BootstrapData, resourceType: LabelResour
 export interface LabelRuleUsage { sla: number; triage: Map<string, number>; total: number }
 
 /** SLA rules filtering on the label and team triage rules matching or applying it. */
-export function labelRuleUsage(label: IssueLabel, data: BootstrapData): LabelRuleUsage {
+function ruleUsage(label: IssueLabel, data: Pick<BootstrapData, 'slaRules'>, triage = new Map<string, number>()): LabelRuleUsage {
   const sla = (data.slaRules ?? []).filter(rule => {
     const value = rule.filters?.label
     return value === label.id || (typeof value === 'string' && value.toLowerCase() === label.name.toLowerCase())
   }).length
-  const triage = new Map<string, number>()
-  for (const rule of data.triageRoutingRules ?? []) {
-    if (rule.conditions?.labelId === label.id || (rule.labelIds ?? []).includes(label.id)) triage.set(rule.teamId, (triage.get(rule.teamId) ?? 0) + 1)
-  }
   return { sla, triage, total: sla + [...triage.values()].reduce((sum, count) => sum + count, 0) }
 }
 
-export function labelUsage(label: IssueLabel, data: BootstrapData, resourceType: LabelResourceType) {
-  return label.issueCount ?? (resourceType === 'issue'
-    ? data.issues.filter(issue => !issue.archivedAt && issue.labels.some(item => item.id === label.id)).length
-    : resourceType === 'project'
-      ? data.projects.filter(project => !project.archivedAt && (project.labelIds ?? []).includes(label.id)).length
-      : data.initiatives.filter(initiative => (initiative.labelIds ?? []).includes(label.id)).length)
+export function labelRuleUsage(data: Pick<BootstrapData, 'labels'|'slaRules'|'triageRoutingRules'>) {
+  const byLabel = new Map<string, Map<string, number>>()
+  for (const rule of data.triageRoutingRules ?? []) {
+    for (const id of new Set([rule.conditions?.labelId, ...rule.labelIds ?? []])) {
+      if (!id) continue
+      const teams = byLabel.get(id) ?? new Map<string, number>()
+      byLabel.set(id, teams.set(rule.teamId, (teams.get(rule.teamId) ?? 0) + 1))
+    }
+  }
+  return new Map(data.labels.map(label => [label.id, ruleUsage(label, data, byLabel.get(label.id))]))
+}
+
+export function labelUsage({ issues, projects, initiatives }: Pick<BootstrapData, 'issues'|'projects'|'initiatives'>, resourceType: LabelResourceType) {
+  const counts = new Map<string, number>()
+  const add = (ids?: string[]) => { for (const id of new Set(ids)) counts.set(id, (counts.get(id) ?? 0) + 1) }
+  if (resourceType === 'issue') issues.forEach(issue => !issue.archivedAt && add(issue.labels.map(label => label.id)))
+  else if (resourceType === 'project') projects.forEach(project => !project.archivedAt && add(project.labelIds))
+  else initiatives.forEach(initiative => add(initiative.labelIds))
+  return counts
 }
 
 /** Issue counts per team for the label, from the issues loaded on this client. */

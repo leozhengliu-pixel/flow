@@ -40,7 +40,7 @@ import { RecurringIssuesSettingsPage } from "./recurring-issues-settings";
 import { ParentTeamPicker } from '@/components/property/parent-team-picker';
 import { RetireTeamForm } from '@/components/team/retire-team-form';
 import { DELETE_TEAM_DESCRIPTION } from '@/lib/team-deletion';
-import { teamHierarchy } from '@/lib/team-hierarchy';
+import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy';
 import { teamWorkflowStates } from '@/lib/team-workflow';
 
 import {
@@ -471,15 +471,13 @@ function useTeamSettings(
   const [settings, setSettings] = useState(
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
   );
-  useResetOnChange([data.states, data.teamSettings, team.id], () =>
-    setSettings(
-      data.teamSettings?.[team.id] ??
-        defaultTeamSettings(team.id, data.states),
-    ),
-  );
+  const [persisted, setPersisted] = useState(settings);
+  useResetOnChange([data.states, data.teamSettings, team.id], () => {
+    const next = data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
+    setPersisted(next);
+    setSettings(next);
+  });
   const save = async (patch: Partial<TeamSettings>) => {
-    const persisted =
-      data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
     const changed = Object.fromEntries(
       Object.entries(patch).filter(
         ([key, value]) =>
@@ -492,6 +490,7 @@ function useTeamSettings(
     setSettings({ ...settings, ...changed });
     try {
       const next = await updateStructuredTeamSettings(team.id, changed);
+      setPersisted(next);
       setSettings(next);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
@@ -646,7 +645,7 @@ function TeamOverview({
         const every = cycles.durationWeeks === 1 ? t('Every week') : t('Every {count} weeks').replace('{count}', () => String(cycles.durationWeeks));
         return cycles.cooldownWeeks ? `${every}, ${t('{count} week cooldown').replace('{count}', () => String(cycles.cooldownWeeks))}` : every;
       }
-      case 'estimates': return t(ESTIMATE_TYPE_NAMES[settings.estimateType] ?? 'Not in use');
+      case 'estimates': return t(ESTIMATE_TYPE_NAMES[resolvedTeamSettings(data.teamSettings ?? {}, team.id)?.estimateType ?? settings.estimateType] ?? 'Not in use');
       case 'agent-skills': return count((settings.agentSkills ?? []).length, '{count} skill', '{count} skills');
       case 'agent-connectors': return count((settings.agentConnectors ?? []).length, '{count} connector', '{count} connectors');
       default: return undefined;
@@ -970,13 +969,13 @@ function GeneralSettings({
       </TeamSection>
       </>}
       {estimatesOnly && <TeamSection title="Estimates" description={<>{t("Used to estimate issue complexity and plan cycle capacity.")} <a className="feature-docs-link" href={ESTIMATES_DOCS_URL} target="_blank" rel="noreferrer">{t("Docs")}<ArrowUpRight size={11} aria-hidden="true" /></a></>}>
-        {settings.parentTeamId && <ToggleRow
+        {(settings.parentTeamId || settings.inheritIssueEstimation) && <ToggleRow
           title="Inherit estimate settings from parent team"
           description="Keep these settings in sync with parent team"
           checked={settings.inheritIssueEstimation}
           onChange={(value) => save({ inheritIssueEstimation: value })}
         />}
-        {settings.inheritIssueEstimation && settings.parentTeamId ? <TeamRow title="Issue estimation" description="This team is inheriting estimate settings from its parent team."><span className="team-inherited-value">{data.teams.find((item) => item.id === settings.parentTeamId)?.name}</span></TeamRow> : <SelectRow
+        {settings.inheritIssueEstimation ? <TeamRow title="Issue estimation" description="This team is inheriting estimate settings from its parent team."><span className="team-inherited-value">{data.teams.find((item) => item.id === settings.parentTeamId)?.name ?? t(ESTIMATE_TYPE_NAMES[settings.estimateType])}</span></TeamRow> : <SelectRow
           title="Issue estimation"
           value={settings.estimateType}
           options={["notUsed", "exponential", "fibonacci", "flow", "tShirt"]}
@@ -991,7 +990,7 @@ function GeneralSettings({
             save({ estimateType: value as TeamSettings["estimateType"] })
           }
         />}
-        {settings.estimateType !== "notUsed" && !(settings.inheritIssueEstimation && settings.parentTeamId) && (
+        {settings.estimateType !== "notUsed" && !settings.inheritIssueEstimation && (
           <div className="team-estimate-options">
             <ToggleRow
               className="team-estimate-option"
@@ -1024,7 +1023,7 @@ function GeneralSettings({
 function TeamEstimatesSettings({ data, team, onReload }: { data: BootstrapData; team: Team; onReload: () => Promise<void> }) {
   const { t } = useI18n();
   const { settings, save } = useTeamSettings(data, team, onReload);
-  const inheritedFromParent = Boolean(settings.inheritIssueEstimation && settings.parentTeamId);
+  const inheritedFromParent = Boolean(settings.inheritIssueEstimation);
   const inheritingSubTeams = activeSubTeams(data, team).filter((item) => data.teamSettings?.[item.id]?.inheritIssueEstimation && data.teamSettings?.[item.id]?.parentTeamId === team.id).length;
   return (
     <>
@@ -1037,13 +1036,13 @@ function TeamEstimatesSettings({ data, team, onReload }: { data: BootstrapData; 
         t={t}
       />
       <TeamSection>
-        {settings.parentTeamId && <ToggleRow
+        {(settings.parentTeamId || settings.inheritIssueEstimation) && <ToggleRow
           title="Inherit estimate settings from parent team"
           description="Keep these settings in sync with parent team"
           checked={settings.inheritIssueEstimation}
           onChange={(value) => save({ inheritIssueEstimation: value })}
         />}
-        {inheritedFromParent ? <TeamRow title="Issue estimation" description="This team is inheriting estimate settings from its parent team."><span className="team-inherited-value">{data.teams.find((item) => item.id === settings.parentTeamId)?.name}</span></TeamRow> : <SelectRow
+        {inheritedFromParent ? <TeamRow title="Issue estimation" description="This team is inheriting estimate settings from its parent team."><span className="team-inherited-value">{data.teams.find((item) => item.id === settings.parentTeamId)?.name ?? t(ESTIMATE_TYPE_NAMES[settings.estimateType])}</span></TeamRow> : <SelectRow
           title="Issue estimation"
           value={settings.estimateType}
           options={["notUsed", "exponential", "fibonacci", "flow", "tShirt"]}

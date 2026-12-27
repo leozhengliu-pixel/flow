@@ -12,6 +12,47 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long diaries open faster and keep unsaved entries available while scrolling.
+- Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
+- The command menu shows each label choice immediately and saves consecutive choices in order.
+- Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
+- The command menu waits for a direct choice before clearing labels, projects or assignees.
+- Past chat groups follow local calendar days across clock changes.
+- Release date suggestions keep the current year for dates entered late on a long day.
+- Issue due date shortcuts and filters use the same local calendar dates across daylight saving changes.
+- Show all notifications returns to the full Inbox from an empty tab.
+- Priority notification settings and counts follow edits from other tabs.
+- Project menus scroll to the highlighted option during keyboard navigation.
+- Sub-issues keep their indentation in long project lists with grouping turned off.
+- Copying or updating issues grouped by label includes each selected issue once.
+- Choosing a label with Enter applies just the highlighted label in its group.
+- Project, assignee and status pickers wait for another choice when the highlighted option disappears.
+- The bulk deletion limit appears in Chinese when that language is selected.
+- Inbox remembers display choices during a visit when browser storage is unavailable.
+- My Issues shows a pending bulk deletion until the server responds.
+- Issue pickers and Inbox snooze fields keep their text when lists change size.
+- Settings lists keep the active editor or menu open when the number of rows changes.
+- Editing a template issue keeps its saved estimate when the team scale has changed.
+- Bulk menus keep your search and highlighted choice as options change. Clearing labels, projects or assignees requires an explicit choice.
+- Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
+- Long project and label menus open faster and keep every option available for search and keyboard navigation.
+- While the filter menu is open, list updates reuse choices for inactive fields.
+- Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
+- Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
+- Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
+- Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
+- The status history of an issue includes the type of each status for members too.
+- After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
+- The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
+- The Inbox loads more notifications when filters leave the list short.
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review. If the issues contain too much data to delete together, Flow asks you to select fewer issues.
+- Recents keeps the latest visit when two tabs open the same project.
+- Agents can request the project milestone and active customer request count in issue lists. Issue details include the milestone when available.
+- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. Agent edits that move an issue to another team cannot be undone from chat.
+- Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
+- Large reviews open faster and keep unchanged lines in place while you type a comment.
+- Project lists read large project descriptions in pages while a workspace refreshes.
+- While a workspace refreshes, the project list compares record versions only for projects and the data used to display them.
+- Project pages opened through a compatibility view use the same read budget and status data as the main project list.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.
@@ -171,7 +212,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
-- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection. After you confirm a bulk deletion, Flow rechecks the selection and skips issues that no longer match.
+- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.

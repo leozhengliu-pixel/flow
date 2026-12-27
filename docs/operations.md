@@ -545,6 +545,8 @@ first. Pin the server and agent worker versions together. Keep both old
 images and the matching backup until you no longer need to
 [roll back](bounded-metadata-activation.md#roll-back).
 
+Before serving the new web app, upgrade every API replica to support `POST /api/issue-records/batch/delete` so that selected issues can be deleted on any replica.
+
 After changing PostgreSQL `max_stack_depth`, have the database administrator
 rebuild the installed `project_resource_gin_v1` index and any numbered variants
 on `workspace_metadata_records`.

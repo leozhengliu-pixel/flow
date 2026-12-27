@@ -1,3 +1,5 @@
+.domain-labels-grid .settings-member-window { grid-column: 1 / -1; }
+.domain-labels-grid .settings-member-window .domain-labels-row { grid-template-columns: var(--label-columns); }
 /* The reference app label settings (issue, project and initiative labels): toolbar controls,
    applied-filter strip, display options and empty state. Measured on linear.app. */
 
@@ -392,7 +394,7 @@ html:root .label-settings-filter-bar .workspace-filter-bar__add[data-state="open
   html:root .settings-app .settings-main .label-settings-icon-button > svg { color: var(--set-desc); }
   html:root .settings-app .settings-main .domain-labels-grid {
     width: 100%;
-    grid-template-columns: [indent] 76px [title] minmax(240px, 1fr) [menu] 28px [end-padding] 32px !important;
+    --label-columns: [indent] 76px [title] minmax(240px, 1fr) [menu] 28px [end-padding] 32px !important;
     min-height: 480px;
   }
   html:root .settings-app .settings-main .domain-labels-table-header {

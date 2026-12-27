@@ -14,15 +14,48 @@ import (
 // cycle_id filter, so the scope history has to start from the activity log.
 // Callers must still load the returned IDs through an authorized issue query.
 func (s *SQLiteStore) CycleHistoryIssueIDs(ctx context.Context, workspace, cycleID string) ([]string, error) {
-	if !s.contentActivityCyclesReady(ctx, workspace) {
-		// The background backfill has not reached this workspace yet. Fall
-		// back to the activity JSON so the cycle graph stays correct.
-		return s.cycleHistoryIssueIDsFromActivity(ctx, workspace, cycleID)
+	query, args := s.cycleHistorySelection(ctx, workspace, cycleID)
+	return s.cycleHistoryRows(ctx, query, args...)
+}
+
+// FormerCycleIssueIDs spends the remaining graph slots only on readable
+// issues that still exist and have left the cycle. Count IDs before loading bodies.
+func (s *SQLiteStore) FormerCycleIssueIDs(ctx context.Context, q IssueRecordQuery, cycleID string, remaining int) ([]string, error) {
+	if remaining <= 0 {
+		return nil, nil
 	}
-	// issue_activity_cycles indexes the cycle/cycleBefore/initialCycle
-	// references of every activity, so this stays a short index read instead
-	// of parsing every activity row in the workspace (the cycle graph's cost).
-	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT issue_id FROM issue_activity_cycles WHERE workspace_key=? AND cycle_id=?", workspace, cycleID)
+	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
+		return nil, err
+	}
+	prefix, params, from, where, args, err := s.issueRecordSelection(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	history, values := s.cycleHistorySelection(ctx, q.Workspace, cycleID)
+	// Drive ordinary lookups from the cycle index, including on a newly imported workspace.
+	if from == "issue_records i" && s.dialect == "mysql" {
+		from = "(" + history + ") former STRAIGHT_JOIN issue_records i ON i.id=former.issue_id"
+	} else if from == "issue_records i" && s.dialect == "sqlite" {
+		from = "(" + history + ") former CROSS JOIN issue_records i ON i.id=former.issue_id"
+	} else {
+		from += " JOIN (" + history + ") former ON former.issue_id=i.id"
+	}
+	params = append(params, values...)
+	query := prefix + "SELECT i.id FROM " + from + " WHERE " + where + " AND (i.cycle_id IS NULL OR i.cycle_id<>?) ORDER BY i.id LIMIT ?"
+	return s.cycleHistoryRows(ctx, query, append(append(params, args...), cycleID, remaining)...)
+}
+
+func (s *SQLiteStore) cycleHistorySelection(ctx context.Context, workspace, cycleID string) (string, []any) {
+	if s.contentActivityCyclesReady(ctx, workspace) {
+		return "SELECT DISTINCT issue_id FROM issue_activity_cycles WHERE workspace_key=? AND cycle_id=?", []any{workspace, cycleID}
+	}
+	// Before the workspace backfill completes, use the original activity records.
+	cycle, before, initial := s.jsonText("data", "metadata.cycle"), s.jsonText("data", "metadata.cycleBefore"), s.jsonText("data", "metadata.initialCycle")
+	return "SELECT DISTINCT resource_id AS issue_id FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND (" + cycle + "=? OR " + before + "=? OR " + initial + "=?)", []any{workspace, cycleID, cycleID, cycleID}
+}
+
+func (s *SQLiteStore) cycleHistoryRows(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -41,26 +74,6 @@ func (s *SQLiteStore) CycleHistoryIssueIDs(ctx context.Context, workspace, cycle
 func (s *SQLiteStore) contentActivityCyclesReady(ctx context.Context, workspace string) bool {
 	var complete int
 	return s.db.QueryRowContext(ctx, `SELECT complete FROM issue_activity_cycles_migrations WHERE workspace_key=?`, workspace).Scan(&complete) == nil && complete != 0
-}
-
-// cycleHistoryIssueIDsFromActivity is the pre-index query: it parses the
-// cycle references out of every activity row of the workspace.
-func (s *SQLiteStore) cycleHistoryIssueIDsFromActivity(ctx context.Context, workspace, cycleID string) ([]string, error) {
-	cycle, before, initial := s.jsonText("data", "metadata.cycle"), s.jsonText("data", "metadata.cycleBefore"), s.jsonText("data", "metadata.initialCycle")
-	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND ("+cycle+"=? OR "+before+"=? OR "+initial+"=?)", workspace, cycleID, cycleID, cycleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // IssueHistoryEvents reads the issue.created / issue.updated activity of a

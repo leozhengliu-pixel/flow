@@ -39,7 +39,7 @@ const maxPreviousIdentifiers = 50
 //
 // The changes are recorded in changes for the issue history, notifications
 // and webhooks.
-func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Team, state *domain.WorkflowState, changes map[string]string) {
+func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Team, state *domain.WorkflowState, changes map[string]string) domain.TeamSettings {
 	now := time.Now().UTC()
 	changes["teamBefore"], changes["teamBeforeName"] = issue.Team.ID, issue.Team.Name
 	changes["team"], changes["teamName"] = team.ID, team.Name
@@ -127,7 +127,8 @@ func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Te
 		issue.Labels = labels
 	}
 
-	if settings, ok := data.TeamSettings[team.ID]; ok && settings.EstimateType == "notUsed" && issue.Estimate != nil {
+	settings := domain.EffectiveEstimates(data.TeamSettings, team.ID)
+	if settings.EstimateType == "notUsed" && issue.Estimate != nil {
 		changes["estimateBefore"], changes["estimate"] = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64), ""
 		issue.Estimate = nil
 	}
@@ -137,6 +138,7 @@ func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Te
 		issue.Delegate = nil
 		issue.AgentSessionID = ""
 	}
+	return settings
 }
 
 // teamMoveState is the status an issue in current gets in teamID.

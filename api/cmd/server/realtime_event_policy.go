@@ -220,7 +220,7 @@ var realtimeRules = []realtimeRuleEntry{
 	{"team.archived", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, keepAll: true, signalOutsiders: true}},
 	{"team.unarchived", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, keepAll: true, signalOutsiders: true}},
 	{"team.deleted", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, keepAll: true, signalOutsiders: true}},
-	{"team.", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, keepAll: true, scope: []string{"private", "access", "retired", "parentTeamId", "membershipRestriction"}}},
+	{"team.", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, keepAll: true, scope: []string{"private", "access", "retired", "parentTeamId", "membershipRestriction", "estimateType", "estimateExtended", "estimateAllowZero", "estimateCountUnestimated", "inheritIssueEstimation"}}},
 	{"team_member.", realtimeRule{audience: realtimeEveryone, teamAggregate: true, visible: realtimeTeamRowVisible, signalOutsiders: true}},
 
 	{"customer_request.", realtimeNobodyRule},
@@ -439,6 +439,9 @@ func (s *server) realtimeRecordFor(r *http.Request, data domain.Bootstrap, rule 
 // anonymousRealtimeEvent tells a viewer that something of the event's kind
 // changed, without naming it or who changed it.
 func anonymousRealtimeEvent(event domain.RealtimeEvent) domain.RealtimeEvent {
+	if event.Type == "team.settings_updated" {
+		event.ClientID = ""
+	}
 	return domain.RealtimeEvent{ID: event.ID, Seq: event.Seq, Type: event.Type, ClientID: event.ClientID, CreatedAt: event.CreatedAt}
 }
 

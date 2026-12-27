@@ -1,11 +1,17 @@
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import type { ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { toast } from '@/lib/toast'
-import { backlog, started, makeBootstrap, makeIssue } from '@/test/fixtures'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import * as surface from './issue-explorer-surface'
+import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu'
+import * as api from '@/lib/api'
+import { clearPagedIssueListCache } from './paged-issue-list-cache'
+import { backlog, started, label, project, viewer, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
@@ -31,6 +37,208 @@ function dataWithGroups(first: number, second: number) {
 
 describe('complete issue grouping', () => {
   beforeEach(() => localStorage.clear())
+
+  it('copies and updates a selected issue once across two label groups', async () => {
+    const labels = [label, { ...label, id: 'another', name: 'Second' }]
+    const item = makeIssue({ labels })
+    const data = makeBootstrap({ labels, issues: [item], teamSettings: {} })
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    const update = vi.fn().mockResolvedValue(item)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    onTestFinished(() => {
+      bar.mockRestore()
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    })
+    render(page(data, { defaultDisplayOverrides: { grouping: 'label' }, onUpdateIssue: update }))
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    expect(boxes).toHaveLength(2)
+    const props = () => bar.mock.lastCall![0]
+    fireEvent.click(boxes[0])
+    await act(async () => { props().onAction('copyId', props().selectedIssues) })
+    expect.soft(writeText).toHaveBeenCalledExactlyOnceWith(item.identifier)
+    fireEvent.click(boxes[1])
+    await act(async () => { props().onAction('labels', props().selectedIssues, label.id) })
+    expect(update).toHaveBeenCalledOnce()
+  })
+
+  it('renders incoming row fields and elapsed time from loaded records', async () => {
+    const item = makeIssue({ project, version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
+    const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    onTestFinished(() => { records.mockRestore(); groups.mockRestore(); now.mockRestore(); clearPagedIssueListCache() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const properties = new Set(['status', 'timeInStatus', 'labels', 'project'] as const)
+    const view = (issues: BootstrapData['issues']) => <I18nProvider>
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+        <paged.PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'none' }} displayProperties={properties} onOpenIssueRecord={vi.fn()}/>
+      </VirtuosoMockContext.Provider>
+    </I18nProvider>
+    const { rerender } = render(view([]))
+    expect(await screen.findByLabelText('0m in status')).toBeVisible()
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    rerender(view([]))
+    expect(screen.getByLabelText('1m in status')).toBeVisible()
+    rerender(view([{ ...item, version: 2, title: 'Edited', state: backlog,
+      labels: [{ ...label, name: 'Renamed label' }], project: { ...project, name: 'Renamed project' } }]))
+    expect(screen.getByText('Edited')).toBeVisible()
+    expect(screen.getByLabelText('Change status. Current status is Backlog')).toBeVisible()
+    expect(screen.getByText('Renamed label')).toBeVisible()
+    expect(screen.getByText('Renamed project')).toBeVisible()
+  })
+
+  it('defers list counts until requested and shares the result for the current edit', () => {
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const counts = vi.spyOn(model, 'explorerPropertyOptions')
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const { rerender } = render(page(data))
+    counts.mockClear()
+    rerender(page({ ...data, issues: [makeIssue({ title: 'Incoming' })] }))
+    expect(counts).not.toHaveBeenCalled()
+    const selected = expect.objectContaining({ id: started.id, count: 1 })
+    expect(toolbar.mock.calls.at(-1)![0].filterOptions!('status')).toContainEqual(selected)
+    expect(bar.mock.calls.at(-1)![0].actionOptions!('status')).toContainEqual(selected)
+    expect(counts).toHaveBeenCalledTimes(1)
+  })
+
+  it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
+    const items = [makeIssue({ version: 1 }), makeIssue({ version: 1, id: 'other', identifier: 'TST-2', title: 'Unchanged' })]
+    const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items, total: 2, hasMore: false })
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+    const projectRow = model.issueToExplorerRow
+    const reads = new Set<string>()
+    const spy = vi.spyOn(model, 'issueToExplorerRow').mockImplementation((...args) => {
+      const row = projectRow(...args)
+      return { ...row, get title() { reads.add(row.id); return row.title } }
+    })
+    onTestFinished(() => { records.mockRestore(); groups.mockRestore(); spy.mockRestore(); clearPagedIssueListCache() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const view = (issues: BootstrapData['issues']) => page({ ...data, issues }, { defaultDisplayOverrides: { grouping: 'none', nestedSubIssues: true } })
+    const { rerender } = render(view([]))
+    expect(await screen.findByText('Unchanged')).toBeVisible()
+    expect(reads).toEqual(new Set(items.map(issue => issue.id)))
+    reads.clear()
+    rerender(view([{ ...items[0], version: 2, title: 'Incoming' }]))
+    expect(await screen.findByText('Incoming')).toBeVisible()
+    expect(reads).toEqual(new Set([items[0].id]))
+  })
+
+  it.each(['filter', 'bulk'])('keeps picker choices while foreign status counts change with the %s menu open and closed', async menu => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const data = { ...dataWithGroups(0, 2), teamSettings: {}, labels: [{ ...label, issueCount: 2 }] }
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    const filter = vi.spyOn(surface, 'IssueExplorerSurface').mockImplementation(({ children, filterOptions }) => <>
+      <MyIssuesFilterMenu open={menu === 'filter' && open} trigger={<button>Filter</button>} availableFields={['status']}
+        options={filterOptions} onOpenChange={vi.fn()} onToggle={vi.fn()}/>
+      {children}
+    </>)
+    onTestFinished(() => { list.mockRestore(); bar.mockRestore(); filter.mockRestore() })
+    let open = false
+    const { rerender } = render(page(data))
+    const choices = () => list.mock.calls.at(-1)![0].propertyOptions!
+    const initial = choices()
+    const check = (count: number) => {
+      const expected = [expect.objectContaining({ id: started.id, count: 2 - count }), expect.objectContaining({ id: backlog.id, count })]
+      expect(filter.mock.calls.at(-1)![0].filterOptions!('status')).toEqual(expect.arrayContaining(expected))
+      expect(bar.mock.calls.at(-1)![0].actionOptions!('status')).toEqual(expect.arrayContaining(expected))
+    }
+    const incoming = (current: BootstrapData, index: number) => {
+      const issue = { ...data.issues[index], state: backlog, version: 2 }
+      const patch = applyRealtimePatch(current, { type: 'issue.updated', id: String(index + 1), actorId: 'other', createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Expected issue patch')
+      return patch.data
+    }
+    check(0)
+    const first = incoming(data, 0)
+    rerender(page(first))
+    check(1)
+    open = true
+    rerender(page(first))
+    if (menu === 'filter') {
+      fireEvent.mouseMove(screen.getByRole('option', { name: /^Status/ }))
+      expect(await screen.findByRole('option', { name: /^Backlog/ })).toHaveTextContent('1')
+    } else {
+      fireEvent.click(screen.getAllByRole('checkbox', { name: 'Select issue' })[0])
+      fireEvent.click(screen.getByLabelText('Open command menu'))
+      fireEvent.click(await screen.findByRole('option', { name: /Change status/ }))
+      expect(await screen.findByRole('option', { name: /Backlog/ })).toBeVisible()
+    }
+    rerender(page(incoming(first, 1)))
+    check(2)
+    const option = await screen.findByRole('option', { name: /Backlog/ })
+    if (menu === 'filter') expect(option).toHaveTextContent('2')
+    else expect(option).toBeVisible()
+    expect(choices() === initial).toBe(true)
+    for (const values of Object.values(choices())) for (const choice of values) expect(choice).not.toHaveProperty('count')
+  })
+
+  it.each([
+    ['person joins', /Assign to/, /New member/],
+    ['label deleted', /Change labels/, /Retired/],
+    ['cycle added', /Change cycle/, /Next sprint/],
+  ] as const)('updates an open picker when a %s', async (change, trigger, choice) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const retired = { ...label, id: 'old', name: 'Retired', groupId: undefined }
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], labels: [label, retired], favorites: [], teamSettings: {} })
+    const row = model.issueToExplorerRow(makeIssue({ cycleId: 'current' }), data.workspace.urlKey)
+    const properties = new Set(['labels', 'cycle', 'assignee'] as const)
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+      <issueList.MyIssuesRow issue={row} displayProperties={properties} propertyOptions={propertyOptions}/>)
+    onTestFinished(() => { list.mockRestore(); vi.unstubAllGlobals() })
+    const { rerender } = render(page(data))
+    const button = screen.getByLabelText(trigger)
+    await userEvent.setup().click(button)
+    const option = () => screen.queryByRole('option', { name: choice })
+    expect(Boolean(option())).toBe(change === 'label deleted')
+    const patch = change === 'person joins' ? { users: [...data.users, { ...viewer, id: 'joined', displayName: 'New member' }] }
+      : change === 'label deleted' ? { labels: [label] }
+      : { cycles: [{ id: 'next', name: 'Next sprint', teamId: row.teamId }] as BootstrapData['cycles'] }
+    rerender(page({ ...data, ...patch }))
+    expect(button).toBeInTheDocument()
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(Boolean(option())).toBe(change !== 'label deleted')
+  })
+
+  it('redraws a stable row with fresh directory options and agent permissions', () => {
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const item = makeIssue({ project })
+    const row = model.issueToExplorerRow(item, data.workspace.urlKey, [], data)
+    let reads = 0
+    const watched = { ...row, get title() { reads++; return row.title } }
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+      <issueList.MyIssuesRow issue={watched} propertyOptions={propertyOptions}/>)
+    onTestFinished(() => list.mockRestore())
+    const options = () => list.mock.calls.at(-1)![0].propertyOptions!
+    const { rerender } = render(page(data))
+    expect(reads).toBeGreaterThan(0)
+    let current = data
+    const update = (patch: Partial<BootstrapData>) => {
+      reads = 0
+      current = { ...current, ...patch }
+      rerender(page(current))
+      expect(reads).toBeGreaterThan(0)
+      return options()
+    }
+    expect(update({ labels: [{ ...label, name: 'Renamed' }] }).labels[0].label).toBe('Renamed')
+    expect(update({ labels: [{ ...label, name: 'Renamed', color: '#123456' }] }).labels[0].color).toBe('#123456')
+    expect(update({ users: [{ ...viewer, displayName: 'New name' }] }).assignee[1].label).toBe('New name')
+    expect(update({ users: [{ ...viewer, active: false }] }).assignee.map(option => option.id)).not.toContain(viewer.id)
+    expect(update({ projects: [{ ...project, name: 'New project' }] }).project[1].label).toBe('New project')
+    expect(update({ states: [{ ...started, name: 'Working' }] }).status[0].label).toBe('Working')
+    const agent = { ...viewer, id: 'agent', app: true, appScopes: ['app:assignable'] }
+    const allowed = update({ users: [viewer, agent], workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: true } })
+    expect(allowed.assignee.map(option => option.id)).toContain(agent.id)
+    expect(update({ viewerRole: 'guest' }).assignee.map(option => option.id)).not.toContain(agent.id)
+  })
+
 
   it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
     const list = vi.spyOn(issueList, 'MyIssuesList')

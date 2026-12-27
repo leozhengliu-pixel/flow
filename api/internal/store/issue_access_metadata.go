@@ -62,7 +62,13 @@ func issueAccessMetadata(data domain.Bootstrap) domain.Bootstrap {
 	result.Teams = slices.Clone(data.Teams)
 	result.TeamSettings = make(map[string]domain.TeamSettings, len(data.TeamSettings))
 	for id, settings := range data.TeamSettings {
+		// The cycle tool computes capacity from this projection.
+		if settings.EstimateCountUnestimated != nil {
+			settings.EstimateCountUnestimated = new(*settings.EstimateCountUnestimated)
+		}
 		result.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: settings.ParentTeamID, Access: settings.Access, MembershipRestriction: settings.MembershipRestriction, SettingsPermission: settings.SettingsPermission, LabelPermission: settings.LabelPermission, MemberPermission: settings.MemberPermission, LoopPermission: settings.LoopPermission,
+			EstimateType: settings.EstimateType, EstimateExtended: settings.EstimateExtended, EstimateAllowZero: settings.EstimateAllowZero,
+			EstimateCountUnestimated: settings.EstimateCountUnestimated, InheritIssueEstimation: settings.InheritIssueEstimation,
 			// Agents working an issue follow its team chain's guidance (Team settings › Agents).
 			AgentGuidance: settings.AgentGuidance,
 			// Team skills are part of an agent's issue context (internal and third-party agents alike).

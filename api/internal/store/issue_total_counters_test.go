@@ -206,6 +206,7 @@ func TestIssueRecordTotalMatchesCountSQL(t *testing.T) {
 
 	cases := []totalEquivalenceCase{
 		{name: "baseline", fields: []string{"Workspace"}, apply: func(*IssueRecordQuery) {}},
+		{name: "customer-request-counts", fields: []string{"CountCustomerRequests"}, apply: func(q *IssueRecordQuery) { q.CountCustomerRequests = true }},
 		{name: "nested", fields: []string{"Nested"}, apply: func(q *IssueRecordQuery) { q.Nested = true }},
 		{name: "search-text", fields: []string{"SearchText"}, apply: func(q *IssueRecordQuery) { q.SearchText = "Needle" }},
 		{name: "text", fields: []string{"Text"}, apply: func(q *IssueRecordQuery) { q.Text = "EQ-" }},
@@ -304,7 +305,7 @@ func TestIssueRecordTotalMatchesCountSQL(t *testing.T) {
 		"dashboard": true, // Display names and UTC buckets only.
 		"Sort":      true, "Direction": true, "Cursor": true, "Limit": true,
 		"IncludeTotal": true, "Summary": true, "IncludeDescription": true,
-		"Reverse": true, "Cursors": true,
+		"CountCustomerRequests": true, "Reverse": true, "Cursors": true,
 		// Says where AllowedTeamIDs came from for document reads of an event
 		// page; no issue record predicate reads it.
 		"AllowedTeamsAppKey": true,

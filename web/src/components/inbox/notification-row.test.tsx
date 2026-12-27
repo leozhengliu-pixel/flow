@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { InboxNotificationList } from './notification-list'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { InboxNotificationRow, type InboxNotificationRowData } from './notification-row'
 
 const notification: InboxNotificationRowData = {
@@ -140,4 +142,20 @@ describe('inbox row hover actions', () => {
     expect(screen.queryByRole('button', { name: 'Mark as read' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Notification actions' })).not.toBeInTheDocument()
   })
+})
+
+it('keeps the snooze draft across the list boundary', async () => {
+  const user = userEvent.setup()
+  const rows = Array.from({ length: 81 }, (_, i) => ({ ...notification, id: String(i) }))
+  const list = (count: number) => <VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 60 }}>
+    <InboxNotificationList notifications={rows.slice(0, count)} onOpen={vi.fn()} onReadChange={vi.fn()} onDelete={vi.fn()} onSnooze={vi.fn()}/>
+  </VirtuosoMockContext.Provider>
+  const { rerender } = render(list(80))
+  document.querySelector<HTMLElement>('[role=link]')!.focus()
+  await user.keyboard('h')
+  const input = screen.getByRole('textbox', { name: 'Snooze time' })
+  await user.type(input, 'in 2')
+  rerender(list(81))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('in 2')
 })

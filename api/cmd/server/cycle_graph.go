@@ -105,13 +105,12 @@ type cycleGraphTracker struct {
 	initialCycle string
 	states       map[string]domain.WorkflowState
 	unestimated  float64
-	allowZero    bool
 }
 
-func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, states map[string]domain.WorkflowState, unestimated float64, allowZero bool) cycleGraphTracker {
+func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, states map[string]domain.WorkflowState, unestimated float64) cycleGraphTracker {
 	sorted := slices.Clone(events)
 	slices.SortStableFunc(sorted, func(a, b domain.ActivityEvent) int { return a.CreatedAt.Compare(b.CreatedAt) })
-	tracker := cycleGraphTracker{issue: issue, states: states, unestimated: unestimated, allowZero: allowZero}
+	tracker := cycleGraphTracker{issue: issue, states: states, unestimated: unestimated}
 	for _, event := range sorted {
 		if event.Type == "issue.created" {
 			if value, ok := event.Metadata["initialCycle"]; ok {
@@ -211,7 +210,7 @@ func (t cycleGraphTracker) stateTypeAt(at time.Time) string {
 
 func (t cycleGraphTracker) weightAt(at time.Time) float64 {
 	weight := func(estimate *float64) float64 {
-		if estimate == nil || (*estimate <= 0 && !t.allowZero) {
+		if estimate == nil || *estimate < 0 {
 			return t.unestimated
 		}
 		return max(*estimate, 0)
@@ -222,7 +221,9 @@ func (t cycleGraphTracker) weightAt(at time.Time) float64 {
 		if !event.CreatedAt.After(at) {
 			break
 		}
-		if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
+		if event.Metadata["estimateBefore"] == "" {
+			value = t.unestimated
+		} else if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
 			value = weight(&before)
 		}
 	}
@@ -267,7 +268,7 @@ func buildCycleGraph(input cycleGraphInput) cycleGraph {
 	}
 	trackers := make([]cycleGraphTracker, 0, len(input.Issues))
 	for _, issue := range input.Issues {
-		trackers = append(trackers, newCycleGraphTracker(issue, input.Events[issue.ID], states, unestimated, input.Settings.EstimateAllowZero))
+		trackers = append(trackers, newCycleGraphTracker(issue, input.Events[issue.ID], states, unestimated))
 	}
 	start := input.Cycle.StartsAt.UTC()
 	end := input.Cycle.EndsAt.UTC()
@@ -419,11 +420,14 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.Archived = "all"
-	query.Limit = 500
 	issues := []domain.Issue{}
 	seen := map[string]bool{}
 	load := func(q store.IssueRecordQuery) error {
 		for {
+			q.Limit = min(500, cycleGraphMaxIssues-len(issues))
+			if q.Limit <= 0 {
+				return nil
+			}
 			page, err := s.store.QueryIssueRecords(r.Context(), q)
 			if err != nil {
 				return err
@@ -446,7 +450,7 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	historic, err := s.store.CycleHistoryIssueIDs(r.Context(), query.Workspace, cycle.ID)
+	historic, err := s.store.FormerCycleIssueIDs(r.Context(), query, cycle.ID, cycleGraphMaxIssues-len(issues))
 	if err != nil {
 		issueRecordsError(w, err)
 		return
@@ -474,5 +478,5 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: data.TeamSettings[cycle.TeamID], Now: time.Now()}))
+	writeJSON(w, http.StatusOK, buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: domain.EffectiveEstimates(data.TeamSettings, cycle.TeamID), Now: time.Now()}))
 }

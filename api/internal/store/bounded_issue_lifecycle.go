@@ -32,6 +32,11 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 		}
 	}
 	ctx = WithoutIssueRecordMutations(ctx)
+	if len(recordIDs) > 1 {
+		// An empty Trash has no existing order to prepend to. Write the
+		// new array in chunks instead of splitting a second complete image.
+		ctx = withLegacyMetadataStreamedOrder(ctx, "trash")
+	}
 	ctx = withMutationAggregateID(ctx, selection.ID)
 	ctx, _, callback := collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
 		return selection.ID, mutate(data, profile.family)
@@ -39,11 +44,32 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 	return s.mutateBoundedScopedImage(ctx, workspace, "issue.deleted", payload, profile, callback)
 }
 
+// IssueDeleteAncestorLimit reports an incomplete chain after the authorization read reached its bound.
+func IssueDeleteAncestorLimit(issues []domain.Issue, issue domain.Issue) bool {
+	if len(issues) < 64 {
+		return false
+	}
+	for steps := 0; issue.ParentID != nil && *issue.ParentID != "" && steps < len(issues); steps++ {
+		index := slices.IndexFunc(issues, func(parent domain.Issue) bool { return parent.ID == *issue.ParentID })
+		if index < 0 {
+			return true
+		}
+		issue = issues[index]
+	}
+	return false
+}
+
+var ErrIssueDeleteAncestors = errors.New("Try a smaller selection to check inherited issue permissions")
+
 var (
 	errIssueDeleteScope   = errors.New("issue mutation scope exceeds 1000 records")
 	errIssueDeleteFamily  = errors.New("issue deletion requires a batch job")
 	errIssueDeleteInvalid = errors.New("invalid issue mutation scope")
 )
+
+func IssueDeleteLimit(err error) bool {
+	return errors.Is(err, errIssueDeleteScope) || errors.Is(err, errIssueDeleteFamily)
+}
 
 type issueDeleteImage struct {
 	session    *issueDeleteSession
@@ -101,7 +127,7 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 		database: s.db, workspace: workspace, reader: tx, metadata: caller,
 	})
 	policy := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s, source: source}, query: IssueRecordQuery{
-		Workspace: workspace, Archived: "all", Filter: IssueFilter{Field: "id", Values: []string{p.selection.ID}},
+		Workspace: workspace, Archived: "all", Filter: IssueFilter{Field: "id", Values: p.recordIDs},
 	}}
 	// This owner borrows the attempt's source.
 	if err := source.Retain(); err != nil {
@@ -128,7 +154,14 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 		return err
 	}
 	for _, issue := range policy.Data.Issues {
-		if issue.ID == p.selection.ID && p.authorize != nil && p.authorize(policy.Data, issue) {
+		if slices.Contains(p.recordIDs, issue.ID) && p.authorize != nil {
+			if p.authorize(policy.Data, issue) {
+				p.deleting[issue.ID] = true
+			} else if len(p.recordIDs) > 1 && IssueDeleteAncestorLimit(policy.Data.Issues, issue) {
+				return ErrIssueDeleteAncestors
+			}
+		}
+		if len(p.deleting) == len(p.recordIDs) {
 			p.policy = policy.Data
 			return nil
 		}
@@ -144,40 +177,43 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := records[p.selection.ID]; !ok {
+	if len(records) != len(p.recordIDs) {
 		return records, nil
 	}
 	if err := p.checkAccess(ctx, s, tx, workspace, attempt.owner, source); err != nil {
 		return nil, err
 	}
 	add := func(ids []string, raw bool) error {
-		if !raw {
-			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		missing := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		if len(missing) != 0 {
+			found, err := attempt.issueRecords(ctx, missing, false)
+			if err != nil {
+				return err
+			}
+			maps.Copy(records, found)
 		}
-		if len(ids) == 0 {
+		if !raw {
 			return nil
 		}
-		found, err := attempt.issueRecords(ctx, ids, false)
-		if err != nil {
-			return err
-		}
-		for id, record := range found {
-			if raw {
-				// The legacy scoped writer takes the child row as stored,
-				// even when it replaces an already selected issue.
-				record.issue = domain.Issue{}
-				if err := json.Unmarshal(record.raw, &record.issue); err != nil {
-					return err
-				}
+		// Use the stored child representation even for explicit targets.
+		// The sorted locking pass checks these same bytes before mutation.
+		for _, id := range ids {
+			record, ok := records[id]
+			if !ok {
+				continue
+			}
+			record.issue = domain.Issue{}
+			if err := json.Unmarshal(record.raw, &record.issue); err != nil {
+				return err
 			}
 			records[id] = record
 		}
 		return nil
 	}
-	p.deleting[p.selection.ID] = true
 	// Discover the explicit targets and their links before walking the family.
 	var linked []string
 	for _, id := range scope.IssueIDs {
+		p.deleting[id] = true
 		if record, ok := records[id]; ok {
 			if record.issue.ParentID != nil {
 				linked = append(linked, *record.issue.ParentID)
@@ -244,7 +280,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 				childrenByParent[*parent] = append(childrenByParent[*parent], id)
 			}
 		}
-		queue := []string{p.selection.ID}
+		queue := slices.Clone(p.recordIDs)
 		for i := 0; i < len(queue); i++ {
 			slices.Sort(childrenByParent[queue[i]])
 			for _, child := range childrenByParent[queue[i]] {
@@ -255,7 +291,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 				}
 			}
 		}
-		p.family = queue[1:]
+		p.family = queue[len(p.recordIDs):]
 		// The family limit has already been checked. Read descendant links
 		// in batches and lock their endpoints with the family in one sorted pass.
 		endpoints := map[string]bool{}

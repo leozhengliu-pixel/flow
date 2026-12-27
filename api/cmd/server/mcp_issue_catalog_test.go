@@ -494,3 +494,115 @@ func TestMCPIssueCatalogConsistency(t *testing.T) {
 		}
 	})
 }
+
+func issueToolProjectionFixture(t *testing.T, seed func(*domain.Bootstrap, *domain.Issue)) (*server, mcpActor, domain.Issue) {
+	t.Helper()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := setupPolicyDifferential(t, repo)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	issue := domain.Issue{ID: "projection-issue", Identifier: "CAT-440", Number: 440, Title: "Projection",
+		Team: domain.Team{ID: f.public, Key: f.public}, Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now, Version: 1}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.issue_projection", "", nil, func(data *domain.Bootstrap) error {
+		issue.State = statesForTeam(data, f.public)[0]
+		seed(data, &issue)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.probe.ReloadWorkspace(store.WithColdTool(t.Context()), ws); err != nil {
+		t.Fatal(err)
+	}
+	return &server{store: f.probe}, mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read"}}}, issue
+}
+
+func TestMCPIssueCustomerRequestCount(t *testing.T) {
+	s, actor, issue := issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		data.Customers = append(data.Customers, domain.Customer{ID: "customer", Name: "Customer"})
+		data.CustomerRequests = append(data.CustomerRequests,
+			domain.CustomerRequest{ID: "first", IssueID: issue.ID, CustomerID: "customer"},
+			domain.CustomerRequest{ID: "second", IssueID: issue.ID, CustomerID: "customer"},
+			domain.CustomerRequest{ID: "past", IssueID: issue.ID, ArchivedAt: &issue.CreatedAt})
+	})
+	page, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "list_issues", map[string]any{
+		"hasCustomerRequests": true, "fields": []any{"customerRequestCount"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := mcpItems(t, page.(map[string]any))
+	if !slices.ContainsFunc(items, func(row map[string]any) bool {
+		return row["id"] == issue.ID && row["customerRequestCount"] == float64(2)
+	}) {
+		t.Fatalf("want two active requests on %s, got %v", issue.ID, items)
+	}
+}
+
+func issueMilestoneFixture(t *testing.T) (*server, mcpActor, domain.Issue) {
+	t.Helper()
+	return issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		project := domain.Project{ID: "roadmap", Name: "Roadmap", TeamIDs: []string{issue.Team.ID}}
+		milestone := domain.ProjectMilestone{ID: "launch", ProjectID: project.ID, Name: "Launch"}
+		store.ChildrenOf(&project).AddMilestone(milestone)
+		data.Projects = append(data.Projects, project)
+		issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
+		issue.ProjectMilestoneID = &milestone.ID
+	})
+}
+
+func TestMCPIssueDetailMilestone(t *testing.T) {
+	s, actor, issue := issueMilestoneFixture(t)
+	detail, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "get_issue", map[string]any{"id": issue.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "launch", "name": "Launch"}
+	if got := detail.(map[string]any)["projectMilestone"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("detail milestone = %v, want %v", got, want)
+	}
+}
+
+func TestMCPIssueListMilestone(t *testing.T) {
+	s, actor, issue := issueMilestoneFixture(t)
+	page, err := s.callFlowTool(store.WithColdTool(t.Context()), actor, "list_issues", map[string]any{"fields": []any{"projectMilestone"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "launch", "name": "Launch"}
+	if !slices.ContainsFunc(mcpItems(t, page.(map[string]any)), func(row map[string]any) bool {
+		return row["id"] == issue.ID && reflect.DeepEqual(row["projectMilestone"], want)
+	}) {
+		t.Fatalf("list missing milestone %v: %v", want, page)
+	}
+}
+
+func TestMCPIssueCustomerRequestSetting(t *testing.T) {
+	s, actor, issue := issueToolProjectionFixture(t, func(data *domain.Bootstrap, issue *domain.Issue) {
+		data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "request", IssueID: issue.ID})
+	})
+	ctx := store.WithColdTool(t.Context())
+	args := map[string]any{"fields": []any{"customerRequestCount"}}
+	data, err := s.mcpWorkspaceDataForTool(ctx, actor, "list_issues", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		data.WorkspaceSettings.FeatureFlags = map[string]bool{"customer-requests": enabled}
+		page, err := s.pagedMCPIssues(ctx, actor, data, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0.0
+		if enabled {
+			want = 1
+		}
+		if !slices.ContainsFunc(mcpItems(t, page.(map[string]any)), func(row map[string]any) bool {
+			return row["id"] == issue.ID && row["customerRequestCount"] == want
+		}) {
+			t.Errorf("enabled=%t want count %v, got %v", enabled, want, page)
+		}
+	}
+}

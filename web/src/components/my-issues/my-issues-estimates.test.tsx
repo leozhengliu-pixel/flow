@@ -82,9 +82,9 @@ describe('issue list estimates', () => {
     expect(screen.getByLabelText('8 estimate points')).toHaveTextContent('8')
   })
 
-  it('counts a 0 estimate as unestimated unless zero estimates are allowed', () => {
+  it('counts a stored zero after the team stops offering it', () => {
     const issues = [makeIssue({ id: 'a', identifier: 'TST-1', estimate: 0 }), makeIssue({ id: 'b', identifier: 'TST-2', estimate: 5 })]
-    for (const [settings, total] of [[{ estimateType: 'fibonacci' }, 6], [{ estimateType: 'fibonacci', estimateAllowZero: true }, 5]] as const) {
+    for (const [settings, total] of [[{ estimateType: 'fibonacci' }, 5], [{ estimateType: 'fibonacci', estimateAllowZero: true }, 5]] as const) {
       const data = makeBootstrap({ issues, teamSettings: { 'team-1': { teamId: 'team-1', ...settings } as TeamSettings } })
       const { unmount } = render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
         <MyIssuesList groups={[{ id: 'todo', label: 'Todo', issues: issues.map(issue => issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)) }]}/>

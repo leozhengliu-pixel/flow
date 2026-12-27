@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"maps"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -101,23 +103,23 @@ func testIssueGroupEstimatePointsContract(t *testing.T, repository *SQLiteStore,
 	}
 
 	// Mixed teams in one group; a group of only non-estimating teams (done) has no total.
-	check("status", IssueRecordQuery{GroupBy: "status"}, map[string]float64{todo.ID: 3 + 1 + 0 + 2 + 5, progress.ID: 1 + 0 + 8})
-	check("status outsider", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3 + 1 + 0 + 2, progress.ID: 1 + 0 + 8})
-	check("none", IssueRecordQuery{GroupBy: "none", Access: outsider}, map[string]float64{"all": 15})
+	check("status", IssueRecordQuery{GroupBy: "status"}, map[string]float64{todo.ID: 3 + 1 + 0 + 2 + 5, progress.ID: 0 + 0 + 8})
+	check("status outsider", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3 + 1 + 0 + 2, progress.ID: 0 + 0 + 8})
+	check("none", IssueRecordQuery{GroupBy: "none", Access: outsider}, map[string]float64{"all": 14})
 	// A group whose estimating issues add up to 0 still has a total.
-	check("priority", IssueRecordQuery{GroupBy: "priority"}, map[string]float64{"0": 3 + 1 + 1 + 8 + 2 + 5, "4": 0})
-	check("team", IssueRecordQuery{GroupBy: "team"}, map[string]float64{"est-fib": 5, "est-zero": 8, "est-child": 2, "est-secret": 5})
-	check("estimate", IssueRecordQuery{GroupBy: "estimate"}, map[string]float64{"": 1, "0": 1, "2": 2, "3": 3, "5": 5, "8": 8})
+	check("priority", IssueRecordQuery{GroupBy: "priority"}, map[string]float64{"0": 3 + 1 + 0 + 8 + 2 + 5, "4": 0})
+	check("team", IssueRecordQuery{GroupBy: "team"}, map[string]float64{"est-fib": 4, "est-zero": 8, "est-child": 2, "est-secret": 5})
+	check("estimate", IssueRecordQuery{GroupBy: "estimate"}, map[string]float64{"": 1, "0": 0, "2": 2, "3": 3, "5": 5, "8": 8})
 	// Labels are multi-membership: f1 counts under both of its labels.
-	check("labels", IssueRecordQuery{GroupBy: "labels"}, map[string]float64{"est-L1": 3 + 1 + 5, "est-L2": 3, "": 1 + 0 + 8 + 2})
-	check("labels outsider", IssueRecordQuery{GroupBy: "labels", Access: outsider}, map[string]float64{"est-L1": 3 + 1, "est-L2": 3, "": 1 + 0 + 8 + 2})
-	check("label group", IssueRecordQuery{GroupBy: "labels", GroupLabelIDs: []string{"est-L2"}}, map[string]float64{"est-L2": 3, "": 1 + 1 + 0 + 8 + 2 + 5})
+	check("labels", IssueRecordQuery{GroupBy: "labels"}, map[string]float64{"est-L1": 3 + 1 + 5, "est-L2": 3, "": 0 + 0 + 8 + 2})
+	check("labels outsider", IssueRecordQuery{GroupBy: "labels", Access: outsider}, map[string]float64{"est-L1": 3 + 1, "est-L2": 3, "": 0 + 0 + 8 + 2})
+	check("label group", IssueRecordQuery{GroupBy: "labels", GroupLabelIDs: []string{"est-L2"}}, map[string]float64{"est-L2": 3, "": 1 + 0 + 0 + 8 + 2 + 5})
 	cases := []IssueGroupCase{{Value: "started", Filter: IssueFilter{Field: "statusType", Values: []string{"started"}}}}
-	check("cases", IssueRecordQuery{GroupBy: "cases", GroupCases: cases, Access: outsider}, map[string]float64{"started": 9, "": 6})
-	check("customer", IssueRecordQuery{GroupBy: "customer", Access: outsider}, map[string]float64{"": 15})
+	check("cases", IssueRecordQuery{GroupBy: "cases", GroupCases: cases, Access: outsider}, map[string]float64{"started": 8, "": 6})
+	check("customer", IssueRecordQuery{GroupBy: "customer", Access: outsider}, map[string]float64{"": 14})
 	// Group values do not narrow the totals; nested queries count every issue in its own group.
 	value := todo.ID
-	check("group value", IssueRecordQuery{GroupBy: "status", GroupValue: &value, Nested: true, Access: outsider}, map[string]float64{todo.ID: 6, progress.ID: 9})
+	check("group value", IssueRecordQuery{GroupBy: "status", GroupValue: &value, Nested: true, Access: outsider}, map[string]float64{todo.ID: 6, progress.ID: 8})
 
 	// Settings changes apply right away (totals are not cached by issue revision).
 	if err := repository.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.teams", "", nil, func(d *domain.Bootstrap) error {
@@ -131,7 +133,7 @@ func testIssueGroupEstimatePointsContract(t *testing.T, repository *SQLiteStore,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// f2 and f3 now count 0; est-zero and est-child (inheriting) stop counting.
+	// f2 now counts 0 and f3 stays at 0; est-zero and est-child (inheriting) stop counting.
 	check("status after settings change", IssueRecordQuery{GroupBy: "status", Access: outsider}, map[string]float64{todo.ID: 3, progress.ID: 0})
 
 	if _, err := repository.QueryIssueGroupEstimatePoints(ctx, IssueRecordQuery{Workspace: workspace, GroupBy: "unknown"}); err == nil {
@@ -150,8 +152,8 @@ func TestIssueEstimateSettingsMatchWebRules(t *testing.T) {
 		{issueEstimateSettings{estimateType: "fibonacci"}, sql.NullString{}, 1},
 		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &on}, sql.NullString{}, 1},
 		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &off}, sql.NullString{}, 0},
-		{issueEstimateSettings{estimateType: "fibonacci"}, value("0"), 1},
-		{issueEstimateSettings{estimateType: "fibonacci", allowZero: true}, value("0"), 0},
+		{issueEstimateSettings{estimateType: "fibonacci"}, value("0"), 0},
+		{issueEstimateSettings{estimateType: "fibonacci", countUnestimated: &off}, value("0"), 0},
 		{issueEstimateSettings{estimateType: "fibonacci"}, value("-1"), 1},
 		{issueEstimateSettings{estimateType: "fibonacci"}, value("2.5"), 2.5},
 	} {
@@ -159,19 +161,83 @@ func TestIssueEstimateSettingsMatchWebRules(t *testing.T) {
 			t.Fatalf("%+v %v: got %v want %v", test.settings, test.estimate, got, test.want)
 		}
 	}
-	// A cycle of inheriting teams ends at the repeated team's own settings.
+	// A cycle of inheriting teams keeps the original team's own settings.
 	settings := map[string]issueEstimateSettings{
 		"a": {estimateType: "notUsed", inherit: true, parentTeamID: "b"},
 		"b": {estimateType: "tShirt", inherit: true, parentTeamID: "a"},
 		"c": {estimateType: "flow", inherit: true, parentTeamID: "missing"},
 	}
-	if got, _ := resolveIssueEstimateSettings(settings, "a", map[string]bool{}); got.estimateType != "notUsed" {
+	if got, _ := domain.EstimateSource(settings, "a"); got.estimateType != "notUsed" {
 		t.Fatalf("cycle resolved to %+v", got)
 	}
-	if got, _ := resolveIssueEstimateSettings(settings, "c", map[string]bool{}); got.estimateType != "flow" {
+	if got, _ := domain.EstimateSource(settings, "c"); got.estimateType != "flow" {
 		t.Fatalf("missing parent resolved to %+v", got)
 	}
-	if _, ok := resolveIssueEstimateSettings(settings, "missing", map[string]bool{}); ok {
+	for _, parent := range []string{"a", "c"} {
+		settings["leaf"] = issueEstimateSettings{estimateType: "exponential", inherit: true, parentTeamID: parent}
+		if got, _ := domain.EstimateSource(settings, "leaf"); got.estimateType != "exponential" {
+			t.Fatalf("broken chain through %s: %+v", parent, got)
+		}
+	}
+	if _, ok := domain.EstimateSource(settings, "missing"); ok {
 		t.Fatal("a team without settings resolved")
+	}
+}
+
+func TestEstimateSettingsAtVisibilityBoundary(t *testing.T) {
+	settings := map[string]domain.TeamSettings{
+		"child": {TeamID: "child", ParentTeamID: "mid", InheritIssueEstimation: true, EstimateType: "flow", Timezone: "Asia/Tokyo"},
+		"mid":   {TeamID: "mid", ParentTeamID: "root", InheritIssueEstimation: true, EstimateType: "notUsed"},
+		"root":  {TeamID: "root", Description: "private", EstimateType: "fibonacci", EstimateAllowZero: true, EstimateExtended: true, EstimateCountUnestimated: new(false)},
+	}
+	visible := func(id string) bool { return id == "child" }
+	got := teamSettingsChain(settings, "child", visible)
+	child := got["child"]
+	if len(got) != 1 || child.ParentTeamID != "" || child.Description != "" || child.Timezone != "Asia/Tokyo" || child.EstimateType != "fibonacci" || !child.EstimateAllowZero || !child.EstimateExtended || child.EstimateCountUnestimated == nil || *child.EstimateCountUnestimated {
+		t.Fatal("expected only the child's settings with its inherited scale")
+	}
+	access := &TeamSettingsPatchAuthorization{Key: &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"child"}}}
+	policy := domain.Bootstrap{Teams: []domain.Team{{ID: "child"}, {ID: "mid"}, {ID: "root"}}, TeamSettings: settings, ViewerRole: "admin"}
+	if updated := access.ProjectSettings(policy, "child"); updated.ParentTeamID != "" || updated.EstimateType != "fibonacci" || !updated.EstimateExtended {
+		t.Fatal("patch response and settings read disagree")
+	}
+	if settings["child"].EstimateType != "flow" {
+		t.Fatal("stored settings changed")
+	}
+}
+
+func TestIssueEstimateSettingsPages(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	teams := map[string]bool{}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.teams", "", nil, func(data *domain.Bootstrap) error {
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		for i := 0; i < 51; i++ {
+			child, parent := fmt.Sprintf("child-%d", i), fmt.Sprintf("parent-%d", i)
+			teams[child] = true
+			for _, id := range []string{child, parent} {
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
+			}
+			data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: parent, InheritIssueEstimation: true}
+			data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, EstimateType: "flow"}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.Contains(q, "field='teamSettings'") {
+			reads++
+			if len(args)-1 > MetadataRecordBatchMaxKeys {
+				t.Errorf("read %d settings keys", len(args)-1)
+			}
+		}
+	})
+	got, err := f.issueEstimateTeamSettings(ctx, ws, teams)
+	if err != nil || len(got) != 102 || reads != 4 {
+		t.Fatalf("settings=%d reads=%d error=%v", len(got), reads, err)
 	}
 }

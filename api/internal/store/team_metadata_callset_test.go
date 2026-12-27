@@ -186,6 +186,7 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 		"cmd/server/main.go:purgeTeam:WithPostCommitPlan": 1,
 		// Consumers of published events.
 		"cmd/server/realtime_event_policy.go:":                                1,
+		"cmd/server/realtime_event_policy.go:anonymousRealtimeEvent":          1,
 		"cmd/server/application_webhooks.go:applicationWebhookLifecycleEvent": 4,
 		"internal/store/team_create_write.go:CreateTeamRecords":               1,
 		"internal/store/metadata_mutation.go:metadataOnlyMutation":            3,

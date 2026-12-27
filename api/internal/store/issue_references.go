@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"flow/api/internal/domain"
 )
@@ -234,10 +235,20 @@ func refreshIssueReferences(data *domain.Bootstrap) {
 	}
 }
 
+// IssueMilestoneNames collects names by project and milestone ID in the existing reference read.
+type IssueMilestoneNames map[[2]string]string
+
+func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueMilestoneNamesKey{}, names)
+}
+
+type issueMilestoneNamesKey struct{}
+
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) == 0 {
 		return nil
 	}
+	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	ids := []string{}
 	for _, issue := range issues {
 		ids = append(ids, issue.Team.ID, issue.State.ID, issue.Creator.ID)
@@ -252,6 +263,9 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 		}
 		if issue.Project != nil {
 			ids = append(ids, issue.Project.ID)
+			if names != nil && issue.ProjectMilestoneID != nil {
+				names[[2]string{issue.Project.ID, *issue.ProjectMilestoneID}] = ""
+			}
 		}
 		for _, label := range issue.Labels {
 			ids = append(ids, label.ID)
@@ -282,52 +296,76 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			seen[id] = true
 		}
 	}
-	for start := 0; start < len(unique); start += 250 {
-		where, args := bindList("record_key", unique[start:min(start+250, len(unique))])
+	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
+	err := VisitMetadataBatches(unique, 1, func(ids []string) error {
+		where, args := bindList("record_key", ids)
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		rows, err := s.db.QueryContext(ctx, "SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where+filter, args...)
+		// A physical key can occur once in each of these five collections.
+		limit := strconv.Itoa((MetadataRecordPageMaxBytes - metadataPageOverhead) / (5 * len(ids)))
+		rows, err := s.db.QueryContext(ctx, "SELECT field,CASE WHEN "+metadataByteLength(s.dialect, "data")+"<="+limit+" THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where+filter, args...)
 		if err != nil {
-			return refs, err
+			return err
 		}
+		defer rows.Close()
+		var page []issueCandidateReferenceRow
 		for rows.Next() {
-			var field string
-			var raw []byte
-			if err := rows.Scan(&field, &raw); err != nil {
-				rows.Close()
-				return refs, err
+			var row issueCandidateReferenceRow
+			if err := rows.Scan(&row.field, &row.raw); err != nil {
+				return err
 			}
-			switch field {
-			case "teams":
-				var v domain.Team
-				err = json.Unmarshal(raw, &v)
-				refs.teams[v.ID] = v
-			case "states":
-				var v domain.WorkflowState
-				err = json.Unmarshal(raw, &v)
-				refs.states[v.ID] = v
-			case "users":
-				var v domain.User
-				err = json.Unmarshal(raw, &v)
-				refs.users[v.ID] = v
-			case "labels":
-				var v domain.IssueLabel
-				err = json.Unmarshal(raw, &v)
-				refs.labels[v.ID] = v
-			case "projects":
-				var v domain.ProjectSummary
-				err = json.Unmarshal(raw, &v)
-				refs.projects[v.ID] = v
+			if row.raw == nil && len(ids) > 1 {
+				return ErrMetadataPageBudget
 			}
-			if err != nil {
-				rows.Close()
-				return refs, err
+			page = append(page, row)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, row := range page {
+			decode := func(target any) error {
+				if row.raw != nil {
+					return json.Unmarshal(row.raw, target)
+				}
+				return s.readWideIssueReference(ctx, workspace, row.field, ids[0], target)
+			}
+			if err := refs.decodeReference(row.field, names, decode); err != nil {
+				return err
 			}
 		}
-		err = rows.Err()
-		rows.Close()
+		return nil
+	})
+	return refs, err
+}
+
+// Keep the size, owner check and all chunks of a wide record in one snapshot.
+func (s *SQLiteStore) readWideIssueReference(ctx context.Context, workspace, field, key string, target any) error {
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	if !pinned {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
-			return refs, err
+			return err
 		}
+		defer tx.Rollback()
 	}
-	return refs, nil
+	held := &ResourceRead{store: s}
+	defer held.Close()
+	row := issueCandidateReferenceRow{field: field, key: key}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, field, key})
+	if err := tx.QueryRowContext(ctx, "SELECT "+held.byteLength("data")+" FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"+filter, args...).Scan(&row.size); err != nil {
+		return err
+	}
+	return s.issueCandidateReferenceValue(ctx, tx, workspace, held, row, target)
+}
+
+type issueReferenceMilestone struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type issueReferenceProject struct {
+	ID         string                    `json:"id"`
+	Name       string                    `json:"name"`
+	Icon       string                    `json:"icon"`
+	Color      string                    `json:"color"`
+	Milestones []issueReferenceMilestone `json:"milestones"`
 }

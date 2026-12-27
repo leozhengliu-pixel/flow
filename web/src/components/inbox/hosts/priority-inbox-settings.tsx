@@ -2,10 +2,11 @@
  * LS-0466 PriorityInboxSettingsPage depth — customize which notification types
  * land in the Priority inbox tab (backed by LS-0715 metadata).
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useRef } from 'react'
 
 import {
   PRIORITY_INBOX_RULE_GROUPS,
+  usePriorityInboxRules,
   readPriorityInboxRuleState,
   writePriorityInboxRuleState,
   type PriorityInboxRuleId,
@@ -26,16 +27,16 @@ export function PriorityInboxSettings({
   onEnablePriorityInbox,
   onChange,
 }: PriorityInboxSettingsProps) {
-  const [rules, setRules] = useState<PriorityInboxRuleState>(() => readPriorityInboxRuleState())
+  const [rules, setRules] = usePriorityInboxRules()
   const enabledCount = useMemo(() => Object.values(rules).filter(Boolean).length, [rules])
 
+  const pending = useRef<Partial<PriorityInboxRuleState>>({})
   const toggle = (id: PriorityInboxRuleId) => {
-    setRules(current => {
-      const next = { ...current, [id]: !current[id] }
-      writePriorityInboxRuleState(next)
-      onChange?.(next)
-      return next
-    })
+    pending.current[id] = !rules[id]
+    const next = { ...readPriorityInboxRuleState(), ...pending.current }
+    if (writePriorityInboxRuleState(next)) pending.current = {}
+    setRules(next)
+    onChange?.(next)
   }
 
   return (

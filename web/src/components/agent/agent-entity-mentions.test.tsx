@@ -11,7 +11,7 @@ vi.mock('@/lib/api', () => api)
 
 import { AgentAnswerText, AgentReferencedResources } from './agent-answer'
 import { linkAgentEntities, parseAgentAnswer } from './agent-answer-content'
-import { resetAgentRecordCache } from './agent-entity-fetch'
+import { peekAgentRecord, resetAgentRecordCache, settleAgentRecords } from './agent-entity-fetch'
 
 const milestoneProject = { ...baseProject, milestones: [{ id: 'milestone-1', projectId: 'project-1', name: 'Alpha', description: '', targetDate: '2026-09-30', createdAt: '', updatedAt: '' }] } as unknown as Project
 
@@ -329,6 +329,45 @@ describe('agent entity chips', () => {
 
   describe('paged workspaces (issues and projects are not held by the client)', () => {
     const paged = () => fixture({ issueCollectionPaged: true, issues: [], projects: [] })
+
+    it('drops expired records and aliases on later reads while keeping mounted chips', async ({ onTestFinished }) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => { vi.useRealTimers() })
+      api.fetchIssueRecord.mockImplementation(async (id: string) => makeIssue({ id: 'issue-' + id, identifier: id }))
+      const load = (id: string) => settleAgentRecords('workspace', [{ kind: 'issue', id }])
+      const peek = (id: string) => peekAgentRecord('workspace', 'issue', id)
+      const page = renderAnswer('TST-9', paged())
+      await chipFor('issue')
+      await act(async () => load('TST-8'))
+      expect(peek('TST-8')).toBeDefined()
+      expect(peek('issue-TST-8')).toBe(peek('TST-8'))
+      vi.setSystemTime(Date.now() + 121_000)
+      await act(async () => load('TST-7'))
+      expect(peek('TST-8')).toBeUndefined()
+      expect(peek('issue-TST-8')).toBeUndefined()
+      expect(peek('TST-9')).toBeDefined()
+      expect(await chipFor('issue')).toHaveTextContent('TST-9')
+      page.unmount()
+      vi.setSystemTime(Date.now() + 121_000)
+      await load('TST-6')
+      expect(peek('TST-9')).toBeUndefined()
+    })
+
+    it('keeps an earlier answer until the rest of a mention lookup finishes', async ({ onTestFinished }) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => { vi.useRealTimers() })
+      let finish!: (issue: Issue) => void
+      const slow = new Promise<Issue>(resolve => { finish = resolve })
+      api.fetchIssueRecord.mockImplementation(async (id: string) => id === 'slow' ? slow : makeIssue({ id }))
+      const load = (...ids: string[]) => settleAgentRecords('workspace', ids.map(id => ({ kind: 'issue', id })))
+      await load('first')
+      const pending = load('first', 'slow')
+      vi.setSystemTime(Date.now() + 121_000)
+      await load('another')
+      expect(peekAgentRecord('workspace', 'issue', 'first')).toBeDefined()
+      finish(makeIssue({ id: 'slow' }))
+      await pending
+    })
 
     it('fetches an issue by identifier once, shares it between chips, and shows its card', async () => {
       api.fetchIssueRecord.mockResolvedValue(makeIssue({ id: 'issue-9', identifier: 'TST-9', title: 'Remote issue' }))
