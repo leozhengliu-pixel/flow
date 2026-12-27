@@ -103,7 +103,14 @@ func TestPinnedSaveRoot(t *testing.T) {
 		path := "/api/documents/" + f.doc.ID
 		d := documentSaves{f.admin, f.host, ws, path}
 		_, token := d.session(f.admin)
+		db := (&scaleDatabase{config: f.config}).sqlDB(t)
+		defer db.Close()
+		fixture := initiativeLinkFixture{scalePlatformFixture: f.scalePlatformFixture, key: ws}
 		for i, entry := range entries {
+			if i == 1 {
+				// Keep the second restore inline independently of the restored IDs.
+				inlineCollections(t, fixture, db, idgen.New("project_"), "projects")
+			}
 			restored := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry+"/restore", nil, ws, http.StatusOK)
 			if restored.ID != ids[i] {
 				t.Fatal("wrong project restored")
@@ -126,9 +133,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 				t.Fatalf("restore %d session=%t queries=%d root checks=%d", i, ok, queries, roots)
 			}
 		}
-		db := (&scaleDatabase{config: f.config}).sqlDB(t)
-		defer db.Close()
-		storedInline(t, initiativeLinkFixture{key: ws}, db, "projects")
+		storedInline(t, fixture, db, "projects")
 		head := f.maxJournalSeq(t)
 		got := decodeRecorder[domain.Document](t, f.patch(t.Context(), path, `{"title":"After restore","content":"Stored text"}`), http.StatusOK)
 		if got.ID != f.doc.ID || got.Title != "After restore" || got.Content != "Stored text" || got.Version != f.doc.Version+1 {
