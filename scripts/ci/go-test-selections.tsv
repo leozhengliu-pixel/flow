@@ -908,6 +908,7 @@ dialect	./cmd/server	TestMCPDeleteDocumentOutsideTeam
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
 dialect	./cmd/server	TestMCPDocumentCheckpointBeforeWrite
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
+dialect	./cmd/server	TestMCPIssueCatalogConsistency
 dialect	./cmd/server	TestMCPIssueCatalogRows
 dialect	./cmd/server	TestMCPIssueListsAdmitWrite
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection

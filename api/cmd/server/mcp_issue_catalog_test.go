@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -296,4 +298,160 @@ func TestMCPIssueCatalogFields(t *testing.T) {
 			t.Errorf("catalogs for %v = %v, want %v", tc.args, got, tc.want)
 		}
 	}
+}
+
+func TestMCPIssueCatalogConsistency(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := setupPolicyDifferential(t, repo)
+	ws := f.data.Workspace
+	actor := mcpActor{WorkspaceKey: ws.URLKey, User: f.principals[2].user, APIKey: domain.APIKey{Scopes: []string{"read"}}}
+	s := &server{store: f.probe}
+	ctx := store.WithColdTool(t.Context())
+	mutate := func(t *testing.T, edit func(*domain.Bootstrap)) {
+		t.Helper()
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.catalog_projection", "", nil, func(data *domain.Bootstrap) error {
+			edit(data)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.probe.ReloadWorkspace(ctx, ws.URLKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const private = "catalog-private"
+	mutate(t, func(data *domain.Bootstrap) {
+		data.Teams = append(data.Teams, domain.Team{ID: private, Key: private, Private: true})
+		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: "catalog-bug", Name: "Catalog bug", Scope: f.public})
+		data.Projects = []domain.Project{
+			{ID: "private-first", Name: "Roadmap", TeamIDs: []string{private}},
+			{ID: "public-second", Name: "Roadmap", TeamIDs: []string{f.public}},
+			{ID: "upper", Name: "Current", SlugID: "new-ABCDEF123456", TeamIDs: []string{f.public}},
+			{ID: "former", Name: "Former", PreviousSlugIDs: []string{"old-abcdef123456"}, TeamIDs: []string{f.public}},
+			{ID: "rename", Name: "Before", TeamIDs: []string{f.public}},
+		}
+		for i := range 12 {
+			id := fmt.Sprintf("visible-%d", i)
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: []string{f.public}})
+		}
+	})
+	// The project policy stamp follows the issue's own membership read.
+	atStamp := func(t *testing.T, change func()) context.Context {
+		fired := false
+		t.Cleanup(func() {
+			if !fired {
+				t.Error("project policy stamp was not read")
+			}
+		})
+		return store.WithSQLStatementObserver(ctx, func(q string) {
+			if !fired && strings.Contains(q, "SUM(revision)") && strings.Contains(q, "FROM workspace_states") {
+				fired = true
+				change()
+			}
+		})
+	}
+	project := func(ctx context.Context, ref string) (domain.Bootstrap, error) {
+		return s.mcpWorkspaceDataForTool(ctx, actor, "list_issues", map[string]any{"project": ref})
+	}
+	t.Run("one generation", func(t *testing.T) {
+		read := atStamp(t, func() {
+			mutate(t, func(data *domain.Bootstrap) {
+				for i := range data.Labels {
+					if data.Labels[i].ID == "catalog-bug" {
+						data.Labels[i].Name = "Renamed"
+					}
+				}
+				for i := range data.Projects {
+					if data.Projects[i].ID == "rename" {
+						data.Projects[i].Name = "Apollo"
+					}
+				}
+			})
+		})
+		data, err := s.mcpWorkspaceDataForTool(read, actor, "list_issues", map[string]any{"label": "Catalog bug", "project": "Apollo"})
+		if err != nil || len(data.Projects) != 1 || data.Projects[0].ID != "rename" || len(data.Labels) != 0 {
+			t.Fatalf("joint lookup returned %d projects and %d labels: %v", len(data.Projects), len(data.Labels), err)
+		}
+	})
+	for _, ref := range []string{"Roadmap", "missing"} {
+		t.Run("issue scope/"+ref, func(t *testing.T) {
+			set := func(member bool) {
+				if err := repo.SetTeamMembership(t.Context(), ws.ID, private, actor.User.ID, "member", member); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.probe.ReloadWorkspace(ctx, ws.URLKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, err := project(atStamp(t, func() { set(true); t.Cleanup(func() { set(false) }) }), ref)
+			want := 1
+			if ref == "missing" {
+				want = 12
+			}
+			if err != nil || len(data.Projects) != want || data.Projects[0].ID != "public-second" {
+				t.Fatalf("issue scope returned %d project headers, want %d starting with public-second: %v", len(data.Projects), want, err)
+			}
+		})
+	}
+	t.Run("policy retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, user string
+			revoke     bool
+		}{
+			{"unrelated", f.principals[3].user.ID, false}, {"revoked", actor.User.ID, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				checks := 0
+				read := store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "workspace_authz_epochs") && strings.Contains(q, "WHERE w.workspace_id=") {
+						checks++
+						if checks == 1 {
+							if err := repo.SuspendMember(t.Context(), ws.ID, tc.user); err != nil {
+								t.Fatal(err)
+							}
+							t.Cleanup(func() {
+								if err := repo.ResumeMember(t.Context(), ws.ID, tc.user); err != nil {
+									t.Error(err)
+								}
+							})
+						}
+					}
+				})
+				page, err := s.callFlowTool(read, actor, "list_issues", map[string]any{"project": "Roadmap"})
+				if tc.revoke {
+					if checks != 1 || page != nil || err == nil || err.Error() != "workspace access denied" {
+						t.Fatalf("revoked member: checks=%d err=%v", checks, err)
+					}
+				} else if checks != 2 || page == nil || err != nil {
+					t.Fatalf("unrelated change: checks=%d err=%v", checks, err)
+				}
+			})
+		}
+	})
+	t.Run("classified cancellation", func(t *testing.T) {
+		read, cancel := context.WithCancel(ctx)
+		defer cancel()
+		read = store.WithSQLStatementObserver(read, func(q string) {
+			if strings.Contains(q, "m.role,m.status,t.team_id,t.role") {
+				cancel()
+			}
+		})
+		_, err := project(read, "Roadmap")
+		var projection workspaceProjectionError
+		if !errors.As(err, &projection) || !errors.Is(err, context.Canceled) || err.Error() != (workspaceProjectionError{cause: context.Canceled}).Error() {
+			t.Fatalf("project projection cancellation: %v", err)
+		}
+	})
+	t.Run("former slug", func(t *testing.T) {
+		const ref = "/project/old-abcdef123456"
+		data, err := project(ctx, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := mcpFindProject(data, ref)
+		if err != nil || item.ID != "former" {
+			t.Fatalf("former slug resolved to %q: %v", item.ID, err)
+		}
+	})
 }
