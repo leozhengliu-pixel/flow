@@ -223,7 +223,11 @@ func (s *server) applyGitLabReleaseHook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	workspace := workspaceKey(r)
-	data, ok := s.store.WorkspaceMetadata(workspace)
+	data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "releasePipelines")
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "release pipelines unavailable")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return

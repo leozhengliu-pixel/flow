@@ -68,17 +68,6 @@ func chatRequestText(text string) (string, bool) {
 	return text, false
 }
 
-// chatRequestBindings lists the connection's bindings that take requests.
-func (s *server) chatRequestBindings(ctx context.Context, record domain.ChatIntegrationRecord) []domain.ChatBinding {
-	bindings, err := s.store.ChatBindings(ctx, record.WorkspaceKey, record.ConnectionID)
-	if err != nil {
-		return nil
-	}
-	return slices.DeleteFunc(bindings, func(binding domain.ChatBinding) bool {
-		return !binding.Enabled || binding.RevokedAt != nil || !binding.RequestsEnabled()
-	})
-}
-
 // chatRequestMentionCommand turns a group message that mentions the bot with
 // a request prefix into a request command. Any other mention goes to the Flow
 // Agent (chat_group_agent.go), which tells members how to file a request;
@@ -109,18 +98,24 @@ func (s *server) chatRequestMentionCommand(_ context.Context, record domain.Chat
 // chatRequestReactionCommand: a member added a reaction that a binding takes
 // as a request. The event names the message only; its group is read when the
 // job runs.
-func (s *server) chatRequestReactionCommand(ctx context.Context, record domain.ChatIntegrationRecord, envelope chatWebhookEnvelope) (chatInboundCommand, string, bool) {
+func (s *server) chatRequestReactionCommand(ctx context.Context, record domain.ChatIntegrationRecord, envelope chatWebhookEnvelope) (chatInboundCommand, string, string, error) {
 	event := envelope.Event
 	emoji, openID := event.ReactionType.EmojiType, event.UserID.OpenID
 	if event.OperatorType != "user" || openID == "" || openID == record.BotOpenID || !chatValidPlatformID(event.MessageID, "om_") || !chatRequestEmoji.MatchString(emoji) {
-		return chatInboundCommand{}, "", false
+		return chatInboundCommand{}, "", "reaction_not_request", nil
 	}
-	if !slices.ContainsFunc(s.chatRequestBindings(ctx, record), func(binding domain.ChatBinding) bool { return binding.Requests.Emoji == emoji }) {
-		return chatInboundCommand{}, "", false
+	bindings, err := s.store.ChatBindings(ctx, record.WorkspaceKey, record.ConnectionID)
+	if err != nil {
+		return chatInboundCommand{}, "", "binding_lookup_error", errors.Join(store.ErrDatabaseUnavailable, err)
+	}
+	if !slices.ContainsFunc(bindings, func(binding domain.ChatBinding) bool {
+		return binding.Enabled && binding.RevokedAt == nil && binding.RequestsEnabled() && binding.Requests.Emoji == emoji
+	}) {
+		return chatInboundCommand{}, "", "reaction_not_request", nil
 	}
 	values := map[string]json.RawMessage{"source": json.RawMessage(strconv.Quote(domain.ChatRequestSourceReaction)), "emoji": json.RawMessage(strconv.Quote(emoji)), "read": json.RawMessage(`"true"`)}
 	command := chatInboundCommand{Kind: chatRequestKind, OpenID: openID, MessageID: event.MessageID, Values: values}
-	return command, chatKey(record.ConnectionID, "reaction", event.MessageID, openID, emoji), true
+	return command, chatKey(record.ConnectionID, "reaction", event.MessageID, openID, emoji), "", nil
 }
 
 // chatRequestDraft is the message a request is made from.

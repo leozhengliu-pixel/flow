@@ -656,6 +656,7 @@ func (s *server) applyGitHubAppWorkspaceEvent(ctx context.Context, workspace, gi
 	}
 	if slices.Contains(codeReviewGitHubEvents, githubEvent) && !classic {
 		var review externalCodeReviewEvent
+		var committed []domain.CodeReview
 		if err := json.Unmarshal(body, &review); err != nil {
 			return err
 		}
@@ -667,9 +668,10 @@ func (s *server) applyGitHubAppWorkspaceEvent(ctx context.Context, workspace, gi
 				return fmt.Errorf("code review sync: %w", err)
 			}
 			reviewID = updated.ID
+			committed = []domain.CodeReview{updated}
 		}
 		// Files, comments, reviews and thread resolution of the review.
-		if _, err := s.afterCodeReviewWebhook(ctx, workspace, domain.CodeHostGitHub, githubEvent, body); err != nil {
+		if _, err := s.afterCodeReviewWebhook(ctx, workspace, domain.CodeHostGitHub, githubEvent, body, committed...); err != nil {
 			return fmt.Errorf("code review comment sync: %w", err)
 		}
 	}

@@ -333,3 +333,29 @@ func TestGitLabReleaseHookOutOfScopeIssuesAreUnknown(t *testing.T) {
 		t.Fatalf("the hook linked or reported an out-of-scope issue: %#v", result)
 	}
 }
+
+func TestReleaseWebhookPipelineReadRetry(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true, uploadPath: t.TempDir()}
+	handler := newTestHandler(t, s)
+	workspace := repo.DefaultWorkspaceKey()
+	pipeline := requestJSON[domain.ReleasePipeline](t, handler, http.MethodPost, "/api/release-pipelines?workspace="+workspace, scheduledReleasePipeline, http.StatusCreated)
+	body, err := json.Marshal(gitlabReleasePayload("create", "v7.0.1", "Release", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt, want := range []int{http.StatusServiceUnavailable, http.StatusAccepted, http.StatusAccepted} {
+		ctx := t.Context()
+		if attempt == 0 {
+			ctx = refusedHookRead(t, "waitLegacyViewLane")
+		}
+		r := httptest.NewRequestWithContext(workspaceFixtureContext(ctx), http.MethodPost, "/?workspace="+workspace+"&pipeline="+pipeline.ID, nil)
+		w := httptest.NewRecorder()
+		s.applyGitLabReleaseHook(w, r, body)
+		data, ok := repo.WorkspaceMetadataFields(workspace, "releases")
+		releases := slices.DeleteFunc(data.Releases, func(release domain.Release) bool { return release.PipelineID != pipeline.ID })
+		if w.Code != want || !ok || len(releases) != min(attempt, 1) {
+			t.Fatalf("attempt %d: status=%d releases=%d", attempt, w.Code, len(releases))
+		}
+	}
+}

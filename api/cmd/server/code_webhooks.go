@@ -96,7 +96,7 @@ func (s *server) codeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeReceiverFailure(w, err, "could not persist webhook")
 		return
 	}
-	if _, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body); err != nil {
+	if _, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body, updated); err != nil {
 		writeReceiverFailure(w, err, "could not persist webhook")
 		return
 	}

@@ -247,8 +247,8 @@ func TestPeerChatDMWorkerReplyTakeoverFollowsTheExistingRun(t *testing.T) {
 		if len(cards) != 1 {
 			return false
 		}
-		_, ok := f.s.chatDMThreadFor(t.Context(), f.record, f.identity, cards[0].ID)
-		return ok
+		thread, err := f.s.chatDMThreadFor(t.Context(), f.record, f.identity, cards[0].ID)
+		return err == nil && thread.Kind != ""
 	})
 	card := f.sent()[0]
 	peers.deafen[0]()

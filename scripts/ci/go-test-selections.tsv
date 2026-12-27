@@ -215,6 +215,7 @@ dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookCoverageSkip
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookInstallationLog
+dialect	./cmd/server	TestApplicationWebhookMissingHome
 dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
 dialect	./cmd/server	TestApplicationWebhookReplacementDuringRevocation
@@ -312,6 +313,7 @@ dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatDeliveryPointWrite
 dialect	./cmd/server	TestChatEditRetryAfterGroupRebind
 dialect	./cmd/server	TestChatGroupBindingsDifferential
+dialect	./cmd/server	TestChatGroupConversationReadRetry
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
 dialect	./cmd/server	TestChatInboxReadsChangedAccessAgain
@@ -354,6 +356,7 @@ dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
 dialect	./cmd/server	TestChatPurgeDrainsExpiredSessions
+dialect	./cmd/server	TestChatQueuedActionReadRetry
 dialect	./cmd/server	TestChatReplacedThreadMessages
 dialect	./cmd/server	TestChatReplacementAccess
 dialect	./cmd/server	TestChatReplacementBound
@@ -375,6 +378,7 @@ dialect	./cmd/server	TestChatThreadReplacementOrder
 dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
 dialect	./cmd/server	TestChatWaitingCommentAtSend
+dialect	./cmd/server	TestChatWebhookReadRetry
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
@@ -386,6 +390,7 @@ dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
 dialect	./cmd/server	TestCodingArtifactSigningRecovery
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
+dialect	./cmd/server	TestCodingCleanupReadRetry
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingInboxRetry
@@ -485,6 +490,7 @@ dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
+dialect	./cmd/server	TestCustomerWebhookReadRetry
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
@@ -1311,6 +1317,7 @@ dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseReorderVisibilityQueries
 dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
 dialect	./cmd/server	TestReleaseSlugNormalization
+dialect	./cmd/server	TestReleaseWebhookPipelineReadRetry
 dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
@@ -1370,6 +1377,7 @@ dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewSyncExactID
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestReviewWebhookReadRetry
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuildReachesStreams
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
@@ -2030,11 +2038,14 @@ dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookInsertRetry
 dialect	./cmd/server	TestWebhookIssueLabelProjection
 dialect	./cmd/server	TestWebhookNestedIssueLabels
+dialect	./cmd/server	TestWebhookNotificationReadRetry
+dialect	./cmd/server	TestWebhookPayloadReadRetry
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
 dialect	./cmd/server	TestWebhookSLAAssigneeAfterErasure
 dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
+dialect	./cmd/server	TestWebhookSchedulerCatalogRetry
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWelcomeNotificationsSkipUnrelatedIssues

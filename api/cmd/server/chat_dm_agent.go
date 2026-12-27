@@ -199,7 +199,7 @@ func (s *server) processChatDirectMessage(ctx context.Context, record domain.Cha
 	case "card_action":
 		stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
 		if err != nil {
-			return false, nil
+			return !isNoRows(err), err
 		}
 		var action chatDMAction
 		if json.Unmarshal(stored.Payload, &action) != nil || !strings.HasPrefix(action.Kind, "dm_") {
@@ -290,7 +290,9 @@ func (s *server) chatDMMessage(ctx context.Context, record domain.ChatIntegratio
 		if id == "" {
 			continue
 		}
-		if found, ok := s.chatDMThreadFor(ctx, record, identity, id); ok {
+		if found, err := s.chatDMThreadFor(ctx, record, identity, id); err != nil && !isNoRows(err) {
+			return err
+		} else if found.Kind != "" {
 			thread = &found
 			break
 		}
@@ -404,13 +406,13 @@ func (s *server) chatDMRememberThread(ctx context.Context, record domain.ChatInt
 	}
 }
 
-func (s *server) chatDMThreadFor(ctx context.Context, record domain.ChatIntegrationRecord, identity domain.ChatIdentity, messageID string) (chatDMThread, bool) {
+func (s *server) chatDMThreadFor(ctx context.Context, record domain.ChatIntegrationRecord, identity domain.ChatIdentity, messageID string) (chatDMThread, error) {
 	stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, chatDMThreadID(record, messageID))
 	var thread chatDMThread
 	if err != nil || stored.UserID != identity.UserID || json.Unmarshal(stored.Payload, &thread) != nil || thread.OpenID != identity.OpenID || thread.Kind != "session" && thread.Kind != "notification" {
-		return chatDMThread{}, false
+		return chatDMThread{}, err
 	}
-	return thread, true
+	return thread, nil
 }
 
 // rememberChatNotificationCard keeps which issue a personal notification card
@@ -430,13 +432,13 @@ func chatDMPreferenceID(record domain.ChatIntegrationRecord, openID string) stri
 	return chatDMWorkspacePrefix + chatKey(record.ConnectionID, openID)
 }
 
-func (s *server) chatDMPreference(ctx context.Context, record domain.ChatIntegrationRecord, identity domain.ChatIdentity) (string, bool) {
+func (s *server) chatDMPreference(ctx context.Context, record domain.ChatIntegrationRecord, identity domain.ChatIdentity) (string, error) {
 	stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, chatDMPreferenceID(record, identity.OpenID))
 	var preference chatDMThread
 	if err != nil || stored.UserID != identity.UserID || json.Unmarshal(stored.Payload, &preference) != nil || preference.Kind != "workspace" || preference.OpenID != identity.OpenID {
-		return "", false
+		return "", err
 	}
-	return preference.WorkspaceKey, true
+	return preference.WorkspaceKey, nil
 }
 
 // Workspaces.
@@ -455,6 +457,9 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 			continue
 		}
 		other, err := s.store.ChatIntegrationByID(ctx, item.Provider, item.ConnectionID)
+		if err != nil && !isNoRows(err) {
+			return nil, err
+		}
 		if err != nil || !other.Connected || other.TenantKey != record.TenantKey || other.WorkspaceKey != item.WorkspaceKey {
 			continue
 		}
@@ -492,7 +497,9 @@ func (s *server) chatDMChooseTarget(ctx context.Context, dm chatDMRequest, threa
 		chatLogDirectMessage(ctx, dm.record, dm.job, "dm_conversation_workspace_unlinked")
 		return chatDMTarget{}, false, s.chatDMNotice(ctx, dm, chatDMText(dm.zh, "This conversation belongs to a workspace you're no longer linked in here.", "这段对话属于一个你已不再关联的工作区。"))
 	}
-	if workspace, ok := s.chatDMPreference(ctx, dm.record, dm.identity); ok {
+	if workspace, err := s.chatDMPreference(ctx, dm.record, dm.identity); err != nil && !isNoRows(err) {
+		return chatDMTarget{}, false, err
+	} else if workspace != "" {
 		if target, ok := chatDMFindTarget(targets, workspace); ok {
 			return target, true, nil
 		}
@@ -597,19 +604,21 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 		if err := s.chatDMPutState(ctx, record, identity.UserID, chatDMPreferenceID(record, identity.OpenID), chatDMThread{Kind: "workspace", OpenID: identity.OpenID, WorkspaceKey: target.Workspace}); err != nil {
 			return err
 		}
-		_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
 		if err := s.chatDMUpdate(ctx, record, command.MessageID, chatDMNoticeCard(chatDMText(zh, "Workspace", "工作区"), chatDMText(zh, "Flow uses "+target.Name+" in this chat. Send “switch workspace” to change it.", "这个对话使用 "+target.Name+"。发送“切换工作区”即可更改。"))); err != nil {
 			return err
 		}
 		if action.Pending != nil && action.Pending.OpenID == command.OpenID {
 			switch action.Pending.Kind {
 			case "dm_message":
-				return s.chatDMMessage(ctx, record, job, *action.Pending)
+				err = s.chatDMMessage(ctx, record, job, *action.Pending)
 			case chatGroupAgentKind:
-				return s.chatGroupAgentMessage(ctx, record, job, *action.Pending)
+				err = s.chatGroupAgentMessage(ctx, record, job, *action.Pending)
 			}
 		}
-		return nil
+		if err == nil {
+			_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
+		}
+		return err
 	case "dm_approval":
 		return s.chatDMAnswerApproval(ctx, dm, action)
 	case "dm_create":
@@ -642,12 +651,6 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 
 func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, action chatDMAction) error {
 	record, command := dm.record, dm.command
-	if used, err := s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID); err != nil || !used {
-		return err
-	}
-	if action.Sibling != "" {
-		_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, action.Sibling)
-	}
 	w := newChatDMStream(nil)
 	path := "/api/agent/sessions/" + url.PathEscape(action.SessionID) + "/approvals/" + url.PathEscape(action.ApprovalID)
 	if err := s.chatDMAgentCall(ctx, dm, http.MethodPost, path, map[string]string{"decision": action.Decision}, w); err != nil {
@@ -656,6 +659,13 @@ func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, act
 			return s.chatDMFailure(ctx, dm, err)
 		}
 		return err
+	}
+	if w.status >= 500 {
+		return &chatMutationError{Status: w.status}
+	}
+	_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
+	if action.Sibling != "" {
+		_, _ = s.store.ConsumeChatAction(ctx, record.WorkspaceKey, record.ConnectionID, action.Sibling)
 	}
 	resolution := "expired"
 	if w.status == http.StatusOK || w.status == http.StatusAccepted {
