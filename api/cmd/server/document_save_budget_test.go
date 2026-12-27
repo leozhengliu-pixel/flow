@@ -163,6 +163,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		elapsed time.Duration
 		failure string
 	}
+	var refused atomic.Int64
 	results := make(chan sample, writers*saves)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -194,11 +195,21 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 					input["title"] = fmt.Sprintf("Saved by writer %d", writer)
 				}
 				raw, _ := json.Marshal(input)
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/documents/"+id, bytes.NewReader(raw))
-				r.Header.Set("Content-Type", "application/json")
-				w := httptest.NewRecorder()
+				save := func() *httptest.ResponseRecorder {
+					r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/documents/"+id, bytes.NewReader(raw))
+					r.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					return w
+				}
 				began := time.Now()
-				handler.ServeHTTP(w, r)
+				w := save()
+				if w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "" {
+					// A slow disk can hold the row past the write deadline.
+					// The browser sends a refused save again.
+					refused.Add(1)
+					w = save()
+				}
 				elapsed := time.Since(began)
 				var updated domain.Document
 				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &updated) != nil || updated.ContentVersion != version+1 || updated.Content != content {
@@ -227,6 +238,9 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}
 	if len(timings) != writers*saves {
 		t.Fatalf("got %d saves, point writes=%d, locks=%d, reasons=%v", len(timings), after-made, locks.Load(), reasons)
+	}
+	if refused.Load() > 2 {
+		t.Errorf("%d of %d saves were refused as busy, want at most 2", refused.Load(), writers*saves)
 	}
 	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
 	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)

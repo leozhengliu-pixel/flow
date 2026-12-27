@@ -70,9 +70,6 @@ for each viewer. It cannot send messages from a queue that viewers shared in
 the same browser, so copy that waiting text before reloading or signing out.
 Per-viewer queues retry temporary failures when the agent is idle. After a
 permanent refusal, the message and files wait for you to press **Send**.
-The same applies if repeated requests leave the result unconfirmed. Check
-the conversation before sending again. Refresh other tabs first because
-older pages can send a waiting message automatically.
 Reload older tabs before editing issue drafts so they keep saved form answers.
 
 Going back has the same queue limit. The old page cannot send messages

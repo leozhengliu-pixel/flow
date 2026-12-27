@@ -317,12 +317,6 @@ to 1,000 IDs. To check versions, include one positive integer per distinct ID
 in `expectedVersions`. Missing or extra IDs and versions below one return HTTP
 400. The same field history rules apply to each issue.
 
-After a rollback, a server that rejects `expectedVersions` with HTTP 400
-can still check a single issue with `PATCH /api/issue-records/{id}` and
-`expectedVersion`. For multiple issues, reload the page and review the
-selection. Omitting `expectedVersions` applies the edit without checking
-for intervening changes.
-
 On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
 only the conflicting IDs in request order. `current` is an array of the
 corresponding issues in the same order. Review those rows before retrying.
