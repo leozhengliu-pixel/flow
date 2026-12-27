@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk issue edits can include the versions the viewer saw. Changes to other fields merge, while a conflicting edit returns the current issues and leaves the whole selection unchanged.
 - Project progress charts refresh once when the same event is announced on arrival and again when applied.
 - Opening a project records one visit in Recents, including when returning from the project list.
 - The cycle graph refreshes when the start or end date changes.

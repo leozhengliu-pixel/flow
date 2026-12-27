@@ -3656,6 +3656,8 @@ type IssueLabelMutationInput struct {
 type BatchIssueUpdateInput struct {
 	IssueIDs []string         `json:"issueIds"`
 	Update   IssueUpdateInput `json:"update"`
+
+	ExpectedVersions map[string]int64 `json:"expectedVersions,omitempty"`
 }
 
 // NotificationMutationInput supports one lifecycle transition at a time, or

@@ -251,6 +251,9 @@ dialect	./cmd/server	TestBackgroundRepairSteadyPeers
 dialect	./cmd/server	TestBatchDeleteIssueFamily
 dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
+dialect	./cmd/server	TestBatchVersionsAtomic
+dialect	./cmd/server	TestBatchVersionsProjection
+dialect	./cmd/server	TestBatchVersionsStatements
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
 dialect	./cmd/server	TestBodyAuthorizationOutcomesPart2
@@ -2681,6 +2684,7 @@ dialect	./internal/store	TestIssueBatchEncodingOwnership
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary
+dialect	./internal/store	TestIssueBatchVersionsWriters
 dialect	./internal/store	TestIssueCallbackCycleEdit
 dialect	./internal/store	TestIssueCanonicalDifferential
 dialect	./internal/store	TestIssueCanonicalLargeAndRelease

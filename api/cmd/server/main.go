@@ -5448,6 +5448,15 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 	var updated []domain.Issue
 	ctx := r.Context()
+	if input.ExpectedVersions != nil {
+		if !store.UsesIssueRecordMutations(ctx) || len(input.ExpectedVersions) != len(seenIDs) ||
+			slices.ContainsFunc(input.IssueIDs, func(id string) bool { return input.ExpectedVersions[id] < 1 }) {
+			writeError(w, http.StatusBadRequest, "expectedVersions requires one positive version per selected issue")
+			return
+		}
+		ctx = store.WithIssueBatchVersions(ctx, input)
+		input.ExpectedVersions = nil
+	}
 	bounded := s.store.BoundedMetadataEnabled()
 	if input.Update.TeamID != nil {
 		if !s.authDisabled && bounded {
@@ -5586,6 +5595,27 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	var conflict *store.IssueBatchConflict
+	if errors.As(err, &conflict) {
+		metadata, query, readErr := s.issueRecordsQuery(r)
+		if readErr == nil {
+			visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs)
+			if err != nil || len(visible) != len(conflict.StaleIDs) {
+				writeError(w, http.StatusForbidden, "Cannot read the selected issues")
+				return
+			}
+			readErr = s.store.HideDeletedIssueLabels(ctx, query.Workspace, conflict.Current)
+		}
+		if readErr == nil {
+			conflict.Current, readErr = s.projectIssueRecordReferences(r, metadata, query, conflict.Current)
+		}
+		if readErr != nil {
+			issueRecordsErrorFor(w, r, readErr)
+			return
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "current": conflict.Current, "staleIds": conflict.StaleIDs})
+		return
+	}
 	if err == nil {
 		// The response is the list of the batch's issues; the other issues the
 		// batch changed ride on its first one.

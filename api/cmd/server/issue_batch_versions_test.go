@@ -1,0 +1,234 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func batchConflictRows(t *testing.T, w *httptest.ResponseRecorder, ids ...string) []domain.Issue {
+	t.Helper()
+	var result struct {
+		Code     string
+		StaleIDs []string
+		Current  []domain.Issue
+	}
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != "VERSION_CONFLICT" ||
+		!slices.Equal(result.StaleIDs, ids) || len(result.Current) != len(ids) {
+		t.Fatalf("expected %d conflicts, got status %d: %.300s", len(ids), w.Code, w.Body.String())
+	}
+	for i, issue := range result.Current {
+		if issue.ID != ids[i] {
+			t.Fatalf("current[%d]=%s, want %s", i, issue.ID, ids[i])
+		}
+	}
+	return result.Current
+}
+
+func TestBatchVersionsAtomic(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 12)[2:]
+	last := ids[9]
+	ws := f.data.Workspace.URLKey
+	f.editBaseline = func(data *domain.Bootstrap) {
+		for i := range data.Issues {
+			data.Issues[i].SubscriberIDs = nil
+		}
+	}
+	for _, source := range []string{"installed", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			s := f.reset(t, source)
+			viewer := f.data.Viewer
+			seen := map[string]int64{}
+			for _, id := range ids {
+				seen[id] = 1
+			}
+			if w := f.patch(s, viewer, nil, last, map[string]any{"title": "Live title"}, false); w.Code != http.StatusOK {
+				t.Fatal(w.Body.String())
+			}
+			before := f.state(t)
+			var hooks []domain.DomainEvent
+			var browser []domain.RealtimeEvent
+			s.store.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e) })
+			s.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { browser = append(browser, e) })
+			send := func(update map[string]any, versions map[string]int64) *httptest.ResponseRecorder {
+				return f.batchRequest(t.Context(), s, viewer, nil, ids, update, versions, false)
+			}
+			title := map[string]any{"title": "Live title"}
+			stale := batchConflictRows(t, send(title, seen), last)[0]
+			if stale.Title != "Live title" || stale.Version != 2 {
+				t.Fatalf("current title=%q version=%d", stale.Title, stale.Version)
+			}
+			seen["unknown"] = 1
+			if w := send(title, seen); w.Code != 400 {
+				t.Fatalf("unselected ID: %d", w.Code)
+			}
+			delete(seen, "unknown")
+			delete(seen, last)
+			if w := send(title, seen); w.Code != 400 {
+				t.Fatalf("missing version: %d", w.Code)
+			}
+			if w := f.batchRequest(t.Context(), s, viewer, nil, []string{"unknown"}, title, map[string]int64{"unknown": 1}, false); w.Code != 400 {
+				t.Fatalf("unknown issue: %d", w.Code)
+			}
+			seen[last] = 0
+			if w := send(title, seen); w.Code != 400 {
+				t.Fatalf("zero version: %d", w.Code)
+			}
+			seen[last] = 2
+			batchConflictRows(t, send(map[string]any{"priority": 2, "expectedDocumentVersion": 99}, seen), ids...)
+			seen[last] = 3
+			seen[ids[2]] = 2
+			batchConflictRows(t, send(title, seen), ids[2], last)
+			seen[last], seen[ids[2]] = 1, 1
+			if len(browser) != 0 || len(hooks) != 0 || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatal("refused batch changed rows or published an event")
+			}
+
+			head := issueGoldenHead(t, s.store, ws)
+			w := send(map[string]any{"priority": 2}, seen)
+			var rows []domain.Issue
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 10 || rows[9].Title != "Live title" || rows[9].Version != 3 {
+				t.Fatalf("merge status=%d: %.300s", w.Code, w.Body.String())
+			}
+			for _, issue := range rows {
+				if issue.Priority != 2 {
+					t.Fatal("missing priority change", issue.ID)
+				}
+				seen[issue.ID] = issue.Version
+			}
+			page, err := s.store.WorkspaceChanges(t.Context(), f.data.Workspace.ID, head, 10)
+			if err != nil || len(page.Records) != 1 || len(browser) != 1 || len(hooks) != 1 {
+				t.Fatalf("events=%d browser=%d hooks=%d err=%v", len(page.Records), len(browser), len(hooks), err)
+			}
+			for _, raw := range []json.RawMessage{page.Records[0].Event.Payload, hooks[0].Payload, hooks[0].Snapshot, browser[0].Payload} {
+				if bytes.Contains(raw, []byte("expectedVersions")) {
+					t.Fatal("request preconditions in event")
+				}
+			}
+			f.exec(t, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' AND resource_id=?`, ws, last)
+			seen[last]--
+			batchConflictRows(t, send(map[string]any{"title": "Next"}, seen), last)
+			if w := send(map[string]any{"title": "Next"}, nil); w.Code != 200 {
+				t.Fatalf("unchecked status=%d", w.Code)
+			}
+			if used := s.store.MetadataWorkUsedForTesting(); used != 0 {
+				t.Fatalf("retained work: %d", used)
+			}
+		})
+	}
+}
+
+func TestBatchVersionsProjection(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	f.editBaseline = func(data *domain.Bootstrap) {
+		issue, err := issueByID(data, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue.ParentID = &f.hidden.ID
+		issue.Project = &domain.ProjectSummary{ID: "batch-private-project"}
+		data.Projects = append(data.Projects, domain.Project{ID: issue.Project.ID, Name: "Private project", TeamIDs: []string{f.private}})
+	}
+	key := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
+	var first []byte
+	for _, source := range []string{"installed", "warm"} {
+		s := f.reset(t, source)
+		full := f.batchRequest(t.Context(), s, f.principals[1].user, nil, []string{id}, map[string]any{"priority": 2}, map[string]int64{id: 99}, false)
+		if row := batchConflictRows(t, full, id)[0]; row.ParentID == nil || *row.ParentID != f.hidden.ID || row.Project == nil || row.Project.ID != "batch-private-project" {
+			t.Fatal("authorized viewer missing references")
+		}
+		hidden := f.batchRequest(t.Context(), s, f.data.Viewer, key, []string{f.hidden.ID}, map[string]any{"priority": 2}, map[string]int64{f.hidden.ID: 99}, false)
+		if hidden.Code != http.StatusForbidden || strings.Contains(hidden.Body.String(), f.hidden.ID) {
+			t.Fatalf("out-of-scope conflict status=%d", hidden.Code)
+		}
+		w := f.batchRequest(t.Context(), s, f.data.Viewer, key, []string{id}, map[string]any{"priority": 2}, map[string]int64{id: 99}, false)
+		row := batchConflictRows(t, w, id)[0]
+		if row.ParentID != nil || row.Project != nil || strings.Contains(w.Body.String(), f.hidden.ID) || strings.Contains(w.Body.String(), "batch-private-project") {
+			t.Fatal("conflict contains a hidden reference")
+		}
+		if first != nil && !bytes.Equal(first, w.Body.Bytes()) {
+			t.Fatal("installed and warm conflict responses differ")
+		}
+		first = bytes.Clone(w.Body.Bytes())
+	}
+}
+
+func TestBatchVersionsStatements(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 1000)
+	f.editBaseline = func(data *domain.Bootstrap) {
+		for i := range data.Issues {
+			data.Issues[i].SubscriberIDs = nil
+			data.Issues[i].Priority = 2
+		}
+	}
+	for _, source := range []string{"installed", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			s := f.reset(t, source)
+			update := map[string]any{"title": "Current title"}
+			w := f.batch(s, f.data.Viewer, nil, ids, update, false)
+			var live []domain.Issue
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &live) != nil || len(live) != 1000 {
+				t.Fatalf("seed status=%d", w.Code)
+			}
+			versions := map[string]int64{}
+			for _, row := range live {
+				versions[row.ID] = row.Version
+			}
+			count := func(expected map[string]int64, different int, conflict bool) int {
+				t.Helper()
+				total, history := 0, 0
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(sql string, args []any) {
+					total++
+					if strings.HasPrefix(sql, "SELECT") && len(args) > 1 && args[1] == "issue_field_history" {
+						history++
+						if len(args) > 502 {
+							t.Fatal("history read exceeds 500 issues")
+						}
+					}
+				})
+				w := f.batchRequest(ctx, s, f.data.Viewer, nil, ids, update, expected, false)
+				if conflict {
+					batchConflictRows(t, w, ids[:different]...)
+				} else if w.Code != 200 {
+					t.Fatalf("status=%d: %.300s", w.Code, w.Body.String())
+				}
+				if history != (different+499)/500 {
+					t.Fatalf("%d differing rows: %d history reads", different, history)
+				}
+				if used := s.store.MetadataWorkUsedForTesting(); used != 0 {
+					t.Fatalf("retained work: %d", used)
+				}
+				return total
+			}
+			base := count(nil, 0, false)
+			if n := count(versions, 0, false); n != base || n == 0 {
+				t.Fatalf("matching=%d unchecked=%d statements", n, base)
+			}
+			for i, id := range ids {
+				versions[id]--
+				if i == 499 || i == 999 {
+					count(versions, i+1, true)
+				}
+			}
+			// A different field can still merge. Keep the edit a no-op to
+			// count every extra statement independently of the write path.
+			update = map[string]any{"priority": 2}
+			base = count(nil, 0, false)
+			if n := count(versions, 1000, false); n != base+2 {
+				t.Fatalf("merge=%d unchecked=%d statements", n, base)
+			}
+		})
+	}
+}

@@ -126,6 +126,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Bootstrap, collaboration and notification visibility share the saved
 	// document restriction. Search projects the flag in its existing shell.
 	// Parent detail and directory reads check only their linked document ACLs.
+	// Batch conflicts project the locked issue rows within the result lease.
 	// main.go's batch update takes the grants its issues inherit from the
 	// rows its writer has locked, and keeps only owned subjects.
 	// triage_suggestion_read.go's TrustedWorkspace reads whole installed
@@ -233,7 +234,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "a08269a9e463034749b05b59d9d3bdf4814050f324a20763841a7a3d3f7a3c5a",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "efbb706aadec8f3e37cd2fc146174b5a2144a080a3f008204fa8f19f878c1f90",
+		"../../cmd/server/main.go":               "0b20ba07382b2bd7c2a14a97bd959bfd4ece86342ab0abe2cc7102c534af1c1c",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",

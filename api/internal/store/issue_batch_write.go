@@ -558,6 +558,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
 		}
+		if err := s.checkIssueBatchVersions(ctx, tx, workspace, loaded); err != nil {
+			return err
+		}
 		if tx.dialect != "sqlite" && update.TeamID != nil && slices.ContainsFunc(ids, func(id string) bool { return loaded[id].Team.ID != *update.TeamID }) {
 			if err := s.checkIssueDocuments(ctx, tx, workspace, moving, attached); err != nil {
 				if errors.Is(err, ErrConcurrentWrite) {

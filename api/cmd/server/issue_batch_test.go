@@ -26,13 +26,21 @@ import (
 // permissions, cancellation, concurrent batches and inline collections.
 
 func (f scaleIssueUpdateFixture) batch(service *server, user domain.User, key *domain.APIKey, ids []string, update map[string]any, cancelled bool) *httptest.ResponseRecorder {
-	raw, _ := json.Marshal(map[string]any{"issueIds": ids, "update": update})
+	return f.batchRequest(context.Background(), service, user, key, ids, update, nil, cancelled)
+}
+
+func (f scaleIssueUpdateFixture) batchRequest(ctx context.Context, service *server, user domain.User, key *domain.APIKey, ids []string, update map[string]any, versions map[string]int64, cancelled bool) *httptest.ResponseRecorder {
+	body := map[string]any{"issueIds": ids, "update": update}
+	if versions != nil {
+		body["expectedVersions"] = versions
+	}
+	raw, _ := json.Marshal(body)
 	r := httptest.NewRequest(http.MethodPost, "/api/issue-records/batch", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
 	r.SetPathValue("workspaceKey", f.data.Workspace.URLKey)
 	r.SetPathValue("workspace", f.data.Workspace.URLKey)
-	ctx := context.WithValue(r.Context(), authUserContextKey{}, user)
+	ctx = context.WithValue(ctx, authUserContextKey{}, user)
 	ctx = store.ContextWithActor(ctx, user)
 	if key != nil {
 		ctx = context.WithValue(ctx, apiKeyContextKey{}, *key)
