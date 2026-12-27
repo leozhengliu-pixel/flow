@@ -399,7 +399,8 @@ func TestMCPSaveIssueMovesIssueToAnotherTeam(t *testing.T) {
 
 func TestInheritedEstimateMoveHistory(t *testing.T) {
 	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
-	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{"parentTeamId": f.teamA.ID, "estimateType": "flow"}, http.StatusOK)
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{"estimateType": "flow"}, http.StatusOK)
+	requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamB.ID+"/settings", map[string]any{"parentTeamId": f.teamA.ID}, http.StatusOK)
 	for _, tc := range []struct {
 		scale       string
 		input, want *float64
@@ -408,6 +409,7 @@ func TestInheritedEstimateMoveHistory(t *testing.T) {
 	} {
 		requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, "/api/teams/"+f.teamA.ID+"/settings", map[string]any{"estimateType": tc.scale, "estimateAllowZero": true}, http.StatusOK)
 		issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records", map[string]any{"teamId": f.teamA.ID, "title": "Move", "estimate": 21}, http.StatusCreated)
+		issue = ageIssueForActivityTest(t, f.store, f.bootstrap.Workspace.URLKey, issue)
 		input := map[string]any{"teamId": f.teamB.ID}
 		if tc.input != nil {
 			input["estimate"] = *tc.input
