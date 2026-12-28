@@ -268,7 +268,12 @@ func TestHistorySummaryBehindPeer(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := historyList + "?projection=summary&limit=200"
-			checkBrowserPeerPage(t, p, handler, clients[0], path, "panel-revision", "Earlier content")
+			p.assertBehind(t)
+			got := checkBrowserPeerPage(t, p, handler, clients[0], path, "panel-revision", "Earlier content")
+			want := browserPeerGET(t, p, p.host.Config.Handler, clients[0], path)
+			if got.Code != want.Code || !sameBrowserPeerBody(t, got, want) {
+				t.Fatal("last summary read differs from the installed document history")
+			}
 			comparePeerDetails(t, p, handler, clients, path)
 		})
 	}

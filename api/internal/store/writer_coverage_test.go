@@ -56,6 +56,7 @@ issue_list_projection.go:migrateIssueListProjectionPass
 issue_records.go:replaceIssueRecords
 issue_scope_mutation.go:mutateIssueScope
 label_deletion.go:labelDeletionWrite
+label_reference_postgres.go:visitLabelPage
 label_issue_cascade.go:writeIssueLabelPatches
 metadata_catalog_pass.go:normalizeMetadataRecordStorage
 metadata_record_merge.go:materializeMetadataDefault

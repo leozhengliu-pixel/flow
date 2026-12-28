@@ -181,6 +181,7 @@ dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
 dialect	./cmd/server	TestAgentRunRequeueKeepsNewToken
 dialect	./cmd/server	TestAgentRunTokenActsLikeTheInProcessChatAgent
+dialect	./cmd/server	TestAgentRuntimeCancelLongPoll
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
 dialect	./cmd/server	TestAgentSessionDeliveriesJudgeTheirResource
@@ -196,6 +197,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
+dialect	./cmd/server	TestAgentTaskActivityPostSavesWithoutWorkspaceProjection
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAgentTeamArgumentUndoRestore
 dialect	./cmd/server	TestAgentTeamFormerIdentifierUndoRestore
@@ -601,6 +603,8 @@ dialect	./cmd/server	TestCycleGraphFormerIssueLimit
 dialect	./cmd/server	TestCycleGraphStatusEntryType
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
+dialect	./cmd/server	TestCycleRolloverCost
+dialect	./cmd/server	TestCycleRolloverWrites
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
@@ -631,6 +635,11 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
+dialect	./cmd/server	TestDeletionHeaderLimit
+dialect	./cmd/server	TestDeletionIssuePages
+dialect	./cmd/server	TestDeletionSmallStatements
+dialect	./cmd/server	TestDeletionTooLargeAnswer
+dialect	./cmd/server	TestDeletionTooLargeRefusedEarly
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryHistoryDifferential
 dialect	./cmd/server	TestDeliveryHistoryScope
@@ -667,8 +676,12 @@ dialect	./cmd/server	TestDirectoryMembersStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
+dialect	./cmd/server	TestDiscussionFrontierCost
+dialect	./cmd/server	TestDiscussionFrontierStatements
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
 dialect	./cmd/server	TestDiscussionHTTPPolicyRace
+dialect	./cmd/server	TestDiscussionNoticeCost
+dialect	./cmd/server	TestDiscussionNoticeStatements
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
@@ -1050,6 +1063,9 @@ dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
+dialect	./cmd/server	TestIssueIndexDeleteCost
+dialect	./cmd/server	TestIssueIndexDeleteDifferential
+dialect	./cmd/server	TestIssueIndexDeleteStatements
 dialect	./cmd/server	TestIssueLabelBatchReceiptAfterCommit
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
 dialect	./cmd/server	TestIssueLabelIntentDecodeAllocations
@@ -1144,6 +1160,7 @@ dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
+dialect	./cmd/server	TestJournalFlushCost
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestKeptDocumentDelivery
@@ -1155,7 +1172,10 @@ dialect	./cmd/server	TestKeyUseDuringWriteSQLiteLock
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAcrossReferenceBatches
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
+dialect	./cmd/server	TestLabelDeletionCost
+dialect	./cmd/server	TestLabelDeletionDifferential
 dialect	./cmd/server	TestLabelDeletionEscapedIDs
+dialect	./cmd/server	TestLabelDeletionStatements
 dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
 dialect	./cmd/server	TestLabelRoutes
 dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
@@ -1217,6 +1237,7 @@ dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopExternalSyncReadRecovery
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
+dialect	./cmd/server	TestLoopInstructionReferenceBudget
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopLookupPropagatesReadErrors
 dialect	./cmd/server	TestLoopNextRunOutcomes
@@ -1224,6 +1245,7 @@ dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
 dialect	./cmd/server	TestLoopReadsDifferential
 dialect	./cmd/server	TestLoopReplyAndTimeoutDifferential
 dialect	./cmd/server	TestLoopRunColdToolWrite
+dialect	./cmd/server	TestLoopRunReadFailures
 dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunRestartAfterCommit
@@ -1435,6 +1457,7 @@ dialect	./cmd/server	TestProjectCodingListDuringPeerLag
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
+dialect	./cmd/server	TestProjectDeletionPagesDifferential
 dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
@@ -1473,6 +1496,7 @@ dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
 dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
+dialect	./cmd/server	TestProjectPeopleFormerDirectoryPerAttempt
 dialect	./cmd/server	TestProjectPeopleWriteDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
@@ -1687,6 +1711,7 @@ dialect	./cmd/server	TestReviewImportRetriesMemberRead
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewLargeApprovalSavedOnce
 dialect	./cmd/server	TestReviewLargeSyncedDiscussion
+dialect	./cmd/server	TestReviewMergeRetriesOriginalSessions
 dialect	./cmd/server	TestReviewMergeUsesCanonicalID
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewOpenVisibility
@@ -2182,9 +2207,15 @@ dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStaleSweepCost
+dialect	./cmd/server	TestStaleSweepDeferredConflict
 dialect	./cmd/server	TestStaleSweepDifferential
+dialect	./cmd/server	TestStaleSweepFamilyOrder
+dialect	./cmd/server	TestStaleSweepFatalErrors
+dialect	./cmd/server	TestStaleSweepFillOrder
+dialect	./cmd/server	TestStaleSweepPeerSettings
 dialect	./cmd/server	TestStaleSweepSettingsDifferential
 dialect	./cmd/server	TestStaleSweepStatements
+dialect	./cmd/server	TestStaleSweepTeamLimit
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
@@ -2284,6 +2315,9 @@ dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
+dialect	./cmd/server	TestTeamSyncDescendantCost
+dialect	./cmd/server	TestTeamSyncDescendantDifferential
+dialect	./cmd/server	TestTeamSyncDescendantStatements
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
@@ -2442,6 +2476,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo
 dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatExpiryKeepsSavedAnswer
+dialect	./cmd/server	TestWorkerChatGapAfterRunCommit
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsApproval
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsOnce
 dialect	./cmd/server	TestWorkerChatMissingFinalResponse
@@ -2469,6 +2504,7 @@ dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopDuringCompletion
+dialect	./cmd/server	TestWorkerChatStopDuringResponseResolution
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatStopKeepsRecordedWrite
 dialect	./cmd/server	TestWorkerChatStopRetriesRunRead
@@ -2476,6 +2512,7 @@ dialect	./cmd/server	TestWorkerChatStopWithUnreadablePayload
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger
+dialect	./cmd/server	TestWorkerChatTerminalSaveChecksAttempt
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
 dialect	./cmd/server	TestWorkerClaimEndsUnreadableChat
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
@@ -2487,6 +2524,8 @@ dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerExpiryContinuesAfterReadError
+dialect	./cmd/server	TestWorkerExpiryContinuesPastUnreadablePage
+dialect	./cmd/server	TestWorkerExpiryRetriesHealedRunWithNewExpirations
 dialect	./cmd/server	TestWorkerGuardStartReads
 dialect	./cmd/server	TestWorkerLoopActivityChecksHeldAttempt
 dialect	./cmd/server	TestWorkerLoopActivityRetriesRecordRead
@@ -2512,15 +2551,18 @@ dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerQuestionChecksCurrentStop
 dialect	./cmd/server	TestWorkerReplyGolden
+dialect	./cmd/server	TestWorkerReplyReadCancellation
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
 dialect	./cmd/server	TestWorkerThreadChecksAttemptAtWrite
+dialect	./cmd/server	TestWorkerThreadOutputReceipt
 dialect	./cmd/server	TestWorkerThreadRetriesRunLookup
 dialect	./cmd/server	TestWorkerTokenStorageFailure
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
+dialect	./cmd/server	TestWorkflowDeletionPagesDifferential
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
@@ -2932,6 +2974,8 @@ dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
 dialect	./internal/store	TestCycleHistoryConcurrentCreation
 dialect	./internal/store	TestCycleHistoryFreshWorkspace
 dialect	./internal/store	TestCycleHistoryKeyReuse
+dialect	./internal/store	TestCycleRolloverSingleWork
+dialect	./internal/store	TestCycleRolloverWork
 dialect	./internal/store	TestCycleScheduleIssueLockOrder
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle
@@ -2943,6 +2987,7 @@ dialect	./internal/store	TestDeleteProjectWithOverlongID
 dialect	./internal/store	TestDeleteRechecksListedRows
 dialect	./internal/store	TestDeletedReleaseEditConflicts
 dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
+dialect	./internal/store	TestDeletionIssuePageSQLiteStorageClass
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection
 dialect	./internal/store	TestDeliveryEmbeddedFieldResolution
 dialect	./internal/store	TestDeliveryEntrySourceAndPrecedence
@@ -2971,12 +3016,16 @@ dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
 dialect	./internal/store	TestDiscussionDeletionFindsTheFirstSubscription
 dialect	./internal/store	TestDiscussionFirstSubscriptionLocksRootBeforeIssue
+dialect	./internal/store	TestDiscussionFrontierMySQLCollations
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
 dialect	./internal/store	TestDiscussionInputsLiteralReferences
 dialect	./internal/store	TestDiscussionInputsOwnership
 dialect	./internal/store	TestDiscussionMetadataAtomicPublication
 dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
+dialect	./internal/store	TestDiscussionNoticeDifferential
+dialect	./internal/store	TestDiscussionNoticeLocks
+dialect	./internal/store	TestDiscussionNoticeMySQLPrimaryOrder
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows
@@ -3429,6 +3478,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
+dialect	./internal/store	TestIssueIndexDeleteDifferential
 dialect	./internal/store	TestIssueLabelIntentBehindDirectory
 dialect	./internal/store	TestIssueLabelProjection
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
@@ -3559,6 +3609,8 @@ dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
+dialect	./internal/store	TestJournalFlushDifferential
+dialect	./internal/store	TestJournalFlushStatements
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
@@ -3580,8 +3632,10 @@ dialect	./internal/store	TestLabelDeletionNewProject
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
 dialect	./internal/store	TestLabelDeletionReleasesSlotBeforeRetry
 dialect	./internal/store	TestLabelDeletionSavedViewPostimage
+dialect	./internal/store	TestLabelGroupDeletionFirstCandidateLock
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
+dialect	./internal/store	TestLabelReferenceChunkLocks
 dialect	./internal/store	TestLabelReferenceDiscovery
 dialect	./internal/store	TestLabelReferencePageLockOrder
 dialect	./internal/store	TestLargeInlineRootCancellation
@@ -3785,6 +3839,7 @@ dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
 dialect	./internal/store	TestLostAttemptLeavesRoomForRetry
 dialect	./internal/store	TestLostAttemptReturnsWork
+dialect	./internal/store	TestMailDisplayPageOverflow
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
@@ -4459,6 +4514,7 @@ dialect	./internal/store	TestSCIMParentReleasedForManualEdit
 dialect	./internal/store	TestSCIMParentWaitsForDescendants
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
+dialect	./internal/store	TestSCIMTeamKeyProjection
 dialect	./internal/store	TestSCIMTeamSelectionChanged
 dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
@@ -5140,6 +5196,7 @@ dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh
 dialect	./internal/store	TestTeamVisibilityIndexDifferential
 dialect	./internal/store	TestTemplatedCreationLockOrder
+dialect	./internal/store	TestTextIssueAncestorRows
 dialect	./internal/store	TestThreadActivityLocksRunBeforeSession
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits
@@ -5336,6 +5393,7 @@ dialect	./internal/store	TestWriterRefreshPools
 dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
+mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
 mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
@@ -5398,4 +5456,7 @@ mysql-capture	./internal/store	TestScaleUnchangedSummaryKeepsRelations
 mysql-capture	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 mysql-capture	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
 mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
+race-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
+race-alone	./cmd/server	TestLargeDocumentFullSaveWithoutCheckpoints
+race-alone	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
 race-nocover	./internal/store	TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace

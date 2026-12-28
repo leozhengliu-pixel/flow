@@ -96,9 +96,35 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 	if allowed, err := s.boundedAllProjectsAllowed(r, access, input.DependencyIDs, false); err != nil || !allowed {
 		return false, err
 	}
-	// A retry resolves both directories again with its own access. Guests
+	if allowed, err := s.boundedProjectPeopleAllowed(r, access, workspace, userID, input); err != nil || !allowed {
+		return false, err
+	}
+	for _, id := range input.Initiatives {
+		if visible, err := s.boundedInitiativeVisibleByID(r, access, id); err != nil || !visible {
+			return false, err
+		}
+	}
+	for _, id := range input.Customers {
+		if access.ViewerRole() == "guest" {
+			return false, nil
+		}
+		data, err := s.boundedRecordHeaders(r, access, "customers", id)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(data.Customers, func(item domain.Customer) bool { return item.ID == id }) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (s *server) boundedProjectPeopleAllowed(r *http.Request, access store.AccessContext, workspace, userID string, input domain.ProjectMutationInput) (bool, error) {
+	// A retry resolves the directories again with its own access. Guests
 	// need team visibility only for another current directory entry.
 	var members, teammates map[string]bool
+	var former *store.FormerMembersRead
+	defer func() { former.Close() }()
 	knownPerson := func(id string) (bool, error) {
 		if members == nil {
 			rows, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
@@ -130,7 +156,17 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 				return true, nil
 			}
 		}
-		return s.formerMemberOutsideWrite(r.Context(), workspace, id)
+		if id == "" {
+			return false, nil
+		}
+		if former == nil {
+			var err error
+			former, err = s.store.BeginFormerMembersRead(r.Context(), workspace)
+			if err != nil {
+				return false, err
+			}
+		}
+		return former.Members()[id], nil
 	}
 	if input.LeadID != nil && *input.LeadID != "" {
 		if known, err := knownPerson(*input.LeadID); err != nil || !known {
@@ -140,23 +176,6 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 	for _, id := range input.MemberIDs {
 		if known, err := knownPerson(id); err != nil || !known {
 			return false, err
-		}
-	}
-	for _, id := range input.Initiatives {
-		if visible, err := s.boundedInitiativeVisibleByID(r, access, id); err != nil || !visible {
-			return false, err
-		}
-	}
-	for _, id := range input.Customers {
-		if access.ViewerRole() == "guest" {
-			return false, nil
-		}
-		data, err := s.boundedRecordHeaders(r, access, "customers", id)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(data.Customers, func(item domain.Customer) bool { return item.ID == id }) {
-			return false, nil
 		}
 	}
 	return true, nil

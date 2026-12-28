@@ -845,6 +845,12 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 
 const agentRunExpiredMessage = "The worker stopped responding (lease expired)."
 
+type agentRunExpiryCursor struct {
+	cutoff     int64 // New expirations belong to the next pass.
+	leaseUntil int64
+	id         string
+}
+
 // ReleaseExpiredAgentRuns recovers runs whose lease expired while leased or
 // running: a run that wrote nothing and has attempts left is queued again;
 // the others become interrupted (returned, so the caller can tell the
@@ -854,14 +860,29 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		maxAttempts = 2
 	}
 	at := millis(now)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentRunColumns+` FROM agent_runs WHERE status IN ('leased','running') AND lease_until<? ORDER BY lease_until LIMIT 100`, at)
+	after := s.agentRunExpiry.Load()
+	cutoff := at
+	if after != nil {
+		cutoff = after.cutoff
+	}
+	query := `SELECT ` + agentRunColumns + ` FROM agent_runs WHERE status IN ('leased','running') AND lease_until<?`
+	args := []any{cutoff}
+	if after != nil {
+		query += ` AND (lease_until>? OR (lease_until=? AND id>?))`
+		args = append(args, after.leaseUntil, after.leaseUntil, after.id)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY lease_until,id LIMIT 100`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
 	var failures []error
 	expired := []AgentRun{}
-	for rows.Next() {
+	var next *agentRunExpiryCursor
+	for n := 1; rows.Next(); n++ {
 		run, err := scanAgentRun(rows.Scan)
+		if n == 100 {
+			next = &agentRunExpiryCursor{cutoff, run.LeaseUntil, run.ID}
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -871,6 +892,9 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		failures = append(failures, err)
+	} else {
+		// Advance even if individual finishes fail. A short page wraps to retry them.
+		s.agentRunExpiry.CompareAndSwap(after, next)
 	}
 	const revoke = `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`
 	for _, run := range expired {
@@ -1108,7 +1132,7 @@ func (s *SQLiteStore) AgentRunKey(ctx context.Context, runID, key string) ([]byt
 // SaveAgentRunKey stores the result of an idempotent request; the first
 // result stored under a key wins.
 func (s *SQLiteStore) SaveAgentRunKey(ctx context.Context, run AgentRun, key string, result []byte) error {
-	_, err := s.insertAgentRunKey(ctx, run, key, result)
+	_, err := insertAgentRunKey(ctx, s.db, run, key, result)
 	return err
 }
 
@@ -1122,17 +1146,17 @@ func (s *SQLiteStore) DiscardUnqueuedAgentRunKey(ctx context.Context, run AgentR
 // ClaimAgentRunKey reserves a call before it can write. An empty result marks
 // a call whose outcome is not yet recorded, including after a worker crash.
 func (s *SQLiteStore) ClaimAgentRunKey(ctx context.Context, run AgentRun, key string) (bool, error) {
-	return s.insertAgentRunKey(ctx, run, key, nil)
+	return insertAgentRunKey(ctx, s.db, run, key, nil)
 }
 
-func (s *SQLiteStore) insertAgentRunKey(ctx context.Context, run AgentRun, key string, result []byte) (bool, error) {
+func insertAgentRunKey(ctx context.Context, db sqlExecer, run AgentRun, key string, result []byte) (bool, error) {
 	if key == "" || len(key) > 191 {
 		return false, ErrAgentRunInput
 	}
 	if result == nil {
 		result = []byte{}
 	}
-	row, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
+	row, err := db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
 	if err != nil {
 		return false, err
 	}

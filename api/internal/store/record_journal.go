@@ -459,6 +459,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	}
 	defer func() { tx.journalPageStable = false }()
 	batchVersions := tx.batchIssueJournal && joinVersions
+	batchFullPages := joinVersions && (tx.batchIssueJournal || tx.batchImportJournal)
+	// Keep the gap after a full page open for later MySQL journal tokens.
+	ordinary := joinVersions && !batchFullPages && (tx.dialect != "mysql" || tx.readCommitted) &&
+		ctx.Value(retryableEpochReadKey{}) != true && ctx.Value(sqlitePromotionRetryKey{}) == nil
 	pageLimit := 128
 	if batchVersions {
 		pageLimit = 256
@@ -502,7 +506,12 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		shortPage := joinVersions && len(batch) < pageLimit
 		skippedDelete := false
-		tx.journalPageStable = shortPage
+		// Only the writer owns this token. Its marks are visible even at
+		// repeatable read. Projection writes can invalidate the page.
+		// Keep point ordering for missing versions and budget failures.
+		tx.journalPageStable = shortPage || ordinary && !slices.ContainsFunc(batch, func(e recordJournalEntry) bool {
+			return e.field != "@authz" && (!e.version.Valid || !e.deleted.Valid)
+		})
 		var authz []string
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
@@ -552,7 +561,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						continue
 					}
 				}
-				if (batchVersions || tx.batchImportJournal && joinVersions) && !shortPage && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+				if !shortPage && (batchFullPages || tx.journalPageStable) && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
 					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
 					if err != nil {
 						return err
@@ -779,7 +788,7 @@ func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJourn
 		query = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)`
 	}
 	query += ` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`
-	if tx.batchImportJournal {
+	if tx.batchImportJournal || !tx.batchIssueJournal {
 		// Preserve the original 128-key pages and the journal repair threshold.
 		if end == start+1 {
 			return end, tx.deleteJournalDirty(ctx, first.recordJournalDirty)

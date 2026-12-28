@@ -152,7 +152,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	select {
 	case <-committed:
 	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+		t.Fatalf("key use commit hook did not fire: %v", ctx.Err())
 	}
 	lag, err := view.WorkspacePeerState(ctx, ws)
 	if err != nil || lag.Current || lag.MetadataRevision != before.MetadataRevision+1 || lag.AuthzEpoch != before.AuthzEpoch {
@@ -169,11 +169,14 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	client, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	var waitStart time.Time
+	secondRefresh := false
 	request := store.WithSQLStatementObserver(client, func(query string) {
-		if blocked && calledFrom(".RefreshInstalledMetadataSource") {
-			if waitStart.IsZero() {
-				waitStart = time.Now()
-			} else if waits == 1 && wantStatus == http.StatusRequestTimeout {
+		if (blocked || wantAttempts == 6) && waits == 0 && waitStart.IsZero() && calledFrom(".RefreshInstalledMetadataSource") {
+			waitStart = time.Now()
+		}
+		if blocked && waits == 1 && !secondRefresh && calledFrom(".RefreshInstalledMetadataSource") {
+			secondRefresh = true
+			if wantStatus == http.StatusRequestTimeout {
 				time.AfterFunc(50*time.Millisecond, disconnect)
 			}
 		}
@@ -221,17 +224,18 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 					}
 				})}
 				done := make(chan struct{})
+				var refreshErr error
 				go func() {
 					defer close(done)
-					_ = view.RefreshInstalledMetadataSource(leader, ws)
+					refreshErr = view.RefreshInstalledMetadataSource(leader, ws)
 				}()
 				t.Cleanup(func() { <-done })
 				select {
 				case <-started:
 				case <-done:
-					t.Fatal("refresh did not wait")
+					t.Fatalf("leader returned before reloadPublication hook fired: %v", refreshErr)
 				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+					t.Fatalf("waiting for reloadPublication hook: %v", ctx.Err())
 				}
 			}
 			if revoke {
@@ -251,7 +255,25 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
+	if blocked || wantAttempts == 6 {
+		if waitStart.IsZero() {
+			t.Fatalf("refresh SQL hook did not fire: status=%d attempts=%d waits=%d", w.Code, attempts, waits)
+		}
+		elapsed := time.Since(waitStart)
+		if waits < attempts-1 {
+			t.Fatalf("missing backoff hook between attempts: status=%d attempts=%d waits=%d elapsed=%s", w.Code, attempts, waits, elapsed)
+		}
+		if attempts < wantAttempts && elapsed >= 2*time.Second && w.Code == http.StatusServiceUnavailable && strings.Contains(w.Body.String(), "authorization_busy") {
+			t.Fatalf("retry deadline expired after %s: status=%d attempts=%d waits=%d", elapsed, w.Code, attempts, waits)
+		}
+		if waits == 0 {
+			t.Fatalf("backoff hook did not fire: status=%d attempts=%d elapsed=%s", w.Code, attempts, elapsed)
+		}
+	}
 	if blocked {
+		if !secondRefresh {
+			t.Fatalf("second refresh SQL hook did not fire: status=%d attempts=%d waits=%d", w.Code, attempts, waits)
+		}
 		elapsed := time.Since(waitStart)
 		if wantStatus == http.StatusServiceUnavailable {
 			if elapsed > 2500*time.Millisecond || client.Err() != nil || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "authorization_busy") {

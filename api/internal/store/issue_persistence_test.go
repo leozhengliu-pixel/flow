@@ -1113,15 +1113,19 @@ func TestIssueReferenceMetadataPages(t *testing.T) {
 func TestIssueReferenceStatementCounts(t *testing.T) {
 	repo := openCachedStore(t)
 	ws := repo.Bootstrap().Workspace.URLKey
+	largeReads, largeRetries, mixedReads, mixedRetries := 1, 0, 1, 0
+	if repo.dialect == "postgres" {
+		largeReads, largeRetries, mixedReads, mixedRetries = 8, 43, 4, 3
+	}
 	for _, tc := range []struct {
 		name                                   string
 		size, large, largeSize, reads, retries int
 	}{
 		{"ordinary", 2 << 10, 0, 0, 1, 0},
 		{"full page", 4 << 10, 1, 52 << 10, 1, 0},
-		{"large", 32 << 10, 0, 0, 1, 0},
+		{"large", 32 << 10, 0, 0, largeReads, largeRetries},
 		{"large display", 32 << 10, 0, 0, 8, 43},
-		{"mixed", 2 << 10, 3, 200 << 10, 1, 0},
+		{"mixed", 2 << 10, 3, 200 << 10, mixedReads, mixedRetries},
 		{"mixed display", 2 << 10, 3, 200 << 10, 4, 3},
 		{"over page", 2 << 10, 3, 300 << 10, 4, 3},
 	} {

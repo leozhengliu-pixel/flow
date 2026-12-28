@@ -249,6 +249,45 @@ func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id str
 
 // AppendAgentActivityForRun checks the accepted attempt in the session write when a worker posts the activity.
 func (s *SQLiteStore) AppendAgentActivityForRun(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun) (domain.AgentTask, error) {
+	return s.appendAgentActivityForRun(ctx, workspace, id, expected, activity, run, nil)
+}
+
+type activityReceiptWriter func(*sqlTx, domain.AgentTask) error
+
+// AppendWorkerActivity commits the worker's receipt with the session and activity.
+func (s *SQLiteStore) AppendWorkerActivity(ctx context.Context, run AgentRun, task domain.AgentTask, activity domain.AgentActivity, key string, encode func(domain.AgentTask) ([]byte, error)) ([]byte, error) {
+	if key == "" {
+		next, err := s.AppendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, task.Version, activity, &run)
+		if err != nil {
+			return nil, err
+		}
+		return encode(next)
+	}
+	var body []byte
+	save := func(tx *sqlTx, next domain.AgentTask) error {
+		var err error
+		body, err = encode(next)
+		if err != nil {
+			return err
+		}
+		inserted, err := insertAgentRunKey(ctx, tx, run, key, body)
+		if err == nil && !inserted {
+			return ErrIssueVersion
+		}
+		return err
+	}
+	_, err := s.appendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, task.Version, activity, &run, save)
+	// A concurrent copy can win either the session version or the key.
+	// Read its response after the tentative append has rolled back.
+	if errors.Is(err, ErrIssueVersion) || errors.Is(err, ErrAgentTaskArchived) {
+		if cached, found, readErr := s.AgentRunKey(ctx, run.ID, key); found || readErr != nil {
+			return cached, readErr
+		}
+	}
+	return body, err
+}
+
+func (s *SQLiteStore) appendAgentActivityForRun(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun, save activityReceiptWriter) (domain.AgentTask, error) {
 	if run != nil && (run.WorkspaceKey != workspace || run.SessionID != id) {
 		return domain.AgentTask{}, ErrIssueVersion
 	}
@@ -260,7 +299,7 @@ func (s *SQLiteStore) AppendAgentActivityForRun(ctx context.Context, workspace, 
 		if stored.Version != expected && stored.ArchivedAt == nil {
 			return stored.AgentTask, ErrIssueVersion
 		}
-		task, err := s.appendAgentActivity(ctx, stored, activity, "", run)
+		task, err := s.appendAgentActivity(ctx, stored, activity, "", run, save)
 		if err != errAgentTaskChanged {
 			return task, err
 		}
@@ -270,7 +309,7 @@ func (s *SQLiteStore) AppendAgentActivityForRun(ctx context.Context, workspace, 
 
 var errAgentTaskChanged = errors.New("agent task changed while saving activity")
 
-func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgentTask, activity domain.AgentActivity, deliveryLease string, run *AgentRun) (domain.AgentTask, error) {
+func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgentTask, activity domain.AgentActivity, deliveryLease string, run *AgentRun, save activityReceiptWriter) (domain.AgentTask, error) {
 	task := stored.AgentTask
 	workspace, id, expected := task.WorkspaceKey, task.ID, task.Version
 	if task.ArchivedAt != nil {
@@ -476,6 +515,11 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 	if err = s.deleteEphemeralActivity(ctx, tx, id, replacedEphemeral); err != nil {
 		return task, err
 	}
+	if save != nil {
+		if err = save(tx, task); err != nil {
+			return task, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return task, err
 	}
@@ -601,7 +645,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 	if int(current.FailedSends) >= len(domain.WebhookRetrySchedule) {
 		_, err := s.appendAgentActivity(ctx, current, domain.AgentActivity{
 			ActorID: task.AppUserID, Type: "error", Body: "The application did not accept this task after four attempts. Check its endpoint and select Retry.",
-		}, task.DeliveryLease, nil)
+		}, task.DeliveryLease, nil, nil)
 		return err
 	}
 	when := time.Now().Add(domain.WebhookRetrySchedule[current.FailedSends])

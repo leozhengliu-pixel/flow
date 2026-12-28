@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -179,13 +181,19 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 func TestInitiativesManifestBudgetFallback(t *testing.T) {
 	scaleOptions(t)
 	t.Setenv("FLOW_METADATA_WORK_BYTES", fmt.Sprint(2<<30))
+	t.Run("1000", func(t *testing.T) { checkInitiativesManifestBudget(t, 1000, false) })
+	t.Run("ceiling", func(t *testing.T) { checkInitiativesManifestBudget(t, 11, true) })
+}
+
+func checkInitiativesManifestBudget(t *testing.T, count int, oversized bool) {
+	t.Helper()
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			key, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
 			member, viewer := resourceAccessScaleJoin(t, f, "Initiative reader", idgen.New("reader-")+"@example.test", "member", public)
 			private := idgen.New("private-")
-			seed := func(count int) {
+			seed := func(count int, oversized bool) {
 				t.Helper()
 				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.initiatives", "", nil, func(data *domain.Bootstrap) error {
 					if len(data.Projects) == 0 {
@@ -202,6 +210,12 @@ func TestInitiativesManifestBudgetFallback(t *testing.T) {
 						data.Documents = append(data.Documents, domain.Document{ID: "doc_" + id, Title: id, SlugID: id, TeamIDs: []string{team}})
 						data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "ini_" + id, Name: id, SlugID: id, LeadTeamID: team, ProjectIDs: []string{"prj_" + id}})
 					}
+					if oversized {
+						if data.Settings == nil {
+							data.Settings = map[string]any{}
+						}
+						data.Settings["selected"] = strings.Repeat("Selected auxiliary field. ", 150000)
+					}
 					return nil
 				}); err != nil {
 					t.Fatal(err)
@@ -213,16 +227,19 @@ func TestInitiativesManifestBudgetFallback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			const manifest = "/api/sync/manifest?surface=initiatives-page"
 			read := func(path string, target any) {
 				t.Helper()
 				start := time.Now()
 				w := resourceAccessScaleRead(t, f, member, "", http.MethodGet, path, key)
 				t.Logf("%s status=%d bytes=%d elapsed=%s", path, w.Code, w.Body.Len(), time.Since(start))
-				if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "private-row") || json.Unmarshal(w.Body.Bytes(), target) != nil {
+				if path == manifest && w.Body.Len() > store.MetadataRecordPageMaxBytes {
+					t.Fatalf("manifest size=%d bytes", w.Body.Len())
+				}
+				if w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte("private-row")) || bytes.Contains(w.Body.Bytes(), []byte(private)) || json.Unmarshal(w.Body.Bytes(), target) != nil {
 					t.Fatalf("%s: %d %.240s", path, w.Code, w.Body.String())
 				}
 			}
-			const manifest = "/api/sync/manifest?surface=initiatives-page"
 			bootstrap := func() []string {
 				var data domain.Bootstrap
 				read("/api/issue-records/bootstrap", &data)
@@ -231,26 +248,55 @@ func TestInitiativesManifestBudgetFallback(t *testing.T) {
 				}
 				var ids []string
 				for i, item := range data.Initiatives {
+					if !slices.Equal(item.ProjectIDs, []string{"prj_" + strings.TrimPrefix(item.ID, "ini_")}) {
+						t.Fatalf("initiative %s project links=%v", item.ID, item.ProjectIDs)
+					}
 					ids = append(ids, item.ID, data.Projects[i].ID, data.Documents[i].ID)
 					ids = append(ids, item.ProjectIDs...)
 				}
 				return ids
 			}
-			seed(10)
-			var small, large struct {
-				Schema       int
-				ViewerID     string
-				Capabilities []string
+			checkManifest := func(fallback bool) []string {
+				t.Helper()
+				var result struct {
+					Schema                int
+					ViewerID, WorkspaceID string
+					Capabilities          []string
+					Core                  struct{ Initiatives []domain.Initiative }
+				}
+				read(manifest, &result)
+				if result.Schema != 2 || result.ViewerID != viewer.ID || result.WorkspaceID != f.data.Workspace.ID {
+					t.Fatalf("schema=%d viewer=%q workspace=%q", result.Schema, result.ViewerID, result.WorkspaceID)
+				}
+				if fallback {
+					if result.Capabilities == nil || len(result.Capabilities) != 0 {
+						t.Fatalf("expected compatibility manifest, capabilities=%v", result.Capabilities)
+					}
+					return nil
+				}
+				if !slices.Contains(result.Capabilities, "sync-v2") || !slices.Contains(result.Capabilities, scaleCapability) || len(result.Core.Initiatives) != 10 {
+					t.Fatalf("capabilities=%v initiatives=%d", result.Capabilities, len(result.Core.Initiatives))
+				}
+				var ids []string
+				for _, item := range result.Core.Initiatives {
+					ids = append(ids, item.ID)
+				}
+				return ids
 			}
-			read(manifest, &small)
-			if !slices.Contains(small.Capabilities, scaleCapability) {
-				t.Fatal("missing query windows on small page")
-			}
+
+			seed(10, false)
+			wantManifest := checkManifest(false)
 			want := bootstrap()
-			seed(1000)
-			read(manifest, &large)
-			if large.Schema != 2 || large.ViewerID != viewer.ID || len(large.Capabilities) != 0 {
-				t.Fatalf("expected compatibility manifest, got %+v", large)
+			seed(count, oversized)
+			if oversized {
+				snapshot, err := repo.BeginSnapshotRead(t.Context(), key, viewer.ID, false)
+				snapshot.Close()
+				if snapshot != nil || !errors.Is(err, store.ErrScaleSnapshotLimit) {
+					t.Fatalf("expected snapshot ceiling, got %v", err)
+				}
+			}
+			if got := checkManifest(oversized); !oversized && !slices.Equal(got, wantManifest) {
+				t.Fatalf("manifest initiative order changed: got %v want %v", got, wantManifest)
 			}
 			if got := bootstrap(); !slices.Equal(got, want) {
 				t.Fatalf("visible order and project links changed: got %v want %v", got, want)

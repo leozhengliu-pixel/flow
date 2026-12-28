@@ -23,6 +23,7 @@ the same locations are eligible for detection by the same rules.
 - `fd54018aed9f65263f9690dc17258bd623cd3155:api/cmd/server/reviews_api_test.go:generic-api-key:41` uses a short GitLab token fixture with a sample host in an in-process integration request. Its payload has 11 characters after the provider prefix.
 - `06549f46979fd4a434869034a67e70f6681e9679:web/src/components/settings/personal-settings.test.tsx:private-key:216` uses the same placeholder in the signing-key form and its mocked request assertion. The decoded OpenSSH body is three bytes and `ssh-keygen` rejected it.
 - `2bf654bee29a5acf6d15a3317cf04e3a464a01a4:api/internal/store/scale_p21_legacy_content_image.go:generic-api-key:275` matches a numeric field selector used to validate a staged row's byte count.
+- `fbb944bf24f37a8814e800fc171180a4eccf5aa5:api/cmd/server/mixed_collation_test.go:generic-api-key:63` matches a map of table names to the MySQL collations a test expects. Reviewed on 2026-12-28 after the scheduled scan reported it.
 
 ## Local verification
 

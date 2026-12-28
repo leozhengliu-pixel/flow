@@ -762,7 +762,9 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 	}
 	// The session's version moves with every activity (a person may reply meanwhile): retry on a fresh read.
 	for attempt := 0; ; attempt++ {
-		updated, err := s.store.AppendAgentActivityForRun(r.Context(), task.WorkspaceKey, task.ID, task.Version, activity, &run)
+		body, err := s.store.AppendWorkerActivity(r.Context(), run, task, activity, key, func(updated domain.AgentTask) ([]byte, error) {
+			return json.Marshal(map[string]any{"activityId": fmt.Sprintf("%020d", updated.Version), "session": updated})
+		})
 		if errors.Is(err, store.ErrIssueVersion) && attempt < 3 {
 			current, readErr := s.store.AgentTask(r.Context(), task.WorkspaceKey, task.ID)
 			if accessReadFailed(readErr) {
@@ -784,10 +786,6 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 		case err != nil:
 			writeReceiverFailure(w, err, "the activity could not be saved")
 		default:
-			body, _ := json.Marshal(map[string]any{"activityId": fmt.Sprintf("%020d", updated.Version), "session": updated})
-			if key != "" {
-				_ = s.store.SaveAgentRunKey(r.Context(), run, key, body)
-			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)

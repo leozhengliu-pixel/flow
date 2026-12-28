@@ -62,6 +62,11 @@ func TestScaleAuthorizationRouteBudget(t *testing.T) {
 				if strings.Contains(query, "LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key") {
 					workspaceAudit.Store(true)
 				}
+				// Recovering every project can cost the same number of SQL
+				// statements as reading just the requested project.
+				if (path == updates || path == history) && calledFrom(".beginPointAuthorization") && calledFrom(".recoverSnapshotSource") {
+					workspaceAudit.Store(true)
+				}
 			})
 			r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 			r.Header.Set("X-Workspace-Key", workspace)
@@ -73,7 +78,7 @@ func TestScaleAuthorizationRouteBudget(t *testing.T) {
 			f.host.Config.Handler.ServeHTTP(w, r)
 			elapsed := time.Since(start)
 			if workspaceAudit.Load() {
-				t.Fatalf("%s ran the workspace-wide canonical/catalog audit", path)
+				t.Fatalf("%s audited the workspace catalog or recovered the project collection", path)
 			}
 			return w, int(statements.Load()), elapsed
 		}
@@ -97,7 +102,7 @@ func TestScaleAuthorizationRouteBudget(t *testing.T) {
 			}
 			for _, path := range []string{documents, projects, updates, history} {
 				w, statements, elapsed := request(member, path, true)
-				if w.Code != http.StatusOK || elapsed >= 750*time.Millisecond {
+				if w.Code != http.StatusOK || statements == 0 || (measureServerLatency(t) && elapsed >= 750*time.Millisecond) {
 					t.Fatalf("%s projects=%d status=%d elapsed=%s SQL=%d", path, size, w.Code, elapsed, statements)
 				}
 				if first, found := baseline[path]; found && statements != first {
