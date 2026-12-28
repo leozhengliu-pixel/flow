@@ -30,6 +30,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let cleared = false
+    let awaitingRevision = false
     if (countScope) queueCounts.current = () => {
       if (timer !== undefined) return
       timer = setTimeout(() => {
@@ -42,6 +43,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
     const run = () => {
       clearTimeout(timer)
       deadline = undefined
+      awaitingRevision = false
       cleared = false
       if (pending?.current) pending.current.schedule = run
       else setRefresh(value => value + 1)
@@ -51,7 +53,12 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       timer = setTimeout(run, deadline === undefined ? delay : Math.min(delay, deadline - Date.now()))
     }
     if (pending) queueSummary.current = source => {
-      if (source === 'revision') return run()
+      // An off-cache edit announces its IDs before advancing the collection revision.
+      if (source === 'revision') {
+        if (!awaitingRevision) return run()
+        awaitingRevision = false
+        if (pending.current?.schedule === schedule) pending.current.schedule = undefined
+      }
       if (cleared || pending.current?.schedule === run) return
       deadline ??= Date.now() + 10_000
       schedule(1100)
@@ -72,6 +79,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       // Edits after a removal keep its deadline; only another removal restarts it.
       if (cleared && !removal) return
       cleared = removal
+      awaitingRevision = !removal && Boolean(detail.issueIds?.length || detail.issueId)
       if (removal) deadline = undefined
       if (pending?.current) pending.current.schedule ??= schedule
       else schedule()

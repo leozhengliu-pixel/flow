@@ -67,6 +67,37 @@ const announceSummary = (detail: object) => fireEvent(window, new CustomEvent(IS
 }))
 const advanceSummary = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
+it.each([false, true])('shares saved breakdown reads for 600 paired revisions (batch %s)', async batch => {
+  vi.useFakeTimers()
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async query => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return { groups: [{ value: query.groupBy === 'estimate' ? '5' : '', count: 7 }] }
+    })
+    const tick = async (ms: number) => {
+      const end = Date.now() + ms
+      setTimeout(() => {}, ms)
+      while (Date.now() < end) await act(async () => { await vi.advanceTimersToNextTimerAsync() })
+    }
+    const { rerender } = render(summaryWithEstimates())
+    await tick(1100)
+    read.mockClear()
+    for (let i = 1; i <= 600; i++) {
+      if (i > 1) await tick(350)
+      announceSummary({ issueIds: batch ? [String(i), 'other'] : [String(i)] })
+      rerender(summaryWithEstimates('1', 'member', i))
+      if (i === 32) expect.soft(read.mock.calls.length).toBeGreaterThan(0)
+    }
+    const during = read.mock.calls.filter(([query]) => query.groupBy === 'assignee').length
+    await tick(12000)
+    const counts = read.mock.calls.filter(([query]) => query.groupBy === 'assignee').length
+    expect(counts).toBeLessThanOrEqual(21)
+    expect(counts).toBe(during + 1)
+    expect(read).toHaveBeenCalledTimes(2 * counts)
+    expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('35')
+  } finally { vi.useRealTimers() }
+})
+
 it.each(['invalidation', 'revision', 'patch', 'deadline'])('finishes counts and estimates before one follow-up for %s', async mode => {
   vi.useFakeTimers()
   try {
