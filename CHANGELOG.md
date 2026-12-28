@@ -26,6 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
 - My Issues clears the split preview when an Insights drill can no longer show the selected issue.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
+- When an issue moves between groups in a list, its open property menu keeps your search and keyboard focus.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.

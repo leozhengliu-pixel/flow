@@ -58,7 +58,7 @@ import { StatusHoverPreview } from '@/components/property/issue-property-hover'
 import { labelChips, type LabelChip } from '@/lib/labels'
 import { PersonHover } from '@/components/property/person-info'
 import { isPeopleProperty } from '@/lib/people'
-import { usePropertyCommand } from '@/components/property/use-property-command'
+import { RowMenuContext, type RowMenuMoves, usePropertyCommand } from '@/components/property/use-property-command'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { EMPTY_LINES, nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
 import { CODING_STATE_LABELS } from '@/components/coding-sessions/coding-session-model'
@@ -276,6 +276,13 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     const nestedLines = nestedSubIssues ? nestedLinesByIssue(group.issues) : EMPTY_LINE_MAP
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
+  const [moves] = useState<RowMenuMoves>(() => new Map())
+  // Only transfer menus between unique appearances of an issue.
+  const menuMoves = useMemo(() => {
+    const rows = new Map<string, RowMenuMoves | undefined>()
+    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : moves)
+    return rows
+  }, [groups, moves])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
@@ -297,7 +304,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuMoves={menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -325,7 +332,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuMoves={menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>
@@ -419,6 +426,7 @@ function PhoneNoPriorityIcon() {
   </svg>
 }
 type RowProps = {
+  menuMoves?: RowMenuMoves
   milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
@@ -456,7 +464,8 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
-  const { propertyOptions = EMPTY_OPTIONS, ...row } = props
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, ...row } = props
+  const menu = useMemo(() => menuMoves && { id: row.issue.id, moves: menuMoves }, [menuMoves, row.issue.id])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
@@ -464,15 +473,16 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     ...labels, ...labels.map(label => index?.labels.get(label.id))], () => ({ shownLabels: labels }))
   const { users } = usePeopleDirectory()
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
-  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
+  return <RowMenuContext.Provider value={menu}><RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)}
-    {...handlers}/></RowPickerOptions.Provider>
+    {...handlers}/></RowPickerOptions.Provider></RowMenuContext.Provider>
 })
 
 const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
-  const [labelsOpen, setLabelsOpen] = useState(false)
+  const menu = useContext(RowMenuContext)
+  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(issue.id)?.label === 'Labels')
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()

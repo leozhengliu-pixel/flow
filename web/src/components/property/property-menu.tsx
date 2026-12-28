@@ -8,13 +8,13 @@ import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, Layers3, Plus } from 'lucide-react'
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import './virtual-property-options.css'
 import { createPortal } from 'react-dom'
 import { LabelGroupIcon, LabelIcon, NoAssigneeIcon, ProjectIcon, PriorityIcon } from '@/components/issue/issue-icons'
 import { LabelHoverPreview } from './label-hover-preview'
-import { usePropertyCommand } from './use-property-command'
+import { RowMenuContext, usePropertyCommand } from './use-property-command'
 import { groupOptionSections } from '@/lib/group-options'
 import { matchesSearch } from '@/lib/search-match'
 import { treeGuideLevels } from '@/lib/team-hierarchy'
@@ -164,7 +164,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const directory = usePeopleDirectory()
   const labelColors = useLabelColors()
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
-  const [localOpen, setLocalOpen] = useState(false)
+  const row = useContext(RowMenuContext)
+  const saved = row?.moves.get(row.id)
+  const initialQuery = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved.query : undefined
+  const [localOpen, setLocalOpen] = useState(initialQuery !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
   const options = useMemo(() => typeof sourceOptions === 'function' ? sourceOptions(present) : sourceOptions, [sourceOptions, present])
@@ -229,6 +232,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const kind = explicitKind ?? (multiple && label === 'Labels' ? 'labels' : label === 'Project' ? 'project' : 'standard')
   const orderedOptions = useMemo(() => kind === 'labels' ? menuOptions.map(option => option.groupLabel ? { ...option, keywords: `${option.keywords ?? ''} ${option.groupLabel}` } : option) : multiple ? [...menuOptions.filter(option => selectedSet.has(option.id)), ...menuOptions.filter(option => !selectedSet.has(option.id))] : menuOptions, [menuOptions, multiple, kind, selectedSet])
   const { inputRef: commandInputRef, ...command } = usePropertyCommand<MenuRow>({
+    initialQuery,
     highlightOnOpen: kind !== 'labels' && highlightOnOpen,
     autoFocus: kind !== 'project-labels',
     closeOnSelect: closeOnSelect ?? !multiple,
@@ -245,6 +249,12 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     },
     onSelect: option => { if (kind === 'labels') recordLabelUsage(option.id); void onChange?.(option.id) },
   })
+  // A moving row reads the search before the previous group unmounts it.
+  useLayoutEffect(() => {
+    if (!row || !open || embedded || controlledOpen !== undefined) return
+    row.moves.set(row.id, { label, query: command.query })
+    return () => { row.moves.delete(row.id) }
+  }, [row, open, embedded, controlledOpen, label, command.query])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
