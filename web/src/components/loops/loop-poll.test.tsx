@@ -1,6 +1,7 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, viewer } from '@/test/fixtures'
@@ -11,12 +12,15 @@ const api = vi.hoisted(() => ({
   cancelLoopRun: vi.fn(),
   getLoop: vi.fn(),
   getLoopRun: vi.fn(),
+  listLoops: vi.fn(),
   listLoopRuns: vi.fn(),
   rateLoopRun: vi.fn(),
   replyToLoopRun: vi.fn(),
 }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
 
+import { LoopDetail } from './loop-detail'
+import { LoopList } from './loop-list'
 import { LoopRunPage } from './loop-run-page'
 
 const loop: Loop = {
@@ -50,6 +54,75 @@ describe('loop poll backoff', () => {
     expect(isPermanentLoadError(new ApiError('x', 429))).toBe(false)
     expect(isPermanentLoadError(new TypeError('Failed to fetch'))).toBe(false)
     expect(isPermanentLoadError(new ApiError('x', 404))).toBe(true)
+  })
+})
+
+describe.each(['LoopList', 'LoopDetail'])('%s refresh', page => {
+  const list = page === 'LoopList'
+  const load = list ? api.listLoops : api.getLoop
+  const notice = 'Connection lost. Retrying…'
+  const cached = { ...loop, runCount30d: 7 }
+  const fresh = { ...loop, runCount30d: 12 }
+  const content = () => screen.getByRole(list ? 'cell' : 'button', { name: list ? /^7$|^12$/ : /Run history/ })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    localStorage.clear()
+    load.mockReset().mockRejectedValueOnce(bad()).mockRejectedValueOnce(bad())
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  async function failedRefresh() {
+    const props = { data: makeBootstrap({ loops: [cached] }), onNavigate: vi.fn(), onOpenSidebar: vi.fn(), onReload: vi.fn() }
+    render(<I18nProvider><TooltipProvider>
+      {list ? <LoopList {...props} embedded={false}/> : <LoopDetail {...props} loopId={loop.id}/>}
+    </TooltipProvider></I18nProvider>)
+    await advance(0)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(notice)).toBeNull()
+    await advance(1000)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(content()).toHaveTextContent('7')
+    const status = screen.getByText(notice)
+    expect(status).toHaveAttribute('role', 'status')
+    return within(status).getByRole('button', { name: 'Retry' })
+  }
+
+  it('keeps cached counts after a failed retry and replaces the scheduled retry on click', async () => {
+    load.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(list ? [fresh] : fresh), 3000)))
+    fireEvent.click(await failedRefresh())
+    await advance(2000)
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(screen.getByText(notice)).toBeVisible()
+    expect(content()).toHaveTextContent('7')
+    await advance(1000)
+    expect(content()).toHaveTextContent('12')
+    expect(screen.queryByText(notice)).toBeNull()
+    await advance(30000)
+    expect(load).toHaveBeenCalledTimes(3)
+  })
+
+  it('clears the notice when the next automatic retry succeeds', async () => {
+    load.mockResolvedValueOnce(list ? [fresh] : fresh)
+    await failedRefresh()
+    await advance(2000)
+    expect(content()).toHaveTextContent('12')
+    expect(screen.queryByText(notice)).toBeNull()
+  })
+
+  it('clears the notice and stops retrying on a permission error', async () => {
+    load.mockRejectedValueOnce(new ApiError('Forbidden', 403))
+    await failedRefresh()
+    await advance(2000)
+    expect(screen.queryByText(notice)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    await advance(30000)
+    expect(load).toHaveBeenCalledTimes(3)
   })
 })
 
