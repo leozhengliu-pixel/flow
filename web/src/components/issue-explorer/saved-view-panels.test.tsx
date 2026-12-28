@@ -153,7 +153,7 @@ it('keeps saved counts through three busy refresh attempts and clears them on re
   } finally { vi.useRealTimers() }
 })
 
-it('retains the saved summary on reconnect only for the same authorized view', async () => {
+it('hides the saved summary until reconnect confirms access and retries failed reads', async () => {
   const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
   const page = (epoch: string, viewerId = data.viewer.id, id = view.id, workspace = data.workspace) =>
     <I18nProvider><SavedViewDetailsPanel inline viewerId={viewerId} authzEpoch={epoch} favorite={false} menu={null}
@@ -172,9 +172,10 @@ it('retains the saved summary on reconnect only for the same authorized view', a
     button.focus()
     read.mockResolvedValue({ groups: [{ value: '', count: 7 }] })
     force(true)
-    expect(button).toHaveFocus()
+    expect.soft(button).not.toBeInTheDocument()
+    expect(screen.getByRole('tabpanel')).toBe(frame)
     await advance()
-    expect(screen.getByRole('button', { name: 'No assignee 7' })).toBe(button)
+    expect(screen.getByRole('button', { name: 'No assignee 7' })).toBeVisible()
     expect(read).toHaveBeenCalledTimes(2)
     const fresh = () => screen.queryByRole('button', { name: 'No assignee 7' })
     for (const next of [page('2'), page('2', 'other'), page('2', 'other', 'v2'), page('2', 'other', 'v2', { ...data.workspace, id: 'different' })]) {
@@ -189,11 +190,24 @@ it('retains the saved summary on reconnect only for the same authorized view', a
     await advance()
     read.mockRejectedValueOnce(new ApiError('Denied', 403))
     force(true)
-    expect(fresh()).toBeVisible()
+    expect.soft(fresh()).toBeNull()
     await advance()
     expect(fresh()).toBeNull()
     expect(screen.getByText('Could not load view summary')).toBeVisible()
     expect(read).toHaveBeenCalledTimes(8)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await advance()
+    expect(fresh()).toBeVisible()
+    read.mockRejectedValue(new ApiError('Busy', 503))
+    force(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(180000) })
+    expect(fresh()).toBeNull()
+    expect(read).toHaveBeenCalledTimes(15)
+    read.mockResolvedValue({ groups: [{ value: '', count: 9 }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(screen.getByRole('button', { name: 'No assignee 9' })).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(16)
   } finally { vi.useRealTimers() }
 })
 

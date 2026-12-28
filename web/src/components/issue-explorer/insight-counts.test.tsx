@@ -8,10 +8,12 @@ import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { IssueQueryInput } from '@/lib/api'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
+import { linkRemoteIssues } from '@/store/apply-realtime-patch'
+import { SavedViewDetailsPanel } from './saved-view-panels'
 import { SavedViewInsightsPanel } from './insights-panel'
 
-const { counts, pages } = vi.hoisted(() => ({ counts: vi.fn(), pages: vi.fn() }))
-vi.mock('@/lib/api', () => ({ listInsightCounts: counts, listIssueRecords: pages }))
+const { counts, pages, groups } = vi.hoisted(() => ({ counts: vi.fn(), pages: vi.fn(), groups: vi.fn() }))
+vi.mock('@/lib/api', () => ({ listInsightCounts: counts, listIssueRecords: pages, listIssueRecordGroups: groups }))
 const state = makeIssue().state
 const item = makeIssue({ state, priority: 2 })
 const reply = (count = 1) => ({
@@ -35,6 +37,56 @@ beforeEach(() => {
   pages.mockReset().mockResolvedValue({ items: [item], total: -1, hasMore: false })
 })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+it.each([
+  ['reconnect', 50, 50], ['immediate', 50, 50], ['foreign', 6, 0], ['invalidations', 6, 1], ['burst', 1, 1],
+] as const)('bounds panel reads for %s and stays idle after settlement', async (mode, charts, summaries) => {
+  const snapshot = { ...data, sync: { ...data.sync, authzEpoch: '1' } } as BootstrapData
+  const delayed = (result: unknown) => () => new Promise(resolve => setTimeout(() => resolve(result), 1))
+  counts.mockImplementation(delayed(reply()))
+  pages.mockImplementation(delayed({ items: [item] }))
+  groups.mockReset().mockImplementation(delayed({ groups: [{ value: '', count: 4 }] }))
+  const panels = (issues: BootstrapData['issues']) => <>
+    {panel({ ...snapshot, issues })}
+    {panel({ ...snapshot, issues }, { filter: { field: 'createdAt' } })}
+    <I18nProvider><SavedViewDetailsPanel inline viewerId={data.viewer.id} authzEpoch="1" favorite={false} menu={null}
+      onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users}
+      view={{ id: 'v', name: 'Queue' } as SavedView} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>
+  </>
+  const reads = () => [counts, pages, groups].map(read => read.mock.calls.length)
+  let issues = data.issues
+  const { rerender } = render(panels(issues))
+  await advance(2)
+  expect(reads()).toEqual([1, 1, 1])
+  if (mode === 'immediate') vi.spyOn(Math, 'random').mockReturnValue(0)
+  if (mode === 'reconnect' || mode === 'immediate') {
+    for (let i = 0; i < 50; i++) {
+      const event = { force: true, eventId: String(i) }
+      act(() => invalidate({ ...event, reconnect: true }))
+      if (mode === 'immediate') await advance(2)
+      act(() => invalidate({ ...event, appliedEventId: event.eventId }))
+      await advance(2100)
+    }
+  } else if (mode === 'burst') {
+    act(() => { for (let i = 0; i < 600; i++) invalidate({ issueId: String(i) }) })
+  } else {
+    for (let i = 0; i < 600; i++) {
+      if (mode === 'foreign') {
+        const next = [{ ...item, version: i + 1 }]
+        linkRemoteIssues(issues, next)
+        issues = next
+        rerender(panels(issues))
+      } else act(() => invalidate({ issueId: String(i) }))
+      await advance(100)
+    }
+  }
+  await advance(11000)
+  await advance(2)
+  expect(reads()).toEqual([1 + charts, 1 + charts, 1 + summaries])
+  const settled = reads()
+  await advance(30000)
+  expect(reads()).toEqual(settled)
+})
 
 it('counts 20,000 matches once on open and once per edit burst without list pages', async () => {
   counts.mockResolvedValue(reply(20000))
@@ -110,19 +162,24 @@ it('uses encounter order from pages when the workflow comparator ties', async ()
   expect(cells()[0]).toBe(states[1].name)
 })
 
-it.each(['counts', 'pages'])('retains the %s chart on reconnect only for the same authorized view', async source => {
+it.each(['counts', 'pages'])('hides the %s chart until reconnect confirms access and retries failed reads', async source => {
   const snapshot = { ...data, sync: { ...data.sync, authzEpoch: '1' } } as BootstrapData
   const query = source === 'pages' ? { filter: { field: 'createdAt' } } : {}
   const read = source === 'pages' ? pages : counts
   const { rerender } = render(panel(snapshot, query))
   await advance()
-  const table = screen.getByRole('table')
   const frame = screen.getByLabelText('View insights')
   expect(cells()).toContain('1')
   read.mockResolvedValue(source === 'pages' ? { items: [item, { ...item, id: 'second' }] } : reply(2))
   act(() => invalidate({ force: true, reconnect: true }))
-  expect(screen.queryByRole('table')).toBe(table)
-  expect(cells()).toContain('1')
+  expect.soft(screen.queryByRole('table')).toBeNull()
+  expect(screen.getByLabelText('View insights')).toBe(frame)
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Open menu' }), { key: 'Enter' })
+  await advance()
+  for (const name of ['Export insights as CSV…', 'Copy insights as Markdown']) {
+    expect.soft(screen.getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true')
+  }
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
   await advance(2100)
   expect(cells()).toContain('2')
   expect(read).toHaveBeenCalledTimes(2)
@@ -139,11 +196,24 @@ it.each(['counts', 'pages'])('retains the %s chart on reconnect only for the sam
   await advance()
   read.mockRejectedValueOnce(new ApiError('Denied', 403))
   act(() => invalidate({ force: true, reconnect: true }))
-  expect(cells()).toContain('2')
+  expect.soft(screen.queryByRole('table')).toBeNull()
   await advance(2100)
   expect(screen.queryByRole('table')).toBeNull()
   expect(screen.getByRole('alert')).toBeVisible()
   expect(read).toHaveBeenCalledTimes(7)
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance()
+  expect(cells()).toContain('2')
+  read.mockRejectedValue(new ApiError('Busy', 503))
+  act(() => invalidate({ force: true, reconnect: true }))
+  await advance(180000)
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(read).toHaveBeenCalledTimes(14)
+  read.mockResolvedValue(source === 'pages' ? { items: [item] } : reply())
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(60000)
+  expect(cells()).toContain('1')
+  expect(read).toHaveBeenCalledTimes(15)
 })
 
 it('clears on access reset, ignores a late reply and clears again on refusal', async () => {

@@ -71,10 +71,10 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
   }
 }
 
-export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false, viewId?: string, onReconnect?: () => void) {
+export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false, viewId?: string) {
   const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
   const [cutoff, setCutoff] = useState<string>()
-  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey, true, data.sync?.authzEpoch ? onReconnect : undefined)
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const [scope, moving] = useMemo(() => {
     if (typeof query !== 'function') return [JSON.stringify(query), false] as const
     // Freeze the identity independently of each read’s clock. A changed day also detects calendar filters.

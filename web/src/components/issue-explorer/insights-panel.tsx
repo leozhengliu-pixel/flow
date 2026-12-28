@@ -102,7 +102,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     archived: config.showArchived ? 'all' as const : 'false' as const, includeStatusHistory: config.measure === 'timeInStatus',
   })), [query, config.showArchived, config.measure])
   const refresh = () => setRefreshKey(value => value + 1)
-  const remote = useInsightSource(data, selection, refreshKey, countsOnly, countsOnly ? config : undefined, Boolean(target), view.id, refresh)
+  const remote = useInsightSource(data, selection, refreshKey, countsOnly, countsOnly ? config : undefined, Boolean(target), view.id)
   const source = query ? remote.rows : config.showArchived ? allRows : rows
   const insight = useMemo(() => { void refreshKey; return remote.insight ?? buildInsightData(source, config, data) }, [config, data, refreshKey, source, remote.insight])
   const personal = insightsConfigKey(config) !== sharedKey

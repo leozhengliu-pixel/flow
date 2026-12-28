@@ -55,7 +55,7 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
   const [retry, setRetry] = useState(0)
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey)) + retry
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
-  const [generation, readController] = useIssueReadGeneration(workspaceKey, true, viewerId && authzEpoch ? () => setRetry(value => value + 1) : undefined)
+  const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
   useEffect(() => {
     if (!queryKey) return
