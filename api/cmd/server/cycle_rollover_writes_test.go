@@ -57,6 +57,8 @@ func seedRollover(t *testing.T, n int, now time.Time, edits ...func(*domain.Boot
 
 func rolloverShape(q string, args []any) string {
 	switch {
+	case q == "SELECT @@SESSION.max_allowed_packet":
+		return "packet"
 	case strings.HasPrefix(q, "SELECT resource_id,id,data FROM workspace_content_records") && len(args) > 1 && args[1] == "activity":
 		return "scan"
 	case strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") && len(args) == 4 && args[1] == "activity":
@@ -234,7 +236,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 		return count
 	}
 	control := run()
-	if control["activity"] != n || control["lookup"] != n || control["link"] != 2*n || control["event"] != 1 {
+	if control["activity"] != n || control["lookup"] != n || control["link"] != 2*n || control["event"] != 1 || control["packet"] != 0 {
 		t.Fatal("single-row control", control)
 	}
 	single = false
@@ -246,13 +248,17 @@ func checkRolloverWrites(t *testing.T, n int) {
 	if f.reader.config.Driver == "sqlite" {
 		page = 90
 	}
+	packets := 0
+	if f.reader.config.Driver == "mysql" && n > 1 {
+		packets = 1
+	}
 	pages := 0
 	for left := n; left > 0; left -= 500 {
 		pages += (min(left, 500) + page - 1) / page
 	}
 	t.Logf("moves=%d single=%v actual=%v", n, control, got)
 	for shape, want := range map[string]int{
-		"scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages,
+		"packet": packets, "scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages,
 		"event": 1, "issue": control["issue"], "history": control["history"], "history-read": 0,
 	} {
 		if got[shape] != want {

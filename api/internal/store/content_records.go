@@ -912,9 +912,17 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	}
 	rows.Close()
 	resources := maps.Keys(items)
-	batch, release := issueContentPage(ctx, rollover || kind == "activity" && tx.batchIssueJournal)
+	batch, release := issueContentPage(ctx, rollover && len(tx.rolloverActivities) > 0 || kind == "activity" && tx.batchIssueJournal)
 	defer release()
 	if batch != nil {
+		if rollover && batch.limit > 1 && tx.dialect == "mysql" && len(tx.rolloverActivities) > 1 {
+			if err := tx.readImportPacket(ctx); err != nil {
+				return err
+			}
+			if tx.importPacket < 4<<20 {
+				clear(tx.rolloverActivities)
+			}
+		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 		resources = slices.Values(sortedKeys(items))
 	}
