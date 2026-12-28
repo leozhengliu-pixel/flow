@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.

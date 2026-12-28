@@ -1010,6 +1010,7 @@ export function ProjectsPage({
       onDelete={() => { if (onDeleteSavedView) void confirmAction(`Delete view “${savedView.name}”?`,{confirmLabel:'Delete view'}).then(confirmed=>{if(confirmed)return onDeleteSavedView(savedView)}) }}
     />}
     viewEditor={viewEditor ? actions => <SavedViewEditor
+      key={viewEditor === 'edit' ? savedView?.id : duplicateFrom?.id}
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}

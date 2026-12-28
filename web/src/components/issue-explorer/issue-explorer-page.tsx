@@ -646,6 +646,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     ? <BacklogEmptyState onCreateIssue={onCreateIssue ? () => onCreateIssue({ teamId: scope.team.id, stateId: data.states.find(state => state.type === 'backlog' && (!state.teamId || state.teamId === scope.team.id))?.id }) : undefined}/>
     : undefined)
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
+    key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}

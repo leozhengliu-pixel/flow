@@ -1,3 +1,4 @@
+import { useServerDraft } from "@/hooks/use-server-draft";
 import { agentsAvailable } from "@/lib/agent-members";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -241,7 +242,8 @@ export function ProjectNewView({
   savedView?: SavedView;
   editingView?: boolean;
 }) {
-  const [name, setName] = useState(savedView?.name ?? "");
+  const [name, setName] = useServerDraft(savedView?.name ?? "");
+  const cancel = () => savedView && onOpenSavedView ? onOpenSavedView(savedView) : onTabChange("issues");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
   const [visual, setVisual] = useState({
@@ -292,6 +294,8 @@ export function ProjectNewView({
           aria-label="View name"
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Escape") cancel();
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter")
               void save();
           }}
@@ -299,10 +303,7 @@ export function ProjectNewView({
           value={name}
         />
         <button
-          onClick={() => {
-            if (savedView && onOpenSavedView) onOpenSavedView(savedView);
-            else onTabChange("issues");
-          }}
+          onClick={cancel}
           type="button"
         >
           Cancel
