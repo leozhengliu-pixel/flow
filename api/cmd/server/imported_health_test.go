@@ -1,0 +1,132 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+type updateHealthResult struct {
+	Health    string
+	UpdatedAt time.Time
+}
+
+func TestImportedUpdateHealth(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	mapped := authRequest[domain.Project](t, f.admin, http.MethodPost, api+"projects",
+		map[string]any{"name": "Existing", "teamIds": []string{team}}, ws, http.StatusCreated)
+	mappedURL := api + "projects/" + mapped.ID + "/updates"
+	existing := authRequest[domain.ProjectUpdate](t, f.admin, http.MethodPost, mappedURL,
+		map[string]string{"body": "Existing", "health": "onTrack"}, ws, http.StatusCreated)
+
+	jan := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	march := jan.AddDate(0, 2, 0)
+	bundle := domain.MigrationBundle{
+		Workspace: domain.Workspace{ID: "source"},
+		Projects: []domain.Project{
+			{ID: "p", Name: "Imported", TeamIDs: []string{"source-team"}, Status: f.data.ProjectStatuses[0], Health: "offTrack"},
+			{ID: "mapped", Name: mapped.Name},
+		},
+		ProjectUpdates: map[string][]domain.ProjectUpdate{
+			"p": {
+				{Body: "January", CreatedAt: jan, Health: "onTrack"},
+				{Body: "March", CreatedAt: march, Health: "offTrack"},
+				{Body: "Tie", CreatedAt: march, Health: "onTrack"},
+			},
+			"mapped": {
+				{Body: "Tie", CreatedAt: existing.CreatedAt, Health: "atRisk"},
+				{Body: "Later", CreatedAt: existing.CreatedAt.Add(time.Hour), Health: "offTrack"},
+			},
+		},
+		Initiatives: []domain.Initiative{{ID: "i", Name: "Imported initiative", Status: "active", Health: "offTrack"}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{
+			"i": {
+				{Body: "January", CreatedAt: jan, Health: "onTrack"},
+				{Body: "March", CreatedAt: march, Health: "offTrack"},
+				{Body: "Tie", CreatedAt: march, Health: "onTrack"},
+			},
+		},
+	}
+	w := sizePreview(t, t.Context(), f, "/api/migrations/preview", "bundle.json", string(jsonSnapshot(bundle)), "")
+	var job domain.MigrationJob
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.ID == "" {
+		t.Fatalf("migration preview HTTP %d", w.Code)
+	}
+	job = authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, api+"migrations/"+job.ID+"/execute",
+		map[string]string{"target": "flow", "targetTeamId": team}, ws, http.StatusOK)
+	if job.Status != "completed" || findMigrationMapping(&job, "project", "mapped").TargetID != mapped.ID {
+		t.Fatal("expected a completed import into the existing project")
+	}
+	merged := authRequest[[]domain.ProjectUpdate](t, f.admin, http.MethodGet, mappedURL, nil, ws, http.StatusOK)
+	if len(merged) != 3 || merged[0].Body != "Later" || merged[1].ID != existing.ID || merged[2].Body != "Tie" {
+		t.Error("expected the existing update between the newer and equally dated imports")
+	}
+	for _, tc := range []struct{ kind, source string }{{"project", "p"}, {"initiative", "i"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			url := api + tc.kind + "s/" + findMigrationMapping(&job, tc.kind, tc.source).TargetID
+			updates := authRequest[[]struct{ Body string }](t, f.admin, http.MethodGet, url+"/updates", nil, ws, http.StatusOK)
+			if len(updates) != 3 || updates[0].Body != "March" || updates[1].Body != "Tie" || updates[2].Body != "January" {
+				t.Errorf("imported update order = %v", updates)
+			}
+			post := authRequest[struct{ ID string }](t, f.admin, http.MethodPost, url+"/updates",
+				map[string]string{"body": "Latest", "health": "atRisk"}, ws, http.StatusCreated)
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/updates/"+post.ID, nil, ws, http.StatusNoContent)
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if got.Health != "offTrack" || !got.UpdatedAt.Equal(march) {
+				t.Fatalf("expected March offTrack, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestUnsortedUpdateHealth(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	jan := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	march, april := jan.AddDate(0, 2, 0), jan.AddDate(0, 3, 0)
+	// Seed the order stored by earlier imports, with the latest update last.
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.update_history", "", nil, func(data *domain.Bootstrap) error {
+		data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		data.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
+		for _, id := range []string{"latest", "older"} {
+			p, i := "project-"+id, "initiative-"+id
+			data.Projects = append(data.Projects, domain.Project{ID: p, Name: p, TeamIDs: []string{team}, Status: data.ProjectStatuses[0], Health: "atRisk", UpdatedAt: april})
+			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: i, Name: i, Status: "active", Health: "atRisk", UpdatedAt: april})
+			for _, u := range []struct {
+				name, health string
+				at           time.Time
+			}{{"jan", "onTrack", jan}, {"march", "offTrack", march}, {"tie", "onTrack", march}, {"april", "atRisk", april}} {
+				data.ProjectUpdates[p] = append(data.ProjectUpdates[p], domain.ProjectUpdate{ID: p + "-" + u.name, ProjectID: p, Body: u.name, Health: u.health, CreatedAt: u.at, User: f.data.Viewer})
+				data.InitiativeUpdates[i] = append(data.InitiativeUpdates[i], domain.InitiativeUpdate{ID: i + "-" + u.name, InitiativeID: i, Body: u.name, Health: u.health, CreatedAt: u.at, User: f.data.Viewer})
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"project", "initiative"} {
+		base := f.host.URL + "/api/" + kind + "s/" + kind + "-"
+		t.Run(kind+"/latest", func(t *testing.T) {
+			url := base + "latest"
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/updates/"+kind+"-latest-april", nil, ws, http.StatusNoContent)
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if got.Health != "offTrack" || !got.UpdatedAt.Equal(march) {
+				t.Fatalf("expected first March update, got %+v", got)
+			}
+		})
+		t.Run(kind+"/older", func(t *testing.T) {
+			url := base + "older"
+			manual := authRequest[updateHealthResult](t, f.admin, http.MethodPatch, url, map[string]string{"health": "onTrack"}, ws, http.StatusOK)
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/updates/"+kind+"-older-jan", nil, ws, http.StatusNoContent)
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if manual.Health != "onTrack" || got.Health != manual.Health || !got.UpdatedAt.Equal(manual.UpdatedAt) {
+				t.Fatalf("expected manual health %+v, got %+v", manual, got)
+			}
+		})
+	}
+}
