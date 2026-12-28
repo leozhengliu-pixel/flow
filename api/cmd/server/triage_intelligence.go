@@ -372,7 +372,6 @@ func (s *server) triageCandidateIssuesVisit(ctx context.Context, issue *domain.I
 			break
 		}
 	}
-	q.CandidateCaller = store.TriageCandidates
 	return s.store.SearchIssueCandidateTerms(ctx, q, terms, nil, maxTriageSuggestionCandidates, func(candidate domain.Issue) error {
 		if candidate.ID != issue.ID {
 			return visit(candidate)

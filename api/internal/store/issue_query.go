@@ -86,8 +86,6 @@ type IssueRecordQuery struct {
 	// (IssueRecordPage.Descendants) and group counts include them under the
 	// group of their top-level row.
 	Nested bool `json:",omitempty"`
-
-	CandidateCaller IssueCandidateCaller `json:"-"`
 }
 
 type IssueRecordAccess struct {

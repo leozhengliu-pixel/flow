@@ -348,14 +348,6 @@ func (s *SQLiteStore) issueCandidateDescriptionColumn(include bool) string {
 	return fmt.Sprintf("COALESCE(SUBSTR(%s,1,%d),'')", s.jsonText("output.data", "description"), IssueCandidateDescriptionRunes)
 }
 
-type IssueCandidateCaller uint8
-
-const (
-	SemanticCandidates IssueCandidateCaller = iota + 1
-	TriageCandidates
-	SimilarCandidates
-)
-
 // Retrieve a bounded union once: semantic synonyms must not independently
 // decode the same issue, nor discard the caller's indexed facet predicates.
 func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueRecordQuery, terms []string, labelIDs []string, limit int, visit func(domain.Issue) error) error {
@@ -414,14 +406,12 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		var ftsTerms, predicates []string
 		var patterns []any
 		var filterUnion bool
-		// Similar issues use fewer MySQL row reads with visibility inside each term.
-		groupMySQL := s.dialect == "mysql" && q.CandidateCaller != SimilarCandidates
 		for _, term := range terms {
 			size := utf8.RuneCountInString(term)
 			switch {
 			case s.dialect == "sqlite" && size >= 3:
 				ftsTerms = append(ftsTerms, term)
-			case groupMySQL && size >= 2:
+			case s.dialect == "mysql" && size >= 2:
 				// Give each phrase its own MATCH result cache. Filter required
 				// parts and LIKE hits before they enter the union.
 				phrase := mysqlBooleanPhrase(term)

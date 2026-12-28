@@ -59,7 +59,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
 - Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
-- On MySQL, semantic search and triage suggestions share visibility checks across full-text phrases. On PostgreSQL, both features and similar issues share these checks for terms of three or more characters.
+- Similar issues, semantic search, and triage suggestions share visibility checks across full-text phrases on MySQL and longer search terms on PostgreSQL.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.

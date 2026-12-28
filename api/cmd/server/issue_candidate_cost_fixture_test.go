@@ -13,7 +13,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 // Generate z in issue order, with separate Zipf draws for the 7,600 Latin
@@ -193,7 +192,6 @@ func candidateCaller(t *testing.T, ctx context.Context, f scalePlatformFixture, 
 		_, q, err := s.searchQuery(r)
 		personalCheck(t, err)
 		terms := semanticTerms(r.URL.Query().Get("q"))
-		q.CandidateCaller = store.SemanticCandidates
 		personalCheck(t, s.store.SearchIssueCandidateTerms(ctx, q, terms, nil, min(max(q.Limit*4, 40), 200), func(domain.Issue) error { return nil }))
 	case "triage":
 		_, q, err := s.issueRecordsQuery(r)
