@@ -3366,8 +3366,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
     if (!data || !active() || !ids.length) throw new Error("Workspace changed");
-    const errorTitle = input.addedSubscriberIds || input.removedSubscriberIds || input.clearSubscribers
-      ? "Could not update selected issues" : "Could not update selected issue labels";
+    const subscriberEdit = Boolean(input.addedSubscriberIds || input.removedSubscriberIds || input.clearSubscribers);
+    const errorTitle = subscriberEdit ? "Could not update selected issues" : "Could not update selected issue labels";
     if (ids.length > 1000) {
       toast.error(translateTitle(errorTitle));
       throw new Error("batch updates are limited to 1000 issues");
@@ -3386,8 +3386,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const failed = (keys: string[], error: unknown) => {
       failure = error;
       const unconfirmed = uncertainIssueWrite(error);
-      uncertain ||= unconfirmed;
-      if (unconfirmed || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
+      const timeout = error instanceof DOMException && error.name === "TimeoutError";
+      uncertain ||= unconfirmed || (subscriberEdit && timeout);
+      if (unconfirmed || timeout || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;
