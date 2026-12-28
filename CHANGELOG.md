@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- In Settings → Import & export, reopen a waiting CSV import with Edit mapping. Your column choices stay with each job until you reload the page.
 - Pressing Stop as an agent reply starts frees the composer immediately. For up to 30 seconds, Flow waits for the reply ID so it can stop that reply in its original workspace.
 - Workspace migration keeps your last bundle and target team through refreshes, even when previews arrive out of order or server clocks differ.
 - Older activity loads faster in issue conversations with plain text comments.

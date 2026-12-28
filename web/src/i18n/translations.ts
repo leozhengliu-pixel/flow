@@ -3844,6 +3844,7 @@ export const zhCN: Record<string, string> = {
   "{count} unmatched values": "{count} 个未匹配值",
   "Importing {progress}%": "正在导入 {progress}%",
   "Waiting for mapping": "等待映射",
+  "Edit mapping": "编辑映射",
   "In Progress": "进行中",
   "In progress": "进行中",
   Inactive: "不活跃",

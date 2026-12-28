@@ -1,4 +1,5 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { endsSession, registerSessionCacheClearer } from "@/lib/session-cache-registry";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   Check,
@@ -78,15 +79,24 @@ export {
   TemplateSettings,
 } from "./issues-projects-settings";
 
-export function ImportExportSettings({
-  data,
-  onReload,
-}: {
+const mappingDrafts = new Map<string, Record<string, string>>();
+registerSessionCacheClearer((_, workspace) => {
+  if (endsSession(workspace)) mappingDrafts.clear();
+});
+
+type ImportExportProps = {
   data: BootstrapData;
   onReload: () => Promise<void>;
-}) {
+};
+
+export function ImportExportSettings(props: ImportExportProps) {
+  return <ImportExportPanel key={`${props.data.workspace.id}:${props.data.viewer.id}`} {...props} />;
+}
+
+function ImportExportPanel({ data, onReload }: ImportExportProps) {
   const { t } = useI18n();
-  const [job, setJob] = useState<ImportJob>();
+  const draftKey = (id: string) => JSON.stringify([data.workspace.id, data.viewer.id, id]);
+  const [selected, setJob] = useState<ImportJob>();
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -94,8 +104,13 @@ export function ImportExportSettings({
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
   const inputRef = useRef<HTMLInputElement>(null);
   const [answers, setAnswers] = useState<Record<string, ImportJob>>({});
-  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item)
-    .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item);
+  const importJobs = useMemo(
+    () => data.importJobs
+      .map(item => selected?.id === item.id && selected.updatedAt >= item.updatedAt ? selected : item)
+      .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item),
+    [data.importJobs, selected, answers],
+  );
+  const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
   const warnings = useMemo(
     () => (job ? importMappingWarnings(job, mapping, data, t) : []),
     [data, job, mapping, t],
@@ -134,12 +149,12 @@ export function ImportExportSettings({
     }
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [activeImports, data.workspace.id, data.viewer.id]);
-  const pick = async (file?: File) => {
-    if (!file) return;
-    setUploading(true);
-    try {
-      const value = await previewImport(file);
-      setJob(value);
+  const editMapping = (value: ImportJob) => {
+    setJob(value);
+    const saved = mappingDrafts.get(draftKey(value.id)) ?? value.mapping;
+    if (saved && Object.keys(saved).length) {
+      setMapping(saved);
+    } else {
       const find = (...names: string[]) =>
         value.headers.find((header) => names.includes(header.toLowerCase())) ??
         "";
@@ -168,6 +183,19 @@ export function ImportExportSettings({
         archivedAt: find("archived", "archived at", "archived_at"),
         parentId: find("parent issue", "parent", "parent id", "parent task"),
       });
+    }
+  };
+  const finishMapping = (value: ImportJob) => {
+    mappingDrafts.delete(draftKey(value.id));
+    setAnswers(old => ({ ...old, [value.id]: value }));
+    setJob(old => old?.id === value.id ? undefined : old);
+    refreshAfterConfirmedWrite(onReload);
+  };
+  const pick = async (file?: File) => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      editMapping(await previewImport(file));
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
@@ -262,12 +290,11 @@ export function ImportExportSettings({
                   <SettingsSelect
                     label={t("{field} mapping").replace("{field}", () => label)}
                     value={mapping[field] ?? ""}
-                    onChange={(value) =>
-                      setMapping((current) => ({
-                        ...current,
-                        [field]: value,
-                      }))
-                    }
+                    onChange={(value) => {
+                      const next = { ...mapping, [field]: value };
+                      mappingDrafts.set(draftKey(job.id), next);
+                      setMapping(next);
+                    }}
                     options={[
                       { value: "", label: t("Do not import") },
                       ...job.headers.map((header) => ({
@@ -294,17 +321,13 @@ export function ImportExportSettings({
                 className="settings-action primary"
                 disabled={!mapping.title}
                 onClick={() =>
-                  void commitImport(job.id, mapping, data.teams[0].id).then(
-                    (value) => {
-                      setJob(value);
-                      refreshAfterConfirmedWrite(onReload);
-                    },
-                  )
+                  void commitImport(job.id, mapping, data.teams[0].id)
+                    .then(finishMapping).catch(error => toast.error(t(error.message)))
                 }
               >{t(`Import ${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
-          {importJobs.slice(0, 5).map((item) => (
+          {importJobs.filter((item, index) => index < 5 || item.status === "mapping").map((item) => (
             <div className="advanced-job" key={item.id}>
               {item.status === "completed" ? (
                 <Check size={14} />
@@ -325,13 +348,15 @@ export function ImportExportSettings({
                       : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
               </span>
+              {item.status === "mapping" && item.userId === data.viewer.id && job?.id !== item.id && (
+                <button className="settings-action" onClick={() => editMapping(item)}>
+                  {t("Edit mapping")}
+                </button>
+              )}
               {(item.status === "running" || item.status === "mapping") && (
                 <button
                   className="settings-action"
-                  onClick={() => void cancelImport(item.id).then(value => {
-                    setJob(value);
-                    refreshAfterConfirmedWrite(onReload);
-                  }).catch(error => toast.error(t(error.message)))}
+                  onClick={() => void cancelImport(item.id).then(finishMapping).catch(error => toast.error(t(error.message)))}
                 >
                   <XCircle size={14} />
                   {t("Cancel")}
