@@ -444,6 +444,19 @@ func TestMetadataJSONEncodingIssueCASPresence(t *testing.T) {
 	if want := []string{"assigneeId", "delegateId", "description", "labelIds"}; !ok || !reflect.DeepEqual(fields, want) {
 		t.Fatalf("CAS fields=%v valid=%t, want %v", fields, ok, want)
 	}
+
+	// Undo can replay a title and a label swap in one issue update.
+	replay := domain.IssueUpdateInput{
+		Title:            new("Original"),
+		AddedLabelsRaw:   json.RawMessage(`["first"]`),
+		AddedLabelIDs:    []string{"first"},
+		RemovedLabelsRaw: json.RawMessage(`["second"]`),
+		RemovedLabelIDs:  []string{"second"},
+	}
+	fields, ok = issueCASFields(replay)
+	if want := []string{"labelIds", "title"}; !ok || !reflect.DeepEqual(fields, want) {
+		t.Fatalf("replay CAS fields=%v valid=%t, want %v", fields, ok, want)
+	}
 }
 
 func TestMetadataJSONEncodingSplitUpdateParentBudget(t *testing.T) {
