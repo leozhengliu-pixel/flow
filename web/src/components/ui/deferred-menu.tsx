@@ -77,7 +77,12 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
     onFocus: event => {
       // Touch focus follows pointerup, just before the click would dismiss the hint.
       if (pointerFocus.current && !event.currentTarget.matches(':focus-visible')) return
-      pending.current = props => props.onFocus?.(event)
+      // React clears the current target after dispatch, before the bound handler runs.
+      const target = event.currentTarget
+      pending.current = props => {
+        event.currentTarget = target
+        props.onFocus?.(event)
+      }
       setStarted(true)
     },
     onPointerEnter: event => {

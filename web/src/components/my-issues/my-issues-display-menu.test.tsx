@@ -13,6 +13,13 @@ vi.mock('@/hooks/use-phone-layout',()=>({usePhoneLayout:()=>layout.phone}))
 
 describe('display options: nested sub-issues', () => {
   beforeEach(()=>{layout.desktop=false;layout.phone=false})
+  it('shows the Display hint when keyboard focus is the first input on a phone', async () => {
+    layout.phone = true
+    render(<I18nProvider><MyIssuesDisplayMenu phoneIssueMenu open={false} onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Display options' })).toHaveFocus()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Show display options')
+  })
   it('keeps the Display hint for keyboard focus without opening it between touch release and click', async () => {
     layout.phone = true
     render(<I18nProvider><MyIssuesDisplayMenu phoneIssueMenu open={false} onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
@@ -41,6 +48,8 @@ describe('display options: nested sub-issues', () => {
       expect(screen.getByRole('tab', { name: 'Board' })).toBeEnabled()
       const grouping = screen.getByRole('combobox', { name: 'Grouping' })
       expect(grouping).toHaveTextContent('Status')
+      expect.soft(grouping).toHaveAttribute('dir', 'ltr')
+      expect.soft(grouping.firstElementChild).toHaveStyle({ pointerEvents: 'none' })
       expect(attributes.mock.calls.filter(([key, value]) => key === 'role' && value === 'option')).toHaveLength(0)
       await userEvent.click(grouping)
       await userEvent.click(screen.getByRole('option', { name: 'Priority' }))
