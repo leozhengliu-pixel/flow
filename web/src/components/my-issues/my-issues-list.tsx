@@ -436,22 +436,21 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const estimateSettingsFor = useTeamEstimateSettings()
   const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
   const { propertyOptions = EMPTY_OPTIONS, ...row } = props
-  const statusOptions = useTeamStatusOptions(propertyOptions.status, row.issue.teamId)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
-    project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''), ...(row.issue.labels ?? []).map(label => index?.labels.get(label.id))], () => ({}))
+    index?.states.get(row.issue.state.id), project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''), ...(row.issue.labels ?? []).map(label => index?.labels.get(label.id))], () => ({}))
   const { users } = usePeopleDirectory()
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
   return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
-    estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
+    estimateSettings={estimateSettingsFor(props.issue.teamId)}
     onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
     onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
     onContextAction={props.onContextAction && handlers.onContextAction}
     onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/></RowPickerOptions.Provider>
 })
 
-const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
-  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]; creator?: ReturnType<typeof directoryPerson>; selection: object
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object
 }) {
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -488,20 +487,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
           trigger={phone && issue.priority === 0 ? <PhoneNoPriorityIcon/> : <PriorityIcon priority={issue.priority} size={16}/>}
         />}</RowPickerOptions.Consumer>}
         {displayProperties.has('id') && <span className={styles.identifier}>{issue.identifier}</span>}
-        {displayProperties.has('status') && <RowCommandPicker
-          propertyLabel="Status"
-          label={`Change status. Current status is ${issue.state.name}`}
-          searchLabel="Change status..."
-          searchShortcut="S"
-          selectedIds={[issue.state.id]}
-          options={statusOptions}
-          hoverContent={<RowStatusHover issue={issue}/>}
-          hoverClassName="property-rich-hover"
-          hoverPlacement="below"
-          triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`}
-          onSelect={value => change('status', value)}
-          trigger={<StatusIcon state={{ id: issue.state.id, name: issue.state.name, type: issue.state.type, color: issue.state.color }} size={14}/>}
-        />}
+        {displayProperties.has('status') && <RowStatusPicker issue={issue} onSelect={value => change('status', value)}/>}
         <div className={styles.titleProperties}>
           <span className={styles.title} data-row-title data-i18n-ignore>{issue.title}</span>
           {!nestedDepth&&issue.parent&&<IssueParentTrail ancestors={issue.ancestors??[issue.parent]}/>}
@@ -559,6 +545,13 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
   const [open,setOpen]=useState(false),closeTimer=useRef<number|undefined>(undefined)
   const enter=()=>{if(closeTimer.current)window.clearTimeout(closeTimer.current);setOpen(true)},leave=()=>{closeTimer.current=window.setTimeout(()=>setOpen(false),100)}
   return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild><button type="button" className={`${styles.subIssueProgress}${className?` ${className}`:''}`} aria-label={`${progress.completed} of ${progress.total} sub-issues completed`} onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(value=>!value)}}><SubIssueProgressRing completed={progress.completed} total={progress.total}/><span>{progress.completed}/{progress.total}</span></button></Popover.Trigger><Popover.Portal><Popover.Content data-flow-motion="floating" className={styles.subIssuePopover} side="top" align="start" sideOffset={4} collisionPadding={8} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onPointerEnter={enter} onPointerLeave={leave}>{subIssues.map(item=><button type="button" className={styles.subIssuePopoverRow} key={item.id} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(false);onOpenSubIssue?.(item)}}><StatusIcon state={{id:item.state.id,name:item.state.name,type:item.state.type,color:item.state.color}} size={16}/><span data-i18n-ignore>{item.title}</span></button>)}</Popover.Content></Popover.Portal></Popover.Root>
+}
+
+function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
+  const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
+  return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
+    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover issue={issue}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
 const statusHistoryCache = new Map<string, { stateId: string; activities: ActivityEvent[] }>()

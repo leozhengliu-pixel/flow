@@ -617,12 +617,18 @@ it('refuses an oversized deletion before reading or writing any issue', async ()
 
 it('reuses unchanged rows when an unpaged filter hides or shows relatives and milestone siblings', () => {
   const rows = createExplorerRowCache()
-  const item = makeIssue({ project, projectMilestoneId: 'm' })
-  const sibling = { ...item, id: 'sibling', state: completed }
-  const child = makeIssue({ id: 'child', parentId: item.id })
+  const item = makeIssue({ project, projectMilestoneId: 'm', subIssueIds: ['child'] })
+  const sibling = { ...item, id: 'sibling', state: completed, subIssueIds: [] }
+  const child = makeIssue({ id: 'child', parentId: item.id, state: backlog })
   const data = makeBootstrap({ issues: [item, sibling, child], issueCollectionPaged: false })
   const first = rows(data.issues, data)[0]
   expect(first.milestoneProgress).toBe(50)
   expect(rows([item], data)[0]).toBe(first)
-  expect(rows(data.issues, data)[0]).toBe(first)
+  const before = rows(data.issues, data)
+  expect(before[0]).toBe(first)
+  const state = { ...backlog, color: '#334455', type: 'completed' as const }
+  const after = rows(data.issues, { ...data, states: [started, state, completed] })
+  expect(after[0]).toMatchObject({ subIssues: [{ state }], subIssueProgress: { completed: 1 } })
+  expect(after[1]).toBe(before[1])
+  expect(after[2].state).toEqual(state)
 })

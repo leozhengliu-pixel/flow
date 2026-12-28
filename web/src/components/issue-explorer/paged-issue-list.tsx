@@ -12,7 +12,7 @@ import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-colu
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
+import { currentIssueDisplay, currentWorkflow, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, offsetIndex, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
@@ -182,18 +182,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const staleKeys = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
   const dependencies = explorerRowDependencies(data, true)
-  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; history: unknown; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
+  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; states: BootstrapData['states']; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
     issue = currentIssueDisplay(issue, data)
     const index = explorerDataIndex(data), project = index.projectsById.get(issue.project?.id ?? ''), cycle = index.cyclesById.get(issue.cycleId ?? '')
-    const history = data.activities?.[issue.id]?.length ? data.states : undefined
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
-    if (cached && cached.history === history && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy &&
+    if (cached && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy &&
+      (cached.states === data.states || currentWorkflow(cached.row, issue, items, data)) &&
       (layout === 'board' && !rowProps.displayProperties?.has('timeInStatus') || currentStatusTime(cached.row)) &&
       dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
-    rowModels.current.set(issue, { dependencies, project, cycle, history, hierarchy, row })
+    rowModels.current.set(issue, { dependencies, project, cycle, states: data.states, hierarchy, row })
     return row
   }
   const renderedSignature = useRef(signature)
@@ -857,7 +857,7 @@ function PagedCard({ inputs, ...props }: React.ComponentProps<typeof IssueBoardC
   // The record and hierarchy cover edits. Directory changes only affect the fields shown on the card.
   const { issue, properties } = props
   const project = properties.has('project') && issue.project
-  return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties,
+  return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties, ...(issue.subIssues?.map(child => child.state) ?? []),
     ...(properties.has('labels') ? issue.labels ?? [] : []), properties.has('status') && issue.state, properties.has('cycle') && issue.cycleName,
     project && project.name, project && project.icon, project && project.color, properties.has('timeInStatus') && issue.timeInStatusMinutes != null && formatTimeInStatus(issue.timeInStatusMinutes),
     ...(properties.has('assignee') ? [issue.assignee?.name, issue.assignee?.avatarUrl, issue.delegate?.name, issue.delegate?.avatarUrl] : [])], () =>

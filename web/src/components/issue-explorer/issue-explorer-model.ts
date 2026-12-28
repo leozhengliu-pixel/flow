@@ -157,7 +157,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     canceledAt: issue.canceledAt,
     archivedAt: issue.archivedAt,
     parentId: issue.parentId,
-    ...issueHierarchyFields(issue, issues, issuesById),
+    ...issueHierarchyFields(issue, issues, issuesById, data),
     sortOrder: issue.sortOrder,
   }
 }
@@ -178,7 +178,7 @@ function resolveExplorerPullRequestLifecycle(
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
 export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, perRow ? undefined : data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
+  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -195,7 +195,7 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
 export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
   (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
   type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
-  let previous: { teams: BootstrapData['teams']; users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
+  let previous: { states: BootstrapData['states']; teams: BootstrapData['teams']; users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
@@ -228,13 +228,14 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable && !changedProjects.has(issue.project?.id ?? '') && !changedCycles.has(issue.cycleId ?? '') ? previous!.rows.get(issue.id) : undefined
-      const display = cached?.source === issue && previous!.teams === data.teams && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
-      const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
+      const sameStates = previous?.states === data.states
+      const display = cached?.source === issue && sameStates && previous!.teams === data.teams && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
+      const row = cached && cached.display === display && currentStatusTime(cached.row) && (sameStates || currentWorkflow(cached.row, issue, hierarchy, data)) ? cached.row : project(issue, hierarchy, data)
       rows.set(issue.id, { source: issue, display, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
-    previous = { teams: data.teams, users: data.users, labels: data.labels, dependencies, byId, rows }
+    previous = { states: data.states, teams: data.teams, users: data.users, labels: data.labels, dependencies, byId, rows }
     return result
   }
 }
@@ -307,6 +308,14 @@ function pushToArrayMap<T>(values: Map<string, T[]>, key: string, value: T) {
   values.set(key, current)
 }
 
+export function currentWorkflow(row: MyIssuesRowData, issue: Issue, hierarchy: Issue[], data: BootstrapData) {
+  if (data.activities?.[issue.id]?.length && JSON.stringify(issueStatusIntervals(issue, data)) !== JSON.stringify(row.statusIntervals)) return false
+  return !row.subIssues?.some(child => {
+    const source = issueIndex(hierarchy).get(child.id)
+    return !source || currentIssueDisplay(source, data).state !== child.state
+  })
+}
+
 export function currentStatusTime(row: MyIssuesRowData) {
   return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
@@ -342,7 +351,7 @@ function issueStatusIntervals(issue: Issue, data?: BootstrapData): NonNullable<M
   return intervals
 }
 
-export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issueIndex(issues)): Pick<MyIssuesRowData,'parent'|'ancestors'|'subIssueProgress'|'subIssues'> {
+export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issueIndex(issues), data?: BootstrapData): Pick<MyIssuesRowData,'parent'|'ancestors'|'subIssueProgress'|'subIssues'> {
   const ancestors: NonNullable<MyIssuesRowData['ancestors']> = []
   const seen = new Set<string>([issue.id])
   let parentId = issue.parentId
@@ -353,7 +362,8 @@ export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issue
     ancestors.push({id:parent.id,identifier:parent.identifier,title:parent.title})
     parentId = parent.parentId
   }
-  const children = (issue.subIssueIds??[]).map(id=>byId.get(id)).filter((item):item is Issue=>Boolean(item)&&!item!.archivedAt)
+  const children = (issue.subIssueIds ?? []).map(id => byId.get(id)).filter((item): item is Issue => !!item && !item.archivedAt)
+    .map(child => data ? currentIssueDisplay(child, data) : child)
   return {
     parent: ancestors[0],
     ancestors,
