@@ -256,6 +256,10 @@ func (s *server) routeWaitingStarts(lifetime context.Context) {
 // Only the first waiting event for each entity can run. While one waits
 // for room or a receiver retry, other entities can use the same worker.
 func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route func(context.Context, *routedEvent, bool) error) {
+	s.drainEventsWithClock(lifetime, queue, route, time.Now)
+}
+
+func (s *server) drainEventsWithClock(lifetime context.Context, queue *eventQueue, route func(context.Context, *routedEvent, bool) error, now func() time.Time) {
 	waiting, stop := context.WithCancel(context.WithoutCancel(lifetime))
 	defer stop()
 	defer context.AfterFunc(lifetime, func() { time.AfterFunc(waitingEventsDrain, stop) })()
@@ -271,13 +275,13 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		if lifetime.Err() != nil {
 			shutdown = nil
 		}
-		index, last, changed, next := s.nextEventLocked(queue, lifetime.Err() != nil, waiting.Err() != nil)
+		index, last, changed, next := s.nextEventLocked(queue, lifetime.Err() != nil, waiting.Err() != nil, now())
 		if index < 0 {
 			wake := queue.wake
 			q.mu.Unlock()
 			var ready <-chan time.Time
 			if !next.IsZero() {
-				ready = time.After(time.Until(next))
+				ready = time.After(next.Sub(now()))
 			}
 			select {
 			case <-wake:
@@ -313,15 +317,15 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 			if demand.Contended() {
 				e.demand = demand
 			}
-			e.readyAt = time.Now().Add(10 * time.Millisecond)
+			e.readyAt = now().Add(10 * time.Millisecond)
 			continue
 		}
 		if !last && errors.Is(err, store.ErrEventReceiversUnavailable) {
 			if e.retryUntil.IsZero() {
-				e.retryUntil = time.Now().Add(store.MetadataReadWait())
+				e.retryUntil = now().Add(store.MetadataReadWait())
 			}
 			e.demand = nil
-			e.readyAt = time.Now().Add(100 * time.Millisecond << e.failures)
+			e.readyAt = now().Add(100 * time.Millisecond << e.failures)
 			if e.readyAt.After(e.retryUntil) {
 				e.readyAt = e.retryUntil
 			}
@@ -348,11 +352,10 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 	}
 }
 
-func (s *server) nextEventLocked(queue *eventQueue, stopping, expired bool) (int, bool, <-chan struct{}, time.Time) {
+func (s *server) nextEventLocked(queue *eventQueue, stopping, expired bool, now time.Time) (int, bool, <-chan struct{}, time.Time) {
 	seen := make(map[string]bool)
 	var changed <-chan struct{}
 	var next time.Time
-	now := time.Now()
 	for i, e := range queue.events {
 		if e.start == nil {
 			key := e.entity()

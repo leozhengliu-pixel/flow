@@ -1142,6 +1142,7 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 			}
 			restore = sync.OnceFunc(restore)
 			defer restore()
+			now := time.Now()
 			attempts, passed := 0, false
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
@@ -1153,20 +1154,20 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 					attempts++
 				} else if args[0] == f.workspace && !passed {
 					passed = true
-					// A waiting event may retry after 10 ms, which a busy machine can use up.
-					if attempts != 1 && (mode == "too large" || attempts > 3) {
+					if attempts != 1 {
 						t.Errorf("first workspace made %d attempts before healthy one", attempts)
 					}
 					restore()
+					now = now.Add(10 * time.Millisecond)
 				}
 			})
 			logs := captureChatLogs(t)
-			f.peer.routeWaitingEvents(ctx)
+			f.peer.drainEventsWithClock(ctx, &q.eventQueue, f.peer.routeEvent, func() time.Time { return now })
 			if !passed || ctx.Err() != nil || !f.queued(t, hook, healthy.ID) {
 				t.Fatal("healthy workspace did not make progress")
 			}
 			drops := len(logs.records(t, "event routing incomplete"))
-			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts < 2 || drops != 0) {
+			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts != 2 || drops != 0) {
 				t.Fatalf("attempts=%d drops=%d", attempts, drops)
 			}
 		})
