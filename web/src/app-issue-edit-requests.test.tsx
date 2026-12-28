@@ -527,7 +527,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
-  expect(await measure('burst')).toEqual({ ...shared(10), ...(v2 && { [actions]: 10 }), ...((assigned || byPriority) && refresh(3)) })
+  expect(await measure('burst')).toEqual({ ...shared(10), ...(page === 'issue-v2' && { [actions]: 10 }), ...((assigned || byPriority) && refresh(3)) })
   expect(inboxUnread.state.count).toBe(unread())
   expect(disk.shadowWrites).toEqual([])
   if (journal) expect(disk.head()).toBe(head())
