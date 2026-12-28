@@ -7,71 +7,65 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Untouched issue titles follow renames while focused.
-- The Edit view dialog on an initiative shows the latest view name until you start typing.
+- A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
-- Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update.
+- Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
-- View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
+- Saved, project and initiative view names follow teammates’ renames until you start typing. Your edits stay in place until you save or cancel.
 - Person previews open from the keyboard again after a cancelled touch.
 - Project chat groups and settings follow the latest request when you refresh or switch providers.
 - Project details and Overview show renamed statuses and leads, including their accessible names.
 - Inbox notification times update while the page stays open.
-- Time in status updates each minute in Assigned, Cycle and saved lists.
+- Time in status updates each minute on visible rows in Assigned, Cycle and saved lists.
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
 - Person previews open after one mouse move in development builds.
-- Insights drills keep the status name returned with each issue until a newer workflow change arrives.
+- When you select an Insights bar, issue details keep the status name returned with each issue until a newer workflow change arrives.
 - Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
-- My Issues clears the split preview when an Insights drill can no longer show the selected issue.
+- My issues clears the split preview if access to the issues behind an Insights bar is refused.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
-- When an issue moves between groups in a list, its open property menu keeps your search and keyboard focus.
+- In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.
-- Document and project comments keep text you type while an earlier edit is saving.
 - Older issue activity shows other people’s changes even when you save or delete a comment during reconnect.
 - Reconnecting keeps saved replies and their open edits with the older issue comments they answer.
 - Tabbing back to an issue’s status restores the preview after a cancelled press or a switch to another window.
-- Escape keeps a clicked label group closed until you open it again or hover over it again.
+- If you click a label group and close it from the keyboard, it stays closed until you reopen it or hover over it again.
 - After Tab, Enter activates the focused filter or menu option. Arrow keys still let you choose a different row.
-- Enter activates the focused Create button in property menus and label groups even when search results remain.
-- After the last matching label disappears, Tab to Create and press Enter to create the workspace label.
+- In property menus and label groups, Enter activates the focused Create button even when matches remain or the last matching label disappears.
 - Cycle lists redraw fewer rows and closed menus as teammates edit issues on desktop and phone.
 - Assigned keeps unchanged rows in place when teammates edit other issues.
 - Inbox skips unchanged header controls during live edits while keeping unread counts and menu actions current.
 - People filters wait for hover or keyboard focus before preparing a profile preview.
-- Project Overview skips unchanged fields during live edits and keeps description drafts in place.
+- Project Overview skips unchanged fields and keeps description drafts in place during unrelated edits.
 - Project Issues keeps the property pickers in place when unrelated issues change.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
-- Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
+- Retrying an unchanged issue comment reuses its submission key, even after you start another comment or reopen the issue in the same tab.
 - Each failed comment keeps its own Retry action while you send other comments.
-- Comment edits made during a save stay open and use the confirmed version for the next save.
+- Issue, document and project comments keep edits you type during a save. The editor stays open and uses the confirmed version for your next save.
 - Replies and comments on selected text keep later typing when an earlier send finishes.
-- Status previews start a fresh history request after you leave both the preview and its menu.
+- Returning from the status menu to the preview keeps the same history request. Leaving both starts a fresh request on your next visit.
 - Back skips a full-page issue that closed automatically when it became unavailable.
 - Older issue activity refreshes in place after reconnecting and confirming access.
 - Open project and initiative updates and visible project update indicators refresh after reconnecting.
-- Document sharing marks people who can no longer be added and keeps the other selections and search text.
-- Document Owner menus offer active members and keep the current owner visible for removal.
+- The document Share dialog follows membership changes, marks unavailable recipients and keeps your other choices and search text. You can retry a failed lookup.
+- Document Owner menus update as membership changes, even while open in Team Documents. You can choose an active member or remove the current owner even if they are inactive.
 - Document sharing and inline mentions respect workspace suspensions when opening a document directly.
-- Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
+- After a reorder, the list keeps rows visible at the page break if the last page comes back short while the previous page is loading.
 - Saved views and other paged issue lists reuse unchanged visible rows during live refreshes.
-- Selected issues stay selected when a teammate moves another issue across a page boundary.
-- Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.
+- When a page boundary shifts, the list keeps selections on rows that remain on the same page and drops missing rows after checking the page again.
+- In a two-page group, lists and boards refill the last page after repeated moves from that page to the front.
 - Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.
-- Chat keeps ratings you add or remove while a new answer is arriving.
-- Inline review comments keep their text and selection while a diff reloads or is unavailable. Sending waits for the line to be confirmed.
+- Adding or removing a rating changes only that chat reply. Chat keeps your latest choice as a new answer arrives and leaves later replies visible.
+- Inline review comments keep their text and selection while the diff reloads or is unavailable. Sending waits for the current side and line to match. If the line disappears, you can copy or discard the draft.
 - Returning from older issue activity shows live comments again and keeps the draft you were typing.
 - Full issue pages and Triage close the discussion and clear its comments when access to current or older activity is refused.
-- Retrying an unchanged issue comment reuses its original send, even if you started typing another comment.
 - Issue activity keeps saved edits, reactions, resolutions and deletions when new comments arrive at the same time.
-- Closing the status menu returns to the issue preview without restarting its history request.
 - Returning to an initiative reuses unchanged project update indicators.
 - Owner and subscriber menus and @mentions reuse the workspace directory and offer Retry if a lookup fails.
-- The document Share dialog follows membership changes while open and lets you retry a failed lookup.
-- Escape in a label group returns the keyboard to the parent label search.
-- When the highlighted label disappears, Enter uses the next highlighted choice and never creates a label from a lost match.
+- Closing a label group from the keyboard returns focus to the parent label search.
+- When the highlighted label disappears, Enter selects the next highlighted match. Losing the last match does not create a label automatically.
 - Cancelling a label rename returns focus to its menu button. If the row disappears, focus moves to the name filter.
 - Long dashboard filters provide item positions while keeping each checkbox’s name and checked state.
 - Hovering or receiving a live selection no longer scrolls a menu away from the pointer between picks.
@@ -79,7 +73,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Property menus and issue filters keep your place when a teammate adds or removes choices.
 - Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
 - Typing in a document keeps unchanged comment cards in place as their anchors follow edits.
-- Long label, project and milestone menus open faster by rendering only nearby choices and keeping keyboard selections in view.
+- Long label, project and milestone menus open with just the nearby choices. You can still search every name and reach every choice with the keyboard. The highlighted choice scrolls into view.
 - Dashboard filters show long lists a screenful at a time and keep checked people and labels selected as you scroll.
 - Long issue filter menus show a screenful of choices at a time while searching every name and keeping issue counts visible.
 - Searching for teams in the workspace directory and Settings skips rows that stay the same.
@@ -87,12 +81,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Searching Settings keeps the issue template list in place as you type.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
-- Issue lists size the identifier column when rows first appear after loading, an error or an empty result.
+- Issue lists size the identifier column when rows first appear after loading, an error or an empty result. Paged lists do this without redrawing the first page.
 - Triage, Pulse and issue comments show members’ current names and profile pictures.
-- Rating a chat reply updates only that reply and keeps your latest choice, including when you remove a rating.
 - When the focused Trash entry disappears, keyboard focus moves to the next action, the previous action or the active tab.
 - Recently deleted lists print every entry and return to your place after printing.
-- Reviews check the current side and line before sending a comment and let you copy or discard a draft when its line disappears.
 - A comment appears once when its saved copy reaches the timeline while the post is still sending.
 - Switching previews keeps comments being sent and preserves activity dates and status changes in the list.
 - Reopening a preview refreshes comments that changed while it was closed or opening.
@@ -101,36 +93,31 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue previews show comments and activity on the first visit, with a loading message and a retry button if the read fails.
 - Insights shows Loading and pauses issue selection while a relative date filter updates.
 - Insights clears removed issues immediately and lets a queued refresh finish during a burst of removals.
-- Long rolling Insights reads enable export between completed updates.
-- Clearing an Insights selection keeps the table sort and reuses the issues already loaded.
-- Insights checks the workspace identity before counting issues after a workspace address change.
+- After a rolling date refresh finishes, you can export CSV or copy Markdown until the next refresh starts.
+- Insights keeps the table sort when you select a bar and when you clear it. Clearing the selection reuses the issues already loaded.
+- Insights checks the workspace ID inside the snapshot used for chart counts.
 - Insights applies the same filter limit as the issue list when a label narrows the search.
-- Insights keeps table sorting while loading the issues behind a bar.
-- Insights combines edits, revisions and rolling filter updates into one refresh at a time.
 - A selected Insights bar keeps the issue list and CSV scoped while rows load or a read fails.
 - Insights regroups counts when workflow names or team order change.
-- Insights reads chart counts and workflow names together on current servers.
-- Insights can count issues by status, status type or priority in one request and load matching issues when you select a bar.
+- For supported charts, Insights gets counts and workflow names from the same snapshot in one request. You can count by status, status type or priority and select a bar to load matching issues.
 - Insights clears results when access is lost and refreshes after changes to related records.
 - Rolling Insights filters update on wake and let long reads finish across minute boundaries.
 - Trash renders long lists a screenful at a time and keeps focused controls and open menus in place while you scroll.
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.
 - Pulse skips unchanged posts while you scroll, receive updates or write a reply.
-- Lists and boards combine repeated checks during teammates’ edits and recheck totals when issues leave a partially loaded view.
+- Paged issue lists and boards combine refreshes during bursts of teammate edits and recheck totals when issues leave a partially loaded view.
 - Issue lists and boards show teammates’ changes to loaded rows and menus while group counts refresh.
 - Issue activity skips unchanged threads and history rows when a comment or reaction arrives.
 - Initiative rows show current owners, project leads and statuses. ArrowDown opens a focused roadmap status menu.
-- Rating an earlier chat reply keeps newer turns visible.
 - Chat replies beginning with lettered or Roman numeral list markers display as ordered lists.
 - Opening the agent panel on the same diff keeps your comment without a discard prompt.
 - If a file leaves a review, you can copy or discard your unsent comment beside its original path.
 - Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
 - Inbox keeps unsent line comments with their reviews across tabs and notifications, and asks before leaving with drafts.
-- Issue lists update elapsed status minutes when the view displays or sorts by them.
+- Issue lists skip checking elapsed status minutes when the view neither shows nor sorts by time in status.
 - Display options load on first interaction with the current view settings.
 - Refreshing issue access clears the previous rows in one update.
-- Paged issue lists size the identifier column without redrawing the first page.
 - Sidebar issue shortcuts load when you interact with the link.
 - Breadcrumb hints load on first interaction and follow the current link.
 - Confirmation dialogs wait for the first request before loading their controls.
@@ -139,14 +126,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue labels load their previews when you interact with the badge.
 - Issue rows load their context menus on first interaction.
 - Issue lists skip redrawing unchanged rows when only their action handlers change.
-- Connecting to a workspace with no other viewers skips redundant presence updates.
+- When you first connect to a workspace with no other viewers, Flow skips a redundant presence update.
 - Issue lists keep the toolbar in place while waiting for the first page.
 - Release and loop lists skip redrawing unchanged rows when fresh data arrives.
 - Split view reuses cycle progress as you move between issues on the same team.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.
-- Inline review comments no longer redraw every file as you type, and Flow asks before discarding a draft.
+- Typing an inline review comment no longer redraws every file.
 - Long chats skip redrawing unchanged messages when you open a conversation, send a message or receive a reply.
 - Customers and Views load row menus on first use, and choosing an owner keeps the directory open.
 - Scrolling Views keeps unchanged rows in place and avoids loading extra rows below the screen.
@@ -156,21 +143,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Initiative roadmaps reuse unchanged project controls when you scroll, zoom or drag dates.
 - Issue status previews refresh their history when the issue changes.
 - Sub-issue previews and completion counts follow workflow changes on lists and boards.
-- Triage updates the queue, title and sidebar count when snoozes end or you return to the tab.
-- Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move or overlap across pages.
+- Triage refreshes the queue, title and sidebar count when snoozes expire or you return to the tab. Counts reflect team moves and finish updating during busy periods. Triage still groups teammate updates after your own edits.
+- Issue lists and boards keep keyboard focus and open property menus on the same issue when rows reorder or overlap across pages within a group.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
 - Issue lists wait until you open a picker or filter to prepare its choices.
 - My issues shows the current Insights row if its updated preview cannot load.
 - Page Up follows the visible rows in short label menus.
 - Cycle charts refresh promptly when you change the dates during live edits.
-- My issues previews follow refreshed Insights results and close when the issue is removed or unavailable.
+- My issues updates the preview with the latest Insights result and clears it if the issue leaves the results or you lose access to its details.
 - When you start a second issue while the first is saving, the second issue and its attachments stay open.
 - Inbox checks for changes to visible notifications when issue sharing changes.
-- Project totals, cycle charts, presence and Inbox check pending changes when you switch back to the tab.
+- Presence checks catch up on pending changes when you return to the tab.
 - Workspace guidance, label names and descriptions keep your edits when someone else saves a change.
 - Team agent guidance keeps your unsaved edits and asks before leaving when someone else saves a change.
 - Typing in Search keeps unchanged filter and display menus in place.
-- The workspace skips a redraw when a presence check again finds no other viewers.
+- Later presence checks skip a redraw when the viewer list stays empty.
 - Moving through the Inbox with arrow keys redraws only the notifications that change.
 - Rich text editors wait for the first text selection before rendering formatting controls.
 - Opening a project, a new document from an issue or a new release pipeline skips an extra redraw of the previous page.
@@ -179,19 +166,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - An open Inbox combines first-page checks during busy periods and keeps your own changes immediate.
 - Project totals combine updates from other people and catch up when the tab becomes visible.
 - Issue property tooltips follow quick focus changes and open promptly when you move between controls.
-- Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
-- Time in status updates on visible board cards and catches up when you return to the tab.
-- Issue boards and lists keep names, avatars and colours current when a teammate makes changes while a page loads.
+- Time in status updates every minute on visible board cards and catches up when you return to the tab.
+- Issue boards and lists keep changes to names, avatars and colours that arrive while a page loads.
 - Issue boards show the first card sooner and keep existing card properties and the Display menu from redrawing when another column loads.
 - Issue lists load and scroll with less work by preparing property menus when you first use them.
 - Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
 - Long label menus scroll to the highlighted label when you use the keyboard.
 - In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
 - The sidebar redraws less often during startup, presence updates and live issue edits.
-- Issue lists refresh renamed projects, cycles and open picker choices while keeping unrelated rows in place.
-- Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
+- Issue lists update renamed cycles and open picker choices without redrawing unrelated rows.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
-- Time in status updates every minute on visible board cards.
 - In My issues, split view opens the selected Insights result even when it is outside the loaded pages.
 - The My activity date stays visible when you open issues from an Insights chart.
 - Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
@@ -213,11 +197,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
-- Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
-- Cmd+K opens the workspace command menu in Settings.
-- New issue keeps your edits and attachments when you retry a failed page load.
 - Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
-- Dismissing the Save to drafts prompt with Escape or a click outside returns focus to the previous issue control.
+- Dismissing the Save to drafts prompt from the keyboard or by clicking outside returns focus to the previous issue control.
 - Cmd+K and Ctrl+K open the workspace command menu in Settings. The menu closes when you navigate away.
 - New issue keeps your edits and attachments through a page retry, even when New project opens over it.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
@@ -229,7 +210,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Insights combines issue edits and project renames during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
+- Insights groups issue edits, project renames, list revisions and rolling filter updates into one refresh at a time. Retry starts one fresh read. Ending the session clears the chart.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.
@@ -238,7 +219,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A new issue opened from a customer dialog takes focus above the customer draft.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Agent Undo and Restore report a conflict when team settings would change the requested estimate or cycle.
-- Issue boards, lists, and details show current label, project, status, and assignee names as they change.
+- Issue boards, lists and details show the latest label, project, status and assignee names after a rename.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.
@@ -287,7 +268,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Editing a template issue keeps its saved estimate when the team scale has changed.
 - Bulk menus keep your search and highlighted choice as options change. Clearing labels, projects or assignees requires an explicit choice.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
-- Long project and label menus open faster and keep every option available for search and keyboard navigation.
 - While the filter menu is open, list updates reuse choices for inactive fields.
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
@@ -477,7 +457,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
-- Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Meeting changes and joining a workspace by invitation usually skip unrelated issues and comments.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
 - Welcome messages, onboarding announcements and coding approval notices skip unrelated issues and comments.
@@ -2391,7 +2370,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.
-- Team Documents updates owner choices as soon as workspace membership changes, even with the menu open.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
 - Let the integration retry admission test reach its rollback check on loaded CI runners.
