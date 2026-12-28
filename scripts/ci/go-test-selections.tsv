@@ -2852,6 +2852,7 @@ dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
 dialect	./internal/store	TestCycleHistoryConcurrentCreation
 dialect	./internal/store	TestCycleHistoryFreshWorkspace
 dialect	./internal/store	TestCycleHistoryKeyReuse
+dialect	./internal/store	TestCycleRolloverWork
 dialect	./internal/store	TestCycleScheduleIssueLockOrder
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle

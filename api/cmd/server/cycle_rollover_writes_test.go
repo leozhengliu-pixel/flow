@@ -307,7 +307,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 }
 
 func TestCycleRolloverWrites(t *testing.T) {
-	for _, n := range []int{1, 10, 100, 101, 501, 1000} {
+	for _, n := range []int{1, 10, 100, 101, 300, 501, 1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) { checkRolloverWrites(t, n) })
 	}
 	for _, keys := range []int{127, 128, 129} {
