@@ -130,8 +130,11 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		return nil
 	}
 	const from = " FROM workspace_metadata_records"
-	filter := ` WHERE workspace_key=? AND field='agentSessions' AND ` +
-		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
+	const scope = ` WHERE workspace_key=? AND field='agentSessions' AND `
+	visible := func(user, deleted string) string {
+		return scope + s.metadataRecordKeyEquals("COALESCE("+user+",'')", "?") + " AND " + deleted + " IS NULL"
+	}
+	filter := visible(s.jsonText("data", "userId"), s.jsonText("data", "deletedAt"))
 	args := []any{workspace, ownerID}
 	where, order := from+filter, " ORDER BY collection_order,record_key"
 	projection, keyColumn := "data", ""
@@ -140,19 +143,40 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	var positions map[string]int
 	if after != nil {
 		projection = fmt.Sprintf("CASE WHEN %s<=%d THEN data ELSE %s END", work.byteLength("data"), defaultAgentOffloadBytes, recordWithoutFieldsSQL(s.dialect, []string{"messages", "feedback"}))
-		stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
+		updated, length := s.jsonText("data", "updatedAt"), work.byteLength(projection)
+		switch s.dialect {
+		case "mysql":
+			// Read all three paths in one parse. Keep JSON values until the
+			// same unquoting and null checks as the payload lookup.
+			where = from + ` JOIN JSON_TABLE(CONVERT(data USING utf8mb4),'$' COLUMNS (
+				owner_id JSON PATH '$.userId' ERROR ON ERROR,
+				removed JSON PATH '$.deletedAt' ERROR ON ERROR,
+				changed JSON PATH '$.updatedAt' ERROR ON ERROR)) chat ON TRUE` +
+				visible(mysqlSearchJSONText("chat.owner_id"), mysqlSearchJSONText("chat.removed"))
+			updated = mysqlSearchJSONText("chat.changed")
+		case "postgres":
+			// Keep the lateral decode and the live row projection separate
+			// from the cursor so neither gets expanded at each reference.
+			projected := strings.Replace(length, "flow_utf8(data)::jsonb", "doc", 1)
+			where = ` FROM (SELECT record_key, doc->>'updatedAt' AS changed, ` + projected + ` AS projected_bytes` + from +
+				` CROSS JOIN LATERAL (SELECT flow_utf8(data)::jsonb AS doc OFFSET 0) parsed` +
+				visible("(doc->>'userId')", "(doc->>'deletedAt')") + ` OFFSET 0) live WHERE TRUE`
+			updated, length = "live.changed", "live.projected_bytes"
+		}
+		stamp := s.timestampTextKey(updated)
 		if after.ID != "" {
 			where += " AND (" + stamp + ",record_key)<(?,?)"
 			args = append(args, formatStoredTime(after.UpdatedAt), after.ID)
 		}
-		order = " ORDER BY " + stamp + " DESC,record_key DESC"
+		order = " ORDER BY stamp_key DESC,record_key DESC"
 		table, key := from, "record_key"
 		if s.dialect == "sqlite" {
 			// Keep TEXT and BLOB keys distinct and avoid a workspace index scan.
 			table, key = from+" NOT INDEXED", "rowid"
+			order = " ORDER BY " + stamp + " DESC,record_key DESC"
 		}
 		keyColumn = "," + key
-		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + key + " AS page_key," + work.byteLength(projection) + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
+		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + key + " AS page_key," + length + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
 		sizes = fmt.Sprintf(`SELECT page_key,CASE WHEN SUM(8*n+4096) OVER w <= %d AND ROW_NUMBER() OVER w <= %d THEN n END AS bytes_used
 			FROM (%s) recent WINDOW w AS (ORDER BY stamp_key DESC,record_key DESC)
 			ORDER BY stamp_key DESC,record_key DESC`, min(metadataWorkBytes(), s.metadataRecordWorkLimit())-(64<<10), AgentHistoryPageSize, sizes)
