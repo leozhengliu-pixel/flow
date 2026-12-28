@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { I18nProvider } from '@/i18n/i18n'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 import { MenuFilter } from './menu-filter'
@@ -42,4 +43,15 @@ it('keeps filter input focused when the menu container tries to reclaim focus on
   await user.type(filter, 'zzzz')
   menu.focus()
   expect(filter).toHaveFocus()
+})
+
+it('keeps menu filter focus during composition', () => {
+  render(<I18nProvider><div role="menu"><MenuFilter/><button role="menuitem">Status</button></div></I18nProvider>)
+  const input = screen.getByRole('textbox')
+  input.focus()
+  fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+  fireEvent.keyDown(input, { key: 'ArrowUp', keyCode: 229 })
+  expect(input).toHaveFocus()
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(screen.getByRole('menuitem')).toHaveFocus()
 })

@@ -39,3 +39,20 @@ it('offers creating a workspace label when the search has no match', async () =>
   expect(created).toHaveBeenCalledWith('test')
   expect(selected).not.toHaveBeenCalled()
 })
+
+it('preserves the active menu item and ignores digit shortcuts during composition', async () => {
+  const selected = vi.fn()
+  const options = [{ id: 'one', label: 'Alpha', shortcut: '1' }, { id: 'two', label: 'Beta', shortcut: '2' }]
+  render(<I18nProvider><DropdownMenu.Root defaultOpen><DropdownMenu.Trigger>Teams</DropdownMenu.Trigger>
+    <DropdownMenu.Content><SearchableMenuItems options={options} renderOption={option => option.label} onSelect={selected}/></DropdownMenu.Content>
+  </DropdownMenu.Root></I18nProvider>)
+  const input = screen.getByRole('textbox')
+  await waitFor(() => expect(input).toHaveFocus())
+  fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+  expect(input).toHaveAttribute('aria-activedescendant', screen.getByText('Alpha').id)
+  fireEvent.keyDown(input, { key: '2', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  expect(selected).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: '2' })
+  expect(selected).toHaveBeenCalledExactlyOnceWith(options[1])
+})

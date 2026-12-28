@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -58,6 +58,17 @@ describe('ColorSwatchPicker', () => {
     await user.click(screen.getByRole('button', { name: 'Set custom color' }))
     expect(screen.getByRole('textbox', { name: 'HEX color' })).toHaveValue('#bb87fc')
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the typed color uncommitted during composition', () => {
+    const change = vi.fn()
+    render(<I18nProvider><Harness initial="#bb87fc" onChange={change}/></I18nProvider>)
+    const input = screen.getByRole('textbox', { name: 'HEX color' })
+    fireEvent.change(input, { target: { value: '123' } })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(change).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(change).toHaveBeenCalledWith('#112233', 'custom')
   })
 
   it('commits a typed HEX colour on Enter, and a 3-digit colour expands', async () => {

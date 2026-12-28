@@ -115,6 +115,21 @@ describe('DateFilterDialog', () => {
     return { onApply, dialog: screen.getByRole('dialog') }
   }
 
+  it('keeps the date preview open on Escape and Enter during composition', () => {
+    const onClose = vi.fn()
+    const { onApply, dialog } = open({ onClose })
+    const input = within(dialog).getByRole('textbox')
+    fireEvent.change(input, { target: { value: '2027 年第 4 季度' } })
+    expect(fireEvent.keyDown(input, { key: 'Escape', isComposing: true })).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onApply).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onApply).toHaveBeenCalledExactlyOnceWith('2027-Q4', 'within')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('applies a period cell at once', () => {
     const { onApply, dialog } = open()
     expect(within(dialog).getByRole('tab', { name: 'Quarter' })).toHaveAttribute('aria-selected', 'true')

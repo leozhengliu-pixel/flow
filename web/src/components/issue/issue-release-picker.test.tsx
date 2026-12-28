@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -20,6 +20,16 @@ function setup(pipelines: ReleasePipeline[], releases: Release[]) {
 beforeEach(() => {
   localStorage.setItem('flow:locale', 'en-US')
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
+it('keeps the release highlight during composition', async () => {
+  setup([pipeline(1)], ['One', 'Two'].map(id => ({ ...release(id, 'pipe-1'), issueIds: [] })))
+  await userEvent.click(screen.getByRole('button', { name: 'Set release' }))
+  const input = screen.getByRole('searchbox')
+  fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+  expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Release One')
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Release Two')
 })
 
 it('keeps the keyboard highlight through reordering and resets it for removal, search and reopening', async () => {

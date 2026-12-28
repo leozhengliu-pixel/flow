@@ -215,6 +215,20 @@ describe("Coding sessions settings page", () => {
     expect(createCodingEnvironment).not.toHaveBeenCalled();
   });
 
+  it("keeps the repository search focused during composition", async () => {
+    const user = userEvent.setup();
+    renderCodingSettings();
+    await user.click(await screen.findByRole("button", { name: "New environment" }));
+    const first = await screen.findByRole("button", { name: "acme/web" });
+    const input = screen.getByLabelText("Search repositories");
+    fireEvent.keyDown(input, { key: "ArrowDown", keyCode: 229 });
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(createCodingEnvironment).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(first).toHaveFocus();
+  });
+
   it("searches repositories from the popover and picks with Enter", async () => {
     const user = userEvent.setup();
     vi.mocked(createCodingEnvironment).mockResolvedValue(makeEnvironment({ id: "env-web" }));
