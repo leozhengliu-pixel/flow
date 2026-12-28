@@ -1,3 +1,5 @@
+import * as header from '@/components/content-view'
+import * as filter from '@/components/my-issues/my-issues-filter-menu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -90,4 +92,31 @@ it.each(pages)('ticks only the visible status time in %s and keeps its picker us
     fireEvent.click(within(time.closest<HTMLElement>('[data-issue-row-id]')!).getByLabelText(/Change status/))
     expect(await screen.findByRole('option', { name: /Done/ })).toBeVisible()
   } finally { vi.useRealTimers() }
+})
+
+it('keeps cycle controls idle and follows renamed cycles on the first menu selection', async () => {
+  const crumbs = vi.spyOn(header, 'ContentViewHeaderBreadcrumb')
+  const menu = vi.spyOn(filter, 'MyIssuesFilterMenu')
+  const data = mentionFixture({ teamMembers: [], favorites: [], issues: [], issueSlas: [], teamSettings: {} })
+  const cycle = data.cycles[0]
+  const page = (snapshot: BootstrapData, navigate = vi.fn()) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <CycleDetailPage data={snapshot} cycle={cycle} team={snapshot.teams[0]} onUpdateIssue={vi.fn()} onBack={vi.fn()}
+      onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={navigate}/>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const view = render(page(data))
+  expect(crumbs).toHaveBeenCalled()
+  expect(menu).toHaveBeenCalled()
+  crumbs.mockClear()
+  menu.mockClear()
+  view.rerender(page({ ...data, issues: [makeIssue({ title: 'Remote edit' })] }))
+  expect.soft(crumbs).not.toHaveBeenCalled()
+  expect.soft(menu).not.toHaveBeenCalled()
+  const next = { ...cycle, id: 'next', number: 72, name: 'Renamed cycle' }
+  const changed = { ...data, cycles: [cycle, next] }
+  const navigate = vi.fn()
+  view.rerender(page(changed))
+  view.rerender(page(changed, navigate))
+  fireEvent.click(screen.getByRole('button', { name: 'Open cycle' }))
+  fireEvent.click(await screen.findByRole('option', { name: /Renamed cycle/ }))
+  expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
