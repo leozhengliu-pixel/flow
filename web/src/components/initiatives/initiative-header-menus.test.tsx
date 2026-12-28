@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -87,4 +88,29 @@ it('renders the new project shortcut in Chinese', async ({ onTestFinished }) => 
   render(<I18nProvider><AddProjectMenu initiative={initiative} projects={[]} onCreateNew={vi.fn()} onUpdate={vi.fn()}/></I18nProvider>)
   await userEvent.setup().click(screen.getByRole('button', { name: '添加项目' }))
   expect(screen.getByText('N 然后 P')).toBeVisible()
+})
+
+it('keeps the sub-initiative draft on Escape before priority search takes focus', async () => {
+  const user = userEvent.setup()
+  renderMenu()
+  await user.click(screen.getByRole('button', { name: 'Initiative actions' }))
+  await user.click(screen.getByRole('menuitem', { name: /Sub-initiatives/ }))
+  await user.click(await screen.findByRole('menuitem', { name: /Create new…/ }))
+  const name = await screen.findByRole('textbox', { name: 'Initiative name' })
+  await user.type(name, 'Child draft')
+  const priority = screen.getByRole('combobox', { name: 'Change priority' })
+  await user.keyboard('{Tab}{Tab}{Tab}')
+  expect(priority).toHaveFocus()
+  const nextFrame = controlAnimationFrames()
+  await user.keyboard('{ArrowDown}')
+  expect(priority).toHaveAttribute('aria-expanded', 'true')
+  expect(priority).toHaveFocus()
+  await user.keyboard('{Escape}')
+  nextFrame()
+  expect(name).toBeInTheDocument()
+  expect(name).toHaveValue('Child draft')
+  expect(priority).toHaveAttribute('aria-expanded', 'false')
+  expect(priority).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(name).not.toBeInTheDocument()
 })
