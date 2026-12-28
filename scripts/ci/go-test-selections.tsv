@@ -1181,6 +1181,7 @@ dialect	./cmd/server	TestKeyUseDuringWriteSQLiteLock
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAcrossReferenceBatches
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
+dialect	./cmd/server	TestLabelDeletionCatalogStatements
 dialect	./cmd/server	TestLabelDeletionCost
 dialect	./cmd/server	TestLabelDeletionDifferential
 dialect	./cmd/server	TestLabelDeletionEscapedIDs
@@ -3644,6 +3645,7 @@ dialect	./internal/store	TestKeyedIssueCreateBeginOutage
 dialect	./internal/store	TestLabelDeletionAuthorizationPanicReleasesSlot
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
+dialect	./internal/store	TestLabelDeletionCatalogDifferential
 dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder

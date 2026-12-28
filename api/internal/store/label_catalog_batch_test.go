@@ -1,0 +1,162 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+func TestLabelDeletionCatalogDifferential(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace
+	const remove = "catalog-remove"
+	const count = 145
+	seed := projectFixtureTx(t, f)
+	journalScalePut(t, seed, ws.URLKey, "labels", remove, domain.IssueLabel{ID: remove, Name: remove, Scope: "Workspace", ResourceType: "issue"})
+	for i := range count {
+		id := fmt.Sprintf("catalog-project-%03d", i)
+		p := domain.Project{ID: id, SlugID: id, Name: id, LabelIDs: []string{remove, "keep", "keep"}, TeamIDs: []string{f.data.Teams[0].ID}}
+		switch i {
+		case 15:
+			p.Name = strings.Repeat("x", metadataSummaryMaxBytes+1)
+		case 42:
+			for j := range 150 {
+				p.MemberIDs = append(p.MemberIDs, fmt.Sprintf("member-%03d", j))
+			}
+		case 128:
+			p.Description = strings.Repeat("y", 8192)
+		}
+		journalScalePut(t, seed, ws.URLKey, "projects", id, p)
+	}
+	if err := seed.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	scaleFinish(t, f.SQLiteStore, ws.URLKey, "projects")
+	// One old omission clears. The oversized name remains omitted.
+	for _, q := range []string{
+		"UPDATE metadata_catalog SET omitted=1 WHERE workspace_key=? AND field='projects' AND record_key='catalog-project-016'",
+		"UPDATE metadata_catalog_collections SET omissions=2 WHERE workspace_key=? AND field='projects'",
+	} {
+		if _, err := f.db.ExecContext(t.Context(), q, ws.URLKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := func(tx *sqlTx) [][][]string {
+		return [][][]string{
+			noticeResultRows(t, tx, ws.URLKey, "SELECT * FROM metadata_catalog WHERE workspace_key=? ORDER BY field,record_key"),
+			noticeResultRows(t, tx, ws.URLKey, "SELECT * FROM metadata_catalog_relations WHERE workspace_key=? ORDER BY field,record_key,relation,value_hash"),
+			noticeResultRows(t, tx, ws.URLKey, "SELECT field,last_record_key,started,phase,omissions,digest FROM metadata_catalog_collections WHERE workspace_key=? ORDER BY field"),
+			noticeResultRows(t, tx, ws.URLKey, "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? ORDER BY field,record_key"),
+			noticeResultRows(t, tx, ws.URLKey, "SELECT field,record_key,version,deleted FROM record_versions WHERE workspace_key=? ORDER BY field,record_key"),
+		}
+	}
+	preimage := func() [][][]string {
+		tx := projectFixtureTx(t, f)
+		defer tx.Rollback()
+		return append(snapshot(tx), noticeResultRows(t, tx, ws.URLKey, "SELECT field,revision FROM metadata_catalog_collections WHERE workspace_key=? ORDER BY field"))
+	}
+	before, head := preimage(), scaleHead(t, f)
+	type result struct {
+		rows   [][][]string
+		change CommittedChange
+		bytes  int
+	}
+	var point result
+	modes := []string{"point", "group", "hook", "repair", "budget"}
+	if f.dialect == "mysql" {
+		modes = append(modes, "packet")
+	}
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			var groups, singles, packets, hooks int
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if q == "SELECT @@SESSION.max_allowed_packet" {
+					packets++
+				}
+				if strings.HasPrefix(q, metadataCatalogInsert) && args[1] == "projects" {
+					if len(args) == 11 {
+						singles++
+					} else {
+						groups++
+					}
+				}
+			})
+			if mode == "point" {
+				ctx = WithPointCascadeForTesting(ctx)
+			}
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			event, changes, job, err := f.labelDeletionWrite(ctx, tx, ws.URLKey, "label.deleted", remove, false, removeTestLabel(remove), nil, nil)
+			if err != nil || len(changes["projects"]) != count || job == nil {
+				t.Fatalf("changed %d projects: %v", len(changes["projects"]), err)
+			}
+			if err := insertLabelDeletionEvent(ctx, tx, event, ws.URLKey, ws.ID, job); err != nil {
+				t.Fatal(err)
+			}
+			start := tx.writtenBytes
+			switch mode {
+			case "packet":
+				tx.importPacket = 16 << 10
+			case "hook":
+				f.setRecordJournalCommitHook(func(_ context.Context, _ *sqlTx, _ string, d []RecordDelta) error { hooks += len(d); return nil })
+				defer f.setRecordJournalCommitHook(nil)
+			case "repair":
+				tx.journalRepair = true
+			case "budget":
+				tx.maxTransactionBytes = start + 32<<10
+				if err := tx.flushRecordJournal(); err != nil {
+					t.Fatal(err)
+				}
+				left := noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")
+				if groups != 0 || singles == 0 || len(left) != count+1 || tx.writtenBytes != start {
+					t.Fatalf("budget: groups=%d singles=%d dirty=%d charge=%d", groups, singles, len(left), tx.writtenBytes-start)
+				}
+				return
+			}
+			stop := errors.New("stop after catalog writes")
+			var got result
+			err = tx.commitChecked(nil, func() error {
+				got.rows, got.bytes = snapshot(tx), tx.writtenBytes-start
+				_, revision, omissions, err := f.catalogPageStamp(ctx, tx, ws.URLKey, "projects")
+				if err != nil || revision != tx.journalToken || omissions != 1 {
+					t.Fatalf("project checkpoint: omissions=%d: %v", omissions, err)
+				}
+				var raw []byte
+				if err := tx.QueryRowContext(ctx, "SELECT j.payload FROM record_journal j JOIN record_journal_events e ON e.journal_id=j.id WHERE e.event_id=?", event.ID).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &got.change); err != nil {
+					t.Fatal(err)
+				}
+				got.change.TxID = ""
+				return stop
+			})
+			if !errors.Is(err, stop) || !reflect.DeepEqual(preimage(), before) || head != scaleHead(t, f) {
+				t.Fatalf("rollback changed the preimage or journal: %v", err)
+			}
+			if mode == "group" {
+				if groups == 0 || f.dialect == "mysql" && packets != 1 {
+					t.Fatalf("groups=%d packet reads=%d", groups, packets)
+				}
+			} else if groups != 0 || singles != count || mode == "hook" && hooks != count+1 {
+				t.Fatalf("groups=%d singles=%d hooks=%d", groups, singles, hooks)
+			}
+			if mode == "point" {
+				point = got
+			} else if !reflect.DeepEqual(got.rows, point.rows) ||
+				mode != "repair" && !reflect.DeepEqual(got.change, point.change) ||
+				(mode == "group" || mode == "packet") && got.bytes != point.bytes {
+				t.Fatalf("catalog, journal or charge differs from single writes: bytes=%d want %d", got.bytes, point.bytes)
+			}
+		})
+	}
+}
