@@ -5771,24 +5771,30 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "current": conflict.Current, "staleIds": conflict.StaleIDs})
 		return
 	}
-	if err == nil {
+	saved := err == nil
+	if saved {
+		s.queueNotificationEmails(workspaceKey(r))
 		// The response is the list of the batch's issues; the other issues the
 		// batch changed ride on its first one.
 		if len(updated) > 0 {
 			updated[0].AffectedIssues = affected
 		}
-	}
-	if err == nil {
-		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
-	}
-	if err == nil && editSet {
-		editQuery.Workspace = workspaceKey(r)
-		updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, editQuery, updated)
-		if err == nil && !s.authDisabled {
-			err = s.validateResourceReadAccess(r, editors.views[0])
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+		defer cancel()
+		if err = s.store.HideDeletedIssueLabels(readCtx, workspaceKey(r), updated); err == nil && editSet {
+			r = r.WithContext(readCtx)
+			editQuery.Workspace = workspaceKey(r)
+			updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, editQuery, updated)
+			if err == nil && !s.authDisabled {
+				err = s.validateResourceReadAccess(r, editors.views[0])
+			}
 		}
 	}
-	respondMutation(w, err, http.StatusOK, updated)
+	if saved && err != nil {
+		writeUnconfirmed(w, err)
+	} else {
+		respondMutation(w, err, http.StatusOK, updated)
+	}
 	if postCommit.BatchID != "" {
 		event := domain.DomainEvent{ID: postCommit.BatchID, Type: map[bool]string{true: "issue.updated", false: "issue.batch_updated"}[postCommit.BatchLoops], AggregateID: postCommit.BatchID, ActorID: authUser(r).ID}
 		batch := &routedEvent{workspace: workspaceKey(r), workspaceID: postCommit.BatchWorkspace, event: event, step: 3, bulk: postCommit.BatchChanges, bulkBytes: store.MaxBulkTriggerBytes - postCommit.BatchRemaining}
@@ -5798,9 +5804,6 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		if postCommit.BatchRemaining < 0 || len(batch.bulk) > 0 && !s.waitForRoom(batch) {
 			log.Printf("Bulk loop dispatch unavailable for event %s at the memory limit", event.ID)
 		}
-	}
-	if err == nil {
-		s.queueNotificationEmails(workspaceKey(r))
 	}
 }
 
