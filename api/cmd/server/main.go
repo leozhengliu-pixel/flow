@@ -4545,7 +4545,6 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 			return err
 		}
 		updates := data.InitiativeUpdates[id]
-		sortInitiativeUpdates(updates)
 		index := slices.IndexFunc(updates, func(item domain.InitiativeUpdate) bool { return item.ID == updateID })
 		if index < 0 {
 			return errNotFound
@@ -4553,13 +4552,16 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
+		source := pulseHealthSource(initiative.UpdatedAt, updates[0].EditedAt, len(updates), func(i int) time.Time { return updates[i].CreatedAt })
+		suppliedHealth := source == index && updates[index].Health == initiative.Health
 		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil
 		payload.Child.Entity = removed
 		updates = slices.Delete(updates, index, index+1)
+		sortInitiativeUpdates(updates)
 		data.InitiativeUpdates[id] = updates
-		if index != 0 {
+		if !suppliedHealth {
 			return nil
 		}
 		if len(updates) > 0 {
@@ -5195,7 +5197,6 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		updates := data.ProjectUpdates[projectID]
-		sortProjectUpdates(updates)
 		index := slices.IndexFunc(updates, func(update domain.ProjectUpdate) bool { return update.ID == updateID })
 		if index < 0 {
 			return errNotFound
@@ -5203,13 +5204,16 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
+		source := pulseHealthSource(project.UpdatedAt, updates[0].EditedAt, len(updates), func(i int) time.Time { return updates[i].CreatedAt })
+		suppliedHealth := source == index && updates[index].Health == project.Health
 		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil // stored for diffs only
 		payload.Child.Entity = removed
 		remaining := slices.Delete(updates, index, index+1)
+		sortProjectUpdates(remaining)
 		data.ProjectUpdates[projectID] = remaining
-		if index == 0 {
+		if suppliedHealth {
 			if len(remaining) > 0 {
 				project.Health = remaining[0].Health
 				project.UpdatedAt = remaining[0].CreatedAt

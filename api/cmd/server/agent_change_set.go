@@ -732,6 +732,22 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			return nil, errNotFound
 		})
 	}
+	// Only the first Undo warning precedes all entity writes. Confirm it
+	// from the owned conversation while the reply lock is still held.
+	warningStored := func(item target, marker *domain.AgentChange) bool {
+		read, err := s.store.ReadAgentConversation(cardCtx, workspaceKey(r), data.Viewer.ID, sessionID, false)
+		if err != nil {
+			return false
+		}
+		defer read.Close()
+		return read.Session.ID == sessionID && slices.ContainsFunc(read.Session.Messages, func(m domain.AgentMessage) bool {
+			return m.ID == messageID && m.Role == "assistant" && m.Status != agentMessageStreaming &&
+				slices.ContainsFunc(m.Parts, func(part domain.AgentMessagePart) bool {
+					return part.ID == item.partID && part.ToolCall != nil &&
+						agentToolCallKey(*part.ToolCall) == agentToolCallKey(item.call) && jsonEqual(part.ToolCall.Change, marker)
+				})
+		})
+	}
 	succeeded := len(targets) == 0 && failure == nil
 	for i, item := range targets {
 		if ctx.Err() != nil {
@@ -741,7 +757,9 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		original := item.call.Change
 		recreate := !undo && original.Action == "created" && !agentChangeTrashTypes[original.EntityType]
 		if undo && i == 0 || recreate {
-			if err := saveCard(map[string]*domain.AgentChange{item.partID: pending(item)}); err != nil {
+			marker := pending(item)
+			err := saveCard(map[string]*domain.AgentChange{item.partID: marker})
+			if err != nil && (!undo || !store.MayHaveCommitted(err) || !warningStored(item, marker) || ctx.Err() != nil) {
 				outcomes[item.partID], failure = "Not saved", err
 				break
 			}

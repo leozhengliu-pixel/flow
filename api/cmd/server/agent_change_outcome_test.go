@@ -1279,3 +1279,72 @@ func TestAgentTeamFormerIdentifierUndoRestore(t *testing.T) {
 		}
 	}
 }
+
+// Drop only the answer to the first commit containing this event.
+func loseCardEventAnswer(t *testing.T, f scalePlatformFixture, kind, id string, rollback bool) *atomic.Bool {
+	t.Helper()
+	lost := new(atomic.Bool)
+	q := pinnedRequestRebind(platformDatabaseFixtureScaleDatabaseConfig(t).Driver, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type=? AND aggregate_id=?")
+	f.repository.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if !lost.Load() {
+			var n int
+			if err := tx.QueryRow(q, f.data.Workspace.ID, kind, id).Scan(&n); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if n > 0 && lost.CompareAndSwap(false, true) {
+				if rollback {
+					if err := tx.Rollback(); err != nil {
+						return err
+					}
+					return sql.ErrConnDone
+				}
+				return loseUploadReply(tx)
+			}
+		}
+		return tx.Commit()
+	}, false)
+	return lost
+}
+
+func TestAgentUndoFirstWarningLostAnswer(t *testing.T) {
+	for _, outcome := range []string{"committed", "rolled back"} {
+		t.Run(outcome, func(t *testing.T) {
+			rollback := outcome == "rolled back"
+			f, r, session, reply := agentViewChangeReply(t)
+			ws := f.data.Workspace.URLKey
+			reply.Parts = reply.Parts[:1]
+			if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+				t.Fatal(err)
+			}
+			lost := loseCardEventAnswer(t, f, "agent.message_changes", session.ID, rollback)
+			url := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+			var deleted atomic.Int32
+			f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+				if e.Type == "view.deleted" && e.AggregateID == reply.Parts[0].ToolCall.Change.EntityID {
+					deleted.Add(1)
+				}
+			})
+			defer f.repository.SetRealtimeSink(nil)
+			status, _ := personalDataRequest(t, f.admin, http.MethodPost, url, map[string]any{}, ws)
+			if !lost.Load() {
+				t.Fatal("missing lost marker answer")
+			}
+			read, err := f.repository.ReadAgentConversation(t.Context(), ws, session.UserID, session.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			change := lastAgentMessage(read.Session).Parts[0].ToolCall.Change
+			if rollback {
+				if status != http.StatusConflict || deleted.Load() != 0 || !change.Undoable || change.Note != "" || change.State != "" {
+					t.Fatalf("status %d, deletes %d, change %+v", status, deleted.Load(), change)
+				}
+				return
+			}
+			if status != http.StatusOK || deleted.Load() != 1 || change.State != "undone" {
+				t.Fatalf("status %d, deletes %d, state %q, note %q", status, deleted.Load(), change.State, change.Note)
+			}
+		})
+	}
+}

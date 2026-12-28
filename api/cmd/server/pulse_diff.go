@@ -166,6 +166,25 @@ func pulseRefChange(previous, next []domain.PulseRef) *domain.PulseProjectsChang
 	return &change
 }
 
+// A local post can set health even when an import has a later date.
+// Only edits to the first post set health. For older histories without
+// a matching timestamp, keep the first of the newest updates.
+func pulseHealthSource(updated time.Time, edited *time.Time, count int, created func(int) time.Time) int {
+	if edited != nil && edited.Equal(updated) {
+		return 0
+	}
+	newest := 0
+	for i := range count {
+		if created(i).Equal(updated) {
+			return i
+		}
+		if created(i).After(created(newest)) {
+			newest = i
+		}
+	}
+	return newest
+}
+
 func sortProjectUpdates(updates []domain.ProjectUpdate) {
 	slices.SortStableFunc(updates, func(a, b domain.ProjectUpdate) int { return b.CreatedAt.Compare(a.CreatedAt) })
 }
