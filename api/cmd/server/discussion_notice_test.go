@@ -649,6 +649,7 @@ func TestDiscussionCreateRetriesUnreadSelection(t *testing.T) {
 						if n, err := result.RowsAffected(); err != nil || n != 1 {
 							t.Fatalf("removed %d deliveries: %v", n, err)
 						}
+						repairFixtureJournal(t, peer) // The raw delete bypasses the writer's journal.
 					}
 				}
 			})
