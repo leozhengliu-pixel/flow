@@ -1,3 +1,4 @@
+import { groupDescriptors } from './issue-grouping'
 import { Profiler } from 'react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -350,6 +351,18 @@ it.for(['open', 'merged'] as const)('uses linked wording for open and mixed pull
   render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [item] }]}
     properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
   expect(screen.queryByTitle('2 个关联的拉取请求')).toHaveAttribute('aria-label', '2 个关联的拉取请求')
+})
+
+it('names local priority columns in Chinese when visible and hidden', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const [group] = groupDescriptors({ ...row, priority: 1 }, 'priority')
+  const board = (hiddenGroupIds: string[]) => <I18nProvider><IssueBoard groups={[{ ...group, issues: [row] }]} hiddenGroupIds={hiddenGroupIds}
+    properties={new Set()} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>
+  const { container, rerender } = render(board([]))
+  expect.soft(screen.getByRole('listitem')).toHaveAccessibleName('紧急')
+  rerender(board([group.id]))
+  expect(container.querySelector('[data-board-hidden-status]')).toHaveTextContent('紧急')
 })
 
 it('names two open pull requests in English', () => {

@@ -1,3 +1,5 @@
+import { makeIssue } from '@/test/fixtures'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useState } from 'react'
 import * as hints from '@/components/ui/tooltip'
 import { render, screen } from '@testing-library/react'
@@ -6,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { MyIssuesDisplayMenu } from './my-issues-display-menu'
 import { createIssueDisplayOptions, desktopDisplayDefaults, issueDisplayEqual } from './my-issues-display-defaults'
-import { PAGED_GROUPINGS, PAGED_ORDERINGS } from '@/components/issue-explorer/issue-grouping'
+import { groupDescriptors, groupSummaries, PAGED_GROUPINGS, PAGED_ORDERINGS } from '@/components/issue-explorer/issue-grouping'
 const layout=vi.hoisted(()=>({desktop:false,phone:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
 vi.mock('@/hooks/use-phone-layout',()=>({usePhoneLayout:()=>layout.phone}))
@@ -130,4 +132,28 @@ describe('display options: nested sub-issues', () => {
     rerender(<I18nProvider><MyIssuesDisplayMenu open={false} modified onOpenChange={vi.fn()} options={createIssueDisplayOptions({ grouping: 'status' })} onChange={vi.fn()}/></I18nProvider>)
     expect(screen.getByRole('button', { name: 'Display options' }).querySelector('[class*=triggerDot]')).not.toBeNull()
   })
+})
+
+it('preserves custom workflow names alongside translated defaults in phone groups', ({ onTestFinished }) => {
+  layout.phone = true
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => { layout.phone = false; localStorage.removeItem('flow:locale') })
+  const groups = groupSummaries(['Review', 'In Progress'].map(name => ({
+    id: name, label: name, state: { id: name, name, type: 'started', color: '#888' }, issues: [], totalCount: 1,
+  })))
+  render(<I18nProvider><MyIssuesDisplayMenu open onOpenChange={vi.fn()} options={createIssueDisplayOptions({ grouping: 'status' })} groups={groups} onChange={vi.fn()}/></I18nProvider>)
+  expect.soft(screen.queryByRole('button', { name: /Review$/ })).toHaveTextContent('Review')
+  expect(screen.queryByRole('button', { name: /进行中$/ })).toHaveTextContent('进行中')
+})
+
+it('distinguishes a project called No project from the empty phone group', ({ onTestFinished }) => {
+  layout.phone = true
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => { layout.phone = false; localStorage.removeItem('flow:locale') })
+  const row = issueToExplorerRow(makeIssue(), 'workspace')
+  const [empty] = groupDescriptors({ ...row, project: undefined }, 'project')
+  const groups = groupSummaries([{ ...empty, issues: [row] }, { id: 'project-real', label: 'No project', issues: [row] }])
+  render(<I18nProvider><MyIssuesDisplayMenu open onOpenChange={vi.fn()} options={createIssueDisplayOptions({ grouping: 'project' })} groups={groups} onChange={vi.fn()}/></I18nProvider>)
+  expect(screen.queryAllByText('No project')).toHaveLength(1)
+  expect(screen.getByText('无项目')).toBeVisible()
 })

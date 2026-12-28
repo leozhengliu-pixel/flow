@@ -18,7 +18,9 @@ const DEFAULT_STATE_TYPE_RANK: Record<string, number> = { started: 0, unstarted:
 const COMPLETED_TYPES = new Set(['completed', 'canceled'])
 const DAY = 86_400_000
 
-export function issueGroupLabel(group: MyIssuesGroupData, t: (source: string) => string) {
+type IssueGroupName = Pick<MyIssuesGroupData, 'label' | 'state' | 'translatableLabel'>
+
+export function issueGroupLabel(group: IssueGroupName, t: (source: string) => string) {
   if (group.translatableLabel) return t(group.label)
   return group.state ? workflowStateName(group.state, t) : group.label
 }
@@ -61,7 +63,7 @@ export function defaultOrderDirection(ordering: MyIssuesOrdering): 'asc' | 'desc
 export function isCompleted(row: Pick<MyIssuesRowData, 'state'>) { return COMPLETED_TYPES.has(row.state.type) }
 
 export function milestoneDescriptor(projectId?: string, milestone?: ProjectMilestone, index = 0): GroupDescriptor {
-  if (!milestone) return { id: 'milestone-none', label: 'No milestone', rank: 'z', createContext: { projectMilestoneId: '' } }
+  if (!milestone) return { id: 'milestone-none', translatableLabel: true, label: 'No milestone', rank: 'z', createContext: { projectMilestoneId: '' } }
   return { id: `milestone-${milestone.id}`, label: milestone.name, rank: `${milestone.targetDate ?? '9999'}${String(index).padStart(4, '0')}`, createContext: { projectId, projectMilestoneId: milestone.id } }
 }
 
@@ -69,20 +71,20 @@ export function milestoneDescriptor(projectId?: string, milestone?: ProjectMiles
 export function groupDescriptors(row: MyIssuesRowData, grouping: MyIssuesGrouping, context: IssueGroupingContext = {}): GroupDescriptor[] {
   const data = context.data
   switch (grouping) {
-    case 'none': return [{ id: 'all-issues', label: 'All issues', rank: 0 }]
+    case 'none': return [{ id: 'all-issues', translatableLabel: true, label: 'All issues', rank: 0 }]
     case 'status': return [statusDescriptor(row.state, context)]
     case 'statusType': return [statusTypeDescriptor(row.state.type)]
     case 'focus': return [focusDescriptor(row, context)]
-    case 'priority': return [{ id: `priority-${row.priority}`, label: PRIORITY_LABELS[row.priority], rank: PRIORITY_RANK[row.priority], createContext: { priority: row.priority } }]
+    case 'priority': return [{ id: `priority-${row.priority}`, label: PRIORITY_LABELS[row.priority], translatableLabel: true, rank: PRIORITY_RANK[row.priority], createContext: { priority: row.priority } }]
     case 'assignee': return [row.assignee
       ? { id: `assignee-${row.assignee.id}`, label: row.assignee.name, rank: `0${row.assignee.name.toLocaleLowerCase()}`, createContext: { assigneeId: row.assignee.id } }
-      : { id: 'assignee-none', label: 'No assignee', rank: '1', createContext: { assigneeId: '' } }]
+      : { id: 'assignee-none', translatableLabel: true, label: 'No assignee', rank: '1', createContext: { assigneeId: '' } }]
     case 'agent': return [row.delegate
       ? { id: `agent-${row.delegate.id}`, label: row.delegate.name, rank: `0${row.delegate.name.toLocaleLowerCase()}` }
-      : { id: 'agent-none', label: 'No agent', rank: '1' }]
+      : { id: 'agent-none', translatableLabel: true, label: 'No agent', rank: '1' }]
     case 'project': return [row.project
       ? { id: `project-${row.project.id}`, label: row.project.name, rank: `0${row.project.name.toLocaleLowerCase()}`, createContext: { projectId: row.project.id } }
-      : { id: 'project-none', label: 'No project', rank: '1', createContext: { projectId: '' } }]
+      : { id: 'project-none', translatableLabel: true, label: 'No project', rank: '1', createContext: { projectId: '' } }]
     case 'milestone': {
       const project = row.project ? data?.projects.find(item => item.id === row.project!.id) : undefined
       const milestones = project?.milestones ?? []
@@ -91,28 +93,28 @@ export function groupDescriptors(row: MyIssuesRowData, grouping: MyIssuesGroupin
     }
     case 'cycle': {
       const cycle = row.cycleId ? data?.cycles.find(item => item.id === row.cycleId) : undefined
-      if (!row.cycleId) return [{ id: 'cycle-none', label: 'No cycle', rank: 'z', createContext: { cycleId: '' } }]
-      return [{ id: `cycle-${row.cycleId}`, label: cycle?.name ?? row.cycleName ?? 'Cycle', rank: cycle?.startsAt ?? row.cycleName ?? '', createContext: { cycleId: row.cycleId } }]
+      if (!row.cycleId) return [{ id: 'cycle-none', translatableLabel: true, label: 'No cycle', rank: 'z', createContext: { cycleId: '' } }]
+      return [{ id: `cycle-${row.cycleId}`, label: cycle?.name ?? row.cycleName ?? 'Cycle', translatableLabel: cycle?.name == null && row.cycleName == null, rank: cycle?.startsAt ?? row.cycleName ?? '', createContext: { cycleId: row.cycleId } }]
     }
     case 'label': {
       if (!row.labels?.length) return [noLabelDescriptor('label-none', context)]
       return row.labels.map(label => labelDescriptor(label, context))
     }
-    case 'team': return [{ id: `team-${row.teamId ?? 'none'}`, label: row.teamName ?? 'No team', rank: (row.teamName ?? '~').toLocaleLowerCase(), createContext: row.teamId ? { teamId: row.teamId } : undefined }]
+    case 'team': return [{ id: `team-${row.teamId ?? 'none'}`, label: row.teamName ?? 'No team', translatableLabel: row.teamName == null, rank: (row.teamName ?? '~').toLocaleLowerCase(), createContext: row.teamId ? { teamId: row.teamId } : undefined }]
     case 'customer': {
       const ids = row.customerIds ?? []
-      if (!ids.length) return [{ id: 'customer-none', label: 'No customer', rank: '1' }]
+      if (!ids.length) return [{ id: 'customer-none', translatableLabel: true, label: 'No customer', rank: '1' }]
       return ids.map((id, index) => { const name = row.customerNames?.[index] ?? 'Customer'; return { id: `customer-${id}`, label: name, rank: `0${name.toLocaleLowerCase()}` } })
     }
     case 'parent': {
       const root = row.ancestors?.[0] ?? row.parent
-      if (!root) return [{ id: 'parent-none', label: 'No parent issue', rank: '1' }]
+      if (!root) return [{ id: 'parent-none', translatableLabel: true, label: 'No parent issue', rank: '1' }]
       return [{ id: `parent-${root.id}`, label: `${root.identifier} ${root.title}`, rank: `0${root.identifier}` }]
     }
-    case 'sla': return [slaDescriptor(row, context.now ?? Date.now())]
+    case 'sla': return [{ ...slaDescriptor(row, context.now ?? Date.now()), translatableLabel: true }]
     case 'release': {
       const ids = row.releaseIds ?? []
-      if (!ids.length) return [{ id: 'release-none', label: 'No release', rank: 'z' }]
+      if (!ids.length) return [{ id: 'release-none', translatableLabel: true, label: 'No release', rank: 'z' }]
       return ids.map(id => { const release = data?.releases?.find(item => item.id === id); return { id: `release-${id}`, label: release?.name ?? 'Release', rank: release?.releasedAt ?? release?.targetDate ?? release?.name ?? id } })
     }
     case 'releaseDate': {
@@ -131,13 +133,13 @@ export function groupDescriptors(row: MyIssuesRowData, grouping: MyIssuesGroupin
 
 /** The reference app "Release date": issues bucketed by the day they first shipped, newest first. */
 function releaseDayDescriptor(value: string | undefined, now: number): GroupDescriptor {
-  if (!value) return { id: 'releasedate-none', label: 'Not released', rank: Number.MAX_SAFE_INTEGER }
+  if (!value) return { id: 'releasedate-none', translatableLabel: true, label: 'Not released', rank: Number.MAX_SAFE_INTEGER }
   const day = new Date(value); day.setHours(0, 0, 0, 0)
   const today = new Date(now); today.setHours(0, 0, 0, 0)
   const offset = Math.round((today.getTime() - day.getTime()) / DAY)
   const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
   const label = offset === 0 ? 'Today' : offset === 1 ? 'Yesterday' : day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(day.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })
-  return { id: `releasedate-${key}`, label, rank: -day.getTime() }
+  return { id: `releasedate-${key}`, label, translatableLabel: true, rank: -day.getTime() }
 }
 
 type GroupingLabel = { id: string; name: string; color?: string; groupId?: string; scope?: string }
@@ -674,14 +676,15 @@ export function focusCasesKey(display: Pick<MyIssuesDisplayOptions, 'grouping'>,
   return display.grouping === 'focus' && data.issueCollectionPaged ? JSON.stringify(focusGroupCases(data, now)) : ''
 }
 
-export type IssueGroupSummary = { id: string; label: string; count: number }
+export type IssueGroupSummary = IssueGroupName & { id: string; count: number }
 
 /** Top-level groups (sub-groups roll up to their parent) for the display menu's group list. */
 export function groupSummaries(groups: MyIssuesGroupData[]) {
   const summary = new Map<string, IssueGroupSummary>()
   for (const group of groups) {
     const id = group.parentGroupId ?? group.id
-    const current = summary.get(id) ?? { id, label: group.parentLabel ?? group.label, count: 0 }
+    const { state, translatableLabel } = group.parentGroup ?? group
+    const current = summary.get(id) ?? { id, label: group.parentLabel ?? group.label, state, translatableLabel, count: 0 }
     current.count += group.totalCount ?? group.issues.length
     summary.set(id, current)
   }
