@@ -1247,8 +1247,9 @@ const firstComment = { id: 'existing', version: 1, body: 'Before opening the iss
 
 function pending<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function observeWorkspace() {
@@ -2013,6 +2014,42 @@ it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice durin
   edit.mockResolvedValueOnce(Response.json({ ...changed[0], version: 4, labels: adding ? rows[0].labels : data.labels }))
   await choose(false)
   expect(edit.mock.lastCall?.[1]).toEqual(adding ? { removedLabelIds: ['Alpha'] } : { addedLabelIds: ['Alpha'] })
+})
+
+it.each(['older', 'busy', 'offline', 'stalled', 'retry refused', 'retry empty', 'retry success', 'removed'])('keeps confirmed labels through a bounded %s recheck', async mode => {
+  const { read, next, saved, readback, rows, probe, send, edit, chip, choose } = await checkingAlpha()
+  const older = () => Response.json({ items: [rows[0]], hasMore: false })
+  const busy = () => Response.json({}, { status: 503, headers: { 'Retry-After': '2' } })
+  const gone = ['retry refused', 'retry empty', 'removed'].includes(mode)
+  if (gone) probe.deletedId = rows[0].id
+  readback.mockImplementation(async () => {
+    if (mode === 'retry refused') return Response.json({}, { status: 403 })
+    if (mode === 'retry empty') return Response.json({ items: [], hasMore: false })
+    if (mode === 'retry success') return Response.json({ items: saved, hasMore: false })
+    return mode === 'older' ? older() : busy()
+  })
+  if (mode === 'offline') read.reject(new TypeError('Failed to fetch'))
+  else if (mode !== 'stalled') read.resolve(mode === 'older' ? older() : busy())
+  await advance(400)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  if (mode === 'removed') send('issue.deleted', { issueIds: [rows[0].id], deleted: true })
+  if (mode === 'offline') act(() => window.dispatchEvent(new Event('online')))
+  await advance(9700)
+  if (mode === 'stalled') expect(probe.refreshSignal?.aborted).toBe(true)
+  expect(readback).toHaveBeenCalledTimes(mode === 'stalled' || mode === 'removed' ? 1 : mode.startsWith('retry') ? 2 : 3)
+  if (gone) {
+    expect(issueRow()).toBeNull()
+    fireEvent.click(issueRow(2).querySelector('[role="checkbox"]')!)
+    expect(issueRow(2)).toHaveAttribute('data-selected', 'true')
+    return
+  }
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual({ removedLabelIds: ['Alpha'] })
+  next.resolve(Response.json({ ...rows[0], version: 3 }))
+  read.resolve(older())
+  await advance(1000)
+  expect(chip().getAttribute('aria-label')).not.toContain('Alpha')
 })
 
 it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a page-only label after an unrelated share (%s)', async outcome => {

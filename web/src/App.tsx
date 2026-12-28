@@ -412,7 +412,7 @@ import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, retryRead, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { request, cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
+import { request, abortableDelay, cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { isDraftOlder } from '@/lib/draft-autosave'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
@@ -558,8 +558,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     outstanding.current.add(invalidate);
     try { return await work(removed); } finally { outstanding.current.delete(invalidate); }
   }, []);
+  const choices = useMemo(createIssueChoices, [baseData?.workspace.id, baseData?.viewer.id, session?.user.id, data?.sync?.authzEpoch]);
   const accessHead = useRef(0);
-  const changeAccess = useCallback(() => { accessHead.current++; dispatchData('accessChanged'); }, []);
+  const changeAccess = useCallback(() => { accessHead.current++; choices.confirmed.clear(); dispatchData('accessChanged'); }, [choices]);
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
   const settleWorkspaceSaves = useCallback(async ({ name, workspace }: SettingsAnswers, next: BootstrapData) => {
@@ -820,22 +821,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, valid?: () => boolean) => watchIssues(async removed => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, check?: { valid: () => boolean; expected: Map<string, Issue>; deadline: Promise<never> }) => watchIssues(async removed => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500).filter(id => !removed.has(id));
       if (!chunk.length) continue;
       const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
-      const page = valid && reconcile ? await singleReadAttempt(reconcile, read).catch(error => {
-        if (error instanceof ApiError && [403, 404].includes(error.status)) return { items: [], hasMore: false };
+      const page = check && reconcile ? await Promise.race([singleReadAttempt(reconcile, read), check.deadline]).catch(error => {
+        if (readRefused(error)) return { items: [], hasMore: false };
         throw error;
       }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
-      if (valid && !valid()) return;
+      if (check && !check.valid()) return;
       page.items = page.items.filter(row => !removed.has(row.id) && chunk.includes(row.id));
       if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !removed.has(id) && !selectionVersions.has(id));
-        if (!valid || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (check) for (const id of removedIssueIds) check.expected.delete(id);
+        if (!check || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+      }
+      if (check) {
+        page.items = page.items.filter(row => row.version >= (check.expected.get(row.id)?.version ?? Infinity));
+        page.items.forEach(row => check.expected.delete(row.id));
+        if (!page.items.length) continue;
       }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
         ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
@@ -2479,6 +2486,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         for (const id of gone) {
           for (const invalidate of outstanding.current) invalidate(id);
           historyRequests.invalidate(id);
+          choices.confirmed.delete(id);
         }
         if (initialIssueRef.current && gone.has(initialIssueRef.current.issue.id)) { initialIssueRef.current = null; setInitialIssue(null); }
         dispatchData(value => {
@@ -2494,7 +2502,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
-  }, [changeAccess, projectWorkspaceId, projectViewerId, historyRequests]);
+  }, [changeAccess, projectWorkspaceId, projectViewerId, historyRequests, choices]);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2868,19 +2876,37 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
-  const applyIssueReplies = (replies: Issue[], counts = false) => {
+  const applyIssueReplies = (replies: Issue[], counts = false, fallback?: (row: Issue) => void) => {
     const current = dataRef.current, generation = accessHead.current;
     if (!replies.length || !data || !sameWorkspace(current) || sessionViewerRef.current !== data.viewer.id) return;
     dispatchData({ workspaceId: data.workspace.id, viewerId: data.viewer.id, access, epoch: data.sync?.authzEpoch, replies, counts });
     const epoch = current.sync?.authzEpoch;
     if (!current.issueCollectionPaged || (generation === access && epoch === data.sync?.authzEpoch)) return;
     const held = new Set(current.issues.map(row => row.id));
-    const ids = replies.map(row => row.id).filter(id => !held.has(id));
-    if (!ids.length) return;
+    const expected = new Map(replies.filter(row => !held.has(row.id)).map(row => [row.id, row]));
+    if (!expected.size) return;
     const session = currentWriteSession(currentReadSession());
     const valid = () => !session.aborted && generation === accessHead.current && sameWorkspace(dataRef.current) &&
       sessionViewerRef.current === current.viewer.id && dataRef.current.sync?.authzEpoch === epoch;
-    return { ids, done: refreshIssuesById(current.workspace.urlKey, ids, session, undefined, valid).catch(() => undefined) };
+    const ids = [...expected.keys()];
+    const done = watchIssues(async removed => {
+      const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal]);
+      const deadline = abortableDelay(10_000, signal).then(() => { timer.abort(); throw signal.reason; });
+      try {
+        for (let attempt = 0; attempt < 3 && valid() && !signal.aborted; attempt++) {
+          for (const id of removed) expected.delete(id);
+          if (!expected.size) return;
+          const failure = await refreshIssuesById(current.workspace.urlKey, [...expected.keys()], signal, undefined, { valid, expected, deadline }).catch(error => error);
+          for (const id of removed) expected.delete(id);
+          if (!expected.size || !valid()) return;
+          if (attempt < 2) await waitToRetry(signal, attempt, failure);
+        }
+      } finally {
+        timer.abort();
+        if (fallback && valid()) for (const row of expected.values()) if (!removed.has(row.id)) fallback(row);
+      }
+    }).catch(() => undefined);
+    return { ids, done };
   };
   const replaceIssue = (issue: Issue) => { applyIssueReplies([issue], true); };
   const updateIssueAttachments = (issueId: string, update: (attachments: Issue['attachments']) => Issue['attachments']) =>
@@ -3383,7 +3409,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateIssueAttachments(selectedIssue.id, attachments => attachments.filter(item => item.id !== id));
     refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
-  const choices = useMemo(createIssueChoices, [projectWorkspaceId, projectViewerId, session?.user.id, data?.sync?.authzEpoch]);
   useLayoutEffect(() => {
     const controller = new AbortController();
     choices.session = controller.signal;
@@ -3406,7 +3431,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
-      const check = active() && applyIssueReplies(rows.filter(row => !removed.has(row.id)));
+      const visible = rows.filter(row => !removed.has(row.id));
+      if (active()) visible.forEach(row => choices.confirmed.delete(row.id));
+      const check = active() && applyIssueReplies(visible, false, row => {
+        // Keep only the chip values for a still-visible row. A detail editor needs a fresh record.
+        if (!subscriberEdit && checking.has(row.id)) choices.confirmed.set(row.id, { version: row.version, labels: row.labels });
+      });
       const done = rows.map(row => row.id).filter(id => pending.delete(id));
       if (!check) return settle(done);
       const waiting = new Set(check.ids);
