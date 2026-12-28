@@ -232,7 +232,7 @@ func TestImportSizeFailureReload(t *testing.T) {
 		SuggestedRows, Imported int
 	}
 	got := authRequest[result](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
-	if got.Status != "failed" || got.Error != "This import exceeds the transaction limit. No issues were imported." || got.Imported != 0 || got.SuggestedRows != 20 {
+	if got.Status != "failed" || got.Error != "This import exceeds the transaction limit. No issues were imported. Upload a smaller file." || got.Imported != 0 || got.SuggestedRows != 0 {
 		t.Fatalf("after reload: %+v", got)
 	}
 	list := authRequest[[]result](t, f.admin, http.MethodGet, f.host.URL+"/api/imports", nil, ws, http.StatusOK)
@@ -317,5 +317,75 @@ func TestImportSizeEstimate(t *testing.T) {
 	sizes.remember(job, 20000)
 	if sizes.exceeds(job, input, importTestBytes) {
 		t.Fatal("the capped index fits beside the multibyte description")
+	}
+}
+
+func TestImportSizeUncertainRows(t *testing.T) {
+	f := importSizeFixture(t)
+	ws := f.data.Workspace.URLKey
+	run := func(body string, mapping map[string]string) domain.ImportJob {
+		t.Helper()
+		w := sizePreview(t, t.Context(), f, "/api/imports/preview", "issues.csv", body, "")
+		var job domain.ImportJob
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+			t.Fatalf("preview HTTP %d", w.Code)
+		}
+		url := f.host.URL + "/api/imports/" + job.ID
+		input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: mapping}
+		authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
+		return waitSizeImport(t, f, job.ID)
+	}
+	check := func(job domain.ImportJob, reason string) {
+		t.Helper()
+		if job.Status != "failed" || job.Imported != 0 || job.Error != reason || job.SuggestedRows != 0 {
+			t.Fatalf("status %s imported %d error %q suggested %d", job.Status, job.Imported, job.Error, job.SuggestedRows)
+		}
+	}
+	const smaller = "This import exceeds the transaction limit. No issues were imported. Upload a smaller file."
+	const skipped = "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again."
+	ids := map[string]string{"title": "title", "sourceId": "id", "description": "notes"}
+	t.Run("uneven descriptions", func(t *testing.T) {
+		check(run("title,id,notes\nA,first,"+strings.Repeat("x", 600000)+"\nA,second,y\n", ids), smaller)
+	})
+	t.Run("embedded labels", func(t *testing.T) {
+		labels := make([]string, 300)
+		for i := range labels {
+			labels[i] = fmt.Sprintf("L%03d", i+1)
+		}
+		check(run("title,labels\n"+strings.Repeat("A,"+strings.Join(labels, ";")+"\n", 40), map[string]string{"title": "title", "labels": "labels"}), smaller)
+	})
+	t.Run("duplicate warnings", func(t *testing.T) {
+		line := "A," + strings.Repeat("x", 160) + "\n"
+		body := "title,id\n" + strings.Repeat(line, 3500)
+		check(run(body, ids), skipped)
+		if job := run("title,id\n"+line, ids); job.Status != "completed" || job.Imported != 1 {
+			t.Fatalf("single source status %s imported %d", job.Status, job.Imported)
+		}
+		check(run(body, ids), skipped)
+	})
+}
+
+func TestImportSizeUploadLimit(t *testing.T) {
+	f := importSizeFixture(t)
+	const path = "/api/imports/preview"
+	for _, key := range []string{"", "upload-size"} {
+		for _, size := range []int{(20 << 20) + (1 << 19), 21 << 20} {
+			const prefix = "title,notes\nA,"
+			w := sizePreview(t, t.Context(), f, path, "issues.csv", prefix+strings.Repeat("x", size-len(prefix)), key)
+			var refusal apiErrorBody
+			if w.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(w.Body.Bytes(), &refusal) != nil || refusal.Code != apiErrorInvalidInput || refusal.Type != apiErrorInvalidInput || refusal.Error != "Upload a file of 20 MiB or less." {
+				t.Fatalf("size %d keyed %v HTTP %d: %s", size, key != "", w.Code, w.Body)
+			}
+		}
+		r := draftRequest(t.Context(), f, f.admin, http.MethodPost, path, "--bad\r\ninvalid header\r\n")
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=bad")
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid import file") {
+			t.Fatalf("malformed keyed %v HTTP %d: %s", key != "", w.Code, w.Body)
+		}
 	}
 }

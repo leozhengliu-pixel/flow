@@ -172,19 +172,23 @@ it.each([
 });
 
 it.each([
-  ["en-US", "Try about 20 rows per file.", "Shorten the row and upload it again."],
-  ["zh-CN", "建议每个文件约 20 行。", "请缩短该行内容后重新上传。"],
-])("shows safe size guidance after reopening settings in %s", (locale, batch, single) => {
+  ["en-US", "Upload a smaller file.", "Shorten the row and upload it again.", "Remove duplicate rows"],
+  ["zh-CN", "请上传较小的文件。", "请缩短该行内容后重新上传。", "请删除重复行"],
+])("shows safe size guidance after reopening settings in %s", (locale, batch, single, skipped) => {
   localStorage.setItem("flow:locale", locale);
   try {
     const failed: ImportJob = { ...running, status: "failed", error: "This import exceeds the transaction limit. No issues were imported." };
     const jobs = [
       { ...failed, suggestedRows: 20 },
+      { ...failed, id: "large", error: "This import exceeds the transaction limit. No issues were imported. Upload a smaller file." },
+      { ...failed, id: "warnings", error: "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again." },
       { ...failed, id: "single", error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
       { ...failed, id: "other", error: "private database detail" },
     ];
     openImports(jobs).unmount();
     openImports(jobs);
+    expect(screen.queryByText(/20 rows per file|20 行/)).toBeNull();
+    expect(screen.getByText(skipped, { exact: false })).toBeVisible();
     expect(screen.getByText(batch, { exact: false })).toBeVisible();
     expect(screen.getByText(single, { exact: false })).toBeVisible();
     expect(screen.queryByText(/private database detail/)).toBeNull();
@@ -209,5 +213,26 @@ it("reports a refused commit once and keeps the mapping open", async () => {
     expect(request).toHaveBeenCalledTimes(2);
   } finally {
     show.mockRestore();
+  }
+});
+
+it.each([
+  ["en-US", "Retry", 40, "40 rows · CSV", "Import 40 issues", "Row checks are unavailable for saved imports."],
+  ["en-US", "Resume", 1, "1 row · CSV", "Import 1 issue", "Row checks are unavailable for saved imports."],
+  ["zh-CN", "继续", 40, "40 行 · CSV", "导入 40 个事项", "无法检查已保存的导入文件中的各行。"],
+] as const)("uses the saved row count after reload in %s on %s", async (locale, action, rowsTotal, count, submit, hint) => {
+  localStorage.setItem("flow:locale", locale);
+  try {
+    const saved: ImportJob = { ...running, status: "failed", headers: ["title"], mapping: { title: "title" }, rowsTotal };
+    openImports([saved]).unmount();
+    openImports([saved]);
+    request.mockResolvedValueOnce(Response.json({ ...saved, status: "mapping" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: action })); });
+    expect(screen.getByText(count)).toBeVisible();
+    expect(screen.getByRole("button", { name: submit })).toBeEnabled();
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    localStorage.removeItem("flow:locale");
   }
 });

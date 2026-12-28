@@ -929,6 +929,8 @@ dialect	./cmd/server	TestImportSizeMapping
 dialect	./cmd/server	TestImportSizePreviewAndCreateKey
 dialect	./cmd/server	TestImportSizeSourceRows
 dialect	./cmd/server	TestImportSizeUncertainPreviewKeepsKey
+dialect	./cmd/server	TestImportSizeUncertainRows
+dialect	./cmd/server	TestImportSizeUploadLimit
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
