@@ -285,6 +285,36 @@ describe('editing a saved view', () => {
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
   })
 
+  it.each(['Clear all filters', 'Remove Lead filter', 'Lead operator'])('locks project filters during Save and releases %s after refusal', async action => {
+    const user = userEvent.setup()
+    const lead = { id: 'lead', field: 'lead', fieldLabel: 'Lead', operator: 'is', values: [{ id: teammate.id, label: teammate.displayName }] }
+    const { data, savedView } = setup({ resource: 'projects', filters: [lead] })
+    let refuse!: () => void
+    const update = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockRejectedValue(new Error('Refused'))
+    render(<I18nProvider><ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}
+      customerData={data} savedView={savedView} editingView onUpdateSavedView={update}/></I18nProvider>)
+    fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Renamed' } })
+    const save = () => user.click(screen.getByRole('button', { name: 'Save' }))
+    const bar = () => screen.getByLabelText('Applied project filters')
+    const change = async () => {
+      fireEvent.click(within(bar()).getByRole('button', { name: action }))
+      if (action === 'Lead operator') fireEvent.click(await screen.findByRole('menuitemradio', { name: 'is not' }))
+    }
+    await save()
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    expect.soft(bar().closest('[inert]')).not.toBeNull()
+    await change()
+    await act(async () => refuse())
+    await save()
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+    expect(bar().closest('[inert]')).toBeNull()
+    await change()
+    await save()
+    expect(update.mock.calls[2][1].filters).toEqual(action === 'Lead operator' ? [{ ...lead, operator: 'isNot' }] : [])
+  })
+
   it.each(['pending', 'confirming'])('keeps a personal insight until Create succeeds (%s)', async mode => {
     const user = userEvent.setup()
     const { data, savedView } = setup()
