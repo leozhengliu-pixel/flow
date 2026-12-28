@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { controlAnimationFrames } from '@/test/animation-frames'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -86,10 +87,13 @@ it.each(['list', 'board', 'timeline', 'blurred', 'moved', 'removed'] as const)('
     expect(screen.getByText('Elsewhere')).toHaveFocus()
     if (mode === 'blurred') screen.getByText('Elsewhere').blur()
   }
+  const flush = mode === 'moved' || mode === 'removed' || mode === 'blurred' ? controlAnimationFrames() : undefined
   await act(async () => finish())
-  const current = await screen.findByLabelText(label('Returned'))
-  await act(async () => { await new Promise(requestAnimationFrame) })
-  expect(mode === 'moved' ? screen.getByText('Elsewhere') : mode === 'removed' || mode === 'blurred' ? document.body : current).toHaveFocus()
+  if (flush) {
+    await screen.findByLabelText(label('Returned'))
+    flush()
+    expect(mode === 'moved' ? screen.getByText('Elsewhere') : document.body).toHaveFocus()
+  } else await waitFor(() => expect(screen.getByLabelText(label('Returned'))).toHaveFocus())
 })
 
 it.each(['list', 'board', 'timeline'].flatMap(layout => [
@@ -98,7 +102,7 @@ it.each(['list', 'board', 'timeline'].flatMap(layout => [
   { layout, grouping: 'Status', subGrouping: 'Team' },
 ]))('restores project focus only in the original team after a forced reload ($layout, $grouping / $subGrouping)', async ({ layout, grouping, subGrouping }) => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.useFakeTimers({ toFake: ['Date', 'requestAnimationFrame', 'cancelAnimationFrame'] })
   localStorage.clear()
   const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
   data.teams = [data.teams[0], { ...data.teams[0], id: 'team-2', key: 'ZZ', name: 'Z team' }]
@@ -108,25 +112,30 @@ it.each(['list', 'board', 'timeline'].flatMap(layout => [
   const label = layout === 'timeline' ? item.name + ' timeline bar' : item.name
   render(<I18nProvider><ProjectsPage projects={data.projects} users={data.users} teams={data.teams}
     workspaceKey={data.workspace.urlKey} customerData={data} projectDisplayDefault={{ layout, grouping, subGrouping, properties: [] }}/></I18nProvider>)
-  const links = await screen.findAllByLabelText(label)
-  expect(links).toHaveLength(2)
+  act(() => { vi.advanceTimersToNextFrame() })
+  await waitFor(() => expect(screen.getAllByLabelText(label)).toHaveLength(2))
+  const links = screen.getAllByLabelText(label)
   act(() => links[1].focus())
   expect(links[1]).toHaveFocus()
-  const reload = async (teamIds: string[]) => {
+  const reload = (teamIds: string[]) => {
     vi.setSystemTime(Date.now() + 3000)
     reads.mockResolvedValueOnce({ ...result, items: [{ ...item, teamIds }] })
     act(() => { window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
     expect(screen.queryAllByLabelText(label)).toHaveLength(0)
-    const current = await screen.findAllByLabelText(label)
-    await act(async () => { await new Promise(requestAnimationFrame) })
-    return current
   }
-  const returned = await reload(item.teamIds)
-  expect(returned).toHaveLength(2)
-  expect(returned[0]).not.toHaveFocus()
-  expect(returned[1]).toHaveFocus()
-  const remaining = await reload([item.teamIds[0]])
-  expect(remaining).toHaveLength(1)
+  reload(item.teamIds)
+  await waitFor(() => expect(screen.getAllByLabelText(label)).toHaveLength(2))
+  act(() => { vi.advanceTimersToNextFrame() })
+  await waitFor(() => {
+    const returned = screen.getAllByLabelText(label)
+    expect(returned).toHaveLength(2)
+    expect(returned[0]).not.toHaveFocus()
+    expect(returned[1]).toHaveFocus()
+  })
+  reload([item.teamIds[0]])
+  await screen.findByLabelText(label)
+  act(() => { vi.advanceTimersToNextFrame() })
+  expect(screen.getAllByLabelText(label)).toHaveLength(1)
   expect(document.body).toHaveFocus()
   expect(reads).toHaveBeenCalledTimes(3)
 })

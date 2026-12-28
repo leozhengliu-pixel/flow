@@ -234,3 +234,37 @@ it.each(['returned', 'board', 'missing', 'blurred'])('restores priority only in 
   expect(reads).toHaveBeenCalledTimes(2)
   expect(update).not.toHaveBeenCalled()
 })
+
+it.each(['second', 'moved chip', 'more', 'missing'])('restores only the open board label chip after a reload (%s)', async mode => {
+  const labels = ['Alpha', 'Beta', 'Gamma', 'Theta', 'Zeta'].map(name => ({ ...label, id: name, name }))
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  const update = renderReloadView(data, { layout: 'board', grouping: 'none', properties: ['labels'] })
+  const triggers = () => screen.getAllByRole('combobox', { name: /^Change labels/ })
+  const placeholder = 'Change or add labels...'
+  await waitFor(() => expect(triggers()).toHaveLength(5))
+  fireEvent.click(triggers()[mode === 'more' ? 4 : 1])
+  const search = await screen.findByPlaceholderText(placeholder)
+  await waitFor(() => expect(search).toHaveFocus())
+  fireEvent.change(search, { target: { value: 'bet' } })
+  const returned = mode === 'more' || mode === 'second' ? labels : labels.filter(label => label.name !== (mode === 'missing' ? 'Beta' : 'Alpha'))
+  reads.mockResolvedValueOnce({ ...result, items: [{ ...item, title: 'Confirmed', labels: returned }] })
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await screen.findByText('Confirmed')
+  await waitFor(() => {
+    const expanded = triggers().filter(trigger => trigger.getAttribute('aria-expanded') === 'true')
+    expect(expanded).toHaveLength(mode === 'missing' ? 0 : 1)
+    if (mode === 'missing') expect(screen.queryAllByPlaceholderText(placeholder)).toHaveLength(0)
+    else {
+      expect(expanded[0]).toHaveTextContent(mode === 'more' ? '+1 labels' : 'Beta')
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(screen.getByPlaceholderText(placeholder)).toHaveValue('bet')
+      expect(screen.getByPlaceholderText(placeholder)).toHaveFocus()
+    }
+  })
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(update).not.toHaveBeenCalled()
+})

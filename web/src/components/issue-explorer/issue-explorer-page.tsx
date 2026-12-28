@@ -36,7 +36,7 @@ import { fetchIssueRecord, listIssueRecords, updateStructuredTeamSettings } from
 import { toast } from '@/lib/toast'
 import { IssueExplorerSurface } from './issue-explorer-surface'
 import { IssueBoard } from './issue-board'
-import { remainingIssueDisplay, savedViewEdits } from './saved-view-edits'
+import { displayEdits, remainingIssueDisplay, savedViewEdits } from './saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewDraft, type SavedViewTarget } from './saved-view-editor'
 import { HiddenByFiltersFooter, NoMatchingIssues, SavedViewBandCommands } from './saved-view-filter-band'
 import bandStyles from './saved-view-filter-band.module.css'
@@ -429,6 +429,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   }, [extraFilters, savedView, viewEditor])
   const viewDefault = savedView ? displayFromSavedView(savedView, savedView.view) : creatingView ? draftDisplay(view, boardRoute, teamDefault, defaultDisplayOverrides) : withTeamDefault({ ...defaultDisplay(view, defaultDisplayOverrides), ...(boardRoute ? BOARD_ROUTE_DISPLAY : {}) }, teamDefault)
   const changeDisplay = useStableCallback((next: MyIssuesDisplayOptions) => {
+    if (viewSaving) return
     setDisplay(next)
     // Never write through to a shared saved view; "Save as default for view" does that explicitly.
     // A new view draft starts from the defaults every time; only a saved view or team page remembers its display.
@@ -438,13 +439,15 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (viewEditor === 'edit' && personalViewKey) editVisit.current.lastDisplayWrite = written ? value : undefined
   })
   const resetDisplay = useStableCallback(() => {
+    if (viewSaving) return
     setDisplay(viewDefault)
     editVisit.current.lastDisplayWrite = undefined
     if (!creatingView) removeValue(personalViewKey ?? `${preferencesKey}:display`)
   })
   const saveDisplayAsViewDefault = savedView && onUpdateSavedView ? () => {
+    const submitted = personalViewKey ? ClientStorage.getString(personalViewKey) : undefined
     void onUpdateSavedView(savedView.id, { display: displaySnapshot(display) })
-      .then(() => { if (personalViewKey) removeValue(personalViewKey); toast.success('Saved as default for view') })
+      .then(() => { if (personalViewKey && personalDisplayUnchanged(personalViewKey, submitted)) removeValue(personalViewKey); toast.success('Saved as default for view') })
       .catch(() => toast.error('Could not save view default'))
   } : scope.kind === 'team' ? () => {
     const snapshot = displaySnapshot(display)
@@ -452,7 +455,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .then(() => { setTeamDefault(snapshot); removeValue(`${preferencesKey}:display`); toast.success(`Saved as ${scope.team.name} default`) })
       .catch(() => toast.error('Could not save team default'))
   } : undefined
-  const saveDefault = useStableCallback(() => saveDisplayAsViewDefault?.())
+  const saveDefault = useStableCallback(() => { if (!viewSaving) saveDisplayAsViewDefault?.() })
   const canSaveDefault = Boolean(saveDisplayAsViewDefault)
   const menuGroups = useMemo(() => usesPagedList ? pagedGroups : groupSummaries(groups), [usesPagedList, pagedGroups, groups])
   const displayModified = !issueDisplayEqual(display, viewDefault)
@@ -503,11 +506,12 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const latestFilters = useRef({ base: filters, extra: extraFilters })
   useInsertionEffect(() => { latestFilters.current = { base: filters, extra: extraFilters } })
   const filterTarget: 'base' | 'extra' = bandActive ? 'extra' : 'base'
-  const setListFilters = (list: 'base' | 'extra', next: MyIssuesAppliedFilter[]) => {
+  const setListFilters = useStableCallback((list: 'base' | 'extra', next: MyIssuesAppliedFilter[]) => {
+    if (viewSaving) return
     latestFilters.current = { ...latestFilters.current, [list]: next }
     if (list === 'extra') setExtraFilters(next)
     else persistFilters(next)
-  }
+  })
   const updateList = (list: 'base' | 'extra', change: (current: MyIssuesAppliedFilter[]) => MyIssuesAppliedFilter[]) => setListFilters(list, change(latestFilters.current[list]))
   const addFilter = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     const label = ISSUE_FILTER_LABELS[field]
@@ -616,7 +620,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const visit = editVisit.current
         const { lastDisplayWrite } = visit
         await onUpdateSavedView(savedView.id, patch)
-        if (patch.display && personalViewKey && lastDisplayWrite && ClientStorage.getString(personalViewKey) === lastDisplayWrite) {
+        if (patch.display && personalViewKey && personalDisplayUnchanged(personalViewKey, lastDisplayWrite)) {
           const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
@@ -696,15 +700,14 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const shownSavedView = savedView && editorMode === 'edit' && editorDraft ? { ...savedView, name: editorDraft.name.trim() || savedView.name, description: editorDraft.description, icon: editorDraft.visual.icon, color: editorDraft.visual.color } : savedView
   const visibleCount = usesPagedList ? pagedTotal : summaryRows.length
   const hiddenByFilters = clearableFilters.length ? Math.max(0, (data.issueCollectionPaged ? baseTotal ?? 0 : clientBaseCount ?? 0) - visibleCount) : 0
-  const clearPersonalFilters = () => { if (bandActive) setExtraFilters([]); else persistFilters([]) }
-  const filteredEmptyState = effectiveFilters.length ? <NoMatchingIssues hidden={hiddenByFilters} onClear={clearPersonalFilters}/> : undefined
+  const filteredEmptyState = effectiveFilters.length ? <NoMatchingIssues hidden={hiddenByFilters} onClear={clearAllFilters} disabled={viewSaving}/> : undefined
   const viewEmptyState = emptyState ?? filteredEmptyState ?? (desktop && scope.kind === 'team' && view === 'backlog' && !savedView && !creatingView
     ? <BacklogEmptyState onCreateIssue={onCreateIssue ? () => onCreateIssue({ teamId: scope.team.id, stateId: data.states.find(state => state.type === 'backlog' && (!state.teamId || state.teamId === scope.team.id))?.id }) : undefined}/>
     : undefined)
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
     key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
-    settingsChanged={() => !issueDisplayEqual(display, openedSettings.display) || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(openedSettings.filters))}
+    settingsChanged={() => filtersChanged || Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}
     namePlaceholder="All issues"
@@ -752,6 +755,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
 
   const canSetInsightsDefault = savedView ? Boolean(onUpdateSavedView) : creatingView || scope.kind === 'team' && (['admin', 'owner'].includes(data.viewerRole) || data.teamMembers.some(member => member.teamId === scope.team.id && member.userId === data.viewer.id && member.role === 'owner'))
   const saveInsightsDefault = async (config: SavedViewInsightsConfig) => {
+    if (viewSaving) return
     const value = config as unknown as Record<string, unknown>
     if (savedView && onUpdateSavedView) await onUpdateSavedView(savedView.id, { insights: value })
     else if (scope.kind === 'team' && !creatingView) { await updateStructuredTeamSettings(scope.team.id, { issueViewInsights: { [teamViewKey]: value } }); setTeamInsightDefault(value) }
@@ -760,6 +764,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const rowActions = { data, issuesById, onUpdateIssue, onDeleteIssues, onOpenIssue: (issue: Issue) => onOpenIssue(issue), onCreateIssue, onConvertIssue }
   return <IssueRowActionsProvider value={rowActions}>
     <IssueExplorerSurface
+      viewSaving={viewSaving}
       refreshing={refreshing}
       onCreateIssue={onCreateIssue ? () => onCreateIssue(scope.kind === 'team' ? { teamId: scope.team.id } : undefined) : undefined}
       scopeName={scope.kind === 'team' ? scope.team.name : data.workspace.name}
@@ -809,7 +814,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       filterBar={refreshing ? undefined : bandActive
         ? extraFilters.length > 0 && <MyIssuesFilterBar {...filterBarProps('extra')} className={bandStyles.band} compact wrap commands={<SavedViewBandCommands canUpdate={Boolean(onUpdateSavedView)} onClear={() => setExtraFilters([])} onCreate={createViewFromBand} onUpdate={saveBandToView}/>}/>
         : (!editorMode || pendingView) && <MyIssuesFilterBar {...filterBarProps('base')} className={explorerStyles.filterBar}/>}
-      footer={bandActive && hiddenByFilters > 0 && (!desktop || visibleCount > 0) && <HiddenByFiltersFooter hidden={hiddenByFilters} onClear={clearPersonalFilters}/>}
+      footer={bandActive && hiddenByFilters > 0 && (!desktop || visibleCount > 0) && <HiddenByFiltersFooter hidden={hiddenByFilters} onClear={clearAllFilters}/>}
     >
       {refreshing ? <SkeletonRows /> : <><IssuesSplitLayout
         detailsOpen={((detailsOpen && Boolean(previewIssue)) || split) && !insightsOpen}
@@ -825,7 +830,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           favorite={savedViewFavorite}
           menu={savedViewMenu}
           onClose={() => changeDetails(false)}
-          onSummaryItemSelect={(dimension, id, label, color) => addFilter(dimension, { id, label, color })}
+          onSummaryItemSelect={viewSaving ? undefined : (dimension, id, label, color) => addFilter(dimension, { id, label, color })}
           teams={data.teams}
           onToggleFavorite={() => { if (onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) }}
           rows={desktop ? summaryRows : rows}
@@ -926,7 +931,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
-              onSummaryItemSelect={(dimension, id, label, color) => addFilter(dimension, { id, label, color })}
+              onSummaryItemSelect={viewSaving ? undefined : (dimension, id, label, color) => addFilter(dimension, { id, label, color })}
               teams={data.teams}
               onToggleFavorite={() => { if (onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) }}
               rows={desktop ? summaryRows : rows}
@@ -967,7 +972,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
-              onSummaryItemSelect={(dimension, id, label, color) => addFilter(dimension, { id, label, color })}
+              onSummaryItemSelect={viewSaving ? undefined : (dimension, id, label, color) => addFilter(dimension, { id, label, color })}
               teams={data.teams}
               onToggleFavorite={() => { if (onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) }}
               rows={desktop ? summaryRows : rows}
@@ -1072,6 +1077,9 @@ function subscribeDesktop(notify: () => void) {
 }
 function writeValue(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* Preferences are best-effort. */ } }
 function removeValue(key: string) { try { localStorage.removeItem(key) } catch { /* Preferences are best-effort. */ } }
+function personalDisplayUnchanged(key: string, submitted?: string) {
+  return submitted !== undefined && ClientStorage.getString(key) === submitted
+}
 function readPersonalDisplay(key: string, view: SavedView, routeView: TeamIssuesRouteView): MyIssuesDisplayOptions {
   const fallback = displayFromSavedView(view, routeView)
   try { const value = JSON.parse(localStorage.getItem(key) ?? 'null'); return value ? { ...fallback, ...value, properties: new Set(Array.isArray(value.properties) ? value.properties : [...fallback.properties]) } : fallback } catch { return fallback }

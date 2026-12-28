@@ -5,7 +5,7 @@ import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePeopleDirectory } from './people-context'
 
-type RowMenuState = { label: string; query: string; activeId?: string }
+type RowMenuState = { chipKey?: string; label: string; query: string; activeId?: string }
 export type RowMenuMoves = Map<string, RowMenuState>
 export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 

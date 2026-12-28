@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A live project rename keeps newer milestone edits visible.
+- Saving a view default keeps personal display changes made in another tab while the save was pending.
+- After a board reload, label search returns to the same chip, including the overflow button.
+- Renaming an issue or project view keeps your personal columns private when you undo a column change.
 - Project summaries keep the latest saved text when a lead change finishes later.
 - When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
 - Saving display changes in an issue view keeps your other personal display settings.
@@ -19,7 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Overview fields follow newer revisions even when a teammate restores the original text.
 - Live project and initiative updates keep the latest edit even within the same millisecond.
 - Project summaries keep newer edits when a rename finishes before an earlier summary save.
-- View icons, colors, filters, the clear filters shortcut and display options stay locked during a save and reopen for editing if it fails.
+- View icons, colors, filters, breakdown filters, filter and display shortcuts and display options stay locked during a save and reopen for editing if it fails.
 - Saved breakdown counts can refresh while estimates retry after repeated failures.
 - Saved breakdowns refresh after combined teammate edits and batch updates.
 - Cancelling a color drag restores the previous color. Returning to the starting HEX color also clears the preview without saving.

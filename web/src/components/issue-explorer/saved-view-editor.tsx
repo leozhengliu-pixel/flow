@@ -68,12 +68,12 @@ export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New vie
   useInsertionEffect(() => { draftRef.current = onDraftChange })
   useEffect(() => { draftRef.current?.({ name, description: shownDescription, visual: { icon: shownIcon, color: shownColor } }) }, [name, shownDescription, shownIcon, shownColor])
   const placeholder = suggestedName || t(namePlaceholder)
-  const resolvedName = name.trim() || placeholder
+  const resolvedName = name.trim() || (mode === 'edit' ? initialName.trim() : placeholder)
   const save = () => {
     if (saving) return
     if (mode === 'edit' && !settingsChanged?.() && (!selected || destination === (initialTarget && targetKey(initialTarget))) &&
       resolvedName.trim() === initialName.trim() && description.trim() === initialDescription.trim() && icon === initialIcon && color.toLowerCase() === initialColor.toLowerCase()) return onCancel()
-    if (mode === 'edit') return onSave(name.trim() || initialName.trim(), description.trim(), target, { icon, color: color.toLowerCase() })
+    if (mode === 'edit') return onSave(resolvedName, description.trim(), target, { icon, color: color.toLowerCase() })
     onSave(resolvedName, shownDescription.trim(), target, shownVisual)
   }
   // Escape (with no popover open) leaves the editor and discards the draft.
