@@ -204,19 +204,25 @@ func (s *server) documentTrashRecipients(ctx context.Context, workspaceID, actor
 	directory := memberDirectory{loaded: true, activeOnly: true, users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
 	// Deletion removes explicit subscriptions before building its notices.
 	// Only the document's stored subscribers are candidates for those notices.
+	var pending []string
 	for _, id := range ids {
-		if _, checked := directory.roles[id]; checked || id == "" || id == actorID {
-			continue
-		}
-		user, role, teams, err := s.store.DocumentTrashRecipient(ctx, workspaceID, id)
-		if errors.Is(err, store.ErrAuthForbidden) {
+		if _, checked := directory.roles[id]; !checked && id != "" && id != actorID {
 			directory.roles[id] = ""
-			continue
+			pending = append(pending, id)
 		}
+	}
+	for len(pending) > 0 {
+		n := 1
+		for used := len(pending[0]); n < min(len(pending), 100) && used+len(pending[n]) <= 16<<10; n++ {
+			used += len(pending[n])
+		}
+		err := s.store.VisitDocumentTrashRecipients(ctx, workspaceID, pending[:n], func(id string, user domain.User, role string, teams []string) {
+			directory.users[id], directory.roles[id], directory.teams[id] = user, role, teams
+		})
 		if err != nil {
 			return memberDirectory{}, err
 		}
-		directory.users[id], directory.roles[id], directory.teams[id] = user, role, teams
+		pending = pending[n:]
 	}
 	return directory, nil
 }

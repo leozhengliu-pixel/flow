@@ -355,7 +355,7 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 			t.Fatal("expected a composite key search of the target")
 		}
 		if f.dialect == "postgres" && table == "issue_subscriber_records" {
-			checkPostgresSubscriberDeletePlan(t, ctx, tx, ws, q, args)
+			checkPostgresSubscriberDeletePlan(t, ctx, tx, ws, q, args, len(keep))
 			return
 		}
 		plan := scaleAssertServerPlan(t, f.SQLiteStore, tx, q, args, index)
@@ -403,6 +403,14 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 	if deletes != want || len(values) != width*(arity+1) {
 		t.Fatalf("deletes=%d want=%d binds=%d", deletes, want, len(values))
 	}
+	if f.dialect == "postgres" && table == "issue_subscriber_records" {
+		// Check the exact surviving keys independently of the planner's predicates.
+		where, args := bindList("issue_id", ids)
+		got, err := sharedLookupRead(ctx, tx, "SELECT issue_id,user_id FROM issue_subscriber_records WHERE workspace_key=? AND "+where+" ORDER BY issue_id,user_id", append([]any{ws}, args...))
+		if err != nil || !slices.Equal(got, slices.Concat(keep...)) {
+			t.Fatalf("retained subscriber keys=%d want=%d: %v", len(got)/2, len(keep), err)
+		}
+	}
 	if f.dialect == "sqlite" {
 		return
 	}
@@ -422,7 +430,7 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 	}
 }
 
-func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sqlTx, ws, q string, args []any) {
+func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sqlTx, ws, q string, args []any, retained int) {
 	t.Helper()
 	// ANALYZE reports rows discarded by filters. Undo its delete and locks
 	// before the writer runs the statement for the peer lock checks.
@@ -445,20 +453,16 @@ func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sq
 	}
 	t.Log(string(raw))
 
-	// The two indexes order the same three equalities differently. Match
-	// each scan against a complete bound tuple, including under BitmapOr.
-	want := make(map[[3]string]bool)
 	for key := range slices.Chunk(args, 3) {
 		if len(key) != 3 || key[0] != ws {
 			t.Fatalf("unexpected subscriber key: %v", key)
 		}
-		want[[3]string{
-			"issue_id = " + postgresQuote(key[1].(string)),
-			"user_id = " + postgresQuote(key[2].(string)),
-			"workspace_key = " + postgresQuote(ws),
-		}] = true
 	}
-	normalize := strings.NewReplacer("::text", "", "::character varying", "", "(", "", ")", "")
+	// A single issue can use one index range and filter its retained
+	// subscribers. In the many-issue fixture every selected issue has
+	// exactly one subscriber, so there are no retained rows to discard.
+	var matched, discarded float64
+	indexed := false
 	visitPlanNodes(plan, func(node map[string]any) {
 		kind, _ := node["Node Type"].(string)
 		if strings.Contains(kind, "Seq Scan") || strings.Contains(kind, "Sort") || node["Relation Name"] == "workspace_metadata_records" {
@@ -466,8 +470,11 @@ func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sq
 		}
 		removed, _ := node["Rows Removed by Filter"].(float64)
 		rechecked, _ := node["Rows Removed by Index Recheck"].(float64)
-		if removed != 0 || rechecked != 0 {
-			t.Fatalf("%s discarded rows: filter=%g recheck=%g", kind, removed, rechecked)
+		loops, _ := node["Actual Loops"].(float64)
+		discarded += (removed + rechecked) * loops
+		if node["Relation Name"] == "issue_subscriber_records" && strings.Contains(kind, "Scan") {
+			rows, _ := node["Actual Rows"].(float64)
+			matched += rows * loops
 		}
 		index, ok := node["Index Name"].(string)
 		if !ok && !strings.Contains(kind, "Index") {
@@ -477,15 +484,13 @@ func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sq
 			t.Fatalf("unexpected subscriber index %q on %s", index, kind)
 		}
 		cond, _ := node["Index Cond"].(string)
-		terms := strings.Split(normalize.Replace(cond), " AND ")
-		slices.Sort(terms)
-		if len(terms) != 3 || !want[[3]string(terms)] {
-			t.Fatalf("expected a full subscriber key, got %s: %s", index, cond)
+		if cond == "" {
+			t.Fatalf("unbounded subscriber index scan on %s", index)
 		}
-		delete(want, [3]string(terms))
+		indexed = true
 	})
-	if len(want) != 0 {
-		t.Fatalf("missing index lookups for %d subscriber keys", len(want))
+	if !indexed || matched != float64(len(args)/3) || discarded > float64(retained) {
+		t.Fatalf("subscriber index=%t matched=%g want=%d discarded=%g limit=%d", indexed, matched, len(args)/3, discarded, retained)
 	}
 }
 

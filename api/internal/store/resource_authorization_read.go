@@ -19,10 +19,11 @@ import (
 // ResourceAuthorizationRead owns only the point-resource authorization result.
 // Response projection, favorites and display references belong to the handler.
 type ResourceAuthorizationRead struct {
-	ID      string
-	Allowed bool
-	mu      sync.Mutex
-	owner   *ResourceRead
+	ID          string
+	Allowed     bool
+	mu          sync.Mutex
+	owner       *ResourceRead
+	projectRows map[string][]byte
 }
 
 func (r *ResourceAuthorizationRead) Close() {
@@ -35,34 +36,12 @@ func (r *ResourceAuthorizationRead) Close() {
 	r.owner.Close()
 }
 
-// BeginResourceAuthorizationRead preserves BeginResourceRead's source choice,
-// first visible slug winner and final authority check without a detail output.
-func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access AccessContext, kind, ref string) (_ *ResourceAuthorizationRead, err error) {
-	if !s.BoundedMetadataEnabled() {
-		_, allowed, err := s.ResourceReadMetadata(ctx, access, kind, ref)
-		if err != nil {
-			return nil, err
-		}
-		return &ResourceAuthorizationRead{Allowed: allowed}, nil
+func (r *ResourceRead) retainAuthorizationSource(ctx context.Context, p *resourceAccessPolicy) (bool, error) {
+	s := r.store
+	if err := r.reserve(ctx, 2<<20); err != nil {
+		return false, err
 	}
-	if err := access.checkBinding(s); err != nil {
-		return nil, err
-	}
-	if kind != "projects" && kind != "initiatives" {
-		return nil, sql.ErrNoRows
-	}
-	ctx = trackMetadataWorkDemand(ctx)
-	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	read := &ResourceAuthorizationRead{owner: &ResourceRead{store: s}}
-	defer func() {
-		if err != nil {
-			read.Close()
-		}
-	}()
-	if err := read.owner.reserve(ctx, 2<<20); err != nil {
-		return nil, err
-	}
-	p := access.policy
+	var err error
 	s.mu.RLock()
 	_, found := s.workspaces[p.workspace]
 	s.metadataResidency.mu.Lock()
@@ -77,9 +56,62 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 	s.metadataResidency.mu.Unlock()
 	s.mu.RUnlock()
 	if err != nil {
+		return false, err
+	}
+	r.source = source
+	return current, nil
+}
+
+// BeginResourceAuthorizationRead preserves BeginResourceRead's source choice,
+// first visible slug winner and final authority check without a detail output.
+func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access AccessContext, kind, ref string) (_ *ResourceAuthorizationRead, err error) {
+	if !s.BoundedMetadataEnabled() {
+		_, allowed, err := s.ResourceReadMetadata(ctx, access, kind, ref)
+		if err != nil {
+			return nil, err
+		}
+		return &ResourceAuthorizationRead{Allowed: allowed}, nil
+	}
+	return s.beginResourceAuthorizationRead(ctx, access, kind, []string{ref})
+}
+
+// ProjectLinksAllowed checks a bounded body against one source and validates
+// live authority after the last decision, including a denial.
+func (s *SQLiteStore) ProjectLinksAllowed(ctx context.Context, access AccessContext, refs []string) (bool, error) {
+	if !s.BoundedMetadataEnabled() {
+		return false, ErrMetadataRecordQuery
+	}
+	if len(refs) == 0 {
+		return true, nil
+	}
+	read, err := s.beginResourceAuthorizationRead(ctx, access, "projects", refs)
+	if err != nil {
+		return false, err
+	}
+	defer read.Close()
+	return read.Allowed, nil
+}
+
+func (s *SQLiteStore) beginResourceAuthorizationRead(ctx context.Context, access AccessContext, kind string, refs []string) (_ *ResourceAuthorizationRead, err error) {
+	if err := access.checkBinding(s); err != nil {
 		return nil, err
 	}
-	read.owner.source = source
+	if kind != "projects" && kind != "initiatives" {
+		return nil, sql.ErrNoRows
+	}
+	ctx = trackMetadataWorkDemand(ctx)
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	read := &ResourceAuthorizationRead{owner: &ResourceRead{store: s}}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	p := access.policy
+	current, err := read.owner.retainAuthorizationSource(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	pinned := kind == "initiatives" && issueRecordSQLSnapshot(ctx)
 	if pinned {
 		if err = read.owner.bindInitiativeSnapshot(ctx, p); err != nil {
@@ -87,8 +119,16 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 		}
 		current = true
 	}
+	installed := func() (bool, error) {
+		for _, ref := range refs {
+			if ok, err := read.installed(ctx, p, kind, ref); err != nil || !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	}
 	if current {
-		read.Allowed, err = read.installed(ctx, p, kind, ref)
+		read.Allowed, err = installed()
 	} else {
 		var tx *sqlTx
 		borrowed := false
@@ -107,9 +147,11 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 		var inline bool
 		inline, err = read.owner.inlineSnapshotSource(snapshot, tx, p.workspace, resourceAuthorizationCanonicalFields)
 		if err == nil && inline {
-			read.Allowed, err = read.installed(ctx, p, kind, ref)
+			read.Allowed, err = installed()
+		} else if err == nil && len(refs) > 1 {
+			read.Allowed, err = read.owner.canonicalProjectLinks(snapshot, tx, p, refs)
 		} else if err == nil {
-			read.Allowed, err = read.canonical(snapshot, tx, p, kind, ref)
+			read.Allowed, err = read.canonical(snapshot, tx, p, kind, refs[0])
 		}
 		if !borrowed {
 			if closeErr := tx.Rollback(); err == nil {
@@ -118,27 +160,67 @@ func (s *SQLiteStore) BeginResourceAuthorizationRead(ctx context.Context, access
 		}
 	}
 	if err == nil && !pinned {
-		if s.db.journalReady.Load() {
-			var epoch string
-			epoch, err = s.AuthzEpoch(ctx, access.WorkspaceID)
-			if err == nil && epoch != access.AuthzEpoch {
-				err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
-			}
-		} else {
-			var stamp copyStamp
-			stamp, err = readMetadataStamp(ctx, s.db, p.workspace)
-			if err == nil && stamp != p.stamp {
-				err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
-			}
-		}
-	}
-	if err == nil {
+		err = s.validateRecordAuthorization(ctx, access)
+	} else if err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
 	return read, nil
+}
+
+// The read's 2 MiB reservation holds one page of small rows. Release
+// projected fields per reference. Larger bodies keep the point reader's spool.
+func (r *ResourceRead) canonicalProjectLinks(ctx context.Context, tx *sqlTx, p *resourceAccessPolicy, refs []string) (bool, error) {
+	s := r.store
+	for len(refs) > 0 {
+		var terms []string
+		args := []any{0, p.workspace}
+		for size := 0; len(terms) < min(100, len(refs)); {
+			id := strings.TrimSpace(refs[len(terms)])
+			size += len(id)
+			if size > 16<<10 {
+				break
+			}
+			terms = append(terms, s.metadataRecordKeyEquals("record_key", "?"))
+			args = append(args, metadataRecoveryRowKey{id: id}.sqlValue(s.dialect))
+		}
+		n := len(terms)
+		page := map[string][]byte{}
+		if n > 1 {
+			args[0] = MetadataRecordPageMaxBytes / n
+			length := r.byteLength("data")
+			q := "SELECT record_key," + length + ",CASE WHEN " + length + "<=? THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND (" + strings.Join(terms, " OR ") + ")"
+			err := s.db.visitAuthorizationRowsFrom(ctx, tx, telemetry.AuthorizationMetadataRows, telemetry.SQL, q, args, func(rows *sql.Rows) error {
+				var id string
+				var size int64
+				var raw []byte
+				if err := rows.Scan(&id, &size, &raw); err != nil {
+					return err
+				}
+				if raw != nil && int64(len(raw)) != size {
+					return io.ErrUnexpectedEOF
+				}
+				page[id] = raw
+				return nil
+			})
+			if err != nil {
+				return false, err
+			}
+		}
+		n = max(1, n)
+		for _, ref := range refs[:n] {
+			item := &ResourceAuthorizationRead{owner: &ResourceRead{store: s}, projectRows: page}
+			ok, err := item.canonical(ctx, tx, p, "projects", ref)
+			item.Close()
+			if err != nil || !ok {
+				return false, err
+			}
+		}
+		refs = refs[n:]
+	}
+	return true, nil
 }
 
 func (r *ResourceAuthorizationRead) installed(ctx context.Context, p *resourceAccessPolicy, kind, ref string) (bool, error) {
@@ -203,10 +285,10 @@ var resourceAuthorizationInitiativeFields = append(slices.Clone(resourceInitiati
 // fixed-chunk reader and spool; both paths share the existing typed validator
 // and field projector, including repeated/folded field and null semantics.
 func (r *ResourceAuthorizationRead) header(ctx context.Context, tx *sqlTx, workspace, kind, key string, typ reflect.Type, fields []string) (reflect.Value, error) {
-	return r.owner.canonicalAuthorizationHeader(ctx, tx, workspace, kind, metadataRecoveryRowKey{id: key}, telemetry.AuthorizationMetadataRows, typ, fields)
+	return r.owner.canonicalAuthorizationHeader(ctx, tx, workspace, kind, metadataRecoveryRowKey{id: key}, telemetry.AuthorizationMetadataRows, typ, fields, r.projectRows[key])
 }
 
-func (r *ResourceRead) canonicalAuthorizationHeader(ctx context.Context, tx *sqlTx, workspace, kind string, key metadataRecoveryRowKey, stage telemetry.Stage, typ reflect.Type, fields []string) (reflect.Value, error) {
+func (r *ResourceRead) canonicalAuthorizationHeader(ctx context.Context, tx *sqlTx, workspace, kind string, key metadataRecoveryRowKey, stage telemetry.Stage, typ reflect.Type, fields []string, supplied ...[]byte) (reflect.Value, error) {
 	scratch := &ResourceRead{store: r.store}
 	defer scratch.Close()
 	if err := scratch.reserve(ctx, MetadataRecordPageMaxBytes*16+128<<10); err != nil {
@@ -216,11 +298,16 @@ func (r *ResourceRead) canonicalAuthorizationHeader(ctx context.Context, tx *sql
 	var size int64
 	var raw []byte
 	s := r.store
-	err := s.db.scanAuthorizationRow(ctx, tx, stage, telemetry.SQL,
-		"SELECT "+length+",CASE WHEN "+length+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+s.metadataRecordKeyEquals("record_key", "?"),
-		[]any{MetadataRecordPageMaxBytes, workspace, kind, key.sqlValue(s.dialect)}, &size, &raw)
-	if err != nil {
-		return reflect.Value{}, err
+	if kind == "projects" && len(supplied) > 0 && supplied[0] != nil {
+		raw = supplied[0]
+		size = int64(len(raw))
+	} else {
+		err := s.db.scanAuthorizationRow(ctx, tx, stage, telemetry.SQL,
+			"SELECT "+length+",CASE WHEN "+length+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+s.metadataRecordKeyEquals("record_key", "?"),
+			[]any{MetadataRecordPageMaxBytes, workspace, kind, key.sqlValue(s.dialect)}, &size, &raw)
+		if err != nil {
+			return reflect.Value{}, err
+		}
 	}
 	if size < 0 {
 		return reflect.Value{}, ErrMetadataRecordQuery
@@ -408,14 +495,9 @@ func (r *ResourceAuthorizationRead) projectReferences(ctx context.Context, works
 		}
 	}
 	s := r.owner.store
-	for start := 0; start < len(ids); start += MetadataRecordBatchMaxKeys {
-		batch := ids[start:min(start+MetadataRecordBatchMaxKeys, len(ids))]
-		predicates, args := []string{}, []any{workspace}
-		for _, id := range batch {
-			predicates = append(predicates, s.metadataRecordKeyEquals("record_key", "?"))
-			args = append(args, id)
-		}
-		where := "workspace_key=? AND field='projects' AND (" + strings.Join(predicates, " OR ") + ")"
+	for batch := range referencePages(ids, nil, MetadataRecordBatchMaxKeys, false) {
+		predicate, args := s.referencePredicate(batch, workspace)
+		where := "workspace_key=? AND field='projects' AND " + predicate
 		expressions := []string{"record_key", s.jsonText("data", "teamIds")}
 		release, err := r.owner.transientRows(ctx, expressions, where, args...)
 		if err != nil {

@@ -27,20 +27,44 @@ import (
 type referenceFixture struct {
 	scalePlatformFixture
 	db     scaleDB
+	owner  *http.Client
 	viewer domain.User
 	people []string
+	config store.DatabaseConfig
 }
 
 func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
+type referenceSeedOptions struct {
+	config        *store.DatabaseConfig
+	issueID       func(int) string
+	editIssue     func(int, *domain.Issue, []domain.User)
+	seedWorkspace func(*domain.Bootstrap, domain.User, []string)
+	afterProjects func(*domain.Bootstrap)
+}
+
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
-	enableLocalStoreShadowTest(t)
-	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	return seedReferenceRows(t, issues, projects, people, referenceSeedOptions{})
+}
+
+func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenceSeedOptions) referenceFixture {
+	t.Helper()
+	var cfg store.DatabaseConfig
+	if opts.config != nil {
+		cfg = *opts.config
+	} else {
+		enableLocalStoreShadowTest(t)
+		cfg = platformDatabaseFixtureScaleDatabaseConfig(t)
+	}
+	if opts.issueID == nil {
+		opts.issueID = referenceIssue
+	}
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
 	client, viewer := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team.ID)
+	owner := f.admin
 	f.admin = client
 	db := replayLimitDB(t, &scaleDatabase{config: cfg})
 	t.Cleanup(func() { db.Close() })
@@ -61,10 +85,16 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := repo.MutateWorkspace(ctx, ws.URLKey, "test.references", "", nil, func(d *domain.Bootstrap) error {
 		d.Users, d.Members = users, members
+		if opts.seedWorkspace != nil {
+			opts.seedWorkspace(d, viewer, ids)
+		}
 		d.Projects = make([]domain.Project, projects)
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
 			d.Projects[i] = domain.Project{ID: id, Name: id, TeamIDs: []string{team.ID}, Status: d.ProjectStatuses[0], CreatedAt: at, UpdatedAt: at}
+		}
+		if opts.afterProjects != nil {
+			opts.afterProjects(d)
 		}
 		return nil
 	}); err != nil {
@@ -75,8 +105,11 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 		for i := range part {
 			n := start + i
 			when := at.Add(time.Duration(n) * time.Second)
-			part[i] = domain.Issue{ID: referenceIssue(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
+			part[i] = domain.Issue{ID: opts.issueID(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
 				Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: when, UpdatedAt: when}
+			if opts.editIssue != nil {
+				opts.editIssue(n, &part[i], users)
+			}
 		}
 		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
 			t.Fatal(err)
@@ -93,7 +126,7 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 			t.Fatal(err)
 		}
 	}
-	return referenceFixture{f, db, viewer, ids}
+	return referenceFixture{scalePlatformFixture: f, db: db, owner: owner, viewer: viewer, people: ids, config: cfg}
 }
 
 func (f referenceFixture) request(t *testing.T, method, path string, input any) *http.Request {
@@ -161,6 +194,11 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 	counts := map[string]int{}
 	driver := map[string]time.Duration{}
 	var mu sync.Mutex
+	type versionRead struct {
+		query string
+		args  []any
+	}
+	var reads []versionRead
 	var last time.Duration
 	group := "other"
 	split := func() {
@@ -170,12 +208,15 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 	}
 	if observe {
 		ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			mu.Lock()
 			defer mu.Unlock()
 			split()
 			group = referenceSQLGroup(q)
 			counts[group]++
+			if group == "versions" {
+				reads = append(reads, versionRead{q, slices.Clone(args)})
+			}
 		})
 	}
 	w := httptest.NewRecorder()
@@ -188,13 +229,15 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 		mu.Lock()
 		defer mu.Unlock()
 		split()
-		// The full directory was counted at setup. Every coverage SELECT
-		// returns one scalar. Check the actual version cardinality separately.
+		// Coverage is a scalar. Count the rows of the actual version
+		// statements on the unchanged fixture outside the timed interval.
 		var versions int
-		if strings.HasPrefix(r.URL.Path, "/api/sync/") {
-			if err := f.db.QueryRow("SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='issues' AND record_key>=? AND record_key<=?", f.data.Workspace.URLKey, referenceIssue(0), referenceIssue(size-1)).Scan(&versions); err != nil {
+		for _, read := range reads {
+			var n int
+			if err := f.db.QueryRow("SELECT COUNT(*) FROM ("+read.query+") AS version_rows", read.args...).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
+			versions += n
 		}
 		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
 		t.Logf("%s %s size=%d tx=%d statements=%v rows(directory/coverage/versions)=%d/%d/%d driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", r.Method, r.URL.Path, size, tx.Load(), counts, counts["directory"]*len(f.people), counts["coverage"], versions, driver, wait, wall-last-wait, wall)

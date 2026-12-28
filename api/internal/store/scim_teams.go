@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -119,21 +120,13 @@ func (s *SQLiteStore) BeginSCIMTeamRead(ctx context.Context, workspace string, g
 		}
 	}
 	if slices.Contains(r.resolved, "") {
-		err = r.headers(func(id string, order, size int64) error {
-			if !slices.Contains(r.resolved, "") {
-				return nil
-			}
-			var value sql.NullString
-			if err := tx.QueryRowContext(admitted, `SELECT `+key+` FROM workspace_metadata_records WHERE `+workspaceEqual+` AND field='teams' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&value); err != nil {
-				return err
-			}
+		err = r.headers(key, func(id, value string) {
 			for index, group := range groups {
-				if r.resolved[index] == "" && (strings.EqualFold(id, group.ExternalID) || strings.EqualFold(value.String, group.ExternalID)) {
+				if r.resolved[index] == "" && (strings.EqualFold(id, group.ExternalID) || strings.EqualFold(value, group.ExternalID)) {
 					r.resolved[index] = id
 				}
 			}
-			return nil
-		})
+		}, nil)
 		if err != nil {
 			r.Close()
 			return nil, true, err
@@ -167,7 +160,7 @@ func (r *SCIMTeamRead) TeamID(index int) string {
 	return r.resolved[index]
 }
 
-func (r *SCIMTeamRead) headers(visit func(string, int64, int64) error) error {
+func (r *SCIMTeamRead) headers(projection string, match func(string, string), visit func(string, int64, []byte) error) error {
 	started, lastID, lastOrder := false, "", int64(0)
 	for {
 		if err := r.ctx.Err(); err != nil {
@@ -178,20 +171,25 @@ func (r *SCIMTeamRead) headers(visit func(string, int64, int64) error) error {
 			where += ` AND (collection_order>? OR (collection_order=? AND record_key>?))`
 			args = append(args, lastOrder, lastOrder, lastID)
 		}
-		rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,collection_order,LENGTH(data) FROM workspace_metadata_records WHERE `+where+` ORDER BY collection_order,record_key LIMIT 50`, args...)
+		rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,collection_order,LENGTH(data),`+projection+` FROM workspace_metadata_records WHERE `+where+` ORDER BY collection_order,record_key LIMIT 50`, args...)
 		if err != nil {
 			return err
 		}
 		type header struct {
 			id          string
 			order, size int64
+			raw         []byte
 		}
 		batch := []header{}
 		for rows.Next() {
 			var item header
-			if err := rows.Scan(&item.id, &item.order, &item.size); err != nil {
+			if err := rows.Scan(&item.id, &item.order, &item.size, &item.raw); err != nil {
 				rows.Close()
 				return err
+			}
+			if match != nil {
+				match(item.id, string(item.raw))
+				item.raw = nil
 			}
 			batch = append(batch, item)
 		}
@@ -201,7 +199,10 @@ func (r *SCIMTeamRead) headers(visit func(string, int64, int64) error) error {
 			return err
 		}
 		for _, item := range batch {
-			if err := visit(item.id, item.order, item.size); err != nil {
+			if visit == nil {
+				break
+			}
+			if err := visit(item.id, item.size, item.raw); err != nil {
 				return err
 			}
 		}
@@ -217,7 +218,7 @@ func (r *SCIMTeamRead) headers(visit func(string, int64, int64) error) error {
 // wire fields. The adaptive allowance covers all returned objects until Close.
 func (r *SCIMTeamRead) Teams() ([]domain.Team, error) {
 	cost, count := int64(1<<20), 0
-	if err := r.headers(func(id string, order, size int64) error {
+	if err := r.headers("NULL", nil, func(id string, size int64, _ []byte) error {
 		if slices.Contains(r.linked, id) {
 			return nil
 		}
@@ -247,11 +248,14 @@ func (r *SCIMTeamRead) Teams() ([]domain.Team, error) {
 	}
 	r.output = release
 	result := make([]domain.Team, 0, count)
-	err = r.headers(func(id string, order, size int64) error {
+	// Only after admission, fetch up to one reader window per team.
+	// Larger bodies keep the streaming path after the page cursor closes.
+	body := "CASE WHEN LENGTH(data)<=" + strconv.Itoa(metadataRecordChunkBytes) + " THEN data END"
+	err = r.headers(body, nil, func(id string, size int64, raw []byte) error {
 		if slices.Contains(r.linked, id) {
 			return nil
 		}
-		reader := &canonicalMetadataReader{ctx: r.ctx, tx: r.tx, workspace: r.workspace, key: RecordKey{Kind: "teams", ID: id}, size: size}
+		reader := &canonicalMetadataReader{ctx: r.ctx, tx: r.tx, workspace: r.workspace, key: RecordKey{Kind: "teams", ID: id}, size: size, readAhead: raw}
 		var team domain.Team
 		if err := json.NewDecoder(reader).Decode(&team); err != nil {
 			return err

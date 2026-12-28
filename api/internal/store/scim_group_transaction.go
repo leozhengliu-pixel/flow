@@ -138,8 +138,22 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 				return err
 			}
 		}
-		// Keep the sorted write order even when a replacement mixes additions and removals.
 		ids = slices.DeleteFunc(ids, func(user string) bool { return desired[user] == current[user] })
+		// The group serializes edits and the account and role locks are in
+		// order. Keep IDs sorted within each operation for writes and audit.
+		if len(ids) > 2 && ctx.Value(individualMembershipSQLKey{}) == nil {
+			first := desired[ids[0]]
+			var later []string
+			early := ids[:0]
+			for _, user := range ids {
+				if desired[user] == first {
+					early = append(early, user)
+				} else {
+					later = append(later, user)
+				}
+			}
+			ids = append(early, later...)
+		}
 		for len(ids) > 0 {
 			adding := desired[ids[0]]
 			n := 1

@@ -195,7 +195,7 @@ func (f identityPlanFixture) identityDisplayProbes(base scaleFixture, issue doma
 		run := func(ctx context.Context) error {
 			owner := &ResourceRead{store: f.SQLiteStore}
 			defer owner.Close()
-			_, err := f.deliveryDisplayColumns(WithDeliveryWorkspace(ctx, d.id), owner, d.w, d.table, d.where, []any{d.w, d.key}, d.fields)
+			_, err := f.deliveryDisplayColumns(WithDeliveryWorkspace(ctx, d.id), owner, d.w, d.table, d.where, d.key, d.fields, nil)
 			return err
 		}
 		var columns, sizes []string

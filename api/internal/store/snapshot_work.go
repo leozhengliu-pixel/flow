@@ -66,7 +66,8 @@ func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, 
 	}
 	if !fitsAlone || !fit {
 		page, _ := ctx.Value(issueContentPageKey{}).(*issueContentBatch)
-		if optional || page != nil && page.limit > 1 || ctx.Value(inboxGroupLockKey{}) == true {
+		if optional || ctx.Value(optionalReferenceProjection{}) == true || ctx.Value(optionalResourceWindowKey{}) == true ||
+			page != nil && page.limit > 1 || ctx.Value(inboxGroupLockKey{}) == true {
 			return ctx, nil, ErrMetadataWorkBudget
 		}
 		if fitsAlone && demand != nil {

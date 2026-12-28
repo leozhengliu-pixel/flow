@@ -206,6 +206,7 @@ type captureEffects struct {
 	fieldBumps      map[[2]string]int
 	dirty           [][4]string
 	epochs          map[string]bool
+	movedPolicies   int
 	events          [][2]string
 	caches          map[[2]string]bool
 	documentInserts [][2]string
@@ -703,6 +704,9 @@ func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row ca
 			}
 		}
 		if old.policy != row.policy || row.policy != "" && old.id() != row.id() {
+			if row.field == "documents" && ctx.Value(movedDocumentGroupKey{}) == true {
+				effects.movedPolicies++
+			}
 			return tx.capturePolicyEpoch(ctx, row.workspace, effects)
 		}
 	}
@@ -1042,7 +1046,13 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 		}
 	}
 	slices.Sort(epochs)
-	if len(epochs) > 0 {
+	// The grouped issue move previously advanced the same epoch once
+	// per changed document policy. Match those increments and row triggers.
+	if effects.movedPolicies > 1 && len(epochs) == 1 {
+		if err := tx.captureExec(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES (?,?) ON DUPLICATE KEY UPDATE epoch=epoch+VALUES(epoch)", epochs[0], effects.movedPolicies); err != nil {
+			return err
+		}
+	} else if len(epochs) > 0 {
 		args := make([]any, len(epochs))
 		for i, id := range epochs {
 			args[i] = id

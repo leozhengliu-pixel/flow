@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -257,6 +259,10 @@ func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
 type issueMilestoneNamesKey struct{}
 
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
+	return s.resolveIssueReferencesWithin(ctx, workspace, issues, 0)
+}
+
+func (s *SQLiteStore) resolveIssueReferencesWithin(ctx context.Context, workspace string, issues []domain.Issue, maxBytes int) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -283,7 +289,7 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 			ids = append(ids, label.ID)
 		}
 	}
-	refs, err := s.readIssueReferences(ctx, workspace, ids)
+	refs, err := s.readIssueReferencesWithin(ctx, workspace, ids, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -317,14 +323,6 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 			AND CAST(CONVERT(data USING utf8mb4) AS BINARY)=data AND JSON_VALID(CONVERT(data USING utf8mb4))
 			THEN CASE WHEN SUBSTR(data,` + end + `-1,1)<>X'5C'
 				THEN INSERT(data,` + start + "," + end + "-" + start + ",'') END END END"
-	case "postgres":
-		// Splice only complete JSON strings on keys ignored by both decoders.
-		// LATIN1 round trips nonzero bytes without parsing the document or
-		// normalizing duplicate keys. Leave invalid escapes and controls intact.
-		return guard + `CASE WHEN position(decode('00','hex') in data)=0 THEN
-			convert_to(regexp_replace(convert_from(data,'LATIN1') COLLATE "C",
-				'([{,]\s*"(description|profile|bio)"\s*:\s*")([^"\\\x01-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"',
-				'\1"','g'),'LATIN1') END END`
 	default:
 		// Keep duplicate members in document order. For non-string display
 		// values let Go report the original type (including booleans).
@@ -339,52 +337,126 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 	}
 }
 
+// Keep the first occurrence of each reference in request order. A nil
+// set preserves repeated labels, with a separate charge for each occurrence.
+func referencePages(ids []string, seen map[string]bool, limit int, separateNUL bool) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var page []string
+		size := 0
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			if seen != nil {
+				seen[id] = true
+			}
+			// Detail reads need the requested spelling even when PostgreSQL
+			// strips NUL on binding. Oversized keys also stay point reads.
+			point := len(id) > 16<<10 || separateNUL && strings.IndexByte(id, 0) >= 0
+			if len(page) > 0 && (point || len(page) == limit || size+len(id) > 16<<10 || seen == nil && slices.Contains(page, id)) {
+				if !yield(page) {
+					return
+				}
+				page, size = nil, 0
+			}
+			if point {
+				if !yield([]string{id}) {
+					return
+				}
+				continue
+			}
+			page = append(page, id)
+			size += len(id)
+		}
+		if len(page) > 0 {
+			yield(page)
+		}
+	}
+}
+
+func (s *SQLiteStore) visitReferenceRows(ctx context.Context, query string, args []any, visit func(*sql.Rows) error) error {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Build the window around the shared metadata selection once for all pages.
+func issueReferenceWindow(dialect string, milestones bool) (prefix, suffix string) {
+	length := metadataByteLength(dialect, "data")
+	limit := strconv.Itoa(MetadataRecordPageMaxBytes - metadataPageOverhead)
+	if dialect == "postgres" {
+		// Sorting keys and lengths and fetching the rows that fit costs less
+		// than scanning wide project descriptions with a regular expression.
+		prefix = `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
+			SELECT workspace_key,field,record_key,` + length + ` AS size_bytes,
+			SUM(` + length + `) OVER (ORDER BY ` + length + `,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			`
+		suffix = `
+		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=` + limit + `
+			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`
+		return prefix, suffix
+	}
+	projection := issueReferenceProjection(dialect, milestones)
+	projected := metadataByteLength(dialect, "projected")
+	barrier := ""
+	if dialect == "sqlite" {
+		barrier = " LIMIT -1 OFFSET 0"
+	}
+	// Order by original size and charge projected bytes. Rebuild wide
+	// projections only on the accepted side of the join, in this snapshot.
+	prefix = `SELECT p.kind,p.record_key,p.size_bytes,
+			CASE WHEN p.page_bytes<=` + limit + ` THEN
+				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,` + projection + `) END END FROM (
+			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
+				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,` + projected + ` AS projected_bytes,
+				CASE WHEN ` + projected + `<=` + strconv.Itoa(metadataSummaryMaxBytes) + ` THEN projected END AS small
+				FROM (SELECT workspace_key,field,record_key,` + length + ` AS size_bytes,` + projection + ` AS projected
+					`
+	suffix = barrier + `
+				) v` + barrier + `
+			) r
+		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=` + limit + `
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`
+	return prefix, suffix
+}
+
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
+	return s.readIssueReferencesWithin(ctx, workspace, ids, 0)
+}
+
+func (s *SQLiteStore) readIssueReferencesWithin(ctx context.Context, workspace string, ids []string, maxBytes int) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
-	seen := map[string]bool{}
-	unique := []string{}
-	for _, id := range ids {
-		if id != "" && !seen[id] {
-			unique = append(unique, id)
-			seen[id] = true
-		}
-	}
+	used := 0
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
-	length := metadataByteLength(s.dialect, "data")
-	projection := issueReferenceProjection(s.dialect, len(names) > 0)
-	projected := metadataByteLength(s.dialect, "projected")
-	// Evaluate the projection once before checking its size and passing it on.
-	barrier := map[string]string{"postgres": " OFFSET 0", "sqlite": " LIMIT -1 OFFSET 0"}[s.dialect]
-	limit := strconv.Itoa(budget)
+	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// Order by original size and charge projected bytes. Rebuild wide
-		// projections only on the accepted side of the join, in this snapshot.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
-			CASE WHEN p.page_bytes<=`+limit+` THEN
-				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,`+projection+`) END END FROM (
-			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
-				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
-			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,`+projected+` AS projected_bytes,
-				CASE WHEN `+projected+`<=`+strconv.Itoa(metadataSummaryMaxBytes)+` THEN projected END AS small
-				FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS projected
-					FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+barrier+`
-				) v`+barrier+`
-			) r
-		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=`+limit+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+		query := prefix + "FROM workspace_metadata_records WHERE workspace_key=? AND (" + where + ")" + filter + suffix
+		return s.visitReferenceRows(ctx, query, args, func(rows *sql.Rows) error {
 			var row issueCandidateReferenceRow
 			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
+			}
+			// A limited group shares one allowance across all pages. An
+			// omitted row already exceeded the SQL window for this page.
+			if maxBytes > 0 {
+				if row.raw == nil || len(row.raw) > maxBytes-used {
+					return ErrMetadataPageBudget
+				}
+				used += len(row.raw)
 			}
 			if row.raw == nil {
 				pending = append(pending, row)
@@ -393,10 +465,10 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			}); err != nil {
 				return err
 			}
-		}
-		return rows.Err()
+			return nil
+		})
 	}
-	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+	for ids := range referencePages(ids, map[string]bool{"": true}, MetadataRecordBatchMaxKeys, false) {
 		where, args := bindList("record_key", ids)
 		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
 			return refs, err

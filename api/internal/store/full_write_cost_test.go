@@ -206,6 +206,9 @@ func compareFullWriteRows(t *testing.T, count, imported int, cases []string) {
 				event := "import.committed"
 				if control {
 					event = "import.reference"
+					// Ordinary writes also group stable journal pages. Keep the
+					// reference on point deletes, as in compareJournalFlushWrites.
+					work = WithRetryableEpochRead(work)
 				}
 				var mu sync.Mutex
 				statements := map[string]int{}

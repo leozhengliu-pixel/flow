@@ -65,6 +65,9 @@ func (s *server) boundedInitiativeAllowed(r *http.Request, access store.AccessCo
 }
 
 func (s *server) boundedAllProjectsAllowed(r *http.Request, access store.AccessContext, ids []string, trim bool) (bool, error) {
+	if len(ids) > 1 && s.store.BoundedMetadataEnabled() {
+		return s.store.ProjectLinksAllowed(r.Context(), access, ids)
+	}
 	for _, id := range ids {
 		if trim {
 			id = strings.TrimSpace(id)

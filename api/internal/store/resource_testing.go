@@ -278,6 +278,16 @@ func ObserveRefreshWaitForTesting(t testing.TB) <-chan context.Context {
 	return wait
 }
 
+type pointCascadeKey struct{}
+
+// WithPointCascadeForTesting keeps the single-record SQL for comparison.
+func WithPointCascadeForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, pointCascadeKey{}, true)
+}
+
 type labelPointReadsKey struct{}
 
 // WithLabelPointReadsForTesting selects the original per-record reference reads.

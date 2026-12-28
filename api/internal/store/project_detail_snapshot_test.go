@@ -50,6 +50,15 @@ func TestProjectDetailSnapshotByID(t *testing.T) {
 				t.Errorf("expected a project key lookup: %s", query)
 				return
 			}
+			if len(args) > 3 && args[1] == "projects" {
+				if strings.Count(query, "record_key=") != len(args)-2 {
+					t.Fatalf("expected one key predicate per reference: %s", query)
+				}
+				for _, arg := range args[2:] {
+					keys = append(keys, captureString(arg))
+				}
+				return
+			}
 			keys = append(keys, captureString(args[len(args)-1]))
 		}
 	})

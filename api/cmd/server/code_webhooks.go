@@ -134,7 +134,6 @@ func normalizeCodeReviewEvent(provider string, header http.Header, event *extern
 func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, eventID string, event externalCodeReviewEvent) (domain.CodeReview, error) {
 	ctx = store.WithColdWork(ctx, "code review webhook")
 	var updated domain.CodeReview
-	var mergedNow bool
 	var mergedWorkspace string
 	// GitHub activity of an application's GitHub username belongs to its
 	// app user (the reference app's OAuth application "GitHub username").
@@ -152,21 +151,24 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 	if err != nil {
 		return updated, err
 	}
+	ctx, plan := store.WithPostCommitPlan(ctx, "code_review.webhook")
 	err = s.store.MutateWorkspace(codeReviewScope(ctx, provider, eventID, event), workspace, "code_review.webhook", eventID, map[string]any{"provider": provider, "action": event.Action}, func(data *domain.Bootstrap) error {
-		mergedNow, mergedWorkspace = false, data.Workspace.URLKey
+		plan.Reset()
+		mergedWorkspace = data.Workspace.URLKey
 		author := linkedActor(linked, appUsers, authorLogin, data.Viewer)
 		sender := linkedActor(linked, appUsers, senderLogin, data.Viewer)
 		if existing := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool {
 			return slices.ContainsFunc(item.Events, func(reviewEvent domain.ReviewEvent) bool { return reviewEvent.ID == eventID })
 		}); existing >= 0 {
 			updated = data.Reviews[existing]
+			delivery, _ := reviewEventByID(updated, eventID)
+			plan.StageReviewMerge(data, updated, delivery, true)
 			return nil
 		}
 		index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool {
 			return item.Provider == provider && item.ExternalID == event.ExternalID()
 		})
 		wasMerged := index >= 0 && data.Reviews[index].Status == "merged"
-		defer func() { mergedNow = !wasMerged && updated.Status == "merged" }()
 		now := time.Now().UTC()
 		if index < 0 {
 			review := event.toReview(provider, author, now)
@@ -195,6 +197,9 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 		if index >= 0 {
 			review := data.Reviews[index]
 			review.Events = append(review.Events, domain.ReviewEvent{ID: eventID, Type: reviewEventType(provider, event), Body: provider, Actor: sender, CreatedAt: now})
+			if !wasMerged && review.Status == "merged" {
+				plan.StageReviewMerge(data, review, review.Events[len(review.Events)-1], false)
+			}
 			// Bound the delivery trail; synced comments and reviews are kept.
 			review.Events = trimReviewDeliveryEvents(review.Events, 100)
 			data.Reviews[index] = review
@@ -235,12 +240,7 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 	if err != nil {
 		return updated, err
 	}
-	if mergedNow {
-		if err := s.store.MarkAgentSessionsMerged(ctx, mergedWorkspace, updated.IssueIDs, time.Now()); err != nil {
-			return updated, err
-		}
-	}
-	return updated, nil
+	return updated, s.store.ApplyReviewMerge(ctx, mergedWorkspace, plan)
 }
 
 // appendReviewLinkbacks attaches the pull/merge request to its linked

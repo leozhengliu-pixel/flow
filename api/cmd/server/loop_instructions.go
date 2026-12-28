@@ -127,7 +127,7 @@ type loopMention struct {
 	Href  string
 }
 
-func collectLoopMentions(value any, mentions *[]loopMention, seen map[string]bool) {
+func collectLoopMentions(value any, mentions *[]loopMention, issueIDs *[]string, seen map[string]bool) {
 	switch typed := value.(type) {
 	case map[string]any:
 		if typed["type"] == "mention" {
@@ -137,15 +137,18 @@ func collectLoopMentions(value any, mentions *[]loopMention, seen map[string]boo
 			if key != mention.Kind+"|" && !seen[key] && len(*mentions) < 50 {
 				seen[key] = true
 				*mentions = append(*mentions, mention)
+				if mention.Kind == "issue" && mention.ID != "" {
+					*issueIDs = append(*issueIDs, mention.ID)
+				}
 			}
 			return
 		}
 		for _, child := range typed {
-			collectLoopMentions(child, mentions, seen)
+			collectLoopMentions(child, mentions, issueIDs, seen)
 		}
 	case []any:
 		for _, child := range typed {
-			collectLoopMentions(child, mentions, seen)
+			collectLoopMentions(child, mentions, issueIDs, seen)
 		}
 	}
 }
@@ -157,25 +160,29 @@ func (s *server) loopInstructionReferences(ctx context.Context, workspace string
 		return ""
 	}
 	mentions := []loopMention{}
-	collectLoopMentions(loop.InstructionsData, &mentions, map[string]bool{})
+	var ids []string
+	collectLoopMentions(loop.InstructionsData, &mentions, &ids, map[string]bool{})
+	grouped := s.store.TextIssueRecords(ctx, store.IssueRecordQuery{Workspace: workspace}, ids, false)
 	var lines strings.Builder
 	for _, mention := range mentions {
 		fallback := firstNonEmpty(mention.Title, mention.Label, mention.ID)
 		line := ""
 		switch mention.Kind {
 		case "issue":
-			issue, err := s.store.IssueRecord(ctx, workspace, mention.ID)
-			if err != nil && mention.Label != "" {
-				issue, err = s.issueByIdentifier(ctx, workspace, mention.Label)
+			issue := grouped[mention.ID]
+			if issue == nil {
+				grouped = nil // Keep all subsequent reads in mention order.
+				item, err := s.store.IssueRecord(ctx, workspace, mention.ID)
+				if err != nil && mention.Label != "" {
+					item, err = s.issueByIdentifier(ctx, workspace, mention.Label)
+				}
+				if err == nil {
+					issue = &item
+				}
 			}
-			// Only an issue of a team the loop's owner can read is described.
-			if err == nil && !s.authDisabled && !workspaceAdminRole(data.ViewerRole) && !store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole) {
-				err = errNotFound
-			}
-			if err == nil {
+			line = fmt.Sprintf("Issue %s", fallback)
+			if issue != nil && (s.authDisabled || workspaceAdminRole(data.ViewerRole) || store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole)) {
 				line = fmt.Sprintf("Issue %s %q (id %s)", issue.Identifier, issue.Title, issue.ID)
-			} else {
-				line = fmt.Sprintf("Issue %s", fallback)
 			}
 		case "project":
 			line = fmt.Sprintf("Project %q", fallback)
