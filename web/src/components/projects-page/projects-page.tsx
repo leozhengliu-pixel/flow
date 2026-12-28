@@ -1340,7 +1340,7 @@ function projectFilterOptions(items: ProjectPageItem[], users: User[], projectSt
   }
   const values = (field: ProjectFilterField, definitions: ProjectFilterOption[]) => definitions.map(option => ({ ...option, count: counts.get(field)?.get(option.id) ?? 0 }))
   return {
-    status: values('status', projectStatuses.length ? projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color })) : uniqueFilterOptions(items.map(item => ({ id: item.status, label: item.status, color: item.statusColor ?? '#77777c' })))),
+    status: values('status', projectStatuses.length ? projectStatuses.map(status => ({ id: status.name, label: status.name, statusType: status.type, color: status.color })) : uniqueFilterOptions(items.map(item => ({ id: item.status, label: item.status, statusType: item.statusType, color: item.statusColor ?? '#77777c' })))),
     priority: values('priority', [
       { id: 'urgent', label: 'Urgent', color: '#e56a68' }, { id: 'high', label: 'High', color: '#c8c8cb' }, { id: 'medium', label: 'Medium', color: '#a7a7ac' }, { id: 'low', label: 'Low', color: '#77777c' }, { id: 'none', label: 'No priority', color: '#68686d' },
     ]),
