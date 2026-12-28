@@ -1132,6 +1132,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
+	var evidence *store.SessionAuthentication
+	role, status := data.ViewerRole, "active"
 	if !s.authDisabled && !enrollment {
 		if _, apiAuthenticated := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !apiAuthenticated {
 			identity, chatAuthenticated := chatIdentityFromRequest(r)
@@ -1148,7 +1150,16 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			} else {
 				preserveSession := inferredAccountWorkspace(r)
 				if err == nil && !checkedAge {
-					if preserveSession {
+					pointRead := documentPointRead(r) || issuePolicy && isIssueRecordsRequest(r)
+					if !preserveSession && !snapshot && !streamRead && r.Method == http.MethodGet && pointRead {
+						var auth store.SessionAuthentication
+						var memberRole, memberStatus string
+						auth, memberRole, memberStatus, err = s.store.EnforceReadSession(r.Context(), cookie.Value, durationDays, data.Workspace.ID, user.ID, !issuePolicy)
+						evidence = &auth
+						if !issuePolicy {
+							role, status = memberRole, memberStatus
+						}
+					} else if preserveSession {
 						err = s.store.CheckSessionDuration(r.Context(), cookie.Value, durationDays)
 					} else {
 						err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
@@ -1175,8 +1186,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	role, status, err := data.ViewerRole, "active", error(nil)
-	if !issuePolicy && !boundedSettingsDeletionRequest(r) {
+	var err error
+	if evidence == nil && !issuePolicy && !boundedSettingsDeletionRequest(r) {
 		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, user.ID)
 	}
 	if err != nil || status != "active" {
@@ -1189,7 +1200,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeAIPolicyRefusal(w)
 		return false
 	}
-	if !enrollment && !s.authorizeAuthenticationPolicy(w, r, data, role) {
+	if !enrollment && !s.authorizeSignIn(w, r, data, role, evidence) {
 		return false
 	}
 	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser {

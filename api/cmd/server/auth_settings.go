@@ -172,6 +172,10 @@ func signInPolicyFailure(data domain.Bootstrap, auth store.SessionAuthentication
 }
 
 func (s *server) authorizeAuthenticationPolicy(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, role string) bool {
+	return s.authorizeSignIn(w, r, data, role, nil)
+}
+
+func (s *server) authorizeSignIn(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, role string, evidence *store.SessionAuthentication) bool {
 	if s.authDisabled {
 		return true
 	}
@@ -187,7 +191,13 @@ func (s *server) authorizeAuthenticationPolicy(w http.ResponseWriter, r *http.Re
 	if workspace == "" {
 		workspace = workspaceKey(r)
 	}
-	failure := s.workspaceAuthenticationFailure(r.Context(), workspace, data, role, s.policyPrincipalFor(r.Context(), r), mfaExempt)
+	var principal policyPrincipal
+	if evidence == nil {
+		principal = s.policyPrincipalFor(r.Context(), r)
+	} else {
+		principal = policyPrincipal{auth: *evidence, found: true}
+	}
+	failure := s.workspaceAuthenticationFailure(r.Context(), workspace, data, role, principal, mfaExempt)
 	if failure != nil {
 		failure.write(w)
 		return false

@@ -261,7 +261,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 			memberships++
 		case document && strings.Contains(compact, "LEFT JOIN team_memberships t ON"):
 			memberships++
-		case strings.Contains(compact, "FROM workspace_memberships WHERE workspace_id=? AND user_id=?"):
+		case strings.Contains(compact, "FROM workspace_memberships WHERE workspace_id=? AND user_id=?"), document && strings.Contains(compact, "LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?"):
 			workspaceRoles++
 		case strings.Contains(compact, "FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"), strings.Contains(compact, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(compact, "FROM auth_users WHERE id=?"),
 			strings.Contains(compact, "FROM auth_session_security WHERE token_hash=?"), strings.Contains(compact, "r.field='identityProviders'"):
@@ -302,6 +302,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	}
 	budget := 6 // Cookie authentication, sign-in policy, workspace role and team grants.
 	if document {
+		budget -= 2 // Duration, workspace role and sign-in evidence share one read.
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
 		if checkpointRecovery {
 			budget += 2 // Probe the selected receipt and the workspace's pending checkpoints.

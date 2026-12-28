@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -49,12 +50,46 @@ func (s *SQLiteStore) SessionAuthentication(ctx context.Context, token string) (
 	if err != nil {
 		return result, err
 	}
-	if date.Valid {
-		if parsed, err := time.Parse(time.RFC3339Nano, date.String); err == nil {
-			result.MFAVerifiedAt = &parsed
-		}
-	}
+	result.MFAVerifiedAt = parseOptionalTime(date.String)
 	return result, nil
+}
+
+// EnforceReadSession checks age first. Document reads also need the role
+// between age and sign-in policy. Issue reads already evaluated membership.
+func (s *SQLiteStore) EnforceReadSession(ctx context.Context, token string, days int, workspaceID, userID string, readRole bool) (SessionAuthentication, string, string, error) {
+	var auth SessionAuthentication
+	if token == "" || days < 1 {
+		return auth, "", "", ErrAuthInvalid
+	}
+	var created string
+	var date, role, status sql.NullString
+	query := `SELECT s.created_at,COALESCE(p.provider,'legacy'),COALESCE(p.issuer,''),p.mfa_verified_at`
+	dest := []any{&created, &auth.Provider, &auth.Issuer, &date}
+	var args []any
+	join := ""
+	if readRole {
+		query += ",m.role,m.status"
+		join = " LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?"
+		args = append(args, workspaceID, userID)
+		dest = append(dest, &role, &status)
+	}
+	query += " FROM auth_sessions s LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash" + join + " WHERE s.token_hash=?"
+	args = append(args, tokenHash(token))
+	critical := s.db.withCriticalReads(ctx)
+	var err error
+	if readRole {
+		err = s.db.scanAuthorizationRow(critical, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, dest...)
+	} else {
+		err = scanPresenceRow(critical, s.db, telemetry.PresenceSessionDuration, query, args, dest...)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrAuthInvalid
+	}
+	if err == nil && sessionDurationNow(ctx).After(sessionDurationEnd(created, days)) {
+		err = s.enforceSessionAge(ctx, token, ErrAuthExpired)
+	}
+	auth.MFAVerifiedAt = parseOptionalTime(date.String)
+	return auth, role.String, status.String, err
 }
 
 // SessionCreatedAt is when the browser session was issued by a sign-in.

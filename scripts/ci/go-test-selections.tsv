@@ -1073,6 +1073,8 @@ dialect	./cmd/server	TestIssueWriteRoutesGolden
 dialect	./cmd/server	TestIssueWritesKeepPolicyEpoch
 dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
+dialect	./cmd/server	TestJoinedAccessStatementCounts
+dialect	./cmd/server	TestJoinedSignInDifferential
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller

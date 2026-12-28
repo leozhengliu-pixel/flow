@@ -935,7 +935,10 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 
 // EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
-	err := s.CheckSessionDuration(ctx, token, days)
+	return s.enforceSessionAge(ctx, token, s.CheckSessionDuration(ctx, token, days))
+}
+
+func (s *SQLiteStore) enforceSessionAge(ctx context.Context, token string, err error) error {
 	if errors.Is(err, ErrAuthExpired) {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
 	}
