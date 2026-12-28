@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Insights finishes each live refresh and combines other people’s issue edits and project renames into a single chart refresh after a burst.
+- Insights finishes each live refresh, combines issue edits and project renames, and keeps refreshing during sustained edits.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.
