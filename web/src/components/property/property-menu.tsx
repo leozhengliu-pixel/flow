@@ -299,7 +299,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
+    if (event.nativeEvent.isComposing || (event.defaultPrevented && event.key !== 'Escape') || !event.currentTarget.contains(event.target as Node)) return
     if (embedded) {
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
