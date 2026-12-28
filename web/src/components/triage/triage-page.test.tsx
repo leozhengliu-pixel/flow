@@ -336,7 +336,7 @@ describe('TriagePage', () => {
     expect(select).not.toHaveBeenCalled()
     await screen.findByText(reason === 'refused' ? 'Try again' : other.title)
     expect(screen.queryByText('Missing detail')).toBeNull()
-    expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: reason === 'refused' ? [] : [other.id] })
+    await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: reason === 'refused' ? [] : [other.id] }))
   })
 
   it('offers a retry instead of an empty queue after a failed read', async () => {

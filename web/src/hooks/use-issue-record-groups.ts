@@ -38,9 +38,13 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       if (queueCounts.current) return detail.force ? undefined : queueCounts.current()
       // A repeated force starts no read, so cleared counts keep waiting for theirs.
       if (detail.force && cleared) return
+      const removal = Boolean(onRemoval && detail.removedIssueIds?.length)
+      if (removal) onRemoval?.current?.()
+      // Cleared counts return at the first deadline, however many edits follow.
+      if (cleared) return
       clearTimeout(timer)
       if (detail.force) return
-      if (onRemoval && detail.removedIssueIds?.length) { cleared = true; onRemoval.current?.() }
+      cleared = removal
       timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)

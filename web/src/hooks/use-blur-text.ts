@@ -21,7 +21,11 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
   const onBlur = () => {
     if (raw.current === undefined) return
     const text = format(raw.current)
-    if (pending.current?.text === text) return
+    if (pending.current?.text === text) {
+      // The running save covers this edit too, so its answer releases the text.
+      pending.current.revision = revision.current
+      return
+    }
     if (!pending.current && refused.current !== revision.current && text === saved) return onChange(undefined)
     const request = { text, revision: revision.current }
     pending.current = request

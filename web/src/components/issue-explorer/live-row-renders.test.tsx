@@ -115,7 +115,7 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
     fireEvent.mouseMove(await screen.findByRole('option', { name: /^Dates/ }))
     const dates = await screen.findByRole('listbox', { name: 'Dates' })
-    fireEvent.mouseMove(within(dates).getByRole('option', { name: new RegExp(field) }))
+    fireEvent.pointerMove(within(dates).getByRole('option', { name: new RegExp(field) }), { pointerType: 'mouse' })
     await screen.findByRole('listbox', { name: field })
     const hasCount = () => screen.getByRole('option', { name: new RegExp('^' + preset) }).textContent?.includes('1 issue')
     expect(hasCount()).toBe(counted)
