@@ -1,7 +1,7 @@
 import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
+import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote, updateSavedView } from './api'
 import { resetFavoriteIntents, toggleFavorite } from './favorites'
 import { resetIssueMutationQueue } from './issue-mutation-queue'
 import { onTeamResourcesChange, pinResource, unpinResource, updateResource } from './team-resource-sync'
@@ -71,6 +71,12 @@ it.each(['rename', 'remove'])('keeps a pending team pin %s in its workspace', as
   visit('other')
   await Promise.all([pin, edit])
   expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it('keeps a deferred initiative filter save in its original workspace', async () => {
+  visit('other')
+  await updateSavedView('v', { resource: 'initiativeProjects', display: { query: 'abc' } }, 'first')
+  expect(workspaces()).toEqual(['first'])
 })
 
 it('starts integration authorization in the configured workspace', async () => {

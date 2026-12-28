@@ -5421,7 +5421,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
     }
     const view = await run(
-      () => updateSavedView(id, input),
+      () => updateSavedView(id, input, data?.workspace.urlKey),
       "Could not update view",
     );
     setData((current) =>
