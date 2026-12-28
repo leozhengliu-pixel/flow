@@ -11,18 +11,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
+- Cleared project and initiative comments and updates stay empty after reload.
+- Cycle progress shows a notice when the chart covers only 10,000 issues.
+- Cycle charts and project history use the status type recorded when an issue entered that status.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Issue counts and their drill-down lists follow live changes to issues.
-- Printing uses Light colors and restores the selected theme afterward.
+- Insights finishes each live refresh and combines edits while the chart is updating.
+- Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.
 - Replies in an existing Agent chat keep the unsent text of a new chat.
 - Commands opened from New issue return to the draft and its previous control when closed.
+- A new issue opened from a customer dialog takes focus above the customer draft.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Agent Undo and Restore report a conflict when team settings would change the requested estimate or cycle.
+- Issue boards, lists, and details show current label, project, status, and assignee names as they change.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.
@@ -30,6 +35,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.
 - Start dates in project update previews use the full space beside the label.
 - Printing an issue from its page or Inbox and printing a project overview or activity feed use the full page without the navigation sidebar.
+- Escape cancels the command menu while it loads.
 - The command menu focuses its search field when opened over another dialog and returns focus on dismissal.
 - The chat message field keeps focus and stays read-only while a reply is running.
 - Unsent chat text stays with the person and workspace that wrote it.

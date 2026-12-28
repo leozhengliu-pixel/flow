@@ -53,8 +53,11 @@ describe('insights over a team and its sub-teams', () => {
     const onDrillChange = vi.fn()
     const view = { id: 'status-merge', name: 'Parent issues', insights: { slice: 'status', segment: 'none' } } as unknown as SavedView
     const panel = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><SavedViewInsightsPanel data={snapshot} allRows={[]} rows={[]} query={{}} view={view} onSave={vi.fn()} onClose={vi.fn()} onDrillChange={onDrillChange}/></I18nProvider></MemoryRouter>
+    // The first read's duration sets the next refresh deadline.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     const { rerender } = render(panel(data))
     const done = await screen.findByRole('button', { name: 'Done, Issue count: 3' })
+    clock.mockRestore()
     expect(tableLines()).toEqual([['Todo', '2'], ['Done', '3']])
     expect(readLinks).not.toHaveBeenCalled()
     fireEvent.click(done)
@@ -63,7 +66,11 @@ describe('insights over a team and its sub-teams', () => {
 
     const updated = items.map(item => item.id === '3' ? { ...item, state: subTodo, title: 'Moved' } : item)
     vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: updated, total: updated.length, hasMore: false })
-    rerender(panel({ ...data, issues: updated }))
+    vi.useFakeTimers()
+    try {
+      rerender(panel({ ...data, issues: updated }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    } finally { vi.useRealTimers() }
     await screen.findByRole('button', { name: 'Done, Issue count: 2' })
     expect(onDrillChange.mock.calls.at(-1)?.[0]).toEqual(allRows.slice(0, 2))
     expect(listIssueRecords).toHaveBeenCalledTimes(2)

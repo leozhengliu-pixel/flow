@@ -1,7 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
+import { lazyPage } from '@/lib/lazy-page'
 import { toast } from '@/lib/toast'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
@@ -27,6 +29,8 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 
 let realComposer = false
+let customerCommands = false
+let DeferredMenu: React.ComponentType | undefined
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
 const attached = { ...input, attachments: [file] }
@@ -47,7 +51,11 @@ vi.mock('@/lib/route-pages', async () => {
     }, { preload: page.preload }),
     AgentChatPanel: ({ open }: { open: boolean }) => open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    ProjectsPage: page, ProjectDetailPage: page, CommandMenu, BulkActionBar: page, SettingsPage: () => <main>Preferences</main>,
+    ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => <main>Preferences</main>,
+    CommandMenu: (props: React.ComponentProps<typeof CommandMenu>) => DeferredMenu ? <DeferredMenu/> : customerCommands ? <>
+      <button onClick={() => { props.onOpenChange(false); props.onNavigateCustomers() }}>Customer command</button>
+      <button onClick={() => { props.onOpenChange(false); props.onCreateIssue() }}>Issue command</button>
+    </> : <CommandMenu {...props}/>,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
@@ -66,7 +74,8 @@ vi.mock('@/lib/route-pages', async () => {
         <button onClick={() => onCreateSubIssue(data.issues[0], attached)}>Attach</button>
         <button onClick={() => onCreateSubIssue(data.issues[0], pair).then(created)}>Attach pair</button>
       </>,
-    WorkspaceDirectoryPage: ({ onCreateCustomer }: { onCreateCustomer: (fields: { name: string }) => Promise<void> }) =>
+    WorkspaceDirectoryPage: ({ customerOnOpen, onCloseCreate, onCreateCustomer }: { customerOnOpen: boolean; onCloseCreate: () => void; onCreateCustomer: (fields: { name: string }) => Promise<void> }) =>
+      customerOnOpen ? <CustomerDialog open users={[viewer]} onSubmit={vi.fn()} onOpenChange={onCloseCreate}/> :
       <button onClick={() => onCreateCustomer({ name: input.title })}>Customer</button>,
   }
 })
@@ -347,4 +356,62 @@ it('shows upload details with Create more', async () => {
     expect.soft(error).toHaveBeenCalledExactlyOnceWith('Could not upload attachment', { description: 'File too large' })
     expect(screen.queryByRole('alert')).toHaveTextContent('Issue created, but 1 attachment failed to upload')
   } finally { realComposer = false; error.mockRestore() }
+})
+
+async function openIssueWorkspace() {
+  stubEditorDom()
+  const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+}
+
+it('focuses an issue opened over a customer and returns to each draft in order', async () => {
+  realComposer = true
+  customerCommands = true
+  try {
+    await openIssueWorkspace()
+    const command = async (target: HTMLElement, name: string) => {
+      fireEvent.keyDown(target, { key: 'k', metaKey: true })
+      await act(async () => { fireEvent.click(screen.getByText(name)) })
+    }
+    await act(async () => { window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'First issue', teamId: 'team-1' } })) })
+    const priority = screen.getByRole('combobox', { name: /^Change priority/ })
+    await command(priority, 'Customer command')
+    const name = screen.getByPlaceholderText('Customer name')
+    fireEvent.change(name, { target: { value: 'Keep this customer' } })
+    await command(screen.getByText('Cancel'), 'Issue command')
+    const title = screen.getByRole('textbox', { name: 'Issue title' })
+    await waitFor(() => expect(title).toHaveFocus())
+    expect(title).toHaveTextContent(/^$/)
+    fireEvent.keyDown(title, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New issue' })).toBeNull())
+    expect(name).toHaveValue('Keep this customer')
+    fireEvent.keyDown(name, { key: 'Escape' })
+    expect(await screen.findByRole('textbox', { name: 'Issue title' })).toHaveTextContent('First issue')
+  } finally { realComposer = false; customerCommands = false }
+})
+
+it('cancels the pending command menu on Escape and reuses the loaded menu on the next opening', async () => {
+  let finish!: () => void
+  const chunk = new Promise<void>(resolve => { finish = resolve })
+  const load = vi.fn(async () => { await chunk; return { Menu: () => <div className="command-dialog">Loaded commands</div> } })
+  const Menu = lazyPage(load, 'Menu', { emptyWhileLoading: true })
+  DeferredMenu = Menu
+  try {
+    await openIssueWorkspace()
+    const open = () => fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
+    open()
+    expect(load).toHaveBeenCalledOnce()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await act(async () => { finish(); await Menu.preload() })
+    expect(screen.queryByText('Loaded commands')).toBeNull()
+    open()
+    expect(screen.getByText('Loaded commands')).toBeVisible()
+    expect(load).toHaveBeenCalledOnce()
+  } finally { DeferredMenu = undefined }
 })
