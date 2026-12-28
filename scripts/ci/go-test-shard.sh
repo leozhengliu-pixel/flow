@@ -24,9 +24,10 @@
 # firstShardSeconds records extra tests CI runs on shard 1 before the suite.
 # The tests listed there are packed greedily, longest first, each
 # onto the shard with the least predicted time so far (ties go to the lowest
-# shard; names break ties between equal times). Only runnable tests take part
-# in the packing. Each test counts for at least 50 ms so thousands of near-instant
-# tests still spread out instead of piling onto one shard.
+# shard; names break ties between equal times). A <scope>-alone selection
+# reserves the last shards for individual large fixtures in that scope.
+# Only runnable tests take part in the packing. Each counts for at least
+# 50 ms so near-instant tests still spread out across shards.
 #
 # A test missing from the file (new since the last refresh) goes to the shard
 # given by a hash of its name, which depends on that name alone. Without timings
@@ -176,6 +177,11 @@ timings_key() {
 load_weights() {
   local package=$1 key scope=${SHARD_SCOPE:-}
   first_shard_ms=0
+  : > "$work/alone"
+  if [ -n "$scope" ] && [ -z "${GO_TEST_SHARD_SELECTION:-}" ]; then
+    selected_tests "$scope-alone" "$package" > "$work/reserved"
+    LC_ALL=C comm -12 "$work/reserved" "$work/all" > "$work/alone"
+  fi
   : > "$work/weights"
   [ -s "$timings_file" ] || return 0
   key=$(timings_key "$package")
@@ -203,15 +209,25 @@ assign() {
   if [ -s "$work/weights" ]; then
     weights=$work/weights
   fi
-  awk -v total="$total" -v weights="$weights" -v first="$first_shard_ms" '
+  awk -v total="$total" -v alone="$work/alone" -v weights="$weights" -v first="$first_shard_ms" '
     BEGIN {
       chars = "_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
       for (s = 1; s <= total; s++) load[s] = 0
       load[1] = first
+      # Keep a one-shard listing usable for local runs and CI selections.
+      while ((getline name < alone) > 0 && total > 1) {
+        shard[name] = total--
+        ms[name] = -1
+      }
+      close(alone)
       if (weights != "") {
         # The weights file is sorted: longest first, then by name.
         while ((getline line < weights) > 0) {
           split(line, f, " ")
+          if (f[1] in shard) {
+            ms[f[1]] = f[2]
+            continue
+          }
           best = 1
           for (s = 2; s <= total; s++) if (load[s] < load[best]) best = s
           shard[f[1]] = best
