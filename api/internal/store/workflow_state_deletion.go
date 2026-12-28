@@ -88,6 +88,11 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if err != nil {
 			return err
 		}
+		if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "teamSettings"); err != nil {
+			return err
+		} else if inline {
+			return ErrMetadataFieldInline
+		}
 		parent := s.writeNameSQL("parentTeamId")
 		query := "SELECT record_key,COALESCE(" + parent + ",''),COALESCE(" + s.jsonText("data", "inheritWorkflowStatuses") + ",'false')" +
 			" FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND (record_key=? OR " + parent + " IS NOT NULL)"
@@ -137,6 +142,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			return ErrAuthForbidden
 		}
 		progress := map[string]bool{}
+		var migrated int
 		if count > 0 {
 			// The pages follow the list order; the locks follow the ids.
 			if err := lockMatchingIssues(ctx, tx, workspace, "state_id=? AND "+teamClause, append([]any{state.ID}, teamArgs...)...); err != nil {
@@ -203,6 +209,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 				if err := s.writeDeletionIssuePage(ctx, tx, workspace, batch, page); err != nil {
 					return err
 				}
+				migrated += len(batch)
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='states' AND record_key=?`, workspace, state.ID); err != nil {
@@ -215,7 +222,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if replacement != nil {
 			replacementID = replacement.ID
 		}
-		payload, err := json.Marshal(map[string]any{"teamId": teamID, "stateId": state.ID, "replacementStateId": replacementID, "affectedIssueCount": count})
+		payload, err := json.Marshal(map[string]any{"teamId": teamID, "stateId": state.ID, "replacementStateId": replacementID, "affectedIssueCount": migrated})
 		if err != nil {
 			return err
 		}
@@ -233,7 +240,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		s.setWorkspaceLocked(workspace, current)
 		return nil
 	}
-	err := s.recordMutationAttempts(ctx, apply)
+	err := s.workspaceMutationAttempts(ctx, workspace, apply)
 	if err != nil {
 		return err
 	}

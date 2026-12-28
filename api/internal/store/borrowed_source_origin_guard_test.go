@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		// Only a size comparison survives the scoped workflow read.
-		"workflow_state_deletion.go": "e2dfcd7f612d1bfe6d4e87e7e85e0d36659aa9c4c1689fa3d407a1099edecc5a",
+		"workflow_state_deletion.go": "37e824b8e6ed56836e3b28e8b4216cf38f4f904d593c6b50ef699f84abbc1c58",
 		"issue_records.go":           "84eb27f34d46fc7ce932df203077e038ed20c3acab89b86aaf6c353dba822a15",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
