@@ -1592,7 +1592,7 @@ func agentProviderHistory(session domain.AgentSession, system string, issueTitle
 		}
 		messages = append(messages, providerMessage)
 		for _, part := range message.Parts {
-			if part.ToolCall == nil || len(part.ToolCall.Result) == 0 || strings.HasPrefix(part.ToolCall.ID, agentHostedToolPrefix) {
+			if part.ToolCall == nil || part.Type == "change" || len(part.ToolCall.Result) == 0 || strings.HasPrefix(part.ToolCall.ID, agentHostedToolPrefix) {
 				continue
 			}
 			messages = append(messages, agentProviderMessage{Role: "tool", ToolResult: &agentProviderToolResult{CallID: part.ToolCall.ID, Content: string(part.ToolCall.Result), IsError: part.ToolCall.Status == "error"}})
@@ -1621,6 +1621,39 @@ func agentIssueTitles(issues []domain.Issue) func(string) string {
 	}
 }
 
+// Keep only changes that finished after the last saved snapshot of a replaced reply.
+// A separate message keeps Undo and the stored call result without answering the edited prompt.
+func keepLateAgentChanges(current *domain.AgentSession, snapshot, reply domain.AgentMessage) bool {
+	card := domain.AgentMessage{ID: reply.ID + "_changes", Role: "assistant", CreatedAt: reply.CreatedAt}
+	saved := make(map[string]bool)
+	for _, part := range snapshot.Parts {
+		if part.ToolCall != nil && part.ToolCall.Change != nil {
+			saved[part.ID] = true
+		}
+	}
+	for _, part := range reply.Parts {
+		call := part.ToolCall
+		if saved[part.ID] || call == nil || call.Status != "completed" || call.Error != "" || call.Change == nil {
+			continue
+		}
+		part.Type = "change"
+		card.Parts = append(card.Parts, part)
+	}
+	if len(card.Parts) == 0 || slices.ContainsFunc(current.Messages, func(m domain.AgentMessage) bool { return m.ID == card.ID }) {
+		return false
+	}
+	// Leave the replacement answer last, even if it has already finished.
+	at := len(current.Messages)
+	for at > 0 && current.Messages[at-1].Role == "assistant" {
+		at--
+	}
+	current.Messages = slices.Insert(current.Messages, at, card)
+	if card.CreatedAt.After(current.UpdatedAt) {
+		current.UpdatedAt = card.CreatedAt
+	}
+	return true
+}
+
 func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSession, message domain.AgentMessage) (domain.AgentSession, error) {
 	var completed domain.AgentSession
 	// The reply saved while it was written (status "streaming") is replaced by its final form.
@@ -1631,8 +1664,12 @@ func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSes
 	err := s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspaceKey(r), session.UserID, session.ID, "agent.message_completed", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if index := slices.IndexFunc(current.Messages, func(item domain.AgentMessage) bool { return item.ID == message.ID }); index >= 0 {
 			current.Messages[index] = message
-		} else if live != nil && live.(*agentLiveReply).written != nil {
+		} else if stream, _ := live.(*agentLiveReply); stream != nil && stream.written != nil {
+			changed := keepLateAgentChanges(current, *stream.written, message)
 			completed = *current
+			if changed {
+				return nil, nil
+			}
 			return nil, store.ErrNoMutation
 		} else {
 			current.Messages = append(current.Messages, message)
