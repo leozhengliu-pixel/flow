@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
@@ -25,9 +26,9 @@ function properties(overrides: Partial<Project> = {}) {
   return {save,updateProject,next}
 }
 
-function actions(pulseSubscribed?: boolean) {
+function actions(pulseSubscribed?: boolean, events = ['projectUpdate']) {
   const callbacks = {onDelete:vi.fn(),onFavorite:vi.fn(),onRemind:vi.fn().mockResolvedValue(undefined),onShowActivity:vi.fn(),onShowHistory:vi.fn(),onShowNotifications:vi.fn(),onSetEvents:vi.fn().mockResolvedValue(undefined),onUpdateSchedule:vi.fn().mockResolvedValue(undefined)}
-  render(<I18nProvider><ProjectActionsMenu project={project} favorited={false} subscription={{events:['projectUpdate']} as Subscription} pulseSubscribed={pulseSubscribed} {...callbacks}/></I18nProvider>)
+  render(<I18nProvider><ProjectActionsMenu project={project} favorited={false} subscription={{events} as Subscription} pulseSubscribed={pulseSubscribed} {...callbacks}/></I18nProvider>)
   return callbacks
 }
 
@@ -193,6 +194,48 @@ describe('project header menu', () => {
     expect(onSetEvents).not.toHaveBeenCalled()
     await user.click(screen.getByRole('menuitemcheckbox',{name:'An issue is added to the project'}))
     expect(onSetEvents).toHaveBeenLastCalledWith(['projectUpdate','issueAdded'])
+  })
+
+  function headerMenus(events: string[], pulseSubscribed = events.includes('pulse')) {
+    const user = userEvent.setup()
+    const { onSetEvents } = actions(pulseSubscribed, events)
+    function Bell() {
+      const [open, setOpen] = useState(false)
+      return <ProjectNotificationMenu open={open} onOpenChange={setOpen} project={project} subscription={{ events } as Subscription} pulseSubscribed={pulseSubscribed} onSetEvents={onSetEvents} onUpdate={vi.fn()}/>
+    }
+    render(<I18nProvider><TooltipProvider><Bell/></TooltipProvider></I18nProvider>)
+    const open = async (menu: string) => {
+      const bell = menu === 'bell'
+      await user.click(screen.getByRole('button', { name: bell ? 'Setup project notifications' : 'Project actions' }))
+      if (!bell) await user.hover(screen.getByRole('menuitem', { name: 'Subscribe' }))
+      const role = bell ? 'checkbox' : 'menuitemcheckbox'
+      const pulse = await screen.findByRole(role, { name: 'Subscribe to project updates' })
+      const inbox = screen.getByRole(role, { name: 'An issue is added to the project' })
+      return { pulse, inbox }
+    }
+    return { open, user, onSetEvents }
+  }
+
+  it.each(['bell', 'actions'])('keeps the other menu’s confirmed Pulse choice when saving Inbox events in %s', async menu => {
+    const optOut = menu === 'bell'
+    const { open, user, onSetEvents } = headerMenus(optOut ? ['projectUpdate', 'pulse'] : ['projectUpdate'])
+    pulseMocks.setPulseSubscription.mockResolvedValue({ subscribed: !optOut })
+    const first = await open(optOut ? 'actions' : 'bell')
+    await user.click(first.pulse)
+    expect(pulseMocks.setPulseSubscription).toHaveBeenCalledWith('project', project.id, !optOut)
+    await user.keyboard('{Escape}')
+    const { pulse, inbox } = await open(menu)
+    expect(pulse).toHaveAttribute('aria-checked', String(!optOut))
+    await user.click(inbox)
+    expect(onSetEvents).toHaveBeenCalledExactlyOnceWith(optOut ? ['projectUpdate', 'issueAdded'] : ['projectUpdate', 'issueAdded', 'pulse'])
+  })
+
+  it.each([true, false])('preserves stored Pulse events without making a default explicit (stored %s)', async stored => {
+    const events = stored ? ['projectUpdate', 'pulse'] : ['projectUpdate']
+    const { open, user, onSetEvents } = headerMenus(events, true)
+    const { inbox } = await open('bell')
+    await user.click(inbox)
+    expect(onSetEvents).toHaveBeenCalledExactlyOnceWith([...events, 'issueAdded'])
   })
 
   function openBell(subscribed: boolean) {
