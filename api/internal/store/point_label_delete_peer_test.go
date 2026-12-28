@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -437,6 +438,267 @@ func TestPointLabelDeleteSessionScratch(t *testing.T) {
 			}
 			if after := view.MetadataWorkUsedForTesting(); after != before {
 				t.Fatalf("work before=%d after close=%d", before, after)
+			}
+		})
+	}
+}
+
+func logLabelDeletionDeadlock(t *testing.T, f scaleFixture) {
+	t.Helper()
+	var engine, name, status string
+	if err := f.db.QueryRowContext(t.Context(), "SHOW ENGINE INNODB STATUS").Scan(&engine, &name, &status); err != nil {
+		t.Logf("InnoDB deadlock report unavailable: %v", err)
+		return
+	}
+	const heading = "LATEST DETECTED DEADLOCK"
+	_, section, found := strings.Cut(status, heading)
+	report, _, end := strings.Cut(section, "\n------------\nTRANSACTIONS\n")
+	if !found || !end {
+		t.Log("no complete InnoDB deadlock section")
+		return
+	}
+	t.Log(heading + report)
+}
+
+func TestLabelGroupDeletionFirstCandidateLock(t *testing.T) {
+	for _, name := range []string{"empty-first-chunk", "z-to-a"} {
+		t.Run(name, func(t *testing.T) {
+			reversed := name == "z-to-a"
+			f := journalScaleDatabase(t)
+			ws := f.data.Workspace.URLKey
+			const group = "chunk-group"
+			const count = MetadataRecordBatchMaxKeys + 1
+			label := func(i int) string { return fmt.Sprintf("chunk-child-%03d", i) }
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "group delete fixture"), ws, "test.seed_group", group, nil, func(d *domain.Bootstrap) error {
+				d.LabelGroups = append(d.LabelGroups, domain.LabelGroup{ID: group, Name: group, Scope: "Workspace", ResourceType: "project"})
+				for i := range count {
+					d.Labels = append(d.Labels, domain.IssueLabel{ID: label(i), Name: label(i), GroupID: group, Scope: "Workspace", ResourceType: "project"})
+				}
+				d.Projects = append(d.Projects, domain.Project{ID: "a", Name: "A", LabelIDs: []string{label(count - 1)}})
+				if reversed {
+					d.Projects = append(d.Projects, domain.Project{ID: "z", Name: "Z", LabelIDs: []string{label(0)}})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := prepareLabelBurstView(t, f)
+			peer := coldIncrementalReloadedView(t, f, ws)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			attempts, scans := 0, 0
+			var visited []string
+			remove := func(d *domain.Bootstrap) error {
+				if len(d.LabelGroups) != 1 || d.LabelGroups[0].ID != group || len(d.Labels) != count {
+					return errors.New("missing group or children")
+				}
+				d.LabelGroups, d.Labels = nil, nil
+				if len(d.Projects) == 0 {
+					attempts++
+				}
+				for i := range d.Projects {
+					visited = append(visited, d.Projects[i].ID)
+					d.Projects[i].LabelIDs = nil
+				}
+				return nil
+			}
+
+			// Hold the peer's project lock until the database reports a wait
+			// or the deletion rolls back and reaches its retry backoff.
+			edit, editTrace := newMutationTrace(summaryEditContext(ctx, f.data.Viewer), time.Now())
+			request, deleteTrace := newMutationTrace(ctx, time.Now())
+			done, resume := make(chan struct{}), make(chan struct{})
+			var deleteErr, firstStampErr error
+			var firstStamp *metadataCommitStamp
+			started := false
+			if f.dialect == "mysql" {
+				wait := fixtureLockWait(t, ctx, f.SQLiteStore)
+				target := make(chan bool, 1)
+				var firstTx *sqlTx
+				prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+					if mutationTraceFrom(tx.context()) == deleteTrace && attempts == 1 {
+						firstTx, firstStamp = tx, tx.metadataCommitStamps[ws]
+					}
+				}})
+				defer f.db.commitHooks.Store(prior)
+				request = WithSQLStatementArgsObserverForTesting(request, func(q string, args []any) {
+					// The retry loop consumes the error. Run the same check on a
+					// private capture at the final SELECT, after revision writes.
+					if firstTx != nil && firstStamp != nil && strings.HasPrefix(q, "SELECT "+metadataStampColumns) {
+						stamp := *firstStamp
+						probe := sqlTx{Tx: firstTx.Tx, dialect: firstTx.dialect, ctx: ctx,
+							metadataCommitStamps: map[string]*metadataCommitStamp{ws: &stamp}}
+						firstTx = nil
+						firstStampErr = probe.readMetadataCommitStamps()
+					}
+					if strings.HasPrefix(q, "SELECT field,record_key FROM metadata_catalog_relations WHERE") {
+						scans++
+					}
+					if strings.HasPrefix(q, "SELECT octet_length(data) FROM workspace_metadata_records ") && strings.Contains(q, " FOR UPDATE") &&
+						len(args) == 3 && args[1] == "projects" && args[2] == "a" && attempts == 1 {
+						target <- strings.HasSuffix(q, " NOWAIT")
+					}
+				})
+				probe := &refreshWaitProbe{Context: request, match: ".concurrentWriteBackoff", ready: make(chan struct{}), resume: resume}
+				edit = WithSQLStatementObserver(edit, func(q string) {
+					if started || !strings.HasPrefix(q, "UPDATE workspace_metadata_records SET data=") {
+						return
+					}
+					started = true
+					go func() {
+						defer close(done)
+						deleteErr = view.MutateLabelDeletion(probe, ws, "label_group.deleted", group, true, remove)
+					}()
+					select {
+					case nowait := <-target:
+						if nowait != reversed {
+							t.Errorf("first lock on a used NOWAIT=%t", nowait)
+							return
+						}
+					case <-done:
+						t.Errorf("delete ended before locking a: %v", deleteErr)
+						return
+					case <-ctx.Done():
+						t.Error(ctx.Err())
+						return
+					}
+					if !reversed {
+						if !wait(done) {
+							t.Error("delete did not wait for the first project")
+						}
+						return
+					}
+					select {
+					case <-probe.ready:
+					case <-done:
+						t.Errorf("expected a retry, got %v", deleteErr)
+					case <-ctx.Done():
+						t.Error(ctx.Err())
+					}
+				})
+			}
+			summary := "peer edit"
+			scope := MetadataRecordScope{Write: []RecordKey{{"projects", "a"}}}
+			handled, err := peer.TryProjectSummary(edit, ws, f.data.Workspace.ID, "a", domain.ProjectMutationInput{Summary: &summary}, scope, func(d *domain.Bootstrap) error {
+				d.Projects[0].Summary = summary
+				d.Projects[0].UpdatedAt = time.Now().UTC()
+				return nil
+			})
+			close(resume)
+			if started {
+				<-done
+			} else if f.dialect == "mysql" {
+				t.Errorf("summary did not reach its project patch: handled=%t err=%v", handled, err)
+			} else {
+				// The other dialects check the same committed result in sequence.
+				deleteErr = view.MutateLabelDeletion(ctx, ws, "label_group.deleted", group, true, remove)
+			}
+			if f.dialect == "mysql" {
+				deadlock := databaseDeadlock(err) || databaseDeadlock(deleteErr) || databaseDeadlock(firstStampErr)
+				retries := 0
+				for _, stage := range deleteTrace.stages {
+					if stage.name == "retry" {
+						retries++
+					}
+				}
+				for _, stage := range slices.Concat(editTrace.stages, deleteTrace.stages) {
+					deadlock = deadlock || stage.name == "deadlock-retry"
+				}
+				if deadlock {
+					logLabelDeletionDeadlock(t, f)
+					t.Fatalf("MySQL deadlock (1213): summary=%v deletion=%v first stamp error=%v", err, deleteErr, firstStampErr)
+				}
+				if firstStampErr != nil {
+					t.Logf("first deletion attempt failed the metadata stamp check: %v", firstStampErr)
+				} else if retries != 0 {
+					t.Logf("first deletion attempt retried with %v without a stamp conflict", ErrConcurrentWrite)
+				}
+				want, order := 1, []string{"a"}
+				if reversed {
+					want, order = 2, []string{"z", "z", "a"}
+				} else if attempts == 2 && firstStamp != nil && firstStamp.base != nil && errors.Is(firstStampErr, ErrConcurrentWrite) {
+					// Only the peer's single metadata advance can invalidate this base.
+					base := firstStamp.base.revision
+					expected := fmt.Sprintf("%v: logical base %d, final queued advance 1, observed %d", ErrConcurrentWrite, base, base+2)
+					if firstStampErr.Error() == expected && !firstStamp.ready && firstStamp.value == (copyStamp{}) {
+						want, order = 2, []string{"a", "a"}
+					}
+				}
+				if attempts != want || retries != want-1 || scans != 2*want || !slices.Equal(visited, order) {
+					t.Errorf("attempts=%d retries=%d catalog scans=%d visits=%v", attempts, retries, scans, visited)
+				}
+			}
+			if !handled || err != nil || deleteErr != nil {
+				t.Fatalf("summary handled=%t err=%v delete=%v", handled, err, deleteErr)
+			}
+			var events, remaining int
+			if err := f.db.QueryRowContext(ctx, `SELECT
+				(SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='label_group.deleted' AND aggregate_id=?),
+				(SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND ((field='labelGroups' AND record_key=?) OR (field='labels' AND record_key LIKE 'chunk-child-%')))`,
+				f.data.Workspace.ID, group, ws, group).Scan(&events, &remaining); err != nil || events != 1 || remaining != 0 {
+				t.Fatalf("events=%d remaining=%d err=%v", events, remaining, err)
+			}
+			if a := documentPointStoredProject(t, f, "a"); a.Summary != summary || len(a.LabelIDs) != 0 {
+				t.Fatal("expected the peer edit and label removal on a")
+			}
+			if reversed && len(documentPointStoredProject(t, f, "z").LabelIDs) != 0 {
+				t.Fatal("expected label removal on z")
+			}
+		})
+	}
+}
+
+func TestLabelReferenceChunkLocks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	for _, n := range []int{1, 2} {
+		t.Run(fmt.Sprintf("later-rows-%d", n), func(t *testing.T) {
+			ids := make([]string, MetadataRecordBatchMaxKeys+1)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("chunk-%d-label-%03d", n, i)
+			}
+			seed := beginFenceTx(t, f.SQLiteStore)
+			put := func(key, label string) {
+				journalScalePut(t, seed, ws, "projects", key, domain.Project{ID: key, LabelIDs: []string{label}})
+			}
+			put("z", ids[0])
+			put("zz", ids[0])
+			for _, key := range []string{"a", "b"}[:n] {
+				put(key, ids[len(ids)-1])
+			}
+			if err := seed.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			tx := beginFenceTx(t, f.SQLiteStore)
+			work := &ResourceRead{store: f.SQLiteStore}
+			defer work.Close()
+			var visited []string
+			locks := 0
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if f.dialect == "mysql" && strings.Contains(q, " FOR UPDATE") {
+					locks++
+					if strings.HasSuffix(q, " NOWAIT") != (locks > 1) {
+						t.Fatalf("unexpected lock for chunk %d: %s", locks, q)
+					}
+				}
+			})
+			err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, ids, false, func(k metadataRecordKey, _ metadataRecord, _ func([]byte)) error {
+				visited = append(visited, k.key)
+				if f.dialect == "mysql" && len(visited) == 2 {
+					peer := beginFenceTx(t, f.SQLiteStore)
+					var one int
+					if err := peer.QueryRowContext(t.Context(), "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='a' FOR UPDATE NOWAIT", ws).Scan(&one); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}, work)
+			if f.dialect == "mysql" {
+				if locks != 2 || !errors.Is(err, ErrConcurrentWrite) || !slices.Equal(visited, []string{"z", "zz"}) {
+					t.Fatalf("locks=%d visited=%v conflict=%v", locks, visited, err)
+				}
+			} else if err != nil || len(visited) != 2+n {
+				t.Fatalf("visited=%v err=%v", visited, err)
 			}
 		})
 	}

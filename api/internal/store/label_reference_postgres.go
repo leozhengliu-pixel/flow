@@ -107,7 +107,7 @@ func visitPostgresLabelReferences(ctx context.Context, tx *sqlTx, workspace stri
 		if end == len(keys) {
 			suffix, bindings = tail, tailArgs
 		}
-		if err := group.lockAndVisit(ctx, tx, workspace, keys[:end], visit, work, suffix, bindings); err != nil {
+		if err := group.lockAndVisit(ctx, tx, workspace, keys[:end], visit, work, fenceLock(tx, true), suffix, bindings); err != nil {
 			return err
 		}
 		keys = keys[end:]
@@ -176,7 +176,7 @@ func admitLabelPage(ctx context.Context, work *ResourceRead, keys []RecordKey, s
 	return release
 }
 
-func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit labelReferenceVisitor, work *ResourceRead, tail string, tailArgs []any) error {
+func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit labelReferenceVisitor, work *ResourceRead, lock, tail string, tailArgs []any) error {
 	where, args := recordFencePredicate(workspace, keys, false)
 	if b.indexed {
 		// The catalog identified candidates. Check the current label IDs
@@ -195,7 +195,7 @@ func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, worksp
 	if tx.dialect == "mysql" {
 		table += " FORCE INDEX (PRIMARY)"
 	}
-	from := table + " WHERE " + where + order + fenceLock(tx, true)
+	from := table + " WHERE " + where + order + lock
 	if work == nil {
 		return visitLabelPage(ctx, tx, workspace, keys, visit, from, args, false)
 	}

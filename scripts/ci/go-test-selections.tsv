@@ -1438,6 +1438,7 @@ dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
 dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
+dialect	./cmd/server	TestProjectPeopleFormerDirectoryPerAttempt
 dialect	./cmd/server	TestProjectPeopleWriteDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
@@ -3525,8 +3526,10 @@ dialect	./internal/store	TestLabelDeletionNewProject
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
 dialect	./internal/store	TestLabelDeletionReleasesSlotBeforeRetry
 dialect	./internal/store	TestLabelDeletionSavedViewPostimage
+dialect	./internal/store	TestLabelGroupDeletionFirstCandidateLock
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
+dialect	./internal/store	TestLabelReferenceChunkLocks
 dialect	./internal/store	TestLabelReferenceDiscovery
 dialect	./internal/store	TestLabelReferencePageLockOrder
 dialect	./internal/store	TestLargeInlineRootCancellation

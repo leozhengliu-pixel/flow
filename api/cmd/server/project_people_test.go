@@ -100,6 +100,47 @@ func TestProjectPeopleAuthorizationAttempts(t *testing.T) {
 	check([]string{mate.ID}, false, 2, true)
 }
 
+func TestProjectPeopleFormerDirectoryPerAttempt(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws, viewer := f.data.Workspace, f.data.Viewer
+	former := func() string {
+		_, user := resourceAccessScaleJoin(t, f, "Former", idgen.New("former-")+"@example.test", "member", f.data.Teams[0].ID)
+		if err := repo.RemoveMember(t.Context(), ws.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		return user.ID
+	}
+	lead, member := former(), former()
+	p := policyDifferentialFixture{scalePlatformFixture: f}
+	for _, last := range []string{lead, "unknown"} {
+		input := domain.ProjectMutationInput{LeadID: &lead, MemberIDs: []string{member, last}}
+		r := p.literalRequest(viewer, nil, input)
+		r.URL.Path = "/api/projects"
+		reads, attempts := 0, 0
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT 1 FROM workspace_memberships WHERE workspace_id=") && calledFrom(".BeginFormerMembersRead") {
+				reads++
+			}
+		}))
+		decide := f.service.boundedProjectBodyPredicate(r, ws.URLKey, viewer.ID, "", true)
+		got := f.service.boundedRecordDecision(r, ws.URLKey, viewer.ID, "", "", func(a store.AccessContext, d domain.Bootstrap) (bool, error) {
+			attempts++
+			ok, err := decide(a, d)
+			if err != nil || ok != (last == lead) || reads != attempts {
+				t.Fatalf("attempt %d: allowed=%t reads=%d err=%v", attempts, ok, reads, err)
+			}
+			if attempts == 1 {
+				return false, store.ErrResourceAccessChanged
+			}
+			return ok, nil
+		})
+		if attempts != 2 || got != (last == lead) {
+			t.Fatalf("attempts=%d allowed=%t", attempts, got)
+		}
+	}
+}
+
 func TestProjectPeopleWriteDifferential(t *testing.T) {
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, cfg)
