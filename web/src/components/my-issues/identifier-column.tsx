@@ -1,3 +1,4 @@
+import { useListPlace } from '@/hooks/use-list-place'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import styles from './my-issues-list.module.css'
 
@@ -13,7 +14,8 @@ export function identifierSamples(identifiers: Iterable<string>): string[] {
  * identifier measured without the row's letter-spacing, cut to whole pixels. Render the returned `probe` anywhere
  * in the list: it is an invisible span that carries the identifier typography.
  */
-export function useIdentifierColumnWidth(identifiers: Iterable<string>, listId?: string) {
+export function useIdentifierColumnWidth(identifiers: Iterable<string>, listId?: string, query?: string) {
+  const { owner } = useListPlace('issues', query)
   const probeRef = useRef<HTMLSpanElement>(null)
   const samples = useMemo(() => identifierSamples(identifiers), [identifiers])
   const signature = samples.join('\n')
@@ -69,8 +71,8 @@ export function useIdentifierColumnWidth(identifiers: Iterable<string>, listId?:
     // `samples` is derived from `signature`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, fontEpoch, listId, observeWidth])
-  const probe = <span ref={probeRef} aria-hidden className={styles.identifierProbe} data-observe-width={observeWidth || undefined}>
+  const probe = <span data-list-owner={owner} ref={probeRef} aria-hidden className={styles.identifierProbe} data-observe-width={observeWidth || undefined}>
     {observeWidth && samples.map(sample => <span key={sample} data-identifier-sample={sample}/>)}
   </span>
-  return { probe, width: width?.signature === signature ? width.px : undefined }
+  return { probe, owner, width: width?.signature === signature ? width.px : undefined }
 }

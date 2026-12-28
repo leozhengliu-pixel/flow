@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
+- Back and Forward remember your place in issue lists, board columns and Projects.
 - My issues shows the current Insights row if its updated preview cannot load.
 - Page Up follows the visible rows in short label menus.
 - Cycle charts refresh promptly when you change the dates during live edits.

@@ -3,8 +3,12 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 import { spreadReconnectRead } from '@/lib/read-retry'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 
+let session = 0, sequence = 0
+const generations = new Map<string, number>()
 const listeners = new Set<(workspace?: string) => void>()
 registerSessionCacheClearer((_, workspace) => {
+  if (workspace) generations.set(workspace, ++sequence)
+  else { generations.clear(); session = ++sequence }
   for (const reset of listeners) reset(workspace)
 })
 
@@ -41,5 +45,6 @@ export function useIssueReadGeneration(workspaceKey: string, listenForForce = tr
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     }
   }, [workspaceKey, listenForForce])
-  return [generation, controller] as const
+  // Paged reads share the cache lifetime across mounts. Other reads also reset on local force events.
+  return [listenForForce ? generation : generations.get(workspaceKey) ?? session, controller] as const
 }

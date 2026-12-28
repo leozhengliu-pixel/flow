@@ -751,7 +751,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     grown.set(template, issue.identifier)
   }
   if (grown || identifierSamples.signature !== signature) { identifiers = grown ?? identifiers; setIdentifierSamples({ signature, samples: identifiers }) }
-  const identifierColumn = useIdentifierColumnWidth(identifiers.values())
+  const identifierColumn = useIdentifierColumnWidth(identifiers.values(), undefined, JSON.stringify([viewerId, workspaceKey, layout, query]))
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const offsets: number[] = []; let offset = 0
   // Virtuoso includes headers in key indices but excludes them from content indices.
@@ -802,7 +802,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
       }
       const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
-      return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
+      return <BoardPickerProvider value={options}><div data-list-owner={identifierColumn.owner} className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
         {visibleBoardGroups.map(group => {
           const groupData = descriptor(group)
           const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label

@@ -1,3 +1,4 @@
+import { clearListPlaces } from "@/hooks/use-list-place";
 import { syncWorkerWorkspaces } from "@/lib/service-worker";
 import { overlayUserSettings, USER_SETTINGS_OVERRIDES_EVENT } from "@/lib/user-settings-overrides";
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentActionResolution } from '@/lib/comment-actions';
@@ -947,6 +948,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
+  useLayoutEffect(() => clearListPlaces, [requestedWorkspaceKey]);
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
   const [pageIssueDepth, setPageIssueDepth] = useState(0);

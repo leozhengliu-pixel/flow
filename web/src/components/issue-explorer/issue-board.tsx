@@ -1,3 +1,4 @@
+import { useListPlace } from '@/hooks/use-list-place'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
@@ -82,6 +83,7 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
  * "Show empty columns" and hidden columns apply to whole columns; "Show empty rows" is applied by `buildIssueGroups`.
  */
 function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, properties, propertyOptions = EMPTY_OPTIONS, selectedIds, createIssueLabel = 'Add new issue', canDrop, onCreateIssue, onHideGroup, onShowGroup, onMove, onOpenIssue, onPropertyChange, onSelectIssue }: IssueBoardProps) {
+  const { owner } = useListPlace('board')
   const { t } = useI18n()
   const translate = useOptionalTranslate()
   const labelColors = useLabelColors()
@@ -124,7 +126,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
   const columnEstimate = (group: MyIssuesGroupData) => properties.has('estimate') ? sumEstimatePoints(group.issues, estimateSettingsFor) : undefined
   // A row shows the estimate glyph before its count when its issues' teams use estimates (as group headers do).
   const laneIssues = (lane: (typeof lanes)[number]) => new Map([...lane.cells.values()].flatMap(cell => cell.issues.map(issue => [issue.id, issue] as const)))
-  return <div ref={scrollerRef} className={styles.rowsBoard} role="list" aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} style={{ '--rows-viewport': viewportWidth === undefined ? undefined : `${viewportWidth}px` } as CSSProperties}>
+  return <div ref={scrollerRef} className={styles.rowsBoard} role="list" data-list-owner={owner} aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} style={{ '--rows-viewport': viewportWidth === undefined ? undefined : `${viewportWidth}px` } as CSSProperties}>
     <div className={styles.rowsGrid} style={{ '--rows-columns': visibleColumns.length } as CSSProperties}>
       <div className={styles.rowsHeader}>
         {visibleColumns.map(column => <div key={column.id} className={styles.rowsColumn} role="listitem" aria-label={column.label} data-board-column>
@@ -234,6 +236,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
 }) {
+  const { owner } = useListPlace('board')
   const { t } = useI18n()
   const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [revealed, setRevealed] = useState<{ setting: boolean; ids: string[] }>({ setting: showEmptyGroups, ids: [] })
@@ -272,7 +275,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   const virtualizeColumns = visibleGroups.length > COLUMN_VIRTUALIZATION_THRESHOLD
 
   const hiddenPanel = <HiddenBoardColumns groups={hiddenGroups} onShowGroup={id => { setRevealed(current => ({ setting: showEmptyGroups, ids: [...current.ids, id] })); onShowGroup?.(id) }}/>
-  return <div className={styles.board} role="list" aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} data-virtualized-columns={virtualizeColumns || undefined}>
+  return <div className={styles.board} role="list" data-list-owner={owner} aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} data-virtualized-columns={virtualizeColumns || undefined}>
     {virtualizeColumns ? (
       <Virtuoso
         horizontalDirection
@@ -425,7 +428,7 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
     event.preventDefault(); onOpen()
   }
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange(property, value)
-  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={onDrop}>
+  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-place-id={issue.id} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={onDrop}>
     <div className={styles.cardBody}>
     {(properties.has('id') || Boolean(issue.ancestors?.length)) && <div className={styles.cardTop}>
       {properties.has('id') && <span data-board-card-id data-i18n-ignore>{issue.identifier}</span>}
