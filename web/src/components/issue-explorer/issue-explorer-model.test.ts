@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
@@ -33,6 +33,13 @@ import {
   withoutMapKey,
 } from './issue-explorer-model'
 
+// A new elapsed status minute legitimately invalidates an otherwise unchanged row.
+function fixedTimeRowCache() {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 3, 12) })
+  onTestFinished(() => { vi.useRealTimers() })
+  return createExplorerRowCache()
+}
+
 function filter(field: MyIssuesAppliedFilter['field'], values: string[], operator: MyIssuesAppliedFilter['operator'] = 'is'): MyIssuesAppliedFilter {
   return {
     id: `${field}-filter`, field, fieldLabel: field, operator,
@@ -60,7 +67,7 @@ describe('issue explorer workflow model', () => {
 
   it('keeps unrelated rows when a label or a person changes in the full list', () => {
     const data = makeBootstrap({ issues: [makeIssue(), makeIssue({ id: 'other', labels: [], assignee: undefined })] })
-    const rows = createExplorerRowCache()
+    const rows = fixedTimeRowCache()
     const before = rows(data.issues, data)
     const next = rows(data.issues, { ...data, labels: [{ ...label, name: 'Berry' }], users: [{ ...viewer, displayName: 'Ari' }, teammate] })
     expect(next[0]).toMatchObject({ labels: [{ name: 'Berry' }], assignee: { name: 'Ari' } })
@@ -71,7 +78,7 @@ describe('issue explorer workflow model', () => {
     const second = { ...project, id: 'other', name: 'Summer' }
     const issues = [makeIssue({ project, cycleId: 'c' }), makeIssue({ id: 'other', project: second })]
     const data = makeBootstrap({ issues: issueCollectionPaged ? [] : issues, issueCollectionPaged, projects: [project, second], cycles: [{ id: 'c', name: 'Original' }] as never })
-    const rows = createExplorerRowCache()
+    const rows = fixedTimeRowCache()
     const before = rows(issues, data)
     for (const name of ['Winter', 'Spring']) {
       const next = rows(issues, { ...data, projects: [second, { ...project, name }], cycles: [{ id: 'c', name }] as never })
@@ -146,8 +153,8 @@ describe('issue explorer workflow model', () => {
   })
 
   it('builds property counts and applies issue filters', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-08-15T12:00:00.000Z'))
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 15, 12) })
+    onTestFinished(() => { vi.useRealTimers() })
     const first = makeIssue({ dueDate: '2026-08-15', externalSource: 'email', autoClosed: true, templateId: 'template-1', suggestedLabelIds: [label.id], estimate: 2 })
     first.project = { id: project.id, name: project.name, color: project.color, icon: project.icon }
     const second = makeIssue({ id: 'issue-2', identifier: 'TST-2', priority: 4, state: backlog, assignee: undefined, labels: [], subscriberIds: [], dueDate: undefined })
@@ -177,7 +184,6 @@ describe('issue explorer workflow model', () => {
     first.projectMilestoneId = 'milestone-1'
     expect(applyExplorerFilters([first, second], [filter('projectMilestone', ['milestone-1'])], data).map(issue => issue.id)).toEqual([first.id])
     expect(explorerPropertyOptions(data, [first]).projectMilestone.some(option => option.id === 'milestone-1')).toBe(true)
-    vi.useRealTimers()
   })
 
   it('filters issues by linked customers', () => {
@@ -461,7 +467,7 @@ describe('issue explorer workflow model', () => {
   it('rebuilds only the rows of changed issues across realtime updates, but everything when hierarchy or metadata moved', () => {
     const first = makeIssue({ id: 'one', identifier: 'T-1', title: 'One' }), second = makeIssue({ id: 'two', identifier: 'T-2', title: 'Two' })
     const data = makeBootstrap({ issues: [first, second] })
-    const rows = createExplorerRowCache()
+    const rows = fixedTimeRowCache()
     const initial = rows(data.issues, data)
     // A title edit replaces one issue object: the other row keeps its identity.
     const edited = { ...second, title: 'Two, edited' }
@@ -498,7 +504,7 @@ it('uses the chosen branch and prompt formats for bulk copies', async () => {
 
 describe('paged explorer row sources', () => {
   it('projects only the edited page record when the detail collection starts empty', () => {
-    const rows = createExplorerRowCache()
+    const rows = fixedTimeRowCache()
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     const page = Array.from({ length: 200 }, (_, i) => makeIssue({ id: String(i) }))
     const before = rows(page, data)
@@ -621,7 +627,7 @@ it('refuses an oversized deletion before reading or writing any issue', async ()
 })
 
 it('reuses unchanged rows when an unpaged filter hides or shows relatives and milestone siblings', () => {
-  const rows = createExplorerRowCache()
+  const rows = fixedTimeRowCache()
   const item = makeIssue({ project, projectMilestoneId: 'm', subIssueIds: ['child'] })
   const sibling = { ...item, id: 'sibling', state: completed, subIssueIds: [] }
   const child = makeIssue({ id: 'child', parentId: item.id, state: backlog })

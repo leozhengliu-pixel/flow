@@ -264,7 +264,9 @@ describe('server-backed issue groups', () => {
     } finally { card.mockRestore() }
   })
 
-  it('rebuilds only the changed mounted model and shares empty nesting guides', async () => {
+  it('rebuilds only the changed mounted model and shares empty nesting guides', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 3, 12) })
+    onTestFinished(() => { vi.useRealTimers() })
     const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     const first = makeIssue({ version: 1 }), second = makeIssue({ id: 'other', title: 'Other', version: 1 })
