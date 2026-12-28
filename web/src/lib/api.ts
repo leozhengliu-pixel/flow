@@ -2383,7 +2383,8 @@ export function updateProjectUpdateSettings(
 ): Promise<Record<string, unknown>> {
   return request("/api/project-update-settings", jsonRequest("PUT", input));
 }
-export function createDraft(input: {
+export function createDraft({ creationKey = crypto.randomUUID(), ...input }: {
+  creationKey?: string;
   type?: string;
   resourceId?: string;
   title?: string;
@@ -2393,7 +2394,8 @@ export function createDraft(input: {
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
 }, workspace?: string, keepalive?: boolean): Promise<Draft> {
-  return workspaceRequest(workspace)("/api/drafts", { ...jsonRequest("POST", input), keepalive });
+  const init = jsonRequest("POST", input);
+  return workspaceRequest(workspace)("/api/drafts", { ...init, keepalive, headers: { ...init.headers, "Idempotency-Key": creationKey } });
 }
 export function updateDraft(
   id: string,
