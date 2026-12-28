@@ -1,3 +1,4 @@
+import { useServerDraft } from "@/hooks/use-server-draft";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
@@ -422,7 +423,7 @@ export function TeamWorkflowSettings({
       )}
       {Content && (
         <Content
-          key={section === "general" ? team.id : undefined}
+          key={section === "general" ? JSON.stringify([data.workspace.id, data.viewer.id, team.id]) : undefined}
           data={data}
           team={team}
           onReload={onReload}
@@ -839,7 +840,7 @@ function GeneralSettings({
   const initial =
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
-  const [identifier, setIdentifier] = useState(team.key);
+  const [identifier, setIdentifier] = useServerDraft(team.key);
   const [icon, setIcon] = useState(team.icon || "Team");
   const [color, setColor] = useState(team.color);
   useResetOnChange(
@@ -849,13 +850,11 @@ function GeneralSettings({
       team.color,
       team.icon,
       team.id,
-      team.key,
     ],
     () => {
       setSettings(
         data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
       );
-      setIdentifier(team.key);
       setIcon(team.icon || "Team");
       setColor(team.color);
     },

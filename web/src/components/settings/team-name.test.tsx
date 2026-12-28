@@ -125,3 +125,33 @@ it('keeps a cleared team description while its previous save is pending', async 
   rerender(page('Latest'))
   expect(input).toHaveValue('Latest')
 })
+
+it('keeps an identifier draft across settings refreshes and accepts the next saved identifier', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const page = (key: string, id = team.id) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: {} }} team={{ ...team, key, id }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const save = vi.mocked(updateStructuredTeamSettings).mockClear().mockImplementation(() => new Promise(() => {}))
+  const { rerender } = render(page('ABC'))
+  const input = screen.getByLabelText('Identifier')
+  input.focus()
+  fireEvent.change(input, { target: { value: 'd-e-f' } })
+  rerender(page('ABC'))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('DEF')
+  await act(async () => input.blur())
+  expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { identifier: 'DEF' })
+  input.focus()
+  fireEvent.change(input, { target: { value: 'GHI' } })
+  rerender(page('DEF'))
+  expect(input).toHaveValue('GHI')
+  rerender(page('GHI'))
+  rerender(page('JKL'))
+  expect(input).toHaveValue('JKL')
+  fireEvent.change(input, { target: { value: 'LOCAL' } })
+  rerender(page('NEXT', 'another'))
+  expect(screen.getByLabelText('Identifier')).toHaveValue('NEXT')
+  expect(save).toHaveBeenCalledOnce()
+})
