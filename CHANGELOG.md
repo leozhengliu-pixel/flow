@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Coding follow-ups reach the session without an approval check. Approval replies can be retried when membership cannot be read.
 - Agent chat keeps the worker’s claim while it retries a temporary reply read failure.
 - CSV imports group new activity records and skip redundant writes to unchanged projects.
 - Issue lists can load project and user details on PostgreSQL 15 and earlier.

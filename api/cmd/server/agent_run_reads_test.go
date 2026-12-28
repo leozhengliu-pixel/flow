@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -168,11 +170,16 @@ func TestWorkerLoopRetriesPromptIssue(t *testing.T) {
 
 func runReadAnchor(t *testing.T) (*scaleDatabase, *server, domain.AgentTask) {
 	t.Helper()
+	return runReadAnchorFor(t, "")
+}
+
+func runReadAnchorFor(t *testing.T, resource string) (*scaleDatabase, *server, domain.AgentTask) {
+	t.Helper()
 	db, h, data := workerReadDatabase(t)
 	ctx, s := t.Context(), h.s
 	s.coding = &codingServices{service: coding.NewService(coding.Options{Store: s.codingStore()})}
 	id := idgen.New("session-")
-	task := domain.AgentTask{ID: "task-" + id, WorkspaceKey: db.key, AppUserID: "agent", CreatorID: data.Viewer.ID, CodingSessionID: id, Status: "active"}
+	task := domain.AgentTask{ResourceType: resource, ID: "task-" + id, WorkspaceKey: db.key, AppUserID: "agent", CreatorID: data.Viewer.ID, CodingSessionID: id, Status: "active"}
 	session := domain.CodingSession{ID: id, WorkspaceKey: db.key, AgentSessionID: task.ID, CreatorID: task.CreatorID, Phase: domain.CodingPhaseRunning, CreatedAt: time.Now().UTC()}
 	if _, created, err := db.repo.CreateCodingSession(ctx, session, task, ""); err != nil || !created {
 		t.Fatal("create", created, err)
@@ -221,7 +228,7 @@ func TestCodingAnchorRetriesStopRead(t *testing.T) {
 	task, err := db.repo.AppendAgentActivity(ctx, db.key, task.ID, task.Version, stop)
 	personalCheck(t, err)
 	fault := failSettingsRead(ctx, ".CodingSessionByAgentSession", store.ErrDatabaseUnavailable)
-	s.codingAnchorActivity(fault, task, stop)
+	s.codingAnchorActivity(fault, task, stop, "")
 	current, err := db.repo.CodingSession(ctx, db.key, id)
 	if !fault.fired.Load() || err != nil || !current.StopRequested {
 		t.Fatal("stop not recorded", err)
@@ -286,5 +293,40 @@ func TestChatGroupRetriesTranscriptRead(t *testing.T) {
 	thread, err := f.s.chatGroupThreadFor(t.Context(), f.record, root)
 	if err != nil || len(thread.Lines) != 2 || thread.Lines[0].MessageID != root || thread.Lines[1].MessageID != l.payload.CardID || thread.Lines[1].Text != view.Text {
 		t.Fatal("expected one question and one answer", err)
+	}
+}
+
+func TestCodingPromptReadsRoleOnlyForDecisions(t *testing.T) {
+	db, s, task := runReadAnchorFor(t, codingAnchorAgentChat)
+	ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, db.key)
+	ctx = context.WithValue(ctx, authUserContextKey{}, domain.User{ID: task.CreatorID})
+	post := func(ctx context.Context, prompt string) int {
+		body := fmt.Sprintf(`{"type":"prompt","expectedVersion":%d,"body":%q}`, task.Version, prompt)
+		r := httptest.NewRequestWithContext(ctx, "POST", "/api/agent-tasks/"+task.ID+"/activities", strings.NewReader(body))
+		r.SetPathValue("id", task.ID)
+		w := httptest.NewRecorder()
+		s.appendApplicationAgentActivity(w, r)
+		return w.Code
+	}
+	fault := failRoleRead(ctx, "codingMemberRoleOf")
+	if code := post(fault, "Continue"); code != 200 || fault.fired.Load() {
+		t.Errorf("follow-up HTTP %d, role read %v", code, fault.fired.Load())
+	}
+	if code := post(ctx, "Continue"); code != 409 {
+		t.Errorf("repeated follow-up HTTP %d", code)
+	}
+	items, err := s.codingStore().CodingInbox(ctx, task.CodingSessionID, 0)
+	if err != nil || len(items) != 1 || items[0].Turn == nil || items[0].Turn.Prompt != "Continue" || items[0].Turn.ID != paddedVersion(task.Version+1) {
+		t.Fatal("expected one turn for the saved activity", len(items), err)
+	}
+	task, err = db.repo.AgentTask(ctx, db.key, task.ID)
+	personalCheck(t, err)
+	for _, prefix := range []string{codingApproveValuePrefix, codingRejectValuePrefix} {
+		fault := failRoleRead(ctx, "codingMemberRoleOf")
+		code := post(fault, " "+prefix+task.CodingSessionID)
+		current, err := db.repo.AgentTask(ctx, db.key, task.ID)
+		if code != 503 || !fault.fired.Load() || err != nil || current.Version != task.Version {
+			t.Errorf("decision HTTP %d, version %d, read failed %v, %v", code, current.Version, fault.fired.Load(), err)
+		}
 	}
 }
