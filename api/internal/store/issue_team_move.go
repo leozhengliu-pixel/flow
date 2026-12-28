@@ -254,7 +254,7 @@ func (r *issueHotInputs) selectIssueTeamMoveDocuments(ctx context.Context, move 
 	var rows []metadataLogicalIndexed
 	var indexed bool
 	if cloneDocuments {
-		rows, indexed = frame.issueRows(issueIDs)
+		rows, indexed = frame.issueRows(ctx, r, issueIDs)
 	}
 	if indexed {
 		for _, row := range rows {

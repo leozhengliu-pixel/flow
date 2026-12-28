@@ -210,7 +210,7 @@ func triageDocumentMoves(t *testing.T, shape string, points bool) (any, map[stri
 		if n := legacyMetadataPointPlans.Load() - start; n != wantPlans || !peer && IssueSuggestionWriteAttemptsForTesting()-attempts != 1 {
 			t.Fatalf("%s point plans %d, want %d, attempts %d", id, n, wantPlans, IssueSuggestionWriteAttemptsForTesting()-attempts)
 		}
-		if _, ok := before.fields[field].issueRows(nil); points && !ok {
+		if _, ok := before.fields[field].issueRows(t.Context(), nil, nil); points && !ok {
 			t.Fatalf("%s missing issue lookup", id)
 		}
 		after := assertInstalled(t, f.view, f.workspace, before, false)
