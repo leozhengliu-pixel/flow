@@ -16,12 +16,14 @@ const api = vi.hoisted(() => ({
   listLoopRuns: vi.fn(),
   rateLoopRun: vi.fn(),
   replyToLoopRun: vi.fn(),
+  runLoopNow: vi.fn(),
 }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
 
 import { LoopDetail } from './loop-detail'
 import { LoopList } from './loop-list'
 import { LoopRunPage } from './loop-run-page'
+import { LoopsPage } from './loops-page'
 
 const loop: Loop = {
   id: 'loop-1', name: 'Weekly wrap', status: 'published', level: 'workspace', triggerType: 'schedule', triggerConfig: { unit: 'week' },
@@ -124,6 +126,40 @@ describe.each(['LoopList', 'LoopDetail'])('%s refresh', page => {
     await advance(30000)
     expect(load).toHaveBeenCalledTimes(3)
   })
+})
+
+it('switches the loop title, retry notice and Run now together before the next read', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  try {
+    const next = { ...loop, id: 'loop-2', name: 'Daily summary' }
+    const data = makeBootstrap({ loops: [loop, next] })
+    const page = (loopId: string) => <I18nProvider><TooltipProvider>
+      <LoopsPage data={data} loopId={loopId} mode="detail" editing={false} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn()}/>
+    </TooltipProvider></I18nProvider>
+    api.getLoop.mockReset().mockRejectedValue(bad())
+    api.runLoopNow.mockResolvedValue({ ...completed, loopId: next.id })
+    const { rerender } = render(page(loop.id))
+    await advance(0)
+    await advance(1000)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+    rerender(page(next.id))
+    expect.soft(screen.getByRole('heading', { level: 1 })).toHaveTextContent(next.name)
+    expect.soft(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    await advance(0)
+    expect(api.getLoop).toHaveBeenLastCalledWith(next.id)
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await advance(0)
+    expect.soft(api.runLoopNow).toHaveBeenCalledExactlyOnceWith(next.id, undefined)
+    await advance(1000)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.getLoop).toHaveBeenNthCalledWith(5, next.id)
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })
 
 describe('LoopRunPage recovers from a failed poll', () => {
