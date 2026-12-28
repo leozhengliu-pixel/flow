@@ -439,7 +439,7 @@ function MembersDirectory({ data, onOpen, onOpenTeam }: { data: BootstrapData; o
     const team = teams[0];
     const extra = teams.length - 1;
     return <div className="workspace-member-teams">{team ? <>
-      <button type="button" aria-label={`Open team ${team.name}`} data-i18n-ignore-attributes title={team.name} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenTeam(team) }}><TeamGlyph team={team} /><span data-i18n-ignore>{team.key}</span></button>
+      <button type="button" aria-label={t(`Open team ${team.name}`)} data-i18n-ignore-attributes title={team.name} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenTeam(team) }}><TeamGlyph team={team} /><span data-i18n-ignore>{team.key}</span></button>
       {extra > 0 ? <span className="workspace-member-teams__more" data-i18n-ignore title={teams.map(item => `${item.key} · ${item.name}`).join(", ")}>+{extra}</span> : null}
     </> : null}</div>;
   };

@@ -377,3 +377,11 @@ describe('workspace teams directory', () => {
     expect(screen.getByText('ENG')).toBeInTheDocument()
   })
 })
+
+it('localizes the member team action while keeping the team name', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const { container } = renderMembers(membersData({ teams: [{ ...makeBootstrap().teams[0], id: 'team-1', name: 'Retired' }] }))
+  const button = container.querySelector('button[title="Retired"]')
+  expect(button).toHaveAccessibleName('打开团队 Retired')
+})
