@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -115,4 +115,31 @@ it('keeps notification actions open through the click following a pointer press'
   fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
   fireEvent.click(button, { detail: 1 })
   expect(screen.getByRole('menu')).toBe(menu)
+})
+
+function renderResponsiveHeader(phone: boolean) {
+  const media = window.matchMedia
+  const layout = Object.assign(new EventTarget(), { matches: phone })
+  vi.stubGlobal('matchMedia', (query: string) => query === '(max-width: 767px)' ? layout : media.call(window, query))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  renderHeader()
+  return (matches: boolean) => act(() => {
+    layout.matches = matches
+    layout.dispatchEvent(new Event('change'))
+  })
+}
+
+it.each([false, true])('keeps notification actions closed after a layout round trip (phone %s)', phone => {
+  const resize = renderResponsiveHeader(phone)
+  const button = () => screen.getByRole('button', { name: 'Notification actions' })
+  fireEvent.click(button())
+  expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
+  resize(!phone)
+  expect(button()).toHaveAttribute('aria-haspopup', phone ? 'menu' : 'dialog')
+  expect(button()).toHaveAttribute('aria-expanded', 'false')
+  resize(phone)
+  expect(screen.queryByRole(phone ? 'dialog' : 'menu')).toBeNull()
+  expect(button()).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(button())
+  expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
 })

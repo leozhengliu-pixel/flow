@@ -303,6 +303,8 @@ function NotificationActionsMenu({
   const phone = usePhoneLayout()
   const [phoneOpen, setPhoneOpen] = useState(false)
   const [open, setOpen, onClick] = useDropdownActivation()
+  if (phone && open) setOpen(false)
+  if (!phone && phoneOpen) setPhoneOpen(false)
   useInboxShortcut('Backspace', event => {
     if (!event.shiftKey) return false
     onDeleteAllRead()
