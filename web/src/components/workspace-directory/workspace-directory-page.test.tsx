@@ -194,6 +194,15 @@ describe('workspace teams directory', () => {
   }
   const renderTeams = (data = teamsData()) => render(teamsPage(data))
 
+  it('keeps the directory team name and title in Chinese', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const data = teamsData()
+    const { container } = renderTeams({ ...data, teams: [{ ...data.teams[0], name: 'Retired' }] })
+    const identity = container.querySelector('.workspace-team-identity')
+    expect.soft(identity).toHaveTextContent('Retired')
+    expect(identity).toHaveAttribute('title', 'Retired')
+  })
+
   it('skips retained team glyphs during directory search and uses the refreshed first menu', async () => {
     const user = userEvent.setup()
     const data = teamsData()

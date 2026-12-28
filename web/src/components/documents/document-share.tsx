@@ -292,15 +292,15 @@ function LocationMenu({ access, canManage, ctx, document, onChange, write }: { a
       : { name: filing.length > 1 ? t('{count} teams').replace('{count}', () => String(filing.length)) : filing[0]?.name ?? t('Workspace'), icon: filing.length === 1 ? <TeamIcon size={16} team={filing[0]}/> : <Building2 aria-hidden="true" size={16}/> }
   if (!access) return <span/>
   const label = t('Move document, currently in {name}').replace('{name}', () => location.name)
-  if (!canManage) return <span className="document-share-location is-static">{location.icon}<span>{location.name}</span></span>
+  if (!canManage) return <span className="document-share-location is-static">{location.icon}<span data-i18n-ignore>{location.name}</span></span>
   return <DropdownMenu.Root>
-    <DropdownMenu.Trigger asChild><button aria-label={label} className="document-share-location" type="button">{location.icon}<span>{location.name}</span><ShareChevron className="document-share-location-chevron" large/></button></DropdownMenu.Trigger>
+    <DropdownMenu.Trigger asChild><button aria-label={label} className="document-share-location" type="button">{location.icon}<span data-i18n-ignore>{location.name}</span><ShareChevron className="document-share-location-chevron" large/></button></DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <DropdownMenu.Content align="start" className="document-share-location-menu" data-flow-motion="floating" sideOffset={4}>
         <DropdownMenu.Item className="document-share-location-item" disabled={access.level === 'restricted' || !access.canRestrict} onSelect={() => void write({ level: 'restricted' }, 'Couldn’t change access')}><Lock aria-hidden="true" size={14}/><span>{t('Private')}</span><small>{t('Only visible to you')}</small></DropdownMenu.Item>
         <DropdownMenu.Item className="document-share-location-item" disabled={access.level === 'workspace'} onSelect={() => void write({ level: 'workspace' }, 'Couldn’t change access')}><Building2 aria-hidden="true" size={14}/><span>{t('Workspace')}</span></DropdownMenu.Item>
         {teams.length ? <DropdownMenu.Label className="document-share-location-heading">{t('My teams')}</DropdownMenu.Label> : null}
-        {teams.map(team => <DropdownMenu.Item className="document-share-location-item" key={team.id} onSelect={() => { void moveDocument(ctx, document, { type: 'team', id: team.id }).then(moved => { if (moved) refreshAfterConfirmedWrite(() => getDocumentAccess(document.id).then(onChange)) }) }}><TeamIcon size={14} team={team}/><span>{team.name}</span><small>{team.key}</small>{filing.some(item => item.id === team.id) ? <Check aria-hidden="true" className="document-share-location-check" size={14}/> : null}</DropdownMenu.Item>)}
+        {teams.map(team => <DropdownMenu.Item className="document-share-location-item" key={team.id} onSelect={() => { void moveDocument(ctx, document, { type: 'team', id: team.id }).then(moved => { if (moved) refreshAfterConfirmedWrite(() => getDocumentAccess(document.id).then(onChange)) }) }}><TeamIcon size={14} team={team}/><span data-i18n-ignore>{team.name}</span><small data-i18n-ignore>{team.key}</small>{filing.some(item => item.id === team.id) ? <Check aria-hidden="true" className="document-share-location-check" size={14}/> : null}</DropdownMenu.Item>)}
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>

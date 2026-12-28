@@ -146,7 +146,8 @@ function translateTextNode(node: Text, locale: AppLocale) {
 }
 
 function translateAttributes(element: Element, locale: AppLocale) {
-  if (shouldIgnore(element)) return
+  // A row can be named by an entity while its child controls still need translation.
+  if (element.hasAttribute('data-i18n-ignore-attributes') || shouldIgnore(element)) return
   let states = attributeStates.get(element)
   if (!states) {
     states = new Map()

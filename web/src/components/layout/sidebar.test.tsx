@@ -627,3 +627,11 @@ it.for(['zh-CN', 'en-US'])('distinguishes inbox, review and draft badges in %s',
   const names = locale === 'zh-CN' ? ['2 条未读', '4 个评审', '1 份草稿'] : ['2 unread', '4 reviews', '1 draft']
   expect([...document.querySelectorAll('.nav-unread')].map(badge => badge.getAttribute('aria-label'))).toEqual(names)
 })
+
+it('keeps the active team name in Chinese navigation', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const data = sidebarData({})
+  const { container } = render(sidebarTree({ ...data, teams: [{ ...data.teams[0], name: 'Retired' }] }))
+  expect(container.querySelector('.team-title')).toHaveAccessibleName('Retired')
+})

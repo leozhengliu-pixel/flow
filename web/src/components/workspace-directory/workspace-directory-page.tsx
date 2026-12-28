@@ -439,7 +439,7 @@ function MembersDirectory({ data, onOpen, onOpenTeam }: { data: BootstrapData; o
     const team = teams[0];
     const extra = teams.length - 1;
     return <div className="workspace-member-teams">{team ? <>
-      <button type="button" aria-label={`Open team ${team.name}`} title={team.name} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenTeam(team) }}><TeamGlyph team={team} /><span data-i18n-ignore>{team.key}</span></button>
+      <button type="button" aria-label={`Open team ${team.name}`} data-i18n-ignore-attributes title={team.name} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenTeam(team) }}><TeamGlyph team={team} /><span data-i18n-ignore>{team.key}</span></button>
       {extra > 0 ? <span className="workspace-member-teams__more" data-i18n-ignore title={teams.map(item => `${item.key} · ${item.name}`).join(", ")}>+{extra}</span> : null}
     </> : null}</div>;
   };
@@ -781,7 +781,7 @@ function TeamsDirectory({
       <div className="workspace-team-row" data-context={context || undefined} role="link" tabIndex={0}
         style={{ "--team-depth": depth } as React.CSSProperties}
         onClick={() => onOpen(team)} onKeyDown={event => { if (event.key === "Enter") onOpen(team); }}>
-        <div className="workspace-team-identity" title={hierarchy.path(team.id)}>
+        <div className="workspace-team-identity" data-i18n-ignore title={hierarchy.path(team.id)}>
           {/* Tree guides: a level's line runs on while a later sibling follows, the row's own level ends in the curve. */}
           {through.filter(level => level < depth).map(level => <i key={level} className="workspace-team-tree-line" data-continues="" style={{ "--tree-level": level } as React.CSSProperties} aria-hidden="true"/>)}
           {depth > 0 && <>
@@ -794,7 +794,7 @@ function TeamsDirectory({
           {columns.has("id") && <small>{team.key}</small>}
           {hasChildren && <button type="button" className="workspace-team-expand" aria-label={t(collapsedTeams.has(team.id) ? "Expand team" : "Collapse team")} aria-expanded={!collapsedTeams.has(team.id)} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); toggleCollapsed(team.id); }}><DisclosureTriangle open={!collapsedTeams.has(team.id)}/></button>}
         </div>
-        <span className="workspace-team-description" title={description || undefined}>{description}</span>
+        <span className="workspace-team-description" data-i18n-ignore title={description || undefined}>{description}</span>
         {columns.has("membership") && (
           viewerMember ? <span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" disabled={joinRefused.has(team.id)} title={joinRefused.has(team.id) ? t('This team requires an invitation') : undefined} onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
         )}

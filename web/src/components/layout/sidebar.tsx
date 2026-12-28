@@ -1700,7 +1700,7 @@ function TeamNavigation({
           onClick={() => setExpanded((value) => !value)}
         >
           <ViewGlyph color={team.color} icon={team.icon || "Team"} />
-          <strong>{team.name}</strong>
+          <strong data-i18n-ignore>{team.name}</strong>
           <span className={`team-disclosure ${expanded ? "expanded" : ""}`}>
             <TeamDisclosureIcon />
           </span>
@@ -2049,6 +2049,7 @@ function Nav({
         `nav-item ${(contextPath ? contextPath.toLowerCase() === activePath : active || isActive) ? "active" : ""}`
       }
       to={to}
+      data-i18n-ignore-attributes={tip ? true : undefined}
       title={issuesTooltip ? undefined : title}
       data-tooltip-side="right"
       onClick={onClick}
