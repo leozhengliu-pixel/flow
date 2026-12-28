@@ -1152,6 +1152,7 @@ dialect	./cmd/server	TestLegacyProjectFirstBatchOrder
 dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestListDraftsCursorPages
+dialect	./cmd/server	TestListReferenceReads
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
 dialect	./cmd/server	TestLiveEditConcurrentRegistration
@@ -1160,6 +1161,9 @@ dialect	./cmd/server	TestLiveEditPeerLifecycleNotices
 dialect	./cmd/server	TestLiveEditWorkspaceRefreshRetry
 dialect	./cmd/server	TestLoadedTeamNeverDecidesIssueAccess
 dialect	./cmd/server	TestLocalStoreIssuePageResetsRacedCheckpoint
+dialect	./cmd/server	TestLocalStoreIssueVersionRaces
+dialect	./cmd/server	TestLocalStoreIssueVersionRetry
+dialect	./cmd/server	TestLocalStoreIssueVersionsDifferential
 dialect	./cmd/server	TestLocalStoreIssueWriteReplay
 dialect	./cmd/server	TestLocalStoreShadowManifestReadsMembershipWithHead
 dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
@@ -1424,6 +1428,8 @@ dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
+dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
+dialect	./cmd/server	TestProjectPeopleWriteDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectReadsDuringPeerEdits

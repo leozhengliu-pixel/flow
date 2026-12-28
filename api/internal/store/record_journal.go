@@ -1272,6 +1272,49 @@ func (s *SQLiteStore) RecordVersion(ctx context.Context, workspace string, key R
 	return strconv.FormatInt(number, 10), tombstone != 0, err
 }
 
+// IssuePageVersions reads committed versions for one already authorized
+// issue page. Absent keys predate the journal. Keep tombstones so callers
+// can check them in page order.
+func (s *SQLiteStore) IssuePageVersions(ctx context.Context, workspace string, ids []string) (map[string]RecordDelta, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) == 1 {
+		key := RecordKey{Kind: "issues", ID: ids[0]}
+		version, deleted, err := s.RecordVersion(ctx, workspace, key)
+		if err != nil || version == "" {
+			return nil, err
+		}
+		return map[string]RecordDelta{key.ID: {Key: key, Version: version, Deleted: deleted}}, nil
+	}
+	if !s.RecordJournalReady() {
+		return nil, ErrRecordJournalUnavailable
+	}
+	if err := checkRecordJournalCoverage(ctx, s.db, workspace); err != nil {
+		return nil, err
+	}
+	clause, args := bindList("record_key", ids)
+	rows, err := s.db.QueryContext(ctx, "SELECT record_key,version,deleted FROM record_versions WHERE workspace_key=? AND field='issues' AND "+clause, append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := make(map[string]RecordDelta, len(ids))
+	for rows.Next() {
+		var id string
+		var number int64
+		var deleted int
+		if err := rows.Scan(&id, &number, &deleted); err != nil {
+			return nil, err
+		}
+		versions[id] = RecordDelta{Key: RecordKey{Kind: "issues", ID: id}, Version: strconv.FormatInt(number, 10), Deleted: deleted != 0}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
 func checkRecordJournalCoverage(ctx context.Context, reader metadataRowReader, workspace string) error {
 	var gaps int
 	query, args := recordJournalCoverageSQL(reader, workspace)

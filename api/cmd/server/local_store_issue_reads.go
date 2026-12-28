@@ -80,16 +80,22 @@ func (s *server) readLocalStoreIssues(r *http.Request, access store.EventAccess,
 }
 
 func (s *server) localStoreIssueRecords(ctx context.Context, workspace string, issues []domain.Issue) ([]store.MetadataRecord, error) {
+	ids := make([]string, len(issues))
+	for i := range issues {
+		ids[i] = issues[i].ID
+	}
+	versions, err := s.store.IssuePageVersions(ctx, workspace, ids)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]store.MetadataRecord, 0, len(issues))
 	for _, issue := range issues {
 		key := store.RecordKey{Kind: localStoreIssueKind, ID: issue.ID}
-		version, deleted, err := s.store.RecordVersion(ctx, workspace, key)
-		if err != nil {
-			return nil, err
-		}
-		if deleted {
+		delta := versions[issue.ID]
+		if delta.Deleted {
 			return nil, store.ErrMetadataCursor
 		}
+		version := delta.Version
 		if version == "" {
 			// An issue created before the journal has no journal version yet.
 			version = "0"
