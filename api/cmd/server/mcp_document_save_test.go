@@ -61,6 +61,10 @@ func TestMCPSaveDocumentHistory(t *testing.T) {
 		}
 		writes := map[string]int{}
 		call := store.WithSQLStatementObserver(ctx, func(q string) {
+			// Only the first change in a workspace creates its audit chain.
+			if strings.HasPrefix(q, "INSERT INTO audit_chain_heads(") {
+				return
+			}
 			switch strings.ToUpper(strings.Fields(q)[0]) {
 			case "INSERT", "UPDATE", "DELETE", "REPLACE":
 				writes[q]++

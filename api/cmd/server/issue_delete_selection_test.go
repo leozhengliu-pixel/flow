@@ -457,7 +457,7 @@ func TestIssueDeleteSelectionContentPeak(t *testing.T) {
 
 func TestIssueDeleteSelectionLongDescriptions(t *testing.T) {
 	f := selectionFixture(t)
-	ids := selectionRowsWithContent(t, f, 1000, strings.Repeat("x", 20000), false)
+	ids := selectionRowsWithContent(t, f, 1000, strings.Repeat("x", 31000), false)
 	before := issueGoldenHead(t, f.repository, f.key)
 	w, _ := selectionWork(t, f, ids)
 	if w.Code != 413 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "smaller selection") {
