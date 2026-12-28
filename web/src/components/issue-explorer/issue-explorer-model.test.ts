@@ -77,7 +77,9 @@ describe('issue explorer workflow model', () => {
     expect(row(data)).toMatchObject({ version: 4, project: { name: 'Winter' }, labels: [{ name: 'Berry' }], state: { type: 'completed' }, assignee: { name: 'Ari' } })
     const next = row({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Spring' }] })
     expect(next).toMatchObject({ version: 4, labels: [{ name: 'Blueberry' }], state: { type: 'completed' }, project: { name: 'Spring' } })
-    expect(explorerUpdateForProperty('labels', next.labels!.map(item => item.id))).toEqual({ labelIds: [label.id] })
+    expect(next.labels!.map(item => item.id)).toEqual([label.id])
+    expect(explorerUpdateForProperty('removeLabel', next.labels![0].id)).toEqual({ removedLabelIds: [label.id] })
+    expect(explorerUpdateForProperty('labels', next.labels![0].id)).toEqual({ addedLabelIds: [label.id] })
     expect(reply.labels[0].name).toBe('Berry')
   })
 
