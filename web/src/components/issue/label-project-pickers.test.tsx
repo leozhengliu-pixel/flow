@@ -7,9 +7,29 @@ import { deriveResourceCounts } from '@/lib/resource-counts'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap } from '@/test/fixtures'
 import type { IssueLabel } from '@/types/flow'
-import { LabelPicker } from './label-project-pickers'
+import * as api from '@/lib/api'
+import { CyclePicker, LabelPicker } from './label-project-pickers'
 
 const existing = { id: 'label-1', name: 'Improvement', color: '#4cb782', resourceType: 'issue' } as IssueLabel
+
+it('loads progress for an unassigned issue when the cycle menu opens', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const { team, createdAt, updatedAt } = data.issues[0]
+  data.cycles = [{ id: 'current', number: 1, name: 'Sprint', description: '', teamId: team.id, status: 'current',
+    startsAt: createdAt, endsAt: updatedAt, capacity: 4, favorite: false, resources: [], createdAt, updatedAt }]
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async query => ({
+    groups: [{ value: 'current', count: query.filter ? 1 : 4 }],
+  }))
+  try {
+    const user = userEvent.setup()
+    render(<I18nProvider><CyclePicker teamId={team.id} data={data} cycles={data.cycles} onChange={vi.fn()} /></I18nProvider>)
+    expect(groups).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('combobox', { name: 'Add to cycle' }))
+    const menu = await screen.findByRole('dialog')
+    await waitFor(() => expect(parseFloat(menu.querySelector('.cycle-progress-icon__value')!.getAttribute('stroke-dashoffset')!)).toBeCloseTo(30.095, 2))
+    expect(groups).toHaveBeenCalledTimes(2)
+  } finally { groups.mockRestore() }
+})
 
 describe('LabelPicker selected label preview', () => {
   it('shows a counted zero but hides an unverified zero on an issue label', async () => {

@@ -1,6 +1,7 @@
 import { toast } from '@/lib/toast'
 import type { ComponentProps } from 'react'
 import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
+import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import type { Editor } from '@tiptap/react'
@@ -81,6 +82,28 @@ function titlePane() {
   localStorage.clear()
   return { props, view, key }
 }
+
+it('reads current cycle progress only for the visible triage controls', async () => {
+  const { props, view } = titlePane()
+  const { data, issue } = props
+  const { createdAt, updatedAt } = issue
+  props.triageView = true
+  props.issue = { ...issue, cycleId: 'current' }
+  data.issueCollectionPaged = true
+  data.cycleSettings[issue.team.id] = { enabled: true } as typeof data.cycleSettings[string]
+  data.cycles = [{ id: 'current', number: 1, name: 'Sprint', description: '', teamId: issue.team.id, status: 'current',
+    startsAt: createdAt, endsAt: updatedAt, capacity: 4, favorite: false, resources: [], createdAt, updatedAt }]
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async query => ({
+    groups: [{ value: 'current', count: query.filter ? 1 : 4 }],
+  }))
+  try {
+    const { container } = render(view())
+    await act(async () => {})
+    expect(groups).toHaveBeenCalledTimes(2)
+    const ring = container.querySelector('.issue-mobile-properties .cycle-progress-icon__value')
+    expect(parseFloat(ring!.getAttribute('stroke-dashoffset')!)).toBeCloseTo(30.095, 2)
+  } finally { groups.mockRestore() }
+})
 
 it('keeps sub-issue rows mounted while typing and uses the latest navigation callback', async () => {
   const { props, view } = titlePane()
