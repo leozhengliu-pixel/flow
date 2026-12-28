@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { PriorityIcon, StatusIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import styles from './issues-split-view.module.css'
@@ -39,7 +40,7 @@ function PropertyList({ issue }: { issue: MyIssuesRowData }) {
         <dt>Status</dt>
         <dd>
           <StatusIcon state={issue.state} size={14} />
-          <span>{issue.state.name}</span>
+          <StatusName state={issue.state}/>
         </dd>
       </div>
       <div>

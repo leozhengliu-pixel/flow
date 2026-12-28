@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -473,7 +474,7 @@ function RelatedIssueHoverCard({ suggestion, issue, data, duplicate, disabled, o
             <span className="triage-intelligence-issue-card__created">{createdAgo(issue.createdAt, t)}</span>
             <strong className="triage-intelligence-issue-card__title" data-i18n-ignore>{issue.title}</strong>
             <span className="triage-intelligence-issue-card__meta">
-              <span><StatusIcon state={issue.state} size={14} /><span data-i18n-ignore>{issue.state.name}</span></span>
+              <span><StatusIcon state={issue.state} size={14} /><StatusName state={issue.state}/></span>
               <span>
                 {issue.assignee ? <UserAvatar className="triage-intelligence-avatar" name={issue.assignee.displayName} avatarUrl={issue.assignee.avatarUrl} userId={issue.assignee.id} /> : <NoAssigneeIcon size={16} />}
                 <span data-i18n-ignore={issue.assignee ? true : undefined}>{issue.assignee?.displayName ?? t('Unassigned')}</span>
@@ -688,7 +689,7 @@ function propertySuggestionTarget(
                   {project.status ? (
                     <span>
                       <i className="triage-intelligence-chip-dot" style={{ backgroundColor: project.status.color }} />
-                      {project.status.name}
+                      <StatusName projectStatus={project.status}/>
                     </span>
                   ) : null}
                   {project.priorityLabel ? <span>{project.priorityLabel}</span> : null}
