@@ -44,7 +44,9 @@ it('keeps the invite draft when the first directory epoch arrives for the same v
 
   expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'open')
   expect(screen.getByRole('textbox', { name: 'Email' })).toHaveValue('invitee@example.test')
-  expect(screen.queryByRole('toolbar', { name: 'Selected members' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Close modal dialog' }))
+  expect(screen.getByRole('toolbar', { name: 'Selected members' })).toHaveTextContent('1 selected')
+  expect(screen.getByRole('checkbox')).toBeChecked()
 })
 it('indexes workspace memberships once for the visible rows', () => {
   const scans = vi.spyOn(data.teamMembers, 'some')
@@ -92,16 +94,22 @@ it('keeps the focused invite across epochs and clears it when invitation rights 
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-it('sends once with only teams still available after a directory update', async () => {
-  vi.mocked(inviteMembers).mockResolvedValue([])
+it.each([true, false])('sends only current team IDs after a directory update, all removed %s', async all => {
+  vi.mocked(inviteMembers).mockClear().mockResolvedValue([])
   const user = userEvent.setup()
-  const replace = renderMembers(data)
+  const other = { ...data.teams[0], name: 'Design', id: 'team-2', key: 'DES' }
+  const replace = renderMembers({ ...data, teams: [...data.teams, other] })
   await user.click(screen.getByRole('button', { name: 'Invite' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Email' }), { target: { value: 'invitee@example.test' } })
-  await user.click(screen.getByRole('combobox', { name: 'Add to team' }))
-  await user.click(await screen.findByRole('option'))
-  replace({ ...data, sync: { ...sync, authzEpoch: 'next' }, teams: [] })
+  const picker = screen.getByRole('combobox', { name: 'Add to team' })
+  for (const team of [...data.teams, other]) {
+    await user.click(picker)
+    await user.click(await screen.findByRole('option', { name: new RegExp(team.name) }))
+    expect(picker).toHaveTextContent(team.key)
+  }
+  replace({ ...data, sync: { ...sync, authzEpoch: 'next' }, teams: all ? [] : [other] })
+  if (!all) expect(picker).toHaveTextContent('DES')
   expect(inviteMembers).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Send invites' }))
-  expect(inviteMembers).toHaveBeenCalledExactlyOnceWith('workspace', { emails: ['invitee@example.test'], role: 'member', teamIds: [] })
+  expect(inviteMembers).toHaveBeenCalledExactlyOnceWith('workspace', { emails: ['invitee@example.test'], role: 'member', teamIds: all ? [] : [other.id] })
 })

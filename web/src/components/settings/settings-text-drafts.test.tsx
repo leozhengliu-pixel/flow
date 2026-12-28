@@ -70,7 +70,7 @@ for (const [Page, save, label, key] of [
   const page = (value: string, workspace = data.workspace) => {
     const current = {
       ...data, workspace, workspaceSettings: { ...data.workspaceSettings, [key]: value },
-      userSettings: { [data.viewer.id]: { enabledCodingTools: ['customUrl'], [key]: value } as UserSettings },
+      userSettings: { [data.viewer.id]: { ...data.userSettings?.[data.viewer.id], userId: data.viewer.id, enabledCodingTools: ['customUrl'], [key]: value } },
     }
     return <I18nProvider><MemoryRouter><Page data={current} onBack={vi.fn()} onReload={vi.fn()}/></MemoryRouter></I18nProvider>
   }
