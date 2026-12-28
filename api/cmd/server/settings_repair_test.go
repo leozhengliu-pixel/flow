@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func settingsRepairFixture(t *testing.T, cfg store.DatabaseConfig, cycles bool) scalePlatformFixture {
+func settingsRepairFixture(t *testing.T, cfg store.DatabaseConfig, cycles, linked bool) scalePlatformFixture {
 	t.Helper()
 	useProductionAggregateLookups(t)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, cfg))
@@ -47,7 +48,9 @@ func settingsRepairFixture(t *testing.T, cfg store.DatabaseConfig, cycles bool) 
 			if cycles {
 				switch id {
 				case "planned", "archived", "deleted":
-					issue.CycleID = &upcoming
+					if linked {
+						issue.CycleID = &upcoming
+					}
 				case "retained":
 					issue.CycleID = &current
 				}
@@ -78,7 +81,7 @@ func TestSettingsRepairCycleLocks(t *testing.T) {
 	for _, cycles := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cycles=%t", cycles), func(t *testing.T) {
 			cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-			f := settingsRepairFixture(t, cfg, cycles)
+			f := settingsRepairFixture(t, cfg, cycles, true)
 			h, ws := f.host.Config.Handler, f.data.Workspace.URLKey
 			if status := settingsRepairRequest(t.Context(), f, h, http.MethodDelete, "/api/issue-records/deleted", ""); status != 204 {
 				t.Fatal("delete", status)
@@ -133,7 +136,9 @@ func TestSettingsRepairCycleLocks(t *testing.T) {
 
 func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	f := settingsRepairFixture(t, cfg, true)
+	f := settingsRepairFixture(t, cfg, true, false)
+	editor := f
+	editor.admin, _ = resourceAccessScaleJoin(t, f, "Planner", fmt.Sprintf("planner-%d@example.test", time.Now().UnixNano()), "member", "planning")
 	peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
 	h := newTestHandler(t, peer)
 	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
@@ -142,16 +147,29 @@ func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
 	// Let the peer finish just before the cycle lock. SQLite serializes
 	// writers, so place the edit at request admission there.
 	var once sync.Once
+	var shared, exclusive atomic.Bool
+	assignCtx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR SHARE") && len(args) > 1 && args[1] == "cycles" {
+			shared.Store(true)
+		}
+	})
 	assigned := 0
 	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 		if cfg.Driver == "sqlite" || strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR UPDATE") && len(args) > 1 && args[1] == "cycles" {
 			once.Do(func() {
-				assigned = settingsRepairRequest(t.Context(), f, h, http.MethodPatch, "/api/issue-records/unplanned", `{"cycleId":"planning-next"}`)
+				assigned = settingsRepairRequest(assignCtx, editor, h, http.MethodPatch, "/api/issue-records/unplanned", `{"cycleId":"planning-next"}`)
 			})
+			exclusive.Store(true)
+		}
+		if strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "cycle_id") && !exclusive.Load() {
+			t.Error("cycle references queried before the cycle lock")
 		}
 	})
 	code := settingsRepairRequest(ctx, f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`)
 	issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, "unplanned")
+	if cfg.Driver != "sqlite" && !shared.Load() {
+		t.Error("assignment did not request the shared cycle lock")
+	}
 	if assigned != 200 || code != 200 || err != nil || issue.Version != 5 || issue.CycleID != nil {
 		t.Fatalf("assignment=%d inheritance=%d version=%d cycle=%q err=%v", assigned, code, issue.Version, optionalID(issue.CycleID), err)
 	}
