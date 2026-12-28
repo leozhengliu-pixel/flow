@@ -39,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 it.each([
-  ['reconnect', 50, 50], ['immediate', 50, 50], ['foreign', 6, 0], ['invalidations', 6, 1], ['burst', 1, 1],
+  ['reconnect', 50, 50], ['immediate', 50, 50], ['foreign', 6, 0], ['invalidations', 6, 1], ['removals', 6, 1], ['burst', 1, 1],
 ] as const)('bounds panel reads for %s and stays idle after settlement', async (mode, charts, summaries) => {
   const snapshot = { ...data, sync: { ...data.sync, authzEpoch: '1' } } as BootstrapData
   const delayed = (result: unknown) => () => new Promise(resolve => setTimeout(() => resolve(result), 1))
@@ -76,7 +76,7 @@ it.each([
         linkRemoteIssues(issues, next)
         issues = next
         rerender(panels(issues))
-      } else act(() => invalidate({ issueId: String(i) }))
+      } else act(() => invalidate(mode === 'removals' ? { removedIssueIds: [String(i)] } : { issueId: String(i) }))
       await advance(100)
     }
   }

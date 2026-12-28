@@ -1,7 +1,7 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useReducer, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
@@ -55,20 +55,21 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
   const workspaceKey = workspace.urlKey
   const [retry, setRetry] = useState(0)
-  const [removal, invalidate] = useReducer((value: number) => value + 1, 0)
+  const invalidate = useRef<() => void>(undefined)
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, invalidate) + retry
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
-  const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, removal, view.id, view.teamId, view.projectId, queryKey])
+  const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
+    invalidate.current = () => { abort.abort(); setRemote({}); invalidate.current = undefined }
     void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
       setRemote(current => current.key === scope ? current : { key: scope, error: true })
     }).then(result => {
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
-    return () => abort.abort()
+    return () => { invalidate.current = undefined; abort.abort() }
   }, [readController, queryKey, scope, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === scope && remote.error)

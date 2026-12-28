@@ -82,8 +82,24 @@ it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and
   expect(screen.queryByRole('button', { name: 'No assignee 7' })).toBeNull()
   expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
   await act(async () => finish(groups))
-  expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('21')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('21'))
   expect(read).toHaveBeenCalledTimes(reason === 'epoch rollback' ? 5 : 4)
+})
+
+it('ignores a late summary during the quiet period after removal', async () => {
+  const groups = { groups: [{ value: '', count: 7 }] }
+  let finish!: (value: typeof groups) => void
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ groups: [] })
+  render(summaryWithEstimates())
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+    detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: ['gone'] },
+  })) })
+  await act(async () => finish(groups))
+  expect(read.mock.calls[0][1]?.aborted).toBe(true)
+  expect(screen.queryByRole('button', { name: 'No assignee 7' })).toBeNull()
+  expect(read).toHaveBeenCalledOnce()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
 })
 
 it.each([500, 503, 403])('shows the fresh count and retries just the estimate after a %i with unchanged buckets', async status => {

@@ -2400,7 +2400,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 - Saved view summaries show the current issue count while estimates load and let you retry estimates separately.
-- Saved view summaries clear previous counts and estimates when access changes or an issue is removed.
+- Saved view summaries clear counts and estimates when access changes or issues are removed, then refresh once after a burst of removals.
 - On phones, Triage shows Try again when the queue fails to load and returns to the list when a linked issue is unavailable.
 - Saved view summaries hide counts while reconnecting and offer Retry if the read keeps failing.
 - Insights keeps the panel open and waits for updated data before allowing drill-down or export after reconnecting.
