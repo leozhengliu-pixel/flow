@@ -2,8 +2,9 @@ import { createRef, type FocusEvent as ReactFocusEvent } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
+import { DeferredMenu } from './deferred-menu'
 import { DeferredTooltip } from './deferred-tooltip'
-import { TOOLTIP_DELAY, TooltipProvider } from './tooltip'
+import { FlowTooltip, TOOLTIP_DELAY, TooltipProvider } from './tooltip'
 
 afterEach(() => vi.useRealTimers())
 
@@ -154,5 +155,19 @@ it.each(['Tab', 'Enter', ' ', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight',
     const shiftKey = key === 'Tab' || key === 'F10'
     expect(fireEvent.keyDown(trigger, { key, shiftKey })).toBe(false)
     expect(handle).toHaveBeenCalledExactlyOnceWith(trigger, key, shiftKey)
+  },
+)
+
+it.each(['click', 'contextMenu', 'keyDown', 'pointerDown', 'pointerMove'] as const)(
+  'keeps the first %s capture when binding a menu', input => {
+    const capture = vi.fn(), bubble = vi.fn()
+    const trigger = <button onClickCapture={capture} onContextMenuCapture={capture} onKeyDownCapture={capture}
+      onPointerDownCapture={capture} onPointerMoveCapture={capture}
+      onClick={bubble} onContextMenu={bubble} onKeyDown={bubble} onPointerDown={bubble} onPointerMove={bubble}>Open</button>
+    render(<DeferredMenu trigger={trigger}>{slot => <FlowTooltip label="Help">{slot}</FlowTooltip>}</DeferredMenu>)
+    fireEvent[input](screen.getByRole('button'))
+    expect(capture).toHaveBeenCalledOnce()
+    expect(bubble).toHaveBeenCalledOnce()
+    expect(capture).toHaveBeenCalledBefore(bubble)
   },
 )
