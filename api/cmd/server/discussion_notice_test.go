@@ -709,6 +709,7 @@ func TestDiscussionReplyReadsFirstMute(t *testing.T) {
 	if _, err := db.Exec("UPDATE workspace_states SET data=? WHERE workspace_key=?", mustJSON(t, root), ws); err != nil {
 		t.Fatal(err)
 	}
+	repairFixtureJournal(t, f.repository) // The raw update bypasses the writer's journal.
 
 	thread := issue + "_root"
 	muteThenFollow := func() {
