@@ -111,23 +111,29 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
-  it('cancels an unsent document title to the newest rename on Escape', async () => {
+  it('keeps a document title autosave pending on Escape after a rename', async () => {
     const { props, rerender } = renderPage()
     const input = screen.getByLabelText('Document title')
     act(() => input.focus())
     fireEvent.change(input, { target: { value: 'Typing' } })
     rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Remote', updatedBy: teammate, version: 2 }}/></I18nProvider>)
     expect(input).toHaveValue('Typing')
+    const saved = { ...flowDocument, title: 'Typing', version: 3 }
+    api.updateDocument.mockResolvedValueOnce(saved)
     fireEvent.keyDown(input, { key: 'Escape' })
-    expect(input).toHaveValue('Remote')
-    expect(input).not.toHaveFocus()
-    await act(async () => { await flushBeforeSessionEnd() })
+    expect(input).toHaveValue('Typing')
+    expect(input).toHaveFocus()
     expect(api.updateDocument).not.toHaveBeenCalled()
-    api.updateDocument.mockResolvedValueOnce({ ...flowDocument, title: 'Next', version: 3 })
-    act(() => input.focus())
+    await waitFor(() => expect(props.onReload).toHaveBeenCalledWith(saved))
+    expect(api.updateDocument).toHaveBeenCalledExactlyOnceWith(flowDocument.id, { title: 'Typing' }, props.data.workspace.urlKey)
+    rerender(<I18nProvider><DocumentPage {...props} document={saved}/></I18nProvider>)
+    await act(async () => { await flushBeforeSessionEnd() })
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+    api.updateDocument.mockResolvedValueOnce({ ...saved, title: 'Next', version: 4 })
     fireEvent.change(input, { target: { value: 'Next' } })
     await act(async () => input.blur())
-    expect(api.updateDocument).toHaveBeenCalledOnce()
+    expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Next' }, props.data.workspace.urlKey)
   })
 
   it.each([['before', 2], ['after', 2], ['before', 3], ['after', 3]] as const)('keeps the draft and retry when the earlier title refresh arrives %s failure at v%i', async (timing, version) => {

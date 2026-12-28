@@ -5,7 +5,7 @@ import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness
 import { DEFAULT_PROJECT_ISSUE_DISPLAY } from './project-issue-display'
 import { ProjectNewView } from './project-issues'
 
-it('follows a project view rename until typing starts and cancels to the latest view', ({ onTestFinished }) => {
+it('keeps the project view name on Escape until the user chooses Cancel', ({ onTestFinished }) => {
   stubEditorEnvironment()
   onTestFinished(() => { vi.unstubAllGlobals() })
   const data = mentionFixture(), save = vi.fn(), open = vi.fn()
@@ -21,6 +21,10 @@ it('follows a project view rename until typing starts and cancels to the latest 
   rerender(page('Latest'))
   expect(input).toHaveValue('Local')
   fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Local')
+  expect(open).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ name: 'Latest' }))
   expect(save).not.toHaveBeenCalled()
 })

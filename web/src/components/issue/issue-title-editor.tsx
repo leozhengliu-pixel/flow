@@ -11,7 +11,6 @@ interface IssueTitleEditorProps {
   onChange: (value: string) => void
   onBlur?: () => void
   onEnter?: () => void
-  onEscape?: () => void
   syncFocused?: boolean
   onSubmit?: () => void
   autoFocus?: boolean
@@ -21,11 +20,10 @@ interface IssueTitleEditorProps {
   readOnly?: boolean
 }
 
-export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onEscape, syncFocused, onSubmit, autoFocus = false, immediatelyRender = autoFocus, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
+export function IssueTitleEditor({ value, onChange, onBlur, onEnter, syncFocused, onSubmit, autoFocus = false, immediatelyRender = autoFocus, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
   const { t } = useI18n()
   const titleLabel = t('Issue title')
   const enterRef = useLatestRef(onEnter)
-  const escapeRef = useLatestRef(onEscape)
   const submitRef = useLatestRef(onSubmit)
   const editor = useEditor({
     immediatelyRender,
@@ -57,7 +55,6 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onEscape, s
           return true
         }
         if (event.key === 'Escape') {
-          escapeRef.current?.()
           view.dom.blur()
           return true
         }

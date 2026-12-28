@@ -766,7 +766,7 @@ function StoredViewDeleteDialog({ view, open, onOpenChange, onDelete }: { view?:
 }
 
 function InitiativeEditableText({ value, placeholder, label, className, onCommit }: { value: string; placeholder?: string; label: string; className: string; onCommit: (value: string) => void }) {
-  const input = useBlurText(value, onCommit)
+  const input = useBlurText(value, onCommit, { blurOnEnter: true, escape: 'save' })
   return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
 }
 export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => void; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {

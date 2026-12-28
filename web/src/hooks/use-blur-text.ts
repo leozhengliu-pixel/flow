@@ -1,9 +1,10 @@
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
 type Field = HTMLInputElement | HTMLTextAreaElement
+type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
 
 /** Keep edits through refreshes. After blur, let the next saved value replace the submitted text. */
-export function useBlurText(value: string, commit: (next: string) => void, allowEmpty = false, done?: () => void) {
+export function useBlurText(value: string, commit: (next: string) => void, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
   const [edit, setEdit] = useState<{ text: string; submittedAgainst?: string }>()
   const cancelled = useRef(false)
   if (edit && (edit.text === value || (edit.submittedAgainst !== undefined && edit.submittedAgainst !== value))) setEdit(undefined)
@@ -18,10 +19,16 @@ export function useBlurText(value: string, commit: (next: string) => void, allow
       done?.()
     },
     onKeyDown: (event: KeyboardEvent<Field>) => {
-      if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
-      event.preventDefault()
-      cancelled.current = event.key === 'Escape'
-      event.currentTarget.blur()
+      if (event.nativeEvent.isComposing) return
+      if (event.key === 'Enter' && blurOnEnter) {
+        if (event.currentTarget instanceof HTMLTextAreaElement) event.preventDefault()
+        event.currentTarget.blur()
+      }
+      if (event.key === 'Escape' && escape) {
+        cancelled.current = escape === 'cancel'
+        event.currentTarget.blur()
+        setEdit(undefined)
+      }
     },
   }
 }

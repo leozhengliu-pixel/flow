@@ -108,13 +108,5 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     }
   }, [flush])
 
-  const cancelPendingTitle = () => {
-    const pending = pendingRef.current
-    if (state !== 'saving' || !pending || pending.admitted || pending.hold || pending.input.title === undefined || Object.keys(pending.input).length !== 1) return false
-    window.clearTimeout(timerRef.current)
-    pendingRef.current = null
-    if (!drainRef.current) setState('idle')
-    return true
-  }
-  return { state, schedule, flush, retry: flush, cancelPendingTitle }
+  return { state, schedule, flush, retry: flush }
 }

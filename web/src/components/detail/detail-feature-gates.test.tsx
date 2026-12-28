@@ -361,19 +361,23 @@ it('uses the newest untouched issue title while focused', async () => {
   expect(props.onUpdate).not.toHaveBeenCalled()
 })
 
-it('cancels unsent issue title typing on Escape', async () => {
+it('flushes unsent issue title typing once on Escape after a rename', async () => {
   const { props, view } = titlePane()
   const page = render(view())
   const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
   act(() => { field.focus(); field.editor.commands.insertContent('Local ') })
   page.rerender(view({ ...props.issue, title: 'Latest' }))
   expect(field).toHaveTextContent('Local')
-  fireEvent.keyDown(field, { key: 'Escape' })
-  expect(field).toHaveTextContent('Latest')
+  const title = 'Local ' + props.issue.title
+  await act(async () => { fireEvent.keyDown(field, { key: 'Escape' }) })
   expect(field).not.toHaveFocus()
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title })
+  page.rerender(view({ ...props.issue, title }))
+  expect(field).toHaveTextContent(title)
   await act(async () => { await flushBeforeSessionEnd() })
-  expect(props.onUpdate).not.toHaveBeenCalled()
+  expect(props.onUpdate).toHaveBeenCalledOnce()
   act(() => { field.focus(); field.editor.commands.setContent('Next') })
   await act(async () => field.blur())
-  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'Next' })
+  expect(props.onUpdate).toHaveBeenCalledTimes(2)
+  expect(props.onUpdate).toHaveBeenLastCalledWith({ title: 'Next' })
 })

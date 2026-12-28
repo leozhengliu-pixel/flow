@@ -7,11 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Escape restores the latest document title before autosave starts.
-- Untouched issue titles follow renames while focused. Escape cancels a title edit before autosave starts.
+- Untouched issue titles follow renames while focused.
 - The Edit view dialog on an initiative shows the latest view name until you start typing.
-- The team name in settings keeps your changes until you finish editing or press Escape.
-- Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update. Escape restores the latest saved text.
+- The team name in settings keeps your changes while a teammate updates the team.
+- Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
 - View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
 - Person previews open from the keyboard again after a cancelled touch.
