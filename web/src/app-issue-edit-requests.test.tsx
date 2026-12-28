@@ -24,7 +24,7 @@ import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
 import * as workspaceStore from '@/store/workspace-store'
-import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import { completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
 vi.mock('@/lib/route-pages', async original => ({
@@ -118,6 +118,10 @@ type Probe = {
   setupLabels?: (rows: Issue[], data: BootstrapData) => void
   edit?: (id: string, input: IssueUpdateInput, key: string | null) => Promise<Response>
   pending?: OutboxEdit[]
+  titleSave?: (body: { title: string }) => Promise<Response>
+  recordLabels?: Issue['labels']
+  editReply?: (issue: Issue, body: unknown) => Issue
+  truncatedGraph?: boolean
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   labelGate?: Promise<void>
   labelWrites?: unknown[]
@@ -279,11 +283,16 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
         change.addedLabelIds?.includes(item.id) || issue.labels.some(old => old.id === item.id) && !change.removedLabelIds?.includes(item.id)) }
       return Response.json(issue)
     }
+    if (path === record && init.method === 'PATCH' && probe.titleSave) return probe.titleSave(JSON.parse(String(init.body)))
+    if (path === record && init.method === 'PATCH' && probe.editReply) {
+      issue = probe.editReply(issue, JSON.parse(String(init.body)))
+      return Response.json(issue)
+    }
     if (path === record && probe.versionReadStatus) {
       if (probe.versionReadStatus === 404) probe.deletedId = issue.id
       return Response.json({}, { status: probe.versionReadStatus })
     }
-    if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(issue)
+    if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(probe.recordLabels ? { ...issue, labels: probe.recordLabels } : issue)
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
@@ -297,7 +306,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === actions) return Response.json([])
     if (url === badge) return Response.json({ unreadCount })
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
-    if (path === graph) return Response.json({ cycleId: cycle.id, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
+    if (path === graph) return Response.json({ cycleId: cycle.id, truncated: probe.truncatedGraph, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
       days: [], breakdown: { assignees: [], labels: [], projects: [] } })
     if (path === records + '/batch' && probe.batches) {
       const body: Batch = JSON.parse(String(init.body))
@@ -316,6 +325,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
         probe.refreshSignal = init.signal
       }
       const rows = [issue, ...rest].filter(item => !removed.has(item.id) && item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
+      if (probe.recordLabels && rows[0]) rows[0] = { ...rows[0], isSummary: true }
       if (probe.missingVersion && rows[0]?.id === issue.id) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
@@ -344,7 +354,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   if (page === 'unaffected') expect(document.body.textContent).not.toContain(issue.title)
   expect(Boolean(document.querySelector('[aria-label="Issue board"]'))).toBe(cycleBoard || page === 'board')
   if (cycleBoard) expect(Boolean(document.querySelector('[data-cycle-progress]'))).toBe(page === 'cycle')
-  if (detail) expect(counts[actions]).toBe(1)
+  if (detail) expect(counts[actions] ?? 0).toBe(0)
   expect(stream).toBeDefined()
   expect(Boolean(stream.localStore?.issueView)).toBe(retainedList)
   expect(stream.url().includes('sync=2')).toBe(v2)
@@ -410,7 +420,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     ...(journal && { [journalKey]: !local && n === 10 ? 3 : n }),
     ...(detail && { [history]: !v2 && n === 10 ? 3 : n }),
     ...(detail && local && { [manifest]: !v2 && n === 10 ? 3 : n }),
-    ...(v2 && { [record]: n, [actions]: n }),
+    ...(v2 && { [record]: n, ...(comments.length && { [actions]: n }) }),
   })
   const refresh = (n: number) => ({
     [groups + '?groupBy=' + (mine ? 'cases' : 'status')]: n,
@@ -447,11 +457,61 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { counts: () => counts, data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, connected: (value: boolean) => act(() => stream.onStatus(value)), probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+it.each([false, true])('reuses the paged fallback on issue navigation only with a live stream (connected=%s)', async live => {
+  const { data, reads, connected } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  connected(true)
+  if (!live) connected(false)
+  data.teams = [{ ...data.teams[0], name: 'Renamed team' }]
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(reads('/api/issue-records/bootstrap')).toBe(live ? 0 : 1)
+  expect(document.body).toHaveTextContent(live ? 'Test team' : 'Renamed team')
+})
+
+it.each(['link', 'row'])('keeps fresh issue names on a %s visit until a live rename arrives', async source => {
+  const { data, reads, connected, send } = await openPage({ page: 'list', local: false, inbox: 'none' }, { recordLabels: [{ ...label, name: 'Berry' }] })
+  connected(true)
+  fireEvent.click(source === 'row' ? document.querySelector('[data-issue-row-id="issue-1"]')! : screen.getByText('Open first issue'))
+  await advance(500)
+  expect(reads('/api/issue-records/bootstrap')).toBe(0)
+  const properties = document.querySelector('aside.issue-properties')
+  expect.soft(properties).toHaveTextContent('Berry')
+  data.labels = [{ ...label, name: 'Blueberry' }]
+  send('label.updated', { label: data.labels[0] }, label.id)
+  await advance(100)
+  expect(properties).toHaveTextContent('Blueberry')
+  await advance(1000)
+  expect(reads('/api/issue-records/bootstrap')).toBe(1)
+  expect(properties).toHaveTextContent('Blueberry')
+})
+
+it('keeps newer names from an edit until the matching directory entries change', async () => {
+  const editReply = vi.fn((issue: Issue) => ({
+    ...issue, title: 'Updated task', version: 2, labels: [{ ...label, name: 'Berry' }, { ...label, id: 'new', name: 'Fresh' }],
+    state: { ...started, type: 'completed' as const, name: 'Shipped' }, assignee: { ...viewer, displayName: 'Ari', name: 'Ari' },
+  }))
+  const { data, send, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' }, { editReply })
+  const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/react').Editor }
+  act(() => { field.editor.commands.setContent('Updated task') })
+  await advance(2000)
+  expect(editReply).toHaveBeenCalledWith(expect.anything(), { title: 'Updated task', expectedVersion: 1 })
+  const properties = document.querySelector('aside.issue-properties')
+  expect(properties).toHaveTextContent('Fresh')
+  for (const value of ['Berry', 'Shipped', 'Ari']) expect.soft(properties).toHaveTextContent(value)
+  data.labels = [{ ...label, name: 'Blueberry' }]
+  send('label.updated', { label: data.labels[0] }, label.id)
+  await advance(100)
+  expect(properties).toHaveTextContent('Blueberry')
+  await advance(1000)
+  expect(reads('/api/issue-records/bootstrap')).toBe(1)
+  expect(properties).toHaveTextContent('Blueberry')
+})
 
 it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according to the local edit in progress (%s)', async state => {
   const batches: Batch[] = []
@@ -500,7 +560,7 @@ it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { p
   })
 
 it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
-  const { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk, unread, cursor, head } =
+  const { measure, shared, refresh, graph, actions, detail, journal, retainedList, disk, unread, cursor, head } =
     await openPage({ page, local, inbox })
   const assigned = !local && page === 'assigned'
   const byPriority = !local && page === 'list'
@@ -511,7 +571,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   if (page === 'cycle') expect(document.querySelector('[data-cycle-progress]')).toHaveTextContent('Started1')
   expect(await measure('priority')).toEqual({ ...single, ...((assigned || byPriority) && refresh(1)) })
   expect(await measure('order')).toEqual({ ...single, ...((assigned || byOrder) && refresh(1)) })
-  expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: v2 && !local ? 2 : 1 }) })
+  expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: 1 }) })
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
@@ -536,7 +596,7 @@ it('counts issue action reads when the writer replaces an optimistic comment', a
   </I18nProvider></MemoryRouter>
   const view = render(timeline([]))
   const endpoint = `/api/issue-records/${issue.id}/comment-actions`
-  expect(reads.splice(0)).toEqual([endpoint])
+  expect(reads.splice(0)).toEqual([])
   await act(async () => view.rerender(timeline([temporary])))
   expect(reads.splice(0)).toEqual([endpoint])
   await act(async () => view.rerender(timeline([{ ...temporary, id: 'comment-1', version: 1 }])))
@@ -846,6 +906,14 @@ it('refreshes the cycle graph on the next day', async () => {
   await advance(80)
   await advance(250)
   expect(reads(graph)).toBe(1)
+})
+
+it('marks truncated cycle progress in details and insights', async () => {
+  await openPage({ page: 'cycle', local: false, inbox: 'none' }, { truncatedGraph: true })
+  const message = 'Progress is limited to 10,000 issues'
+  expect(document.querySelector('.flow-cycle-panel.details')).toHaveTextContent(message)
+  fireEvent.click(screen.getByLabelText('Open cycle insights'))
+  expect(document.querySelector('.flow-cycle-panel.insights')).toHaveTextContent(message)
 })
 
 it('hides the previous cycle graph after a failed reopen', async () => {
@@ -1428,4 +1496,59 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(error).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
+})
+
+it.each(['before', 'after'])('keeps continued typing on blur %s the first title refusal', async order => {
+  let refuse!: () => void
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>()
+    .mockImplementationOnce(() => new Promise(resolve => { refuse = () => resolve(Response.json({}, { status: 422 })) }))
+    .mockImplementation(async ({ title }) => Response.json(makeIssue({ title, version: 2 })))
+  if (order === 'after') titleSave.mockResolvedValueOnce(Response.json({}, { status: 422 }))
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, { titleSave })
+  const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/react').Editor }
+  act(() => { field.focus(); field.editor.commands.setContent('First') })
+  await advance(700)
+  expect(titleSave).toHaveBeenCalledOnce()
+  act(() => { field.editor.commands.setContent('Second') })
+  if (order === 'before') act(() => field.blur())
+  refuse()
+  await advance(50)
+  if (order === 'after') act(() => field.blur())
+  await advance(50)
+  expect.soft(field).toHaveTextContent('Second')
+  expect(screen.getByLabelText('Issue title')).toBe(field)
+  fireEvent.click(screen.getByText('Save failed · Retry'))
+  await advance(100)
+  expect(titleSave.mock.calls.slice(1).map(([body]) => body.title)).toEqual(order === 'before' ? ['Second'] : ['Second', 'Second'])
+  expect(field).toHaveTextContent('Second')
+  expect(screen.getByText('Saved')).toBeVisible()
+})
+
+it.each(['list', 'assigned', 'board'] as const)('drops a live batch removal from the mounted %s', async page => {
+  const { send, probe, counts } = await openPage({ page, local: false, inbox: 'none' })
+  const selected = () => document.querySelector(page === 'board' ? '[data-board-card][aria-label="TST-2 Task 2"]' : '[data-issue-row-id="issue-2"]')!
+  if (page === 'board') fireEvent.click(selected(), { shiftKey: true })
+  else fireEvent.click(selected().querySelector('[role="checkbox"]')!)
+  expect(selected()).toHaveAttribute('data-selected', 'true')
+  probe.deletedId = 'issue-1'
+  send('issue.batch_updated', { issueIds: ['issue-1'], removedIssueIds: ['issue-1'] })
+  await advance(80)
+  expect.soft(document.body.textContent?.includes('Task 1')).toBe(false)
+  await advance(3000)
+  expect(selected()).toHaveAttribute('data-selected', 'true')
+  expect(Object.values(counts()).reduce((sum, n) => sum + n, 0)).toBe({ list: 6, assigned: 7, board: 5 }[page])
+  expect(document.body.textContent).not.toContain('Task 1')
+  expect(document.body.textContent).toContain('Task 2')
+})
+
+it('counts twenty foreign edits outside My issues', async () => {
+  const { counts, edit } = await openPage({ page: 'unaffected', local: false, inbox: 'none' })
+  for (let i = 0; i < 20; i++) {
+    edit()
+    await advance(80)
+    await advance(120)
+  }
+  await advance(3500)
+  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 2 })
+  expect(document.body.textContent).not.toContain('Task 1')
 })

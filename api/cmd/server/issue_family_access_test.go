@@ -635,6 +635,10 @@ func TestIssueDeleteDescendantEndpointBatches(t *testing.T) {
 	for _, ids := range [][]string{{parent.ID}, {parent.ID, child.ID}} {
 		authRequest[any](t, f.admin, http.MethodPost, f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids}, ws, http.StatusRequestEntityTooLarge)
 	}
+	refusal := authRequest[struct{ Error string }](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+parent.ID, nil, ws, http.StatusRequestEntityTooLarge)
+	if refusal.Error != "Issue deletion is limited to 1000 records" {
+		t.Fatalf("single deletion limit: %q", refusal.Error)
+	}
 	// Remove one endpoint so the family and all remaining links fit exactly.
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+endpoints[997].ID, nil, ws, http.StatusNoContent)
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+parent.ID, nil, ws, http.StatusNoContent)

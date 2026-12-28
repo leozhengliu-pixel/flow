@@ -354,7 +354,8 @@ func (s *SQLiteStore) legacyProjectDirectoryQueryOwned(ctx context.Context, quer
 
 type projectDirectoryPager struct {
 	read                   *ProjectDirectoryQueryRead
-	query, predicate       ProjectRecordQuery
+	predicate              func(domain.Project) bool
+	includeTotal           bool
 	offset, limit, matched int
 	fields                 []string
 }
@@ -364,13 +365,14 @@ func newProjectDirectoryPager(read *ProjectDirectoryQueryRead, query ProjectReco
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	predicate := query
-	predicate.Cursor, predicate.Limit, predicate.IncludeTotal = "", 1, false
-	return &projectDirectoryPager{read: read, query: query, predicate: predicate, limit: limit, offset: decodeProjectCursor(query.Cursor), fields: projectDirectoryPredicateFields(query)}
+	return &projectDirectoryPager{
+		read: read, predicate: newProjectDirectoryPredicate(query), includeTotal: query.IncludeTotal,
+		limit: limit, offset: decodeProjectCursor(query.Cursor), fields: projectDirectoryPredicateFields(query),
+	}
 }
 
 func (p *projectDirectoryPager) accepts(project domain.Project) (bool, bool) {
-	if len(filterProjectDirectory([]domain.Project{project}, p.predicate).Items) == 0 {
+	if !p.predicate(project) {
 		return false, false
 	}
 	p.matched++
@@ -381,11 +383,11 @@ func (p *projectDirectoryPager) accepts(project domain.Project) (bool, bool) {
 		return true, false
 	}
 	p.read.Page.HasMore = true
-	return false, !p.query.IncludeTotal
+	return false, !p.includeTotal
 }
 
 func (p *projectDirectoryPager) finish() {
-	if p.query.IncludeTotal {
+	if p.includeTotal {
 		p.read.Page.Total = int64(p.matched)
 	}
 	if p.read.Page.HasMore {

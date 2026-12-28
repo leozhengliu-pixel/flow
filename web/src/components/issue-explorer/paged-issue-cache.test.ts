@@ -43,6 +43,24 @@ describe('bounded issue page cache', () => {
     if (overlaps) expect(cache.peek('a', 1)!.items[99].version).toBe(2)
   })
 
+  it('removes every cached copy and accepts a later return at the same cursor', () => {
+    const cache = new PagedIssueCache()
+    const moved = makeIssue({ id: 'moved' }), other = makeIssue({ id: 'other' })
+    cache.put('a', 0, { items: [moved], hasMore: true, nextCursor: 'next' })
+    cache.put('a', 1, { items: [other], related: [moved], hasMore: false }, 'next')
+    cache.put('b', 0, { items: [moved, other], hasMore: false })
+    const bytes = cache.retainedBytes
+    expect(cache.remove([moved.id, moved.id])).toEqual(new Map([['a', 1], ['b', 1]]))
+    expect(cache.records(true).map(row => row.id)).toEqual([other.id])
+    expect(cache.contains(moved.id)).toBe(false)
+    expect(cache.retainedBytes).toBeLessThan(bytes)
+    expect(cache.pageAt('a', 0)).toBe(1)
+    expect(cache.cursors.get(cache.key('a', 1))).toBe('next')
+    cache.put('a', 1, { items: [moved, other], hasMore: false }, 'next')
+    expect(cache.sequence('a', other.id)).toEqual([moved.id, other.id])
+    expect(cache.contains(moved.id)).toBe(true)
+  })
+
   it('tracks relatives through page replacement, eviction and clearing', () => {
     const cache = new PagedIssueCache(2)
     const parent = makeIssue({ id: 'parent', version: 1 })

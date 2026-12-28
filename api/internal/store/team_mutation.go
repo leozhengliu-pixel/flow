@@ -352,7 +352,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: payloadRaw, PreviousValues: previousValues, CreatedAt: time.Now().UTC()}
 			realtimePayload = enrichRealtimePayload(payloadRaw, teamMutationEntity(&next, aggregateID, snap.teamsLen), eventType)
-			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade, allowMoved, moveMembers)
+			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, current.TeamSettings, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade, allowMoved, moveMembers)
 			if snap.deletion != nil {
 				snap.deletion.removedIssues = removedIssues
 			}
@@ -1151,7 +1151,7 @@ func (s *SQLiteStore) prepareColdTeamWrite(ctx context.Context, tx *sqlTx, works
 // write's) also writes back, in the transaction that loaded them, the issue
 // records its cascades changed. allowMoved decides about the parent teams that
 // the members of a moved team join; nil lets them join.
-func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade, allowMoved movedTeamMembers, moveMembers map[string]bool) (int64, error) {
+func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, before map[string]domain.TeamSettings, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade, allowMoved movedTeamMembers, moveMembers map[string]bool) (int64, error) {
 	if cascade != nil {
 		tx = cascade.tx
 	}
@@ -1307,6 +1307,11 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		row := domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, Payload: []byte(event.Payload), PreviousValues: []byte(event.PreviousValues), CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: next.Workspace.ID}
 		if tx.journalToken != "" {
 			row.WorkspaceKey = workspaceKey
+		}
+		if event.Type == "team.settings_updated" || deleting {
+			if err := tx.queueEstimateChanges(ctx, workspaceKey, before, next.TeamSettings); err != nil {
+				return 0, err
+			}
 		}
 		if _, err := insertDomainEvent(ctx, tx, row); err != nil {
 			return 0, err

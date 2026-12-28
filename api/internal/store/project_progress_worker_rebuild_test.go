@@ -22,7 +22,7 @@ func rebuildQueuedHistory(
 	for _, issue := range issues {
 		for _, event := range activities[issue.id] {
 			if event.Type == "issue.updated" {
-				if err := h.transition(ctx, event.CreatedAt, event.Metadata); err != nil {
+				if err := h.transition(ctx, issue.teamID, event.CreatedAt, event.Metadata); err != nil {
 					return false, err
 				}
 			}
@@ -126,7 +126,7 @@ func TestProjectProgressOutboxHistoryCursorBound(t *testing.T) {
 	decoded := 0
 	decode := func(data domain.ActivityMetadata) (float64, bool) {
 		decoded++
-		return queuedEstimateBefore(data)
+		return progressEstimateBefore(data, 1)
 	}
 	for _, event := range events {
 		if err := cursor.fill(t.Context(), grid, event.CreatedAt, event.Metadata, decode); err != nil {

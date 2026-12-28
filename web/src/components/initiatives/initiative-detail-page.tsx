@@ -414,7 +414,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     const next = { ...current, body, health }
     edits.current[mode] = next
     setCurrent(next)
-    if (!body.trim()) return autosave.cancelPending()
+    if (!body.trim()) return autosave.schedule(null)
     autosave.schedule({ type: mode === 'comment' ? 'comment' : 'initiative_update', resourceId: initiative.id, title: initiative.name, body: body.trim(), metadata: { resourceType: 'initiative', health } })
   }
   const submit = async () => {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +134,7 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 					muxes[index].HandleFunc("GET /api/documents/{id}/drafts", service.listDocumentDrafts)
 					muxes[index].HandleFunc("GET /api/documents/{id}/history", service.documentContentHistory)
 				}
+				var resumeReconcile func()
 				// The registered handler boundary uses live fixture credentials and
 				// identities. Account/authenticate and their independent guards remain
 				// outside this two-route consumer proof.
@@ -174,8 +176,12 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 					}
 					closeOutput()
 					closeOutput()
-					if services[index].store.MetadataWorkUsedForTesting() != 0 || services[index].store.WorkspaceMetadataDecodes() != beforeDecodes {
-						t.Fatal("auxiliary route leaked work or decoded complete workspace metadata")
+					used := f.routeWork(t, writer.source, resumeReconcile)
+					if after := writer.source.WorkspaceMetadataDecodes(); after != beforeDecodes {
+						t.Fatalf("service %d workspace metadata decodes changed from %d to %d", index, beforeDecodes, after)
+					}
+					if used != 0 {
+						t.Fatalf("service %d retained %d bytes of metadata work after close", index, used)
 					}
 					return writer
 				}
@@ -269,6 +275,15 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 						}
 					})
 				}
+				t.Run("webhook-reconcile", func(t *testing.T) {
+					// Keep the worker's client index live through the first sample.
+					scaleWait(t, applicationWebhookReconcile.TryLock)
+					resumeReconcile = sync.OnceFunc(applicationWebhookReconcile.Unlock)
+					defer resumeReconcile()
+					f.service.queueApplicationWebhookReconcile(workspace, false)
+					scaleWait(t, func() bool { return repo.MetadataWorkUsedForTesting() != 0 })
+					call(t, 0, f.data.Viewer, nil, workspace, routes[7].path, false, false)
+				})
 				t.Logf("source_state=%s route_pairs=%d legacy_sql_total=%d bounded_sql_total=%d delta_total=%d maximum_legacy_sql=%d maximum_bounded_sql=%d maximum_bounded_aggregate_preflights=%d", sourceState, pairs, legacySQL, boundedSQL, boundedSQL-legacySQL, maximumLegacySQL, maximumBoundedSQL, maximumPreflights)
 			})
 		}

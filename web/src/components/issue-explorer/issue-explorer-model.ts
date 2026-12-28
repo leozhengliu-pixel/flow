@@ -39,7 +39,34 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
 
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
+// An issue reply supersedes only the entries present when the request started.
+const beforeRequest = new WeakMap<object, object | undefined>()
+export function noteIssueReply(issue: Issue, data: BootstrapData) {
+  const { states, users, labels, projectsById } = explorerDataIndex(data)
+  beforeRequest.set(issue.state, states.get(issue.state.id))
+  if (issue.project) beforeRequest.set(issue.project, projectsById.get(issue.project.id))
+  for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeRequest.set(person, users.get(person.id))
+  for (const label of issue.labels ?? []) beforeRequest.set(label, labels.get(label.id))
+}
+const displays = new WeakMap<Issue, Issue>()
+function displayEntry<T extends { id: string; name: string; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
+  const next = directory.get(item.id)
+  return !next || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+}
+export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
+  const { labels, users, states } = explorerDataIndex(data)
+  const state = displayEntry(issue.state, states), creator = displayEntry(issue.creator, users)
+  const assignee = issue.assignee && displayEntry(issue.assignee, users), delegate = issue.delegate && displayEntry(issue.delegate, users)
+  const cached = displays.get(issue) ?? issue
+  const sameLabels = (other: Issue) => !issue.labels?.some((item, i) => displayEntry(item, labels) !== other.labels[i])
+  const matches = (other: Issue) => state === other.state && creator === other.creator && assignee === other.assignee && delegate === other.delegate && sameLabels(other)
+  if (matches(cached)) return cached
+  const current = cached !== issue && matches(issue) ? issue : { ...issue, state, creator, assignee, delegate, labels: sameLabels(issue) ? issue.labels : issue.labels.map(item => displayEntry(item, labels)) }
+  displays.set(issue, current)
+  return current
+}
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
+  if (data) issue = currentIssueDisplay(issue, data)
   const issuesById = issueIndex(issues)
   const index = data ? explorerDataIndex(data) : undefined
   const fullProject = index?.projectsById.get(issue.project?.id ?? '')
@@ -61,7 +88,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     priority: clampPriority(issue.priority),
     state: issue.state,
     labels: issue.labels??[],
-    project: issue.project,
+    project: fullProject && issue.project && beforeRequest.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
     assignee: issue.assignee ? { id: issue.assignee.id, name: issue.assignee.displayName, avatarUrl: issue.assignee.avatarUrl } : undefined,
     delegate: issue.delegate ? { id: issue.delegate.id, name: issue.delegate.displayName, avatarUrl: issue.delegate.avatarUrl } : undefined,
     creatorId: issue.creator.id,
@@ -146,8 +173,8 @@ function resolveExplorerPullRequestLifecycle(
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
-export function explorerRowDependencies(data: BootstrapData): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged]
+export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
+  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -163,8 +190,8 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
  */
 export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
   (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
-  type Entry = { source: Issue; row: MyIssuesRowData }
-  let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
+  type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
+  let previous: { users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
@@ -187,22 +214,19 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const row = cached && cached.source === issue && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
-      rows.set(issue.id, { source: issue, row })
+      const display = cached?.source === issue && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
+      const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
+      rows.set(issue.id, { source: issue, display, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
-    previous = { dependencies, byId, rows }
+    previous = { users: data.users, labels: data.labels, dependencies, byId, rows }
     return result
   }
 }
 
-function explorerDataIndex(data: BootstrapData) {
-  const cached = DATA_INDEX_CACHE.get(data)
-  if (cached) return cached
-  const index = buildExplorerDataIndex(data)
-  DATA_INDEX_CACHE.set(data, index)
-  return index
+export function explorerDataIndex(data: BootstrapData) {
+  return DATA_INDEX_CACHE.get(data) ?? DATA_INDEX_CACHE.set(data, buildExplorerDataIndex(data)).get(data)!
 }
 
 function buildExplorerDataIndex(data: BootstrapData) {
@@ -211,6 +235,7 @@ function buildExplorerDataIndex(data: BootstrapData) {
   const reviewsByIssueId = new Map<string, BootstrapData['reviews']>()
   for (const review of data.reviews ?? []) for (const issueId of review.issueIds ?? []) pushToArrayMap(reviewsByIssueId, issueId, review)
   return {
+    labels: new Map(data.labels?.map(item => [item.id, item])), users: new Map(data.users?.map(item => [item.id, item])), states: new Map(data.states?.map(item => [item.id, item])),
     projectsById: new Map(data.projects.map(project => [project.id, project])),
     cyclesById: new Map(data.cycles.map(cycle => [cycle.id, cycle])),
     releasesByIssueId,

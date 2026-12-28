@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { announceSessionChange } from './local-store-db'
 import { readComposerDraft, writeComposerDraft, clearComposerDraft } from './composer-drafts'
-import { composerDraftAutosave, draftAutosaveFor, DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves } from './draft-autosave'
+import { composerDraftAutosave, draftAutosaveFor, DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves, wasDiscardedDraft } from './draft-autosave'
 
 const input = (body: string) => ({ type: 'comment', resourceId: 'issue', body })
 const hide = () => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
@@ -15,6 +15,9 @@ beforeEach(() => {
 
 afterEach(() => {
   resetDraftAutosaves()
+  clearComposerDraft('comment', 'issue', 'viewer', 'workspace')
+  clearComposerDraft('project_update', 'project', 'viewer', 'workspace')
+  announceSessionChange()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -72,20 +75,58 @@ it('sends a pending clear once on pagehide', () => {
   expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved', expect.objectContaining({ method: 'DELETE', keepalive: true }))
 })
 
-it.each([false, true])('retires only the cleared mirror before unload (other tab edited: %s)', changed => {
+it.each(['older', 'same', 'newer'])('checks the %s mirror before unloading a cleared draft', revision => {
   announceSessionChange('viewer')
-  try {
-    const row = { ...input('previous'), type: 'comment' as const, id: 'saved', userId: 'viewer', updatedAt: '2026-12-01' }
-    writeComposerDraft(row, 'workspace')
-    const draft = composerDraftAutosave('comment', 'issue', 'issue', 'workspace', row)
-    draft.schedule(null)
-    if (changed) writeComposerDraft({ ...row, body: 'newer', updatedAt: '2026-12-02' }, 'workspace')
-    hide()
-    expect(readComposerDraft('comment', 'issue', 'workspace')?.body).toBe(changed ? 'newer' : undefined)
-  } finally {
-    clearComposerDraft('comment', 'issue', 'viewer', 'workspace')
-    announceSessionChange()
-  }
+  const row = { ...input('previous'), type: 'comment' as const, id: 'saved', userId: 'viewer', updatedAt: '2026-12-01' }
+  writeComposerDraft(revision === 'older' ? { ...row, updatedAt: '2026-11-30' } : row, 'workspace')
+  const draft = composerDraftAutosave('comment', 'issue', 'issue', 'workspace', row)
+  draft.schedule(null)
+  if (revision === 'newer') writeComposerDraft({ ...row, body: 'newer', updatedAt: '2026-12-02' }, 'workspace')
+  hide()
+  expect(readComposerDraft('comment', 'issue', 'workspace')?.body).toBe(revision === 'newer' ? 'newer' : undefined)
+})
+
+it.each(['server', 'mirror', 'retyping'])('checks the revision for a delayed clear (%s)', async source => {
+  announceSessionChange('viewer')
+  const row = { id: 'saved', type: 'project_update' as const, resourceId: 'project', body: 'Shown', userId: 'viewer', updatedAt: '2026-12-01T00:00:00.123456789Z' }
+  writeComposerDraft(row, 'workspace')
+  const opened = source === 'server' ? row : readComposerDraft(row.type, row.resourceId, 'workspace')
+  const draft = composerDraftAutosave(row.type, 'project', row.resourceId, 'workspace', opened)
+  draft.schedule(null)
+  if (source === 'retyping') request.mockImplementationOnce(async () => { draft.schedule({ ...row, body: 'Next' }); return saved() })
+  else writeComposerDraft({ ...row, body: 'Other tab', updatedAt: '2026-12-02' }, 'workspace')
+  await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY)
+  expect.soft(readComposerDraft(row.type, row.resourceId, 'workspace')?.body).toBe(source === 'retyping' ? undefined : 'Other tab')
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved?updatedAt=' + encodeURIComponent(row.updatedAt), expect.objectContaining({ method: 'DELETE' }))
+})
+
+it('keeps a newer server revision available when a clear conflicts', async () => {
+  const row = { ...input('previous'), id: 'saved', updatedAt: '2026-12-01' }
+  const draft = composerDraftAutosave('comment', 'initiative', row.resourceId, undefined, row)
+  request.mockResolvedValueOnce(Response.json({ error: 'conflict' }, { status: 409 }))
+  draft.schedule(null)
+  hide()
+  await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY)
+  expect.soft(wasDiscardedDraft(row.id)).toBe(false)
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved?updatedAt=2026-12-01', expect.objectContaining({ method: 'DELETE', keepalive: true }))
+})
+
+it.each([false, true])('flushes a clear on pagehide after the running create (reply lost: %s)', async lost => {
+  let finish!: (response: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const draft = draftAutosaveFor('comment')
+  draft.schedule(input('first'))
+  draft.flush()
+  draft.schedule(null)
+  hide()
+  expect(request).toHaveBeenCalledOnce()
+  if (lost) request.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new TypeError('offline'))
+  finish(lost ? new Response(null, { status: 503 }) : saved())
+  await vi.advanceTimersByTimeAsync(lost ? 750 : 0)
+  expect(request).toHaveBeenCalledTimes(lost ? 5 : 2)
+  const keys = request.mock.calls.slice(0, -1).map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))
+  expect(new Set(keys).size).toBe(1)
+  expect(request).toHaveBeenLastCalledWith('/api/drafts/saved?updatedAt=2026-12-01', expect.objectContaining({ method: 'DELETE', keepalive: true }))
 })
 
 it('shares 64 KiB across outstanding UTF-8 request bodies and releases it on completion', async () => {

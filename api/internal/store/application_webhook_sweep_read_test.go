@@ -107,6 +107,35 @@ func TestScaleApplicationWebhookSweepNative(t *testing.T) {
 	}
 }
 
+func TestApplicationSLAWebhookRestart(t *testing.T) {
+	now := time.Now().UTC()
+	clock := domain.IssueSLA{ID: "clock", IssueID: "issue", RuleID: "rule", Status: "active", StartedAt: now, DueAt: now.Add(time.Hour)}
+	data := map[string]domain.Bootstrap{"workspace": {
+		Workspace: domain.Workspace{ID: "workspace", URLKey: "workspace"},
+		IssueSLAs: []domain.IssueSLA{clock},
+		SLAEvents: []domain.SLAEvent{
+			{ID: "first", IssueID: clock.IssueID, SLAID: clock.ID, Type: "started", CreatedAt: now.Add(-time.Minute)},
+			{ID: "breach", IssueID: clock.IssueID, SLAID: clock.ID, Type: "breached", CreatedAt: now.Add(-time.Second)},
+			{ID: "restart", IssueID: clock.IssueID, SLAID: clock.ID, Type: "started", CreatedAt: now},
+		},
+	}}
+	want := []ApplicationSLAWebhookEvent{
+		{Key: "first", Action: "set", IssueID: clock.IssueID, At: now.Add(-time.Minute)},
+		{Key: "breach", Action: "breached", IssueID: clock.IssueID, At: now.Add(-time.Second)},
+		{Key: "restart", Action: "set", IssueID: clock.IssueID, At: now, SLA: clock},
+	}
+	for _, view := range []*SQLiteStore{{workspaces: data}, scaleHotLogoStore(t, data)} {
+		read, found, err := view.BeginApplicationSLAEventRead(t.Context(), "workspace", now)
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		defer read.Close()
+		if !reflect.DeepEqual(read.Events, want) {
+			t.Errorf("bounded=%t: got %+v, want %+v", view.BoundedMetadataEnabled(), read.Events, want)
+		}
+	}
+}
+
 func TestScaleApplicationWebhookSweepCapturedAndFailure(t *testing.T) {
 	now := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)
 	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "old"}, SLAEvents: []domain.SLAEvent{{ID: "old", Type: "started", CreatedAt: now}}}

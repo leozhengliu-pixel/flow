@@ -453,14 +453,17 @@ func TestResourceWindowRoutesOutcomes(t *testing.T) {
 			if writer.Code == http.StatusOK {
 				// TrashWindowPage owns its read through writeSyncJSON and releases it on return.
 				independent := request.URL.Path == "/api/resource-windows/trash" && writer.source.BoundedMetadataEnabled()
-				if released := writer.source.MetadataWorkUsedForTesting() == 0; released != independent {
+				if released := f.routeWork(t, writer.source, nil) == 0; released != independent {
 					t.Fatalf("unexpected output lifetime for %s: released=%t", path, released)
 				}
 			}
 			closeOutput()
 			closeOutput()
-			if services[index].store.MetadataWorkUsedForTesting() != 0 || services[index].store.WorkspaceMetadataDecodes() != beforeDecodes {
-				t.Fatal("resource-window route leaked output work or decoded full workspace metadata")
+			if after := writer.source.WorkspaceMetadataDecodes(); after != beforeDecodes {
+				t.Fatalf("service %d workspace metadata decodes changed from %d to %d", index, beforeDecodes, after)
+			}
+			if used := f.routeWork(t, writer.source, nil); used != 0 {
+				t.Fatalf("service %d retained %d bytes of metadata work after close", index, used)
 			}
 			return writer
 		}

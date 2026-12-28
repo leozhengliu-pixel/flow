@@ -8,6 +8,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -221,6 +222,7 @@ import type {
 } from "@/components/projects-page/projects-page";
 import type { NewProjectDraft } from "@/components/projects-page/new-project-dialog";
 import { LabelActions } from "@/components/workspace/label-page-toolbar";
+import { lazyPage } from "@/lib/lazy-page";
 import { WorkspaceOnboarding, WelcomeOnboarding, WorkspaceDirectoryPage, MemberProfilePage, TeamOverviewPage, SettingsPage, AuthPage, AuthTokenPage, AuthErrorPage, AuthGoogleCallbackPage, MobileAuthPage, InviteLinkAccept, OAuthAuthorizePage, CompleteOAuthView, CompleteFigmaAuthView, CompleteSentryAuthView, AuthDesktopRedirectFigma, WorkspaceSearchPage, WorkspaceOperationsPage, DocumentPage, WorkspaceSecondaryPage, AnalyticsDashboardPage, DashboardsPage, CustomerDetailPage, InboxAppPage, ProjectsPage, ProjectDetailPage, MyIssuesPage, IssueExplorerPage, ViewsPage, InitiativesPage, InitiativeDetailPage, CyclesPage, CycleDetailPage, PulsePage, TeamArchivePage, ReviewsPage, AgentPage, CodingSessionPage, AgentChatPanel, LoopsPage, DetailPane, CommandMenu, BulkActionBar, CreateIssueDialog } from "@/lib/route-pages";
 import { AgentChatHistoryPopover } from "@/components/agent/agent-chat-history-popover";
 import { FlowTooltip } from "@/components/ui/tooltip";
@@ -229,7 +231,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, noteIssueReply, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -454,7 +456,7 @@ function authReturnPath(value?: string | null) {
 
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
 const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
-const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
+const ReleaseEditorDialog = lazyPage(() => import('@/components/releases/release-editor-dialog'), 'ReleaseEditorDialog', { emptyWhileLoading: true, loadingEscape: ({ onClose }) => onClose })
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
 type SettingsAnswers = { user: number; workspace: number; name: number };
@@ -949,6 +951,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
+  const [pageIssueDepth, setPageIssueDepth] = useState(0);
   const [issueLayers, setIssueLayers] = useState<{ context?: MyIssuesCreateContext; expanded: boolean }[]>([]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
@@ -1520,12 +1523,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
     if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
+    // The paged fallback has no retained journal to catch up a disconnected directory.
+    const refreshDirectory = bootstrapProjection === 'issue-detail' && loadedBootstrapRequestKey.current.endsWith(':local-store') && !directoryConnected();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
       viewerId: account.viewer.id,
       projection: bootstrapProjection,
-      loadedRequestKey: loadedBootstrapRequestKey.current,
+      loadedRequestKey: refreshDirectory ? undefined : loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
     if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
@@ -1726,6 +1731,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -2063,13 +2069,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = `${detailWorkspaceKey}:${recordIdentifier}`;
     const controller = new AbortController();
     const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    const workspaceId = dataRef.current?.workspace.id;
+    const directory = dataRef.current;
+    const workspaceId = directory?.workspace.id;
     const warmRecord = workspaceId && detailVersion !== undefined
       ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
       : undefined;
     if (!warmRecord) setIssueContextLoading(true);
     void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
+      if (!warmRecord && directory?.workspace.urlKey === detailWorkspaceKey && directory.viewer.id === viewerId) noteIssueReply(issue, directory);
       if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
       issueContextKey.current = key;
       initialIssueRef.current={key,viewerId,issue};
@@ -2834,6 +2842,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
+  const directoryConnected = useEffectEvent(() => realtime.connected);
   useEffect(() => {
     // A resumed workspace has already checked the journal. Its stream starts
     // at the confirmed domain cursor and wakes the store for subsequent events.
@@ -3377,7 +3386,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [];
     let uncertain = false;
     const saved = (rows: Issue[]) => {
-      rows.forEach(row => confirmedIssueChoices.add(row));
+      rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
       if (active()) setData(current => current?.issueCollectionPaged
         ? { ...current, issues: mergeIssueRecords(current.issues, rows) } : current && mergeRefreshedIssues(current, rows));
       settle(rows.map(row => row.id).filter(id => pending.delete(id)));
@@ -3439,6 +3448,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         };
         const acknowledged = durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
+            if (data) noteIssueReply(confirmation.issue, data);
             apply(confirmation.issue);
             return confirmation.issue;
           }
@@ -3491,6 +3501,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
+      if (data) noteIssueReply(updated, data);
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
       return updated;
@@ -5224,6 +5235,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     });
+    if (data) for (const issue of issues) noteIssueReply(issue, data);
     apply(issues);
     return issues;
   };
@@ -6158,12 +6170,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setIssueLayers(layers => [...layers, { context, expanded }]);
   };
   const commandCreatePage = (path: string) => {
-    if (createOpen) setAboveIssue("page");
+    if (createOpen) {
+      setAboveIssue("page");
+      setPageIssueDepth(issueLayers.length);
+    }
     navigateTo(path);
   };
   // Keep each draft mounted across route loads. Only the front dialog owns a focus trap.
   const covered = route.kind === "settings" || route.kind === "new-team"
-    || (aboveIssue === "page" && (creatingFromRoute || route.kind === "workspace-views-new"))
+    || (aboveIssue === "page" && issueLayers.length <= pageIssueDepth && (creatingFromRoute || route.kind === "workspace-views-new"))
     || (aboveIssue === "release" && !!releaseComposer) || (aboveIssue === "agent" && !!floatingAgentOpen);
   const issueComposer = (
     <Suspense fallback={null}>
@@ -6798,7 +6813,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
     issueVisit.current?.abort();
     issueVisit.current = viewerId === sessionViewerRef.current && (retained || issue.isSummary || issue.needsDetailRefresh)
-      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient) : undefined;
+      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient, record => noteIssueReply(record, data)) : undefined;
     if (!retained) rememberResult("issue", issue.id);
     // Install the selected summary in the same transition as its route.
     // Updating it first would render the list we are about to leave again.
@@ -8693,7 +8708,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {commandOpen && (
           <CommandMenu
             open={commandOpen}
-            onOpenChange={open => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }}
+            onOpenChange={changeCommandOpen}
             initialPage={commandPage}
             initialCustomerPicker={commandCustomerPicker}
             initialDocumentPicker={commandDocumentPicker}

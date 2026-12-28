@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { listIssueRecords } from '@/lib/api'
-import { makeIssue } from '@/test/fixtures'
-import { readInsightPages } from './use-insight-source'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
+import { readInsightPages, useInsightSource } from './use-insight-source'
 
 vi.mock('@/lib/api', () => ({ listIssueRecords: vi.fn() }))
 describe('complete insight source', () => {
@@ -30,5 +32,122 @@ describe('complete insight source', () => {
     })
     await expect(readInsightPages({}, abort.signal, 'workspace')).rejects.toThrow()
     expect(listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('live insight refreshes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  async function setup(duration = 0) {
+    vi.useFakeTimers()
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    let latest = 0
+    const starts: number[] = []
+    const read = vi.mocked(listIssueRecords).mockReset().mockImplementation(async (query = {}) => {
+      const start = Number(query.cursor ?? 0)
+      const title = String(latest)
+      if (!start) {
+        starts.push(Date.now())
+        if (duration) await new Promise(resolve => setTimeout(resolve, duration))
+      }
+      const end = Math.min(1200, start + 500)
+      const items = Array.from({ length: end - start }, (_, i) => makeIssue({ id: String(i + start), title }))
+      return { items, total: 1200, hasMore: end < 1200, nextCursor: String(end) }
+    })
+    const props = { data, query: { q: '' }, refresh: 0 }
+    const view = renderHook(({ data, query, refresh }) => useInsightSource(data, query, refresh, true), { initialProps: props })
+    const edit = () => {
+      latest++
+      view.rerender({ ...props, data: { ...data, issues: [makeIssue({ title: String(latest) })] } })
+    }
+    const invalidate = () => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
+    await advance(duration)
+    return { ...view, props, read, starts, edit, invalidate, title: () => view.result.current.rows[0]?.title }
+  }
+
+  it('coalesces twenty edits over ten seconds and finishes on the last value', async () => {
+    const { read, edit, title, result } = await setup()
+    for (let i = 0; i < 20; i++) { await advance(500); edit() }
+    await advance(4000)
+    expect(result.current.rows).toHaveLength(1200)
+    expect(title()).toBe('20')
+    expect(read.mock.calls.length - 3).toBeLessThanOrEqual(12)
+  })
+
+  it('publishes during sustained edits and spaces slow reads from completion', async () => {
+    const { edit, title, starts, read } = await setup(1000)
+    const seen = new Set<string>()
+    for (let i = 0; i < 50; i++) {
+      edit()
+      await advance(300)
+      if (title() && title() !== '0') seen.add(title()!)
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(2)
+    await advance(7000)
+    expect(title()).toBe('50')
+    expect(read).toHaveBeenCalledTimes(starts.length * 3)
+    starts.slice(1).forEach((time, i) => expect(time - starts[i]).toBeGreaterThanOrEqual(6000))
+  })
+
+  it('waits for quiet and merges patch and invalidation signals, including delayed confirmation', async () => {
+    const { edit, invalidate, title, starts } = await setup()
+    await advance(3000)
+    for (let i = 0; i < 20; i++) { edit(); invalidate(); await advance(20) }
+    await advance(99)
+    expect(starts).toHaveLength(1)
+    await advance(1)
+    expect(title()).toBe('20')
+    await advance(720)
+    edit()
+    await advance(2280)
+    expect(title()).toBe('21')
+    expect(starts).toHaveLength(3)
+  })
+
+  it('defers a hidden initial read and folds hidden edits into a single read on return', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const { edit, invalidate, starts, title } = await setup()
+    expect(starts).toHaveLength(0)
+    const show = async () => {
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await advance(0)
+    }
+    await show()
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    for (let i = 0; i < 10; i++) { edit(); invalidate(); await advance(500) }
+    expect(starts).toHaveLength(1)
+    await show()
+    expect(title()).toBe('10')
+    await advance(6000)
+    expect(starts).toHaveLength(2)
+  })
+
+  it('refreshes immediately on request, collection change or new query and retires the old timer', async () => {
+    const { props, edit, starts, rerender, read, unmount } = await setup(1000)
+    edit()
+    rerender({ ...props, refresh: 1 })
+    await advance(0)
+    const data = { ...props.data, issueCollectionRevision: 1 }
+    rerender({ ...props, data, refresh: 1 })
+    await advance(0)
+    expect(starts).toHaveLength(3)
+    const previous = read.mock.calls.slice(3).map(call => call[1])
+    expect(previous.map(signal => signal?.aborted)).toEqual([false, false])
+    rerender({ data, refresh: 1, query: { q: 'changed' } })
+    await advance(0)
+    expect(starts).toHaveLength(4)
+    expect(previous.map(signal => signal?.aborted)).toEqual([true, true])
+    const pending = read.mock.calls.at(-1)?.[1]
+    unmount()
+    expect(pending?.aborted).toBe(true)
+    await advance(5000)
+    expect(starts).toHaveLength(4)
+    expect(read).toHaveBeenCalledTimes(6)
   })
 })
