@@ -58,6 +58,20 @@ describe('theme persistence', () => {
     expect(localStorage.getItem('flow.theme')).toBe(stored)
   })
 
+  it('keeps paper light across system changes and restores the screen on focus without afterprint', async () => {
+    localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: 'Follow system', darkTheme: 'Dark high contrast' }))
+    const { initializeTheme } = await import('./theme')
+    mediaState.listeners.clear()
+    initializeTheme()
+    const root = document.documentElement
+    window.dispatchEvent(new Event('beforeprint'))
+    for (const listener of mediaState.listeners) listener({ matches: true } as MediaQueryListEvent)
+    expect.soft(root.dataset.themeVariant).toBe('light')
+    window.dispatchEvent(new Event('beforeprint'))
+    window.dispatchEvent(new Event('focus'))
+    expect(root.dataset.themeVariant).toBe('dark-high-contrast')
+  })
+
   it('applyAccountTheme keeps cached Dark when account still says System preference', async () => {
     localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: 'Dark' }))
     const { initializeTheme, applyAccountTheme, readThemeSettings, themeNeedsAccountSync } = await import('./theme')
