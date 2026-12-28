@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights clears removed issues immediately and lets a queued refresh finish during a burst of removals.
 - Long rolling Insights reads enable export between completed updates.
 - Clearing an Insights selection keeps the table sort and reuses the issues already loaded.
 - Insights checks the workspace identity before counting issues after a workspace address change.

@@ -94,6 +94,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     let lastQuery: string | undefined, readDay: string | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let active: AbortController | undefined
+    let removalQueued = false, reconciling = false
     let earliest = 0, finished = -Infinity
     // Only explicit reads bypass the quiet period and the last completion.
     const immediate = -Infinity
@@ -107,6 +108,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const delay = due === immediate ? 0 : Math.max(finished + 3000, Math.min(deadline, Math.max(earliest, due))) - start
       if (delay > 0) { timer = setTimeout(run, delay); return }
       due = undefined
+      reconciling = removalQueued
+      removalQueued = false
       setPending(true)
       const controller = readController()
       active = controller
@@ -123,7 +126,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       }, error => {
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
       }).then(result => {
-        if (active !== controller) return
+        if (active !== controller || removalQueued) return
         setState({ key, ...result })
       }).catch(error => {
         if (active === controller) setState({ key, error: String(error.message ?? error) })
@@ -161,7 +164,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.force || detail.workspaceKey !== data.workspace.urlKey) return
       if (detail.removedIssueIds?.length) {
-        active?.abort(); active = undefined
+        // Drop the old selection immediately. Let a trailing read finish so further
+        // removals share one deadline, but never publish its superseded snapshot.
+        if (!reconciling) { active?.abort(); active = undefined }
+        removalQueued = true
         setState({ key })
       }
       request.current?.('edit')

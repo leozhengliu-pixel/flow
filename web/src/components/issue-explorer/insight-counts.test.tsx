@@ -444,3 +444,52 @@ it('allows CSV and Markdown between long rolling walks and checks once at the ne
     expect(pages.mock.lastCall?.[0].filter).toEqual(rolling(Date.now()).filter)
   }
 })
+
+it('finishes a trailing count by the first removal deadline and rejects obsolete totals', async () => {
+  const completed: number[] = []
+  counts.mockImplementation(async (_, __, signal) => {
+    const attempt = counts.mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 4000))
+    if (!signal.aborted) completed.push(attempt)
+    return reply(attempt)
+  })
+  render(panel())
+  for (let second = 1; second <= 11; second++) {
+    await advance(1000)
+    act(() => invalidate({ removedIssueIds: ['gone-' + second] }))
+  }
+  expect(completed).toEqual([2])
+  expect(screen.queryByRole('table')).toBeNull()
+  await advance(1000)
+  expect(counts).toHaveBeenCalledTimes(3)
+  await advance(4000)
+  expect(completed).toEqual([2, 3])
+  expect(cells()).toEqual([state.name, '3', '3'])
+})
+
+it('withholds a removed drill row during a trailing walk and still aborts on lost access', async () => {
+  render(panel())
+  await advance()
+  selectPriority()
+  await advance()
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: item.id }])
+  pages.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 4000))
+    return { items: [item] }
+  })
+  act(() => invalidate({ removedIssueIds: ['other'] }))
+  await advance(4000)
+  act(() => invalidate({ removedIssueIds: [item.id] }))
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+  await advance(3000)
+  expect(pages.mock.calls[1][1].aborted).toBe(false)
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+  await advance(7000)
+  expect(pages).toHaveBeenCalledTimes(3)
+  pages.mockRejectedValueOnce(new ApiError('Denied', 403))
+  act(() => invalidate({ force: true }))
+  expect(pages.mock.calls[2][1].aborted).toBe(true)
+  await advance()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+})
