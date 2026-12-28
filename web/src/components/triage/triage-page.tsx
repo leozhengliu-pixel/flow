@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCurrentTimeMs } from '@/hooks/use-current-time'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { ViaApp } from '@/components/ui/via-app'
-import { attributedActorAvatar, attributedActorName } from '@/lib/actor-attribution'
+import { attributedActorAvatar, attributedActorName, viaAppName } from '@/lib/actor-attribution'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { ArrowDownNarrowWide, ArrowDownWideNarrow, ChevronRight, CircleCheck, CircleX, Clock3, Copy, Link2, Settings2, Star, UserRoundCog } from 'lucide-react'
@@ -65,7 +68,7 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR
  * issue view. Accept 1 / Decline 2 / Duplicate 3 / Snooze H, J/K to move, Esc to return to the empty state.
  */
 export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, selectedIdentifier, onSelectIssue, detail, renderIssue }: TriagePageProps) {
-  const { t, formatDate } = useI18n()
+  const { t } = useI18n()
   const enabled = Boolean(data.teamSettings?.[team.id]?.triageEnabled)
   const [ownSelection, setOwnSelection] = useState<string | null>(null)
   const controlled = Boolean(onSelectIssue)
@@ -98,6 +101,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   }, [onSelectIssue, visible])
 
   // The reference app moves on to the next issue once the selected one leaves triage (accepted, declined, snoozed…).
+  const focusedRow = useRef<string | undefined>(undefined)
   const previous = useRef<Issue[]>(visible)
   useEffect(() => {
     const before = previous.current
@@ -105,9 +109,13 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     if (!selectedKey || visible.some(issue => issue.identifier.toUpperCase() === selectedKey)) return
     const index = before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey)
     if (index < 0) return
-    const remaining = new Set(visible.map(issue => issue.id))
-    const next = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
+    const remaining = new Map(visible.map(issue => [issue.id, issue]))
+    const neighbor = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
+    const next = neighbor && remaining.get(neighbor.id)
     window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    if (next && focusedRow.current === before[index].id && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
+    }
     select(next ?? null, true)
   }, [select, selectedKey, visible])
 
@@ -152,11 +160,25 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     document.querySelector(`[data-triage-row="${selected.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
   }, [selected])
 
-  const settle = (updated: Issue) => {
+  const settle = useStableCallback((updated: Issue) => {
     setMenuAction(undefined)
     window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
     void onReload?.(updated)
-  }
+  })
+
+  const now = useCurrentTimeMs(enabled ? MINUTE : 0)
+  const actOnRow = useStableCallback((id: string, kind?: TriageActionKind) => {
+    const issue = visible.find(item => item.id === id)
+    if (!issue) return
+    if (kind) setMenuAction({ issue, kind })
+    else select(issue)
+  })
+  const snooze = useStableCallback((id: string, until: Date) => {
+    void updateIssue(id, { snoozedUntil: until.toISOString() }).then(updated => {
+      toast.success(t('Snoozed until {date}').replace('{date}', () => formatSnoozeDate(until)))
+      settle(updated)
+    }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update issue')))
+  })
 
   if (!enabled) return <TriageDisabledPage team={team} onOpenSettings={onNavigate ? () => onNavigate(settingsPath(data.workspace.urlKey, 'team', team.key, 'triage')) : undefined}/>
 
@@ -188,22 +210,29 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   const rows = error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
     key={issue.id}
-    issue={issue}
-    data={data}
+    id={issue.id}
+    href={issuePath(data.workspace.urlKey, issue)}
+    title={issue.title}
+    identifier={showId ? issue.identifier : undefined}
+    dueDate={showDue ? issue.dueDate : undefined}
+    creator={attributedActorName(issue.creator, issue.botActor) || t('Unknown')}
+    avatar={attributedActorAvatar(issue.creator, issue.botActor)}
+    creatorId={issue.creator?.id}
+    via={viaAppName(issue.creator, issue.botActor)}
+    added={addedToTriageAt(issue)}
+    age={relativeAgo(addedToTriageAt(issue), t, now)}
+    snoozed={isSnoozed(issue) ? formatSnoozeDate(new Date(issue.snoozedUntil!)) : undefined}
     selected={issue.id === selected?.id}
-    showId={showId}
-    showDue={showDue}
-    formatDate={formatDate}
-    t={t}
-    onOpen={() => select(issue)}
-    onAction={kind => setMenuAction({ issue, kind })}
-    onSnooze={until => void updateIssue(issue.id, { snoozedUntil: until.toISOString() }).then(updated => { toast.success(t('Snoozed until {date}').replace('{date}', () => formatSnoozeDate(until))); settle(updated) }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update issue')))}
+    onAction={actOnRow}
+    onSnooze={snooze}
   />) : issues.length ? <div className="flow-triage-list__empty-filter">{t('No issues match these filters')}</div> : null
 
   const list = <div className="flow-triage-list" data-scroll-id={`triage-list-${team.id}`}>
     {header}
     {filters.length > 0 && <MyIssuesFilterBar filters={filters} filterOptions={filter => explorerFilterOptions(filter.field, options)} onAdd={() => setFilterOpen(true)} onClear={() => setFilters([])} onOperatorChange={(id, operator) => setFilters(current => updateFilterOperator(current, id, operator))} onRemove={id => setFilters(current => current.filter(filter => filter.id !== id))} onValuesChange={(id, values) => setFilters(current => updateFilterValues(current, id, values))}/>}
-    <div className="flow-triage-list__rows" role="list" aria-label={t('Triage issues')} aria-busy={loading || undefined}>{rows}</div>
+    <div className="flow-triage-list__rows" role="list" aria-label={t('Triage issues')} aria-busy={loading || undefined}
+      onFocusCapture={event => { focusedRow.current = (event.target as HTMLElement).dataset.triageRow }}
+      onBlurCapture={() => { focusedRow.current = undefined }}>{rows}</div>
   </div>
 
   const selection = controlled ? (selectedKey ? detail : undefined) : (selected ? renderIssue?.(selected) : undefined)
@@ -224,8 +253,8 @@ function FlowTooltipButton({ tooltip, shortcut, label, count = 0, children, ...p
   </FlowTooltip>
 }
 
-function relativeAgo(value: string, t: (text: string) => string) {
-  const elapsed = Math.max(0, Date.now() - Date.parse(value))
+function relativeAgo(value: string, t: (text: string) => string, now: number) {
+  const elapsed = Math.max(0, now - Date.parse(value))
   const unit = (template: string, count: number) => t(template).replace('{count}', () => String(Math.max(1, Math.floor(count))))
   if (elapsed < MINUTE) return t('Just now')
   if (elapsed < HOUR) return unit('{count}m ago', elapsed / MINUTE)
@@ -236,65 +265,71 @@ function relativeAgo(value: string, t: (text: string) => string) {
   return unit('{count}y ago', elapsed / (365 * DAY))
 }
 
-function TriageRow({ issue, data, selected, showId, showDue, formatDate, t, onOpen, onAction, onSnooze }: {
-  issue: Issue
-  data: BootstrapData
+const TriageRow = memo(function TriageRow({ id, href, title, identifier, dueDate, creator, avatar, creatorId, via, added, age, snoozed, selected, onAction, onSnooze }: {
+  id: string
+  href: string
+  title: string
+  identifier?: string
+  dueDate?: string
+  creator: string
+  avatar?: string
+  creatorId?: string
+  via?: string
+  added: string
+  age: string
+  snoozed?: string
   selected: boolean
-  showId: boolean
-  showDue: boolean
-  formatDate: (value: string | number | Date, options?: Intl.DateTimeFormatOptions) => string
-  t: (text: string) => string
-  onOpen: () => void
-  onAction: (kind: TriageActionKind) => void
-  onSnooze: (until: Date) => void
+  onAction: (id: string, kind?: TriageActionKind) => void
+  onSnooze: (id: string, until: Date) => void
 }) {
-  const href = issuePath(data.workspace.urlKey, issue)
-  const added = addedToTriageAt(issue)
-  const creator = attributedActorName(issue.creator, issue.botActor) || t('Unknown')
+  const { t, formatDate } = useI18n()
   const click = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    onOpen()
+    onAction(id)
   }
   const copyUrl = () => void navigator.clipboard.writeText(`${location.origin}${href}`).then(() => toast.success(t('Issue URL copied to clipboard'))).catch(() => toast.error(t('Could not write to clipboard')))
-  const snoozed = isSnoozed(issue)
-  return <ContextMenu.Root>
-    <ContextMenu.Trigger asChild>
-      <a className="flow-triage-row" role="listitem" href={href} data-triage-row={issue.id} data-selected={selected || undefined} aria-current={selected ? 'page' : undefined} onClick={click}>
-        <span className="flow-triage-row__line">
-          <span className="flow-triage-row__title" data-i18n-ignore>{issue.title}</span>
-          {showId ? <span className="flow-triage-row__id" data-i18n-ignore><span>{issue.identifier}</span></span> : null}
-        </span>
-        <span className="flow-triage-row__line is-meta">
-          <span className="flow-triage-row__avatar-slot"><UserAvatar className="flow-triage-row__avatar" name={creator} avatarUrl={attributedActorAvatar(issue.creator, issue.botActor)} userId={issue.creator?.id}/></span>
-          <span className="flow-triage-row__creator" data-i18n-ignore>{creator}<ViaApp user={issue.creator} botActor={issue.botActor}/></span>
-          {showDue && issue.dueDate ? <span className="flow-triage-row__due"><CalendarIcon/>{formatDate(issue.dueDate.length === 10 ? `${issue.dueDate}T00:00:00` : issue.dueDate, { month: 'short', day: 'numeric' })}</span> : null}
-          {snoozed && issue.snoozedUntil ? <span className="flow-triage-row__snoozed"><Clock3 size={12}/>{formatSnoozeDate(new Date(issue.snoozedUntil))}</span> : null}
-          <FlowTooltip label={`${t('Added to triage at')} ${formatDate(added, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`}>
-            <span className="flow-triage-row__date">{relativeAgo(added, t)}</span>
-          </FlowTooltip>
-        </span>
-      </a>
-    </ContextMenu.Trigger>
+  const row = <a className="flow-triage-row" role="listitem" href={href} data-triage-row={id} data-selected={selected || undefined} aria-current={selected ? 'page' : undefined} onClick={click}>
+    <span className="flow-triage-row__line">
+      <span className="flow-triage-row__title" data-i18n-ignore>{title}</span>
+      {identifier ? <span className="flow-triage-row__id" data-i18n-ignore><span>{identifier}</span></span> : null}
+    </span>
+    <span className="flow-triage-row__line is-meta">
+      <span className="flow-triage-row__avatar-slot"><UserAvatar className="flow-triage-row__avatar" name={creator} avatarUrl={avatar} userId={creatorId}/></span>
+      <span className="flow-triage-row__creator" data-i18n-ignore>{creator}<ViaApp app={via}/></span>
+      {dueDate ? <span className="flow-triage-row__due"><CalendarIcon/>{formatDate(dueDate.length === 10 ? `${dueDate}T00:00:00` : dueDate, { month: 'short', day: 'numeric' })}</span> : null}
+      {snoozed ? <span className="flow-triage-row__snoozed"><Clock3 size={12}/>{snoozed}</span> : null}
+      <FlowTooltip label={`${t('Added to triage at')} ${formatDate(added, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`}>
+        <span className="flow-triage-row__date">{age}</span>
+      </FlowTooltip>
+    </span>
+  </a>
+  return <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+    <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content data-flow-motion="floating" className="flow-triage-menu" collisionPadding={10}>
-        <TriageMenuItem icon={<CircleCheck size={16}/>} shortcut={TRIAGE_SHORTCUTS.accept} onSelect={() => onAction('accept')}>{t('Accept…')}</TriageMenuItem>
-        <TriageMenuItem icon={<CircleX size={16}/>} shortcut={TRIAGE_SHORTCUTS.decline} onSelect={() => onAction('decline')}>{t('Decline…')}</TriageMenuItem>
-        <TriageMenuItem icon={<Copy size={16}/>} shortcut={TRIAGE_SHORTCUTS.duplicate} onSelect={() => onAction('duplicate')}>{t('Mark as duplicate…')}</TriageMenuItem>
+        <TriageMenuItem icon={<CircleCheck size={16}/>} shortcut={TRIAGE_SHORTCUTS.accept} onSelect={() => onAction(id, 'accept')}>{t('Accept…')}</TriageMenuItem>
+        <TriageMenuItem icon={<CircleX size={16}/>} shortcut={TRIAGE_SHORTCUTS.decline} onSelect={() => onAction(id, 'decline')}>{t('Decline…')}</TriageMenuItem>
+        <TriageMenuItem icon={<Copy size={16}/>} shortcut={TRIAGE_SHORTCUTS.duplicate} onSelect={() => onAction(id, 'duplicate')}>{t('Mark as duplicate…')}</TriageMenuItem>
         <ContextMenu.Separator className="flow-triage-menu__separator"/>
         <ContextMenu.Sub>
           <ContextMenu.SubTrigger className="flow-triage-menu__item"><span className="flow-triage-menu__icon"><Clock3 size={16}/></span><span>{t('Snooze')}</span><kbd>{TRIAGE_SHORTCUTS.snooze}</kbd><ChevronRight size={14} className="flow-triage-menu__chevron"/></ContextMenu.SubTrigger>
           <ContextMenu.Portal>
             <ContextMenu.SubContent data-flow-motion="floating" className="flow-triage-menu is-sub" sideOffset={4} alignOffset={-5}>
-              {snoozePresets().map(preset => <TriageMenuItem key={preset.id} trailing={formatSnoozeDate(preset.until)} onSelect={() => onSnooze(preset.until)}>{t(preset.label)}</TriageMenuItem>)}
-              <TriageMenuItem onSelect={() => onAction('snooze')}>{t('Custom…')}</TriageMenuItem>
+              <SnoozePresets id={id} onSnooze={onSnooze}/>
+              <TriageMenuItem onSelect={() => onAction(id, 'snooze')}>{t('Custom…')}</TriageMenuItem>
             </ContextMenu.SubContent>
           </ContextMenu.Portal>
         </ContextMenu.Sub>
         <TriageMenuItem icon={<Link2 size={16}/>} shortcut="⌘⇧," onSelect={copyUrl}>{t('Copy URL')}</TriageMenuItem>
       </ContextMenu.Content>
     </ContextMenu.Portal>
-  </ContextMenu.Root>
+  </ContextMenu.Root>}</DeferredMenu>
+})
+
+function SnoozePresets({ id, onSnooze }: { id: string; onSnooze: (id: string, until: Date) => void }) {
+  const { t } = useI18n()
+  return snoozePresets().map(preset => <TriageMenuItem key={preset.id} trailing={formatSnoozeDate(preset.until)} onSelect={() => onSnooze(id, preset.until)}>{t(preset.label)}</TriageMenuItem>)
 }
 
 function TriageMenuItem({ icon, shortcut, trailing, children, onSelect }: { icon?: ReactNode; shortcut?: string; trailing?: string; children: ReactNode; onSelect: () => void }) {
