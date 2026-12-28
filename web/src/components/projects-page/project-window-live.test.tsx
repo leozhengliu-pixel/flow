@@ -539,28 +539,31 @@ async function conflictingRefresh(conflicts: number) {
   api.readQueryWindow.mockClear()
   let generation = 0
   api.readQueryWindow.mockImplementation(async (_workspace, _kind, _query, cursor) => {
-    if (!cursor) return { ...start, nextCursor: String(++generation) }
-    if (generation < conflicts) throw new ApiError('cursor changed', 409)
+    if (generation++ < conflicts) throw new ApiError('cursor changed', 409)
+    if (!cursor) return { ...start, nextCursor: 'fresh' }
     return page([{ ...second, issueCount: 5 }], '2')
   })
   await hook.send({ upserts: [], invalidations: ['projects'] })
   return hook
 }
 
-it('rebuilds page two with capped backoff through repeated cursor changes', async () => {
+it('restarts at page one with capped backoff through repeated cursor changes', async () => {
   const { result, client } = await conflictingRefresh(7)
   const cursors = () => api.readQueryWindow.mock.calls.map(call => call[3])
-  expect(cursors()).toEqual(['old', undefined, '1'])
+  expect(cursors()).toEqual(['old', undefined])
   expect(result.current.enabled).toBe(true)
   const expected = cursors()
-  for (const [index, delay] of [500, 1000, 2000, 4000, 8000, 8000].entries()) {
+  for (const delay of [500, 1000, 2000, 4000, 8000, 8000]) {
     await tick(delay - 1)
     expect(cursors()).toEqual(expected)
     expect(result.current.page?.items[0].issueCount).toBe(1)
     await tick(1)
-    expected.push(undefined, String(index + 2))
+    expected.push(undefined)
     expect(cursors()).toEqual(expected)
   }
+  expect(result.current.page).toMatchObject({ index: 0, offset: 0, items: [{ id: first.id }] })
+  await act(async () => { await result.current.load(1) })
+  expect(cursors()).toEqual([...expected, 'fresh'])
   expect(result.current.page?.index).toBe(1)
   expect(result.current.page?.items[0].issueCount).toBe(5)
   expect(client.disposed).toBe(false)
@@ -573,7 +576,7 @@ it.each(['leave', 'reset', 'denied'] as const)('cancels cursor recovery on %s', 
   if (reason === 'reset') act(() => client.requestReset())
   if (reason === 'denied') api.fetchSyncManifest.mockRejectedValueOnce(new ApiError('denied', 403))
   await tick(30000)
-  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(api.readQueryWindow.mock.calls.map(call => call[3])).toEqual(['old', undefined])
   if (reason !== 'leave') expect(result.current.page).toBeUndefined()
 })
 
@@ -601,15 +604,18 @@ it('keeps the cursor retry deadline through edits and defers it while hidden', a
   await tick(400)
   await send({ upserts: [], invalidations: ['projectRelations'] })
   await tick(99)
-  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   await tick(1)
-  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   await tick(5000)
-  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-  expect(api.readQueryWindow).toHaveBeenCalledTimes(7)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  expect(result.current.page?.index).toBe(0)
+  await act(async () => { await result.current.load(1) })
+  expect(api.readQueryWindow.mock.calls.at(-1)![3]).toBe('fresh')
   expect(result.current.page?.index).toBe(1)
 })
 
