@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a project directory reload, keyboard focus returns to the same group on lists, boards and timelines if the project still appears there.
 - When an issue appears under several labels, its picker and search return to the label where you opened it after a reload.
 - Editing a saved issue or project list updates only your changes. A teammate’s filter change leaves an empty description alone.
 - Saved views keep your chosen icon when a teammate changes the color, and vice versa.
