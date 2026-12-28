@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Project lists show the first page after a restart, exclude archived projects from active counts, and keep shared projects in order within each team. Ungrouped views ignore hidden subgroups.
 - Project lists sort start and target dates chronologically in every language. Health updated sorts by the latest project update. Missing dates and updates stay last in either direction.
 - Repeating an approval decision posts only one notice, even in long coding session threads.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.

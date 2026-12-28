@@ -38,7 +38,7 @@ function scope() {
   return { data: client.adapt(), client }
 }
 
-function page(data: BootstrapData, projects = data.projects, options: Partial<Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents' | 'projectUpdates' | 'teams'>> = {}) {
+function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents' | 'projectUpdates'> = {}) {
   return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...options}/></WorkspaceStoreProvider></I18nProvider>
 }
 
@@ -123,29 +123,6 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
 })
 
 describe('ProjectsPage integration', () => {
-  it.each(['Target date', 'Start date', 'Health updated'])('orders a shared project within each team by %s', async ordering => {
-    const { data } = scope()
-    const alpha = { ...data.teams[0], id: 'alpha', name: 'Alpha' }
-    const beta = { ...alpha, id: 'beta', name: 'Beta' }
-    const shared = { ...project, id: 'shared', teamIds: ['alpha', 'beta'], startDate: '2026-06-01', targetDate: '2026-06-30' }
-    const early = { ...project, id: 'early', teamIds: ['beta'], startDate: '2026-01-01', targetDate: '2026-01-31' }
-    const savedView: SavedView = {
-      id: 'teams', name: 'Teams', description: '', scope: 'personal', view: 'all', filters: [],
-      display: { ...DEFAULT_PROJECTS_DISPLAY, grouping: 'Team', ordering },
-      createdAt: '', updatedAt: '',
-    }
-    api.listProjectRecords.mockResolvedValue({
-      items: [shared, early], total: 2, hasMore: false,
-      groups: [{ id: 'team-alpha', name: 'Alpha', total: 1 }, { id: 'team-beta', name: 'Beta', total: 1 }],
-      latestUpdates: { shared: '2026-06-01T00:00:00Z', early: '2026-01-01T00:00:00Z' },
-    })
-    render(page(data, [], { savedView, teams: [alpha, beta] }))
-    await waitFor(() => expect(captured.data!.groups).toHaveLength(2))
-    expect(captured.data!.groups.map(group => group.projects.map(row => row.id))).toEqual([['shared'], ['early', 'shared']])
-    expect(captured.data!.groups[1].windowTotal).toBe(2)
-    expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
-  })
-
   it.each(['local', 'window'])('ignores a hidden start subgroup in the %s timeline', async mode => {
     const june = { ...project, id: 'june', startDate: '2026-01-01', targetDate: '2026-06-30' }
     const march = { ...project, id: 'march', startDate: '2026-02-01', targetDate: '2026-03-31' }

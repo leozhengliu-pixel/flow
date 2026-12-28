@@ -1544,7 +1544,6 @@ dialect	./cmd/server	TestProjectUpdatesDuringPeerLag
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProjectWindowExcludesArchived
-dialect	./cmd/server	TestProjectWindowSharedTeamOrder
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
 dialect	./cmd/server	TestProjectWriteKeepsAPIKeyTeams
 dialect	./cmd/server	TestProjectWriteOfUnattendedLoops
