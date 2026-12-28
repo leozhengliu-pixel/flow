@@ -118,6 +118,52 @@ describe('row context menu', () => {
     expect(read.mock.calls[1][1]?.aborted).toBe(false)
   })
 
+  it('keeps the first status press quiet and previews on the next keyboard visit', async () => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockResolvedValue({ comments: [], activities: [] })
+    const issue = issueToExplorerRow(makeIssue({ id: 'first-status-press' }), 'workspace')
+    render(<I18nProvider><MyIssuesList groups={[{ id: 'all', label: 'All', issues: [issue] }]}/></I18nProvider>)
+    const status = screen.getByLabelText(/Current status is/)
+    fireEvent.pointerDown(status, { pointerType: 'mouse' })
+    act(() => status.focus())
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.pointerCancel(status)
+    await userEvent.tab()
+    await userEvent.tab({ shift: true })
+    expect(status).toHaveFocus()
+    expect(screen.getByRole('tooltip')).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['pointercancel', 'window blur'])('restores keyboard status previews after %s', async exit => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ comments: [], activities: [] })
+    const issue = issueToExplorerRow(makeIssue({ id: 'status-press-' + exit }), 'workspace')
+    render(<I18nProvider><TooltipProvider delayDuration={0}><MyIssuesList
+      groups={[{ id: 'all', label: 'All', issues: [issue] }]}
+    /><button>Outside</button></TooltipProvider></I18nProvider>)
+    const user = userEvent.setup()
+    const status = screen.getByLabelText(/Current status is/)
+    await user.hover(status)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    fireEvent.pointerDown(status, { pointerType: 'mouse' })
+    act(() => status.focus())
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    if (exit === 'pointercancel') fireEvent.pointerCancel(status)
+    else fireEvent.blur(window)
+    await user.unhover(status)
+    await waitFor(() => expect(read.mock.calls[0][1]?.aborted).toBe(true))
+    for (let visit = 0; visit < 2; visit++) {
+      await user.tab()
+      expect(status).not.toHaveFocus()
+      await user.tab({ shift: true })
+      expect(status).toHaveFocus()
+      expect(screen.getByRole('tooltip')).toBeVisible()
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(read.mock.calls[1][1]?.aborted).toBe(false)
+    }
+  })
+
   it.each([false, true])('shares the pending status preview when the same row regains focus (search focused: %s)', async search => {
     onTestFinished(() => { vi.restoreAllMocks() })
     let finish!: () => void

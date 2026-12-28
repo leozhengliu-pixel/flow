@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Tabbing back to an issue’s status restores the preview after a cancelled press or a switch to another window.
 - Escape keeps a clicked label group closed until you open it again or hover over it again.
 - After Tab, Enter activates the focused filter or menu option. Arrow keys still let you choose a different row.
 - Enter activates the focused Create button in property menus and label groups even when search results remain.

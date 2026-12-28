@@ -188,7 +188,6 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     if (hoverOpen && onPreviewEnd) return releasePreview
   }, [hoverOpen, onPreviewEnd, releasePreview])
   const press = () => {
-    if (!hoverOpen || !onPreviewEnd) return
     pressing.current?.abort()
     const { signal } = pressing.current = new AbortController()
     const finish = () => {
@@ -442,7 +441,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // The sheet's title is the search prompt without its ellipsis, translated whole when the prompt has an entry ("Set priority to…").
   const translatedPlaceholder = t(placeholder)
   const sheetLabel = (translatedPlaceholder === placeholder ? t(placeholder.replace(/…$/, '')) : translatedPlaceholder).replace(/…$/, '')
-  const triggerButton = <button onPointerDownCapture={onPreviewEnd ? press : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+  const triggerButton = <button type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
     // Escape can arrive before focus moves from the trigger into the menu.
     if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
     if (triggerRole === 'combobox' && !open && event.key === 'ArrowDown') {
@@ -500,7 +499,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     const popoverTrigger = <Popover.Trigger asChild>{button}</Popover.Trigger>
     const menuTrigger = customTrigger
       ? <Popover.Anchor asChild>{customTrigger({ open, activeTrigger, openMenu: triggerId => { setActiveTrigger(triggerId); setHoverOpen(false); setOpen(true) } })}</Popover.Anchor>
-      : tooltipContent ? <Tooltip.Trigger asChild>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
+      : tooltipContent ? <Tooltip.Trigger asChild onPointerDown={onPreviewEnd ? press : undefined} onFocus={() => {
+          // A cancelled press can leave the tooltip waiting for a pointerup.
+          if (onPreviewEnd && !pressing.current && !open) setHoverOpen(true)
+        }}>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
     return <TooltipProviderFallback><Tooltip.Root open={Boolean(tooltipContent) && !open && hoverOpen} onOpenChange={setHoverOpen}><Popover.Root open={open} onOpenChange={next => { setOpen(next); if (next) setHoverOpen(false); else { setActiveTrigger(undefined); setOpenLabelGroupId(undefined); setOpenSubmenuId(undefined) } }}>
       {menuTrigger}
       <Popover.Portal>
