@@ -64,3 +64,42 @@ it('leaves 229 keys outside a composition to the field, as phone keyboards send 
   fireEvent.keyDown(a, { key: 'Enter', keyCode: 229 })
   expect(shortcut).toHaveBeenCalledTimes(5)
 })
+
+it('keeps only start and keydown while idle and clears an interrupted composition', () => {
+  const add = vi.spyOn(window, 'addEventListener'), remove = vi.spyOn(window, 'removeEventListener')
+  const shortcut = vi.fn()
+  try {
+    const view = render(<I18nProvider><input onKeyDown={shortcut}/></I18nProvider>)
+    const field = screen.getByRole('textbox')
+    const count = () => add.mock.calls.filter(([type, listener, capture], i) =>
+      capture === true && ['compositionstart', 'compositionend', 'focusout', 'keydown'].includes(type)
+      && !remove.mock.calls.some(([name, fn], j) => name === type && listener === fn
+        && remove.mock.invocationCallOrder[j] > add.mock.invocationCallOrder[i])).length
+    expect(count()).toBe(2)
+    fireEvent.compositionStart(field)
+    expect(count()).toBe(4)
+    fireEvent.focusOut(field)
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 })
+    expect(shortcut).toHaveBeenCalledOnce()
+    expect(count()).toBe(2)
+    fireEvent.compositionStart(field)
+    expect(count()).toBe(4)
+    fireEvent.compositionEnd(field)
+    expect(count()).toBe(2)
+    view.unmount()
+    expect(count()).toBe(0)
+  } finally { add.mockRestore(); remove.mockRestore() }
+})
+
+it('passes a 229 Enter after a quick refocus of the composing field', () => {
+  const key = vi.fn()
+  render(<I18nProvider><input onKeyDown={key}/></I18nProvider>)
+  const field = screen.getByRole('textbox')
+  field.focus()
+  fireEvent.compositionStart(field)
+  fireEvent.compositionEnd(field)
+  field.blur()
+  field.focus()
+  fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 })
+  expect(key).toHaveBeenCalledOnce()
+})

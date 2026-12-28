@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, listCommentActions, resolveCommentAction, type CommentAction } from '@/lib/comment-actions'
-import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, listCommentActions, refreshCommentActionsOnReconnect, resolveCommentAction, type CommentAction } from '@/lib/comment-actions'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import type { Comment } from '@/types/flow'
 import { currentWorkspaceKey } from '@/lib/api-client'
@@ -19,13 +19,22 @@ export function useCommentActions(issueId: string | undefined, comments: Comment
     let previous: Comment[] = []
     let active: AbortController | undefined
     let missed = false
-    const resume = () => { if (missed && !active && document.visibilityState === 'visible') void load() }
+    let watching: AbortController | undefined
+    const resume = () => {
+      if (active) return
+      if (!missed) { watching?.abort(); watching = undefined; return }
+      if (document.visibilityState === 'visible') return void load()
+      if (watching || !issueId) return
+      watching = new AbortController()
+      window.addEventListener(ISSUE_QUERY_INVALIDATED, event => refreshCommentActionsOnReconnect(event), watching)
+      document.addEventListener('visibilitychange', resume, watching)
+    }
     const load = async (remote = false) => {
-      if (remote && (active || document.visibilityState === 'hidden')) { missed = true; return }
+      if (remote && (active || document.visibilityState === 'hidden')) { missed = true; return resume() }
       missed = false
       if (!remote) edits.cancel()
       active?.abort()
-      if (!issueId || !previous.length) return
+      if (!issueId || !previous.length) { active = undefined; return resume() }
       const controller = new AbortController()
       active = controller
       const version = ++revision.current
@@ -54,12 +63,7 @@ export function useCommentActions(issueId: string | undefined, comments: Comment
     }
     const changed = (event: Event) => { const id = (event as CustomEvent<string | null | undefined>).detail; if (id === undefined || id === null || id === issueId) void load() }
     window.addEventListener(COMMENT_ACTIONS_CHANGED, changed, listeners)
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
-      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-      if (detail.reconnect && detail.workspaceKey === currentWorkspaceKey()) void load()
-    }, listeners)
-    document.addEventListener('visibilitychange', resume, listeners)
-    return () => { active?.abort(); edits.cancel(); listeners.abort() }
+    return () => { active?.abort(); watching?.abort(); edits.cancel(); listeners.abort() }
   }, [issueId, viewerId, scope])
   useEffect(() => { update.current?.(comments) }, [comments, scope])
   const resolve = useCallback(async (action: CommentAction, status: 'accepted' | 'dismissed') => {
