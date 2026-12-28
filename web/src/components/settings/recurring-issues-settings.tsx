@@ -109,7 +109,8 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   useEffect(() => {
     const abort = readController();
     void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal), error => {
-      setState(current => current.scope === scope && current.loaded ? current : { scope, issues: [], loaded: true, error });
+      // The retry notice leaves the read pending so the returning schedule can regain focus.
+      setState(current => current.scope === scope && current.loaded ? current : { scope, issues: [], loaded: false, error });
     })
       .then((result) => { if (!abort.signal.aborted) setState({ scope, issues: result.issues ?? [], loaded: true }); })
       .catch((error) => {

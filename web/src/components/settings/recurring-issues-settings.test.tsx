@@ -157,6 +157,45 @@ describe('recurring issues settings', () => {
     expect(api.listRecurringIssues).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['restore', 'moved', 'refused'])('checks schedule focus after a prolonged retry (%s)', async mode => {
+    const data = bootstrap({ issues: [] })
+    const issue = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })
+    api.listRecurringIssues.mockResolvedValueOnce({ issues: [issue] }).mockRejectedValue(new ApiError('busy', 503))
+    renderPage(data)
+    const actions = () => screen.getByRole('button', { name: `Recurring issue actions ${issue.identifier}` })
+    await screen.findByText(issue.title)
+    actions().focus()
+    expect(actions()).toHaveFocus()
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const reload = () => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    try {
+      reload()
+      await advance(2250)
+      expect(screen.getByRole('alert')).toHaveTextContent('busy')
+      expect(api.listRecurringIssues).toHaveBeenCalledTimes(4)
+      if (mode === 'moved') {
+        const other = screen.getByRole('button', { name: 'New recurring issue' })
+        other.focus()
+        expect(other).toHaveFocus()
+        other.blur()
+      }
+      if (mode === 'refused') api.listRecurringIssues.mockRejectedValueOnce(new ApiError('refused', 403))
+      api.listRecurringIssues.mockResolvedValue({ issues: [issue] })
+      await advance(30_000)
+      if (mode === 'refused') {
+        expect(screen.getByRole('alert')).toHaveTextContent('refused')
+        reload()
+        await advance(0)
+      }
+      await advance(16)
+      expect(actions()).toBeVisible()
+      expect(mode === 'restore' ? actions() : document.body).toHaveFocus()
+      expect(api.listRecurringIssues).toHaveBeenCalledTimes(mode === 'refused' ? 6 : 5)
+    } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+  })
+
   it('retries a busy recurring issue refresh', async () => {
     const data = bootstrap({ issues: [] })
     const issue = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })
