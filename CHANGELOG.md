@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Posting and editing comments make fewer database calls when many people have unread notifications.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.
 - Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
