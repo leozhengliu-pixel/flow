@@ -4974,6 +4974,7 @@ dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh
 dialect	./internal/store	TestTeamVisibilityIndexDifferential
 dialect	./internal/store	TestTemplatedCreationLockOrder
+dialect	./internal/store	TestThreadActivityLocksRunBeforeSession
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits
 dialect	./internal/store	TestTimestampInputsForeignConcurrentAndCancellation
