@@ -24,6 +24,7 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 }
 
 type authorizationRetryKey struct{}
+type authorizationBackoffKey struct{}
 type installedReadKey struct{}
 
 type authorizationRetry struct {
@@ -140,8 +141,12 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			if patch || create {
 				// Consecutive metadata commits can invalidate back-to-back
 				// preflights. Give the next attempt a fresh read window.
+				wait := time.After(25 * time.Millisecond << attempt)
+				if observe, ok := r.Context().Value(authorizationBackoffKey{}).(func()); ok {
+					observe()
+				}
 				select {
-				case <-time.After(25 * time.Millisecond << attempt):
+				case <-wait:
 				case <-r.Context().Done():
 					writeAuthorizationReadFailure(w, r, r.Context().Err())
 					return

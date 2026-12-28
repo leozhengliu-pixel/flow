@@ -280,7 +280,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
 		// Coding starts keep output ownership while acquiring a fresh installed policy.
-		"../../cmd/server/issue_record_authorization_read.go": "ecd4cbb9c3bc9704b9439d30547dde4a51682e0518b761ba632d49ac06e043b1",
+		"../../cmd/server/issue_record_authorization_read.go": "4f9a06478d0c7c19d6a5db2ae9964c54b4c2bb37e8723b15e9eab961f52a32ac",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
