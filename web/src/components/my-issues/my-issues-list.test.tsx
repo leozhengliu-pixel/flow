@@ -16,6 +16,31 @@ import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
 
+it('builds only the opened picker once across rows and leaves filter counts cold', async () => {
+  const reads = { people: 0, projects: 0, labels: 0, cycles: 0, counts: 0 }
+  const data = makeBootstrap({
+    users: [{ ...viewer, get displayName() { reads.people++; return viewer.displayName } }],
+    projects: [{ ...project, get name() { reads.projects++; return project.name } }],
+    labels: [{ ...label, get name() { reads.labels++; return label.name } }],
+    cycles: [{ id: 'c', get name() { reads.cycles++; return 'Sprint' } }] as never,
+    issues: [{ ...makeIssue(), get priority() { reads.counts++; return 2 } }],
+  })
+  function Rows() {
+    const { pickerOptions } = useRowPickerOptions(data, data.issues)
+    return <I18nProvider>{['a', 'b'].map(id => <MyIssuesRow key={id} issue={issueToExplorerRow(makeIssue({ id, project, cycleId: 'c' }), 'flow')}
+      displayProperties={new Set(['assignee', 'labels', 'project', 'cycle'])} propertyOptions={pickerOptions}/>)}</I18nProvider>
+  }
+  render(<Rows/>)
+  expect(reads).toEqual({ people: 0, projects: 0, labels: 0, cycles: 0, counts: 0 })
+  for (const button of screen.getAllByRole('combobox', { name: /Change project/ })) {
+    await userEvent.click(button)
+    expect(await screen.findByRole('option', { name: new RegExp(project.name) })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(reads).toEqual({ people: 0, projects: 1, labels: 0, cycles: 0, counts: 0 })
+  }
+})
+
 it('renders only the changed row while using the latest list actions', async () => {
   const user = userEvent.setup()
   const data = makeBootstrap()
