@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { MessageSquare } from 'lucide-react'
 import type { ReactElement, ReactNode } from 'react'
@@ -82,7 +83,7 @@ function IssueCard({ issue }: { issue: Issue }) {
     <div className={styles.title}><span data-i18n-ignore>{issue.title}</span></div>
     <hr className={styles.rule}/>
     <div className={styles.props}>
-      <Prop icon={<StatusIcon size={16} state={issue.state}/>}>{t(issue.state.name)}</Prop>
+      <Prop icon={<StatusIcon size={16} state={issue.state}/>}><StatusName state={issue.state}/></Prop>
       <Prop icon={<PriorityIcon priority={issue.priority} size={16}/>}>{t(issue.priorityLabel)}</Prop>
       {issue.delegate ? <DelegateStack assignee={issue.assignee} delegate={issue.delegate}/> : issue.assignee && <Person user={issue.assignee}/>}
     </div>
@@ -110,7 +111,7 @@ function ProjectCard({ data, project }: { data: BootstrapData; project: Project 
     {projectSummaryText(project) && <p className={styles.summary} data-i18n-ignore>{markdownPlainText(projectSummaryText(project))}</p>}
     <hr className={styles.rule}/>
     <div className={styles.props}>
-      <Prop icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} progress={project.progress} size={16} type={project.status.type}/>}>{t(project.status.name)}</Prop>
+      <Prop icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} progress={project.progress} size={16} type={project.status.type}/>}><StatusName projectStatus={project.status}/></Prop>
       {milestone && <Prop icon={<MilestoneProgressIcon size={16}/>}><span data-i18n-ignore>{milestone.name}</span></Prop>}
       {team && <Prop icon={<TeamIcon size={16} team={team}/>}><span data-i18n-ignore>{team.name}</span></Prop>}
       <Prop icon={<PriorityIcon priority={project.priority} size={16}/>}>{t(project.priorityLabel)}</Prop>

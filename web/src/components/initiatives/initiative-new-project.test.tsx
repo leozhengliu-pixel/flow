@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import * as shared from './initiative-shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -77,6 +78,19 @@ describe('a new project of an initiative', () => {
     expect(avatar.querySelector('img')).toHaveAttribute('src', '/new.png')
     view.rerender(detail({ users: [] }))
     expect(avatar).toHaveAttribute('aria-label', viewer.displayName)
+  })
+
+  it('matches project status headings and counts to the overview rows', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const detail = linkedDetail('overview')
+    const view = render(detail({ projectStatuses: [{ ...project.status, name: 'Review' }] }))
+    expect.soft(view.container.querySelector('.li-project-group > button')).toHaveTextContent('Review')
+    view.rerender(detail())
+    const toggle = screen.queryByRole('button', { name: '打开目标详情' })
+    if (toggle) await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('tab', { name: '状态' }))
+    expect(view.container.querySelector('.li-progress-rows')).toHaveTextContent('进行中')
   })
 
   it('shows the current status in the overview and falls back to the project status', () => {
@@ -303,4 +317,13 @@ describe('a new project of an initiative', () => {
     await finish(user)
     expect([...stored.values()]).toEqual([expect.objectContaining({ templateId: 'template-1', initiatives: ['initiative-1', 'initiative-2'] })])
   })
+})
+
+testLocalizedStyle('initiative copy and new view actions', t => {
+  mount()
+  loadStyleRules('components/initiatives/initiative-detail-mobile', '.li-detail-header > button')
+  loadStyleRules('components/initiatives/initiative-desktop-parity', '.li-detail-toolbar nav > button')
+  expect(getComputedStyle(screen.getByLabelText(t('Copy page URL'))).marginLeft).toBe('-2px')
+  const add = screen.getByLabelText(t('Add new view'))
+  expect(getComputedStyle(add.querySelector('.li-detail-desktop-icon')!).fill).toBe('var(--issue-dim)')
 })

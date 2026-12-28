@@ -342,3 +342,83 @@ it('shows the suspended project lead while allowing No lead', async () => {
   await userEvent.click(screen.getByText('No lead'))
   expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'lead', '')
 })
+
+it('renders the ungrouped board heading and health action in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsDataView layout="board" grouping="No grouping" visibleProperties={['Health']}
+    groups={[{ id: 'all-projects', name: 'All projects', projects: [project] }]}/></I18nProvider>)
+  expect.soft(screen.queryByText('所有项目')).toBeInTheDocument()
+  expect(screen.queryByLabelText('进展正常。点击打开更新。')).toBeInTheDocument()
+})
+
+it.for(['Community', 'idea', 'rocket', 'T-Shirt', 'Retired'])('preserves a project named %s in Chinese', (name, { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsDataView layout="board" groups={[{ id: 'all-projects', name: 'All projects', projects: [{ ...project, name }] }]}/></I18nProvider>)
+  expect(screen.getByText(name).closest('a')).toHaveAccessibleName(name)
+})
+
+it.for([['all-projects', 'All projects', '所有项目'], ['label-personal', 'All projects', 'All projects'], ['priority-urgent', 'Urgent', '紧急'], ['health-on-track', 'On track', '进展正常'], ['label-urgent', 'Urgent', 'Urgent']])('names visible and hidden project columns by group identity for %s', async ([id, name, title], { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const user = userEvent.setup()
+  const { container } = render(<I18nProvider><ProjectsDataView layout="board" groups={[{ id, name, projects: [project] }]}/></I18nProvider>)
+  const column = container.querySelector('.lp-project-board__column')
+  expect.soft(column).toHaveAccessibleName(title)
+  expect.soft(column?.querySelector('strong')).toHaveTextContent(title)
+  await user.click(screen.getAllByRole('button', { name: '打开菜单' })[0])
+  await user.click(screen.getByRole('menuitem', { name: '隐藏列' }))
+  expect(container.querySelector('.lp-project-board__hidden-row')).toHaveTextContent(title)
+})
+
+it('keeps project row names and standalone label subgroups in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const label = { id: 'label-personal', name: 'Backlog', projects: [{ ...project, name: 'T-Shirt' }] }
+  const groups = [{ id: 'status-started', name: 'In Progress', projects: [], subgroups: [label] }]
+  const { container, rerender } = render(<I18nProvider><ProjectsDataView groups={groups}/></I18nProvider>)
+  expect.soft(container.querySelector('.lp-project-row')).toHaveAccessibleName('T-Shirt')
+  expect.soft(container.querySelector('.lp-project-subgroup__header')).toHaveTextContent('Backlog')
+  rerender(<I18nProvider><ProjectsDataView layout="board" groups={groups}/></I18nProvider>)
+  expect(container.querySelector('.lp-project-board__subgroup header')).toHaveTextContent('Backlog')
+})
+
+it('keeps a custom project status name in Chinese columns and controls', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const name = 'Review'
+  const { container } = render(<I18nProvider><ProjectsDataView layout="board" grouping="Priority" visibleProperties={['Status']}
+    propertyOptions={{ status: [{ value: name, label: name, statusType: 'started' }] }}
+    groups={[{ id: 'status-custom', name, projects: [{ ...project, status: name }] }]}/></I18nProvider>)
+  expect.soft(container.querySelector('.lp-project-board__column')).toHaveAccessibleName(name)
+  expect(container.querySelector('[data-property="status"]')).toHaveAccessibleName(name)
+})
+
+it('localizes only built-in project statuses in row actions', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const status = [{ label: 'Backlog', value: 'Backlog', statusType: 'backlog' }, { label: 'Review', value: 'Review', statusType: 'started' }]
+  const onPropertyChange = vi.fn()
+  render(<I18nProvider><ProjectsDataView groups={[{ id: 'all', name: '', projects: [project] }]} propertyOptions={{ status }} onPropertyChange={onPropertyChange}/></I18nProvider>)
+  fireEvent.contextMenu(screen.getByRole('row', { name: project.name }), { clientX: 40, clientY: 40 })
+  const menu = screen.getByRole('menu')
+  fireEvent.keyDown(menu, { key: 'p', code: 'KeyP' })
+  fireEvent.keyDown(menu, { key: 's', code: 'KeyS' })
+  const choices = await screen.findByRole('menu', { name: '状态' })
+  expect.soft(choices).toHaveTextContent('Review')
+  for (const value of ['待规划', 'Backlog']) {
+    fireEvent.change(choices.querySelector('input')!, { target: { value } })
+    expect.soft(choices).toHaveTextContent('待规划')
+  }
+  fireEvent.click(screen.getByRole('menuitem', { name: /待规划/ }))
+  expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'status', 'Backlog')
+})
+
+it('localizes both timeline heading parts', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const groups = [{ id: 'priority-urgent', name: 'Urgent', projects: [project], subgroups: [{ id: 'health-on-track', name: 'On track', projects: [project] }] }]
+  const { container } = render(<I18nProvider><ProjectsDataView layout="timeline" grouping="Priority" groups={groups}/></I18nProvider>)
+  expect(container.querySelector('.lp-project-timeline__group')).toHaveTextContent('紧急 / 进展正常')
+})

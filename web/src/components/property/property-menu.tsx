@@ -94,8 +94,9 @@ function optionPerson(option: PropertyOption, label: string, users: ReturnType<t
   return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
 }
 
-export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
+export function PropertyMenu({ label, triggerId, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
+  triggerId?: string
   disabled?: boolean
   value?: string
   icon?: ReactNode
@@ -148,7 +149,6 @@ export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptio
   hoverPlacement?: 'left' | 'below' | 'above'
   valueIsEntityName?: boolean
   open?: boolean
-  chipKey?: string
   onOpenChange?: (open: boolean) => void
   onSearchChange?: (query: string) => void
   labelGroupId?: string
@@ -165,9 +165,9 @@ export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptio
   const labelColors = useLabelColors()
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
   const row = useContext(RowMenuContext)
-  const saved = row?.moves.get(row.id)
-  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label && saved.chipKey === chipKey ? saved : undefined
-  const restoringChip = useRef(Boolean(transfer && chipKey))
+  const saved = row?.moves.get(row.id) ?? row?.local?.moves.get(row.local.id)
+  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label && saved.triggerId === triggerId ? saved : undefined
+  const restoringChip = useRef(Boolean(transfer && triggerId))
   const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
@@ -180,7 +180,7 @@ export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptio
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => {
     const current = row?.moves.get(row.id)
-    if (!next && current?.label === label && current.chipKey === chipKey) row?.moves.delete(row.id)
+    if (!next && row && current?.label === label && current.triggerId === triggerId) row.moves.delete(row.id)
     setLocalOpen(next)
     onOpenChange?.(next)
   }
@@ -262,10 +262,14 @@ export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptio
       restoringChip.current = false
       onOpenChange?.(true)
     }
-    const entry = { label, chipKey, query: command.query, activeId: command.activeId }
-    row.moves.set(row.id, entry)
-    return () => { if (row.moves.get(row.id) === entry) row.moves.delete(row.id) }
-  }, [row, open, embedded, controlledOpen, label, chipKey, command.query, command.activeId, onOpenChange])
+    const state = { label, triggerId, query: command.query, activeId: command.activeId }
+    row.moves.set(row.id, state)
+    row.local?.moves.set(row.local.id, state)
+    return () => {
+      if (row.moves.get(row.id) === state) row.moves.delete(row.id)
+      if (row.local?.moves.get(row.local.id) === state) row.local.moves.delete(row.local.id)
+    }
+  }, [row, open, embedded, controlledOpen, label, triggerId, command.query, command.activeId, onOpenChange])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
@@ -473,7 +477,10 @@ export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptio
       if (!trigger.isConnected && document.activeElement === document.body) row.focus({ preventScroll: true })
     })
   }
-  const triggerButton = <button ref={kind === 'labels' ? labelTrigger : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+  const currentLabel = ariaLabel ?? (valueIsEntityName && value
+    ? t(`Change ${label}. Current value is {name}`).replace('{name}', () => value)
+    : `Change ${label}. Current value is ${value || 'none'}`)
+  const triggerButton = <button ref={kind === 'labels' ? labelTrigger : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} data-i18n-ignore-attributes={valueIsEntityName && (ariaLabel === value || !ariaLabel) ? true : undefined} aria-label={currentLabel} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
     // Escape can arrive before focus moves from the trigger into the menu.
     if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
     if (triggerRole === 'combobox' && event.key === 'ArrowDown' && !event.nativeEvent.isComposing) {

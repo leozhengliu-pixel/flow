@@ -19,6 +19,22 @@ afterEach(() => vi.resetAllMocks())
 const peoplePage = (users: typeof viewer[], hasMore = false, next = '') => ({ items: users.map(user => ({ key: { kind: 'users', id: user.id }, version: '1', data: user })), revision: '1', authzEpoch: 'epoch', hasMore, next })
 
 describe('people picker scope and completeness', () => {
+  it('uses first-visit workspace activity for initiative Owner without membership rows', async () => {
+    const core = makeBootstrap({ users: [viewer, { ...teammate, active: false }], members: [] })
+    const client = new SyncClient({ schema: 2, workspaceId: core.workspace.id, viewerId: viewer.id, authzEpoch: 'epoch', head: '1', core,
+      collections: { user: { revision: '1', complete: true } }, capabilities: ['sync-v2', 'query-windows-v1'] }, core.workspace.urlKey)
+    client.surface = 'initiatives-page'
+    const data = client.adapt()
+    render(<I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}>
+      <DropdownMenu.Root defaultOpen><DropdownMenu.Trigger>Owner</DropdownMenu.Trigger><DropdownMenu.Content>
+        <PeopleMenuItems users={data.users} emptyLabel="No owner" onSelect={vi.fn()}/>
+      </DropdownMenu.Content></DropdownMenu.Root>
+    </WorkspaceStoreProvider></I18nProvider>)
+    expect(await screen.findByRole('menuitem', { name: viewer.displayName })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: teammate.displayName })).toBeNull()
+    expect(api.request).not.toHaveBeenCalled()
+  })
+
   it('reopens a complete workspace directory without paging and follows live changes and guest scope', () => {
     const users = [viewer, ...Array.from({ length: 4999 }, (_, i) => ({ ...teammate, id: `person-${i + 2}` }))]
     const members = users.map(user => ({ user, status: 'active' as const, role: 'member' as const, joinedAt: '' }))

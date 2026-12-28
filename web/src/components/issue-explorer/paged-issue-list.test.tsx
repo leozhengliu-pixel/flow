@@ -6,6 +6,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { editorViewport } from '@/test/editor-viewport'
 import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
 import { translateToChinese } from '@/i18n/translate'
 import { backlog, completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
@@ -2477,4 +2478,19 @@ it('ignores drops onto a second copy and an existing label, then reorders in the
   expect.soft(move).not.toHaveBeenCalled()
   drop(copy, target)
   expect(move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: shared.id }), { sortOrder: 9.25 })
+})
+
+it('names a custom column before and after it enters the viewport', async ({ onTestFinished }) => {
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  const show = editorViewport()
+  onTestFinished(() => { localStorage.removeItem(LOCALE_STORAGE_KEY); vi.unstubAllGlobals() })
+  const state = { ...started, name: 'Review' }
+  vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: state.id, count: 1 }] })
+  vi.mocked(listIssueRecords).mockResolvedValue({ items: [makeIssue({ state })], hasMore: false, total: 1 })
+  render(<I18nProvider><PagedIssueList data={makeBootstrap({ states: [state] })} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+  const column = await screen.findByRole('listitem')
+  expect.soft(column).toHaveAccessibleName('Review')
+  show([column])
+  expect(column.querySelector('[data-board-column-title]')).toHaveTextContent('Review')
+  expect(column).toHaveAccessibleName('Review')
 })

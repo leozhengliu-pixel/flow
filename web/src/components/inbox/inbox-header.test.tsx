@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import { InboxPage } from './inbox-page'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -93,6 +95,23 @@ describe('inbox header', () => {
     const menu = screen.getByRole('menu')
     expect(menu.querySelector('.flow-inbox-menu__priority-row + .flow-inbox-menu__separator')).not.toBeNull()
   })
+})
+
+testLocalizedStyle('inbox error dismissal', async t => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const adapter = { setRead: vi.fn(), setFavorite: vi.fn(), snooze: vi.fn(), delete: vi.fn(),
+    deleteAll: vi.fn(), deleteAllRead: vi.fn(), deleteAllReadCompleted: vi.fn(), markAllRead: vi.fn().mockRejectedValue(new Error('Offline')) }
+  render(<I18nProvider><TooltipProvider><InboxPage adapter={adapter} displayOptions={display}
+    notifications={[{ id: '1', actor: 'Teammate', kind: 'comment', identifier: 'TST-1', title: 'Issue', body: '', timeLabel: '', timestamp: '', read: false }]}
+    onSelectedIdChange={vi.fn()} onNotificationsChange={vi.fn()} onDisplayOptionsChange={vi.fn()} onRetryLoad={vi.fn()} renderDetail={vi.fn()} onOpenIssue={vi.fn()}/>
+  </TooltipProvider></I18nProvider>)
+  await userEvent.click(screen.getByRole('button', { name: t('Notification actions') }))
+  await userEvent.click(screen.getByText(t('Mark all as read')))
+  const dismiss = await screen.findByLabelText(t('Dismiss error'))
+  loadStyleRules('components/inbox/inbox', '.flow-inbox-mutation-error')
+  expect(getComputedStyle(dismiss).width).toBe('24px')
+  expect(getComputedStyle(dismiss).fontSize).toBe('16px')
 })
 
 it.each([false, true])('opens notification actions from a first click without pointer events (phone %s)', phone => {

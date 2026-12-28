@@ -194,6 +194,15 @@ describe('workspace teams directory', () => {
   }
   const renderTeams = (data = teamsData()) => render(teamsPage(data))
 
+  it('keeps the directory team name and title in Chinese', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const data = teamsData()
+    const { container } = renderTeams({ ...data, teams: [{ ...data.teams[0], name: 'Retired' }] })
+    const identity = container.querySelector('.workspace-team-identity')
+    expect.soft(identity).toHaveTextContent('Retired')
+    expect(identity).toHaveAttribute('title', 'Retired')
+  })
+
   it('skips retained team glyphs during directory search and uses the refreshed first menu', async () => {
     const user = userEvent.setup()
     const data = teamsData()
@@ -375,4 +384,12 @@ describe('workspace teams directory', () => {
     expect(within(header).queryByText('Cycle')).not.toBeInTheDocument()
     expect(screen.getByText('ENG')).toBeInTheDocument()
   })
+})
+
+it('localizes the member team action while keeping the team name', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const { container } = renderMembers(membersData({ teams: [{ ...makeBootstrap().teams[0], id: 'team-1', name: 'Retired' }] }))
+  const button = container.querySelector('button[title="Retired"]')
+  expect(button).toHaveAccessibleName('打开团队 Retired')
 })

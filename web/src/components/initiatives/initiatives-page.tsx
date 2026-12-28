@@ -252,7 +252,7 @@ export function InitiativesPage(props: Props) {
     selected={selected.has(initiative.id)} teams={teams} users={users}/>
 
   const rowCount = remote.enabled ? remote.page?.total ?? 0 : visible.length
-  const tableHeader = rowCount > 0 && <div className="li-columns" style={{ gridTemplateColumns: columnGrid }}><span aria-hidden="true"/><span aria-hidden="true"/><button aria-label="Order by Name" onClick={() => setSort('name')} style={{ gridColumn: 3 }} type="button">Name<InitiativeSortIcon/></button>{columns.map((property, index) => <ColumnHeader gridColumn={index + 4} key={property} property={property} onSort={setSort}/>)}</div>
+  const tableHeader = rowCount > 0 && <div className="li-columns" style={{ gridTemplateColumns: columnGrid }}><span aria-hidden="true"/><span aria-hidden="true"/><button data-column="name" aria-label="Order by Name" onClick={() => setSort('name')} style={{ gridColumn: 3 }} type="button">Name<InitiativeSortIcon/></button>{columns.map((property, index) => <ColumnHeader gridColumn={index + 4} key={property} property={property} onSort={setSort}/>)}</div>
   return <InitiativeWindowContext.Provider value={remote.enabled ? remote.page : undefined}><main className="main-panel li-page">
     <div className="li-list-header" data-testid="initiatives-header">
     <header className="li-page-header">

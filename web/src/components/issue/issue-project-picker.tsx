@@ -136,7 +136,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
       labels={projectLabelOptions(projectLabels, data.labelGroups)}
       leads={peopleChoices}
       members={peopleChoices}
-      statuses={data.projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
+      statuses={data.projectStatuses.map(status => ({ id: status.name, label: status.name, statusType: status.type, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(data.projectTemplates, { projectStatuses: data.projectStatuses, projectLabels, projects: data.projects })}
       onClose={() => setCreateOpen(false)}
       onCreate={async draft => { const created = onCreateProject ? await onCreateProject(draft) : await createDirectProject(draft, data); setCreatedProjects(current => [created, ...current.filter(item => item.id !== created.id)]); await onUpdate({ projectId: created.id, projectMilestoneId: '' }); setCreateOpen(false) }}

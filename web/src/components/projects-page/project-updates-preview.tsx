@@ -132,7 +132,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   return createPortal(<>
     <div aria-label={`${project.name} project updates`} className="lp-project-updates-preview" onKeyDown={navigateUpdates} ref={ref} role="dialog" tabIndex={-1}>
       <header>
-        <button className="lp-project-updates-preview__title" onClick={() => onOpenProject?.(project)} type="button"><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/><strong>{project.name}</strong></button>
+        <button className="lp-project-updates-preview__title" onClick={() => onOpenProject?.(project)} type="button"><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/><strong data-i18n-ignore>{project.name}</strong></button>
         <button className="lp-project-updates-preview__subscribe" onClick={() => setSubscribed(value => !value)} type="button">{subscribed && <Check size={13}/>}<span>{subscribed ? 'Subscribed' : 'Subscribe'}</span></button>
         <button aria-label="Write project update" className="lp-project-updates-preview__new" onClick={beginCreate} type="button"><SquarePen size={13}/><span>New update</span></button>
       </header>

@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import explorerStyles from './issue-explorer.module.css'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -139,6 +141,17 @@ it('offers the AI filter when the workspace allows AI', async () => {
   render(<I18nProvider><IssueExplorerSurface creatingView scopeName="Workspace" activeView="all" viewHref={() => '#'} filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => undefined} viewEditor={controls => <div>Editor{controls.filterButton}</div>}>Content</IssueExplorerSurface></I18nProvider>)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
   expect(screen.getByRole('option', { name: 'AI filter' })).toBeInTheDocument()
+})
+
+testLocalizedStyle('team notification bell', t => {
+  render(<I18nProvider><TooltipProvider><IssueExplorerSurface scopeName="Verify" scopeTeam={{ id: 'team-1', key: 'VER', name: 'Verify' } as never}
+    activeView="all" viewHref={() => '#'} filters={[]} displayOptions={display} detailsOpen={false} teamNotificationsHref="/verify/notifications"
+    onFilterToggle={vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => []}>
+    Content
+  </IssueExplorerSurface></TooltipProvider></I18nProvider>)
+  loadStyleRules('components/issue-explorer/issue-explorer.module', '[data-content-view-header] a', explorerStyles)
+  const bell = screen.getByLabelText(t('Setup team notifications')).querySelector('svg')!
+  expect(getComputedStyle(bell).fill).toBe('var(--issue-muted)')
 })
 
 it.each([false, true])('keeps first team toolbar actions separate across successive inputs (phone %s)', async phone => {

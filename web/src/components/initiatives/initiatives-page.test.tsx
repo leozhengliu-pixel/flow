@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs'
 import { controlAnimationFrames } from '@/test/animation-frames'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { editorViewport } from '@/test/editor-viewport'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import { I18nProvider } from '@/i18n/i18n'
 import type { Initiative, InitiativeUpdate, User } from '@/types/flow'
 import * as menus from './initiative-row-menu'
@@ -27,6 +29,33 @@ function listPage() {
   return (changes: Partial<Parameters<typeof InitiativesPage>[0]> = {}) =>
     <I18nProvider><InitiativesPage {...props} labels={[]} labelGroups={[]} {...changes}/></I18nProvider>
 }
+
+it('keeps the Chinese initiative Name header aligned', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.clear())
+  const { container } = render(listPage()())
+  const css = readFileSync('src/components/initiatives/initiative-desktop-parity.css', 'utf8')
+  const selector = css.match(/(\.li-page \.li-columns button[^{]*)\{ margin-inline:/)![1]
+  const [name, status] = container.querySelectorAll('.li-columns button')
+  expect(name).toHaveAccessibleName('按名称排序')
+  expect(name.matches(selector)).toBe(false)
+  expect(status.matches(selector)).toBe(true)
+})
+
+it('matches the sidebar visibility rules in Chinese only when expanded', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.clear())
+  const { container } = render(listPage()())
+  const sidebar = container.querySelector('.li-toolbar-actions button:has(.li-sidebar-desktop)')!
+  const tablet = visibilitySelectors('initiatives/initiatives-list-parity', '.li-toolbar-actions')
+  const phone = visibilitySelectors('initiatives/initiatives-mobile', '.li-toolbar-actions', 'grid')
+  expect(sidebar.matches(tablet)).toBe(false)
+  fireEvent.click(sidebar)
+  expect(sidebar).toHaveAccessibleName('关闭侧边栏')
+  expect(sidebar.matches(tablet)).toBe(true)
+  expect(sidebar.matches(phone)).toBe(true)
+  expect(container.querySelectorAll(tablet)).toHaveLength(1)
+})
 
 it('repeats no unchanged initiative menus on refresh or selection', () => {
   const renders = vi.spyOn(menus, 'InitiativeRowMenu')

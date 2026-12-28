@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import type { Initiative, IssueLabel } from '@/types/flow'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -5,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { viewer } from '@/test/fixtures'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import { InitiativeLabelsPicker, InitiativeProperties } from './initiative-shared'
 
 const initiative = {
@@ -20,6 +22,22 @@ const label = {
   resourceType: 'initiative',
   issueCount: 0,
 } as unknown as IssueLabel
+
+it('matches the phone visibility rule only for an empty Chinese lead team', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  const original = window.matchMedia
+  const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(max-width: 767px)' }))
+  onTestFinished(() => { media.mockRestore(); localStorage.removeItem('flow:locale') })
+  const team = { id: 'eng', key: 'ENG', name: 'Engineering', color: '#123456' }
+  const page = (leadTeamId: string) => <I18nProvider><div className="li-detail">
+    <InitiativeProperties only="leadTeam" users={[]} teams={[team]} initiative={{ ...initiative, status: 'active', leadTeamId }} onUpdate={vi.fn()}/>
+  </div></I18nProvider>
+  const { rerender } = render(page(''))
+  const hidden = visibilitySelectors('initiatives/initiative-detail-mobile', '.phone-property-trigger')
+  expect(screen.getByRole('button', { name: '主导团队' }).closest(hidden)).not.toBeNull()
+  rerender(page(team.id))
+  expect(screen.getByRole('button', { name: 'ENG' }).closest(hidden)).toBeNull()
+})
 
 describe('InitiativeLabelsPicker', () => {
   it('opens the label command with a two-key shortcut and preserves selection', async () => {
@@ -158,4 +176,23 @@ it('keeps suspended people out of new initiative owner selections', async () => 
   expect(screen.queryByText('Invited')).toBeNull()
   await userEvent.keyboard('{ArrowDown}{Enter}')
   expect(onUpdate).not.toHaveBeenCalledWith({ ownerId: viewer.id })
+})
+
+testLocalizedStyle('initiative owner and target glyphs', t => {
+  render(<I18nProvider><div className="li-detail">
+    <InitiativeProperties only="owner" users={[]} teams={[]} initiative={{ ...initiative, status: 'active' }} onUpdate={vi.fn()}/>
+    <InitiativeProperties only="target" users={[]} teams={[]} initiative={{ ...initiative, status: 'active' }} onUpdate={vi.fn()}/>
+  </div></I18nProvider>)
+  loadStyleRules('components/initiatives/initiative-detail-mobile', '.li-properties button')
+  const owner = screen.getByLabelText(t('Owner')).querySelector('svg')!
+  const target = screen.getByLabelText(t('Change initiative target date')).querySelector('svg')!
+  expect(getComputedStyle(owner).width).toBe('18px')
+  expect(getComputedStyle(target).color).toBe('var(--issue-muted)')
+})
+
+it('names the draft initiative owner picker in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><InitiativeProperties only="owner" users={[viewer]} initiative={{ ...initiative, id: 'draft', status: 'active' }} onUpdate={vi.fn()}/></I18nProvider>)
+  expect(screen.getByRole('combobox', { name: '更改目标所有者' })).toBeVisible()
 })

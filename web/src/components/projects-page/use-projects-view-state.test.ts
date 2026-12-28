@@ -125,6 +125,18 @@ describe('only show lead team projects', () => {
     expect(result.current.state.display.onlyLeadTeamProjects).toBe(true)
   })
 
+  it('reflects descending project defaults on confirmation and reset', () => {
+    const storageKey = 'descending-project-default'
+    const { result, rerender } = renderHook((workspaceDefault: ProjectsDisplaySettings) =>
+      useProjectsViewState(projects, { storageKey, workspaceDefault }), { initialProps: DEFAULT_PROJECTS_DISPLAY })
+    rerender({ ...DEFAULT_PROJECTS_DISPLAY, ordering: 'Priority', orderingDirection: 'desc' })
+    const expected = { column: 'priority', direction: 'desc' }
+    expect.soft(result.current.dataViewProps.sort).toEqual(expected)
+    act(() => result.current.setDisplay({ ...DEFAULT_PROJECTS_DISPLAY, ordering: 'Name' }))
+    act(() => result.current.resetDisplay())
+    expect(result.current.dataViewProps.sort).toEqual(expected)
+  })
+
   it('follows the shared display default the server confirms until the viewer changes the display', () => {
     const storageKey = `follow-default-${Math.random()}`
     const cached: ProjectsDisplaySettings = { ...DEFAULT_PROJECTS_DISPLAY, layout: 'list' }
@@ -166,6 +178,14 @@ describe('project label groupings', () => {
       ['', 'Plain', ['one']], ['Size', 'Small', ['two']], ['Stage', 'Alpha', ['one']], ['Stage', 'Beta', ['two']], ['', 'No label', ['three']],
     ])
     expect(groups({ grouping: 'Label', layout: 'board' })[0].name).toBe('No label')
+  })
+
+  it('keeps a real No label subgroup under another label', () => {
+    const renamed = new Map(labels)
+    renamed.set('small', { ...labels.get('small')!, name: 'No label' })
+    const display = state({ grouping: 'Label group', subGrouping: 'Label group', layout: 'list', labelGroupId: 'stage', subLabelGroupId: 'size', showEmptyGroups: false })
+    const result = groupProjectsForView(projects, display, statuses, undefined, { ...context, labels: renamed })
+    expect(result.find(group => group.name === 'Beta')?.subgroups?.[0].name).toBe('No label')
   })
 
   it('groups by the chosen label group, keeping the group name before each label', () => {

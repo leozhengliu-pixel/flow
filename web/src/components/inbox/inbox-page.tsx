@@ -191,7 +191,7 @@ export function InboxPage(props: InboxPageProps) {
         <div className="flow-inbox-mutation-error" role="alert">
           <span>{mutationError}</span>
           {controller.error ? <button type="button" onClick={() => void controller.retry()}>Retry</button> : null}
-          <button type="button" aria-label="Dismiss error" onClick={() => { controller.dismissError(); setPageError(null) }}>×</button>
+          <button type="button" data-dismiss-error="" aria-label="Dismiss error" onClick={() => { controller.dismissError(); setPageError(null) }}>×</button>
         </div>
       ) : null}
     </div>

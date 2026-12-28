@@ -82,6 +82,14 @@ describe('AddProjectMenu', () => {
   })
 })
 
+it('renders the new project shortcut in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><AddProjectMenu initiative={initiative} projects={[]} onCreateNew={vi.fn()} onUpdate={vi.fn()}/></I18nProvider>)
+  await userEvent.setup().click(screen.getByRole('button', { name: '添加项目' }))
+  expect(screen.getByText('N 然后 P')).toBeVisible()
+})
+
 it('keeps the sub-initiative draft on Escape before priority search takes focus', async () => {
   const user = userEvent.setup()
   renderMenu()
