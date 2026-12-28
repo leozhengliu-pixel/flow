@@ -16,6 +16,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After Tab, Enter activates the focused filter or menu option. Arrow keys still let you choose a different row.
 - Enter activates the focused Create button in property menus and label groups even when search results remain.
 - After the last matching label disappears, Tab to Create and press Enter to create the workspace label.
+- Cycle lists redraw fewer rows and closed menus as teammates edit issues on desktop and phone.
+- Assigned keeps unchanged rows in place when teammates edit other issues.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
 - Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
 - Each failed comment keeps its own Retry action while you send other comments.
@@ -29,6 +31,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Document Owner menus offer active members and keep the current owner visible for removal.
 - Document sharing and inline mentions respect workspace suspensions when opening a document directly.
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
+- Saved views and other paged issue lists reuse unchanged visible rows during live refreshes.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
 - Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.
 - Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.

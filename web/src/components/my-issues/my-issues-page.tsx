@@ -82,13 +82,15 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const sourceIssues = useMemo(() => data.issueCollectionPaged ? pagedIssues : issuesForView(data, projectedView), [data, projectedView, pagedIssues])
   const sourceIssueIds = useMemo(() => new Set(sourceIssues.map(issue => issue.id)), [sourceIssues])
   const hierarchyIssues = useMemo(() => data.issueCollectionPaged ? sourceIssues : issuesWithHierarchyContext(sourceIssues, data.issues), [data.issueCollectionPaged, data.issues, sourceIssues])
-  const pagedRows = useMemo(() => createExplorerRowCache((issue, hierarchy, current) => toRow(issue, workspaceSlug, current, true, hierarchy)), [workspaceSlug])
+  const pagedRows = useMemo(() => createMyIssuesRowCache(workspaceSlug), [workspaceSlug])
+  const scopedRows = useMemo(() => createMyIssuesRowCache(workspaceSlug), [workspaceSlug])
   const initialGroups = useMemo(() => groupIssues(hierarchyIssues, workspaceSlug, data, sourceIssueIds,
     data.issueCollectionPaged ? pagedRows(hierarchyIssues, data) : undefined), [data, hierarchyIssues, pagedRows, sourceIssueIds, workspaceSlug])
   const groupsForIssues = useCallback((issues: Issue[], hierarchy: Issue[], showTree: boolean) => {
     const rows = showTree ? issuesWithHierarchyContext(issues, hierarchy) : issues
-    return groupIssues(rows, workspaceSlug, { ...data, issues: hierarchy }, new Set(issues.map(issue => issue.id)))
-  }, [workspaceSlug, data])
+    const snapshot = { ...data, issues: hierarchy }
+    return groupIssues(rows, workspaceSlug, snapshot, new Set(issues.map(issue => issue.id)), scopedRows(rows, snapshot))
+  }, [workspaceSlug, data, scopedRows])
   const pagedDisplay = useMemo(() => data.issueCollectionPaged ? { data, groupsForIssues } : undefined, [data, groupsForIssues])
   const groupingContext = useMemo(() => ({ data }), [data])
   const desktop = useDesktopLayout()
@@ -472,12 +474,18 @@ function issuesWithHierarchyContext(primary: Issue[], issues: Issue[]) {
   return issues.filter(issue=>included.has(issue.id)&&!issue.archivedAt)
 }
 
+function createMyIssuesRowCache(workspaceSlug: string) {
+  return createExplorerRowCache((issue, hierarchy, current) => toRow(issue, workspaceSlug, current, true, hierarchy))
+}
+
 function groupIssues(issues: Issue[], workspaceSlug: string, data: BootstrapData, viewMatches: ReadonlySet<string>, projected?: MyIssuesRowData[]): MyIssuesGroupData[] {
   const groups = new Map<string, MyIssuesGroupData>()
   for (const [index, issue] of issues.entries()) {
     const id = issue.state.type === 'started' ? 'other-active' : issue.state.id
     const group = groups.get(id) ?? { id, label: issue.state.type === 'started' ? 'Other active' : issue.state.name, translatableLabel: issue.state.type === 'started' || undefined, stateType: issue.state.type, state: issue.state, createContext: issue.state.type === 'started' ? undefined : { stateId: issue.state.id }, issues: [] }
-    group.issues.push(projected?.[index] ?? toRow(issue, workspaceSlug, data, viewMatches.has(issue.id))); groups.set(id, group)
+    const row = projected?.[index] ?? toRow(issue, workspaceSlug, data)
+    group.issues.push(viewMatches.has(issue.id) ? row : { ...row, viewMatch: false })
+    groups.set(id, group)
   }
   return [...groups.values()]
 }

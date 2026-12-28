@@ -1,3 +1,4 @@
+import { sameIssueReply } from './issue-explorer-model'
 import { issueIndex } from './issue-index'
 import type { Issue } from '@/types/flow'
 import { boundedIssueSequence } from '@/lib/navigation-context'
@@ -97,7 +98,7 @@ export class PagedIssueCache {
   }
   /** A cached page without marking it as recently used. */
   peek(group: string, page: number) { return this.pages.get(this.key(group, page)) }
-  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = [], staleKeys?: Set<string>) {
+  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = [], staleKeys?: Set<string>, mountedIds?: ReadonlySet<string>) {
     if (removed?.size) {
       const keep = (issue: Issue) => !removed.has(issue.id)
       value = { ...value, items: value.items.filter(keep), related: value.related?.filter(keep) }
@@ -140,7 +141,14 @@ export class PagedIssueCache {
       this.bytes += size - (this.sizes.get(id) ?? 0)
       this.sizes.set(id, size)
     }
-    value = { ...value, items: value.items.map(row), related: value.related?.map(row) }
+    // Only mounted rows can skip a render. Keep the incoming order and all related records.
+    const previous = mountedIds?.size ? this.pages.get(key)?.items : undefined
+    const items = value.items.map((issue, index) => {
+      const next = row(issue)
+      const old = previous?.[index]
+      return old && mountedIds?.has(issue.id) && sameIssueReply(old, next) ? old : next
+    })
+    value = { ...value, items, related: value.related?.map(row) }
     const size = blockBytes(value)
     this.drop(key)
     this.sizes.set(key, size); this.bytes += size
