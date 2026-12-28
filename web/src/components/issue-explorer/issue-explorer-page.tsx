@@ -627,11 +627,12 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         }
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
+        const visit = editVisit.current
         const destination = target ?? initialSaveTarget
         const origin = window.location.pathname
         setPendingView({ name, ...visual })
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
-        if (generation !== refreshGeneration.current) return
+        if (visit !== editVisit.current || generation !== refreshGeneration.current) return
         const insightKey = `flow:saved-view:${insightsView.id}:insights`
         if (draftInsights && ClientStorage.getString(insightKey) === JSON.stringify(draftInsights)) removeValue(insightKey)
         if (onNavigateSavedView && window.location.pathname === origin) {

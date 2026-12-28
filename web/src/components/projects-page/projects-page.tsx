@@ -850,8 +850,10 @@ export function ProjectsPage({
         await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
+        const visit = editVisit.current
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
+        if (visit !== editVisit.current) return
         removeDraftFilters(draftFiltersKey)
         onNavigateSavedView?.(created)
       }

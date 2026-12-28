@@ -8,7 +8,7 @@ import { toast } from '@/lib/toast'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
-import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
+import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath, workspaceViewsNewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
@@ -170,6 +170,53 @@ describe('editing a saved view', () => {
       expect(update).toHaveBeenCalledExactlyOnceWith('view-1', {
         display: { ordering, [direction]: 'desc', properties, showEmptyGroups: true },
       })
+    })
+
+    it.each([false, true])('opens the created view only in the submitting editor visit, left %s', async left => {
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource })
+      const projects = resource === 'projects'
+      const path = projects ? projectsSavedViewPath : workspaceSavedViewPath
+      const newView = workspaceViewsNewPath(data.workspace.urlKey, resource)
+      const next = projects ? path(data.workspace.urlKey, savedView.id) + '/edit' : newView
+      const created = { ...savedView, id: 'created', name: 'First' }
+      const key = 'flow:projects:draft-filters:workspace:workspace'
+      onTestFinished(() => sessionStorage.removeItem(key))
+      let release!: (view: SavedView) => void
+      const create = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+      function RoutedView() {
+        const { pathname } = useLocation()
+        const navigate = useNavigate()
+        if (pathname === '/') return <Link to={next}>Next draft</Link>
+        if (pathname === path(data.workspace.urlKey, created.id)) return <h1>Created view</h1>
+        const props = {
+          creatingView: pathname === newView, editingView: pathname !== newView, savedView: pathname === newView ? undefined : savedView,
+          onCreateSavedView: create, onNavigateSavedView: (view: SavedView) => void navigate(path(data.workspace.urlKey, view.id)),
+        }
+        return <><Link to="/">Leave editor</Link>{projects ? <I18nProvider>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data}
+            onNavigateAllViews={() => void navigate('/')} {...props}/>
+        </I18nProvider> : page(data, props)}</>
+      }
+      render(<MemoryRouter initialEntries={[newView]}><RoutedView/></MemoryRouter>)
+      await user.type(screen.getByLabelText('View name'), 'First')
+      await user.click(screen.getByRole('button', { name: 'Create view' }))
+      expect(create).toHaveBeenCalledOnce()
+      if (left) {
+        await user.click(projects ? screen.getByRole('button', { name: 'Cancel' }) : screen.getByText('Leave editor'))
+        await user.click(screen.getByText('Next draft'))
+        const name = screen.getByLabelText('View name')
+        await user.clear(name)
+        await user.type(name, 'Second')
+        if (projects) sessionStorage.setItem(key, '[]')
+      }
+      await act(async () => release(created))
+      if (!left) expect(await screen.findByRole('heading', { name: 'Created view' })).toBeVisible()
+      else {
+        expect(screen.getByLabelText('View name')).toHaveValue('Second')
+        expect(screen.getByLabelText('View name')).toHaveFocus()
+        if (projects) expect(sessionStorage.getItem(key)).toBe('[]')
+      }
     })
 
     it.each(['view-2', 'view-1'])('keeps the new editor on %s focused when a previous save completes', async next => {
