@@ -130,3 +130,39 @@ it('keeps a later edit when a submitted clear is acknowledged', async () => {
   rerender(page({}))
   expect(group).toHaveValue('Later')
 })
+
+it.each(['padded', 'partial', 'untouched'])('reconciles only the matching team group during refresh (%s)', async kind => {
+  vi.mocked(listSCIMTokens).mockResolvedValue([])
+  const data = makeBootstrap({ identityProviders: [provider] })
+  const first = data.teams[0]
+  const teams = [first, { ...first, id: 'second', name: 'Second' }]
+  const settings = (a: string, b: string) => ({ ...data.workspaceSettings, scimTeamGroupMapping: { [first.id]: a, second: b } })
+  const page = (a: string, b: string) => <I18nProvider><IdentityProviderSettingsPage
+    data={{ ...data, teams, workspaceSettings: settings(a, b) }} providerId="idp" onReload={vi.fn()} onBack={vi.fn()}/></I18nProvider>
+  const { rerender } = render(page('A', 'B'))
+  const group = (name: string) => screen.getByLabelText('IdP group for ' + name)
+  const edit = (name: string, value: string) => fireEvent.change(group(name), { target: { value } })
+  const submit = () => fireEvent.click(screen.getByText('Save team groups'))
+  const a = kind === 'padded' ? 'A' : 'Updated'
+  const b = kind === 'untouched' ? 'B' : 'New'
+  let finish!: () => void
+  const save = vi.mocked(updateWorkspacePreferences)
+  save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(settings(a, b)) }))
+    .mockResolvedValueOnce(settings('Again', 'Peer'))
+  edit(first.name, ' ' + a + ' ')
+  if (kind !== 'untouched') edit('Second', ' New ')
+  submit()
+  rerender(kind === 'untouched' ? page('A', 'Peer') : page(a, 'B'))
+  if (kind === 'partial') rerender(page('First peer', 'B'))
+  await act(async () => finish())
+  if (kind === 'partial') expect(group(first.name)).toHaveValue('First peer')
+  expect.soft(group('Second')).toHaveValue(kind === 'untouched' ? 'Peer' : 'New')
+  if (kind !== 'untouched') {
+    rerender(page(a, b))
+    rerender(page(a, 'Peer'))
+  }
+  expect.soft(group('Second')).toHaveValue('Peer')
+  edit(first.name, 'Again')
+  await act(async () => { submit() })
+  expect(save).toHaveBeenNthCalledWith(2, { scimTeamGroupMapping: { [first.id]: 'Again' } })
+})

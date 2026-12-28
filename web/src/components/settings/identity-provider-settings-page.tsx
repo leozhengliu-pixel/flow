@@ -83,19 +83,21 @@ export function IdentityProviderSettingsPage({
   const scope = JSON.stringify([data.workspace.id, data.viewer.id, provider?.id])
   type Groups = Record<string, string>
   type Mapping = 'scimRoleGroups' | 'scimTeamGroupMapping'
-  const [sent, setSent] = useState<Partial<Record<Mapping, Groups>>>({})
-  const latest = useLatestRef({ scope, sent })
+  type Pending = Record<string, { value: string }>
+  const [sent, setSent] = useState<Partial<Record<Mapping, Pending>>>({})
+  const latest = useLatestRef(sent)
   useResetOnChange([scope, data.workspaceSettings], () => setSettings(data.workspaceSettings))
   const [previous, setPrevious] = useState({ scope, settings })
   useResetOnChange([scope, settings, data.teams], () => {
-    const remaining = { ...sent }
+    const remaining: Record<Mapping, Pending> = { scimRoleGroups: {}, scimTeamGroupMapping: {} }
     const merge = (field: Mapping, keys: string[], draft: Groups) =>
       Object.fromEntries(keys.map(key => {
         const old = previous.settings[field]?.[key], fresh = settings[field]?.[key]
         const submitted = sent[field]?.[key]
-        const acknowledged = submitted !== undefined && submitted.trim() === (fresh ?? '')
-        if (acknowledged) delete remaining[field]
-        const keep = acknowledged ? draft[key] !== submitted : draft[key] !== (old ?? '') && !(old !== undefined && fresh === undefined)
+        const acknowledged = submitted?.value.trim() === (fresh ?? '')
+        const removed = old !== undefined && fresh === undefined
+        if (submitted && !acknowledged && !removed) remaining[field][key] = submitted
+        const keep = acknowledged ? draft[key] !== submitted.value : !removed && draft[key] !== (old ?? '')
         return [key, previous.scope === scope && keep && key in draft ? draft[key] : fresh ?? '']
       }))
     setRoleGroups(merge('scimRoleGroups', Object.keys(roleGroups), roleGroups))
@@ -132,56 +134,39 @@ export function IdentityProviderSettingsPage({
   const activeTokens = tokens.filter((token) => !token.revokedAt);
   const scimBaseURL = `${window.location.origin}/scim/v2/${encodeURIComponent(data.workspace.urlKey)}`;
 
-  const saveSettings = async (next: Partial<WorkspaceSettings>, message: string) => {
-    setSettings({ ...settings, ...next });
+  const runChange = async <T,>(action: () => Promise<T>, message: string, fallback = 'Could not save settings') => {
     try {
-      await updateWorkspacePreferences(next);
-      refreshAfterConfirmedWrite(onReload);
-      toast.success(message);
+      const saved = await action()
+      refreshAfterConfirmedWrite(onReload)
+      toast.success(message)
+      return saved
     } catch (error) {
-      setSettings(data.workspaceSettings);
-      toast.error(
-        error instanceof Error ? error.message : "Could not save settings",
-      );
+      toast.error(error instanceof Error ? error.message : fallback)
     }
-  };
-
+  }
+  const saveSettings = async (next: Partial<WorkspaceSettings>, message: string) => {
+    setSettings({ ...settings, ...next })
+    if (!await runChange(() => updateWorkspacePreferences(next), message)) setSettings(data.workspaceSettings)
+  }
   const saveGroups = async (field: Mapping, draft: Groups, message: string) => {
     const edits = Object.entries(draft).filter(([key, value]) => value !== (settings[field]?.[key] ?? ''))
     if (!edits.length) return
-    const submitted = Object.fromEntries(edits)
+    const submitted = Object.fromEntries(edits.map(([key, value]) => [key, { value }]))
     setSent(current => ({ ...current, [field]: submitted }))
-    try {
-      const saved = await updateWorkspacePreferences({ [field]: Object.fromEntries(edits.map(([key, value]) => [key, value.trim()])) })
-      if (latest.current.scope !== scope || latest.current.sent[field] !== submitted) return
-      setSettings(current => ({ ...current, [field]: saved[field] }))
-      refreshAfterConfirmedWrite(onReload)
-      toast.success(message)
-    } catch (error) {
-      setSent(current => current[field] === submitted ? { ...current, [field]: undefined } : current)
-      toast.error(error instanceof Error ? error.message : "Could not save settings")
-    }
+    const changes = Object.fromEntries(edits.map(([key, value]) => [key, value.trim()]))
+    const saved = await runChange(() => updateWorkspacePreferences({ [field]: changes }), message)
+    const pending = edits.filter(([key]) => latest.current[field]?.[key] === submitted[key])
+    if (!pending.length) return
+    if (!saved) return setSent(current => ({ ...current, [field]: undefined }))
+    const patch = Object.fromEntries(pending.map(([key]) => [key, saved[field]?.[key]]))
+    setSettings(current => ({ ...current, [field]: { ...current[field], ...patch } }))
   }
 
-  const mutateProvider = async (
-    action: () => Promise<unknown>,
-    message: string,
-  ) => {
-    setBusy(provider.id);
-    try {
-      await action();
-      refreshAfterConfirmedWrite(onReload);
-      toast.success(message);
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Identity provider operation failed",
-      );
-    } finally {
-      setBusy("");
-    }
-  };
+  const mutateProvider = async (action: () => Promise<unknown>, message: string) => {
+    setBusy(provider.id)
+    await runChange(action, message, 'Identity provider operation failed')
+    setBusy('')
+  }
 
   return (
     <div className="identity-provider-page">

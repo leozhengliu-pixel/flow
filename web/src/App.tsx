@@ -5340,9 +5340,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     window.addEventListener('flow:user-settings-updated',sync);
     const syncWorkspace = (event: Event) => {
-      const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:BootstrapData['workspaceSettings']}>).detail;
+      type GroupPatch = { field: 'scimRoleGroups' | 'scimTeamGroupMapping'; keys: string[] };
+      const { workspaceKey, settings, groups } = (event as CustomEvent<{ workspaceKey: string; settings: BootstrapData['workspaceSettings']; groups?: GroupPatch }>).detail;
       if (dataRef.current?.workspace.urlKey === workspaceKey) settingsAnswer.current.workspace++;
-      dispatchData(current => current?.workspace.urlKey === workspaceKey ? { ...current, workspaceSettings: settings } : current);
+      dispatchData(current => {
+        if (current?.workspace.urlKey !== workspaceKey) return current;
+        if (!groups) return { ...current, workspaceSettings: settings };
+        const { field, keys } = groups, map = { ...current.workspaceSettings[field] };
+        for (const key of keys) {
+          if (settings[field]?.[key]) map[key] = settings[field][key];
+          else delete map[key];
+        }
+        return { ...current, workspaceSettings: { ...current.workspaceSettings, [field]: map } };
+      });
     };
     window.addEventListener('flow:workspace-preferences-updated',syncWorkspace);
     return () => { window.removeEventListener('flow:user-settings-updated',sync); window.removeEventListener('flow:workspace-preferences-updated',syncWorkspace); };
