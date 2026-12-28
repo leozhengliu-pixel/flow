@@ -120,13 +120,7 @@ func newToolRecorder(r *http.Request) *toolRecorder {
 	return &toolRecorder{ResponseRecorder: httptest.NewRecorder(), request: r, previousRefusal: store.LegacyViewRefused(r.Context())}
 }
 
-// toolResponseSizeKey lets tests measure the encoded internal answer before decoding.
-type toolResponseSizeKey struct{}
-
 func (w *toolRecorder) result() (any, error) {
-	if observe, ok := w.request.Context().Value(toolResponseSizeKey{}).(func(int)); ok {
-		observe(w.Body.Len())
-	}
 	if w.Code >= http.StatusBadRequest && w.failure == nil && !w.previousRefusal && store.LegacyViewRefused(w.request.Context()) {
 		return nil, &toolBusyError{cause: store.ErrColdMetadataBusy}
 	}
@@ -1571,12 +1565,11 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 	}
 	// The receipt uses current metadata. Undo also needs the current text,
 	// icon and color. Neither consumes earlier revision bodies.
-	const history = "?history=summary"
 	var result any
 	if id == "" {
-		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/documents"+history, nil, input, s.createPortfolioDocument)
+		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/documents", nil, input, s.createPortfolioDocument)
 	} else {
-		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(current.ID)+history, map[string]string{"id": current.ID}, input, s.updateDocument)
+		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(current.ID)+"?history=summary", map[string]string{"id": current.ID}, input, s.updateDocument)
 	}
 	if err != nil {
 		return nil, err

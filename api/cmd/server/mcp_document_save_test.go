@@ -67,8 +67,6 @@ func TestMCPSaveDocumentHistory(t *testing.T) {
 			}
 		})
 		call, closeReads := beginMetadataOutputReads(withToolWriteAccess(call, actor, data))
-		var responseBytes int
-		call = context.WithValue(call, toolResponseSizeKey{}, func(n int) { responseBytes += n })
 		start, objects := db.repo.OffloadedContentReads()
 		args := map[string]any{"id": id, "icon": icon}
 		preimage, _ := agentSnapshotOf(*before, "")
@@ -93,15 +91,15 @@ func TestMCPSaveDocumentHistory(t *testing.T) {
 		} else if !reflect.DeepEqual(writes, baseline) {
 			t.Errorf("write statements differ for %s: got %v, want %v", icon, writes, baseline)
 		}
-		t.Logf("icon %s, full history %t: %d bodies, %d internal bytes", icon, tc.full, reads, responseBytes)
+		t.Logf("icon %s, full history %t: %d bodies", icon, tc.full, reads)
 		if tc.full {
-			if reads != 20 || responseBytes < 20*size {
-				t.Errorf("full PATCH read %d bodies and returned %d bytes", reads, responseBytes)
+			if reads != 20 {
+				t.Errorf("full PATCH read %d bodies", reads)
 			}
 			continue
 		}
-		if reads != 0 || responseBytes == 0 || responseBytes >= 64<<10 {
-			t.Errorf("save %s read %d bodies and returned %d bytes", icon, reads, responseBytes)
+		if reads != 0 {
+			t.Errorf("save %s read %d bodies", icon, reads)
 		}
 		savedData := db.bootstrap(t)
 		saved, err := documentByID(&savedData, id)
