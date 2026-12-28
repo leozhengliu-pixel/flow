@@ -3,6 +3,10 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import { Fragment, useContext } from "react";
 import { createPortal } from "react-dom";
 
+import { UNSAFE_DataRouterContext } from "react-router-dom";
+import { confirmAction } from "@/components/ui/action-dialog-service";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
+import { useI18n } from "@/i18n/i18n";
 import { SettingsReadOnlyCrumbSlot } from "./settings-read-only-context";
 import type {
   KeyboardEventHandler,
@@ -18,6 +22,16 @@ import { isPeopleProperty } from '@/lib/people'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import "./settings-select.css";
+
+export function UnsavedSettings() {
+  return useContext(UNSAFE_DataRouterContext) ? <ConfirmSettingsNavigation /> : null;
+}
+
+function ConfirmSettingsNavigation() {
+  const { t } = useI18n();
+  useUnsavedNavigation(true, () => confirmAction(t("Discard changes?"), { confirmLabel: t("Discard"), danger: true }));
+  return null;
+}
 
 export function SettingsPageTitle({
   action,

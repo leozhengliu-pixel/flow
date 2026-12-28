@@ -103,6 +103,7 @@ import { TeamIcon } from "@/components/issue/issue-icons";
 import { GridLoader } from '@/components/ui/grid-loader'
 import {
   SettingsPageTitle,
+  UnsavedSettings,
   SettingsRow,
   SettingsGroup,
   SettingsSection,
@@ -1172,6 +1173,7 @@ function Profile({ data, onReload, onBack, p }: PersonalProps) {
       </PersonalSection>
       {dirty && (
         <div className="personal-save-bar">
+          {!busy && <UnsavedSettings />}
           <Action
             onClick={() => {
               setDisplayName(data.viewer.displayName);

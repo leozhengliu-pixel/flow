@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom'
+import { EditorShell } from './mention-field-shell'
+import * as navigationDialogs from '@/components/ui/action-dialog-service'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -184,4 +187,16 @@ describe('team default favorites settings', () => {
     expect(screen.getByRole('button', { name: '添加收藏' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /资源/ })).toBeInTheDocument()
   })
+})
+
+it('keeps unsaved changes on canceled navigation', async () => {
+  const confirm = vi.spyOn(navigationDialogs, 'confirmAction').mockResolvedValue(false)
+  try {
+    render(<EditorShell data={data}><Link to="/other">Leave editor</Link><DefaultFavoritesSettings data={data} team={data.teams[0]} /></EditorShell>)
+    await screen.findByText('No default favorites configured.')
+    await addIssue()
+    await userEvent.click(screen.getByText('Leave editor'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(screen.getByText('Unsaved changes')).toBeVisible()
+  } finally { confirm.mockRestore() }
 })
