@@ -1,4 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { isOlderTimestamp } from "@/lib/updated-at";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   Check,
   ChevronRight,
@@ -370,7 +372,7 @@ export function ImportExportSettings({
           ))}
         </div>
       </section>
-      <MigrationAssistant data={data} onReload={onReload} />
+      <MigrationAssistant key={data.workspace.id} data={data} onReload={onReload} />
       <section className="settings-section">
         <h3>Export</h3>
         <p className="settings-section-description">
@@ -451,7 +453,7 @@ function MigrationAssistant({
   data: BootstrapData;
   onReload: () => Promise<void>;
 }) {
-  const [job, setJob] = useState<MigrationJob | undefined>(
+  const [job, selectJob] = useState<MigrationJob | undefined>(
     data.migrationJobs?.[0],
   );
   const [target, setTarget] = useState<"flow" | "linear">(
@@ -463,29 +465,40 @@ function MigrationAssistant({
   const [apiToken, setApiToken] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  // A newer migration job in the synced data replaces the one shown (adjusted while rendering).
+  const jobRef = useLatestRef(job);
+  const preview = useRef(0);
+  useEffect(() => () => { preview.current++; }, []);
+  const setJob = (next: MigrationJob) => selectJob(held => held?.id === next.id ? next : held);
+  const select = (value: MigrationJob) => {
+    selectJob(value);
+    setTarget(value.target);
+    setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+    setApiToken("");
+  };
   const latestJob = data.migrationJobs?.[0];
-  if (latestJob && latestJob.id !== job?.id) {
-    setJob(latestJob);
-    setTarget(latestJob.target);
-    setTargetTeamId(latestJob.targetTeamId ?? data.teams[0]?.id ?? "");
+  const [seenId, setSeenId] = useState(latestJob?.id);
+  if (latestJob && latestJob.id !== seenId) {
+    setSeenId(latestJob.id);
+    if (latestJob.id !== job?.id && !isOlderTimestamp(latestJob.createdAt, job?.createdAt)) select(latestJob);
   }
   const upload = async (file?: File) => {
     if (!file) return;
+    const choice = ++preview.current;
     setBusy(true);
     try {
       const value = await previewMigration(file);
-      setJob(value);
-      setTarget(value.target);
-      setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+      if (choice !== preview.current || isOlderTimestamp(value.createdAt, jobRef.current?.createdAt)) return;
+      if (value.id !== jobRef.current?.id) select(value);
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
+      if (choice !== preview.current) return;
       toast.error(
         error instanceof Error
           ? error.message
           : "Could not read migration bundle",
       );
     } finally {
-      setBusy(false);
+      if (choice === preview.current) setBusy(false);
     }
   };
   const patchMapping = async (
@@ -526,6 +539,7 @@ function MigrationAssistant({
         targetTeamId,
         apiToken: target === "linear" ? apiToken : undefined,
       });
+      if (jobRef.current?.id !== job.id) return;
       setJob(updated);
       setApiToken("");
       refreshAfterConfirmedWrite(onReload);

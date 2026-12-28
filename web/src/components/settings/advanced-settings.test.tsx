@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/i18n/i18n";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
-import type { ImportJob } from "@/types/flow";
+import type { ImportJob, MigrationJob } from "@/types/flow";
 import { ImportExportSettings } from "./advanced-settings";
 
 const running: ImportJob = {
@@ -38,7 +38,7 @@ function openImports(importJobs = [running]) {
 function holdRequest() {
   let answer!: (response: Response) => void;
   request.mockReturnValueOnce(new Promise<Response>(resolve => { answer = resolve; }));
-  return (job: ImportJob) => act(async () => { answer(Response.json(job)); });
+  return (job: ImportJob | MigrationJob) => act(async () => { answer(Response.json(job)); });
 }
 
 it("keeps one request outstanding for ten ticks, then takes turns after each answer", async () => {
@@ -168,4 +168,70 @@ it.each([
   } finally {
     localStorage.removeItem("flow:locale");
   }
+});
+
+const first: MigrationJob = {
+  ...running, filename: "first.json", source: "flow", target: "flow", targetTeamId: "team-1",
+  status: "mapping", phase: "review", progress: 0, counts: {}, mappings: [],
+};
+const second = { ...first, id: "second", filename: "second.json", targetTeamId: "team-2", createdAt: "2026-12-01T00:01:00Z" };
+const third = { ...first, id: "third", filename: "third.json", createdAt: "2026-12-01T00:02:00Z" };
+
+function openMigration(head = first) {
+  const data = makeBootstrap({ importJobs: [], exportJobs: [] });
+  data.teams.push({ ...data.teams[0], id: "team-2", name: "Second team" });
+  const reload = vi.fn(async () => {});
+  const page = (migrationJobs: MigrationJob[], workspace = data.workspace) => (
+    <I18nProvider>
+      <ImportExportSettings data={{ ...data, workspace, migrationJobs }} onReload={reload} />
+    </I18nProvider>
+  );
+  const view = render(page([head]));
+  const choose = (job: MigrationJob) => fireEvent.change(view.container.querySelector('.migration-assistant input[type="file"]')!, {
+    target: { files: [new File(["{}"], job.filename)] },
+  });
+  return { ...view, reload, page, choose };
+}
+
+it("keeps the chosen migration and team through stale refreshes and accepts a newer job", async () => {
+  const { page, rerender, reload, choose } = openMigration();
+  const preview = holdRequest();
+  choose(second);
+  await preview(second);
+  rerender(page([{ ...first }]));
+  expect(screen.queryByText(second.filename)).toBeVisible();
+  expect(reload).toHaveBeenCalledOnce();
+  const execute = holdRequest();
+  fireEvent.click(screen.getByText("Start migration"));
+  expect(request.mock.calls[1][0]).toBe("/api/migrations/second/execute");
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ target: "flow", targetTeamId: "team-2" });
+  rerender(page([second, first]));
+  rerender(page([first]));
+  expect(screen.queryByText(second.filename)).toBeVisible();
+  rerender(page([third, second, first]));
+  await execute({ ...second, status: "completed" });
+  expect(screen.queryByText(third.filename)).toBeVisible();
+  expect(screen.getByLabelText("Target team")).toHaveTextContent("Test team");
+});
+
+it("ignores an earlier migration preview that answers last", async () => {
+  const { choose, reload } = openMigration();
+  const earlier = holdRequest();
+  choose(second);
+  const later = holdRequest();
+  choose(third);
+  await later(third);
+  await earlier(second);
+  expect(screen.queryByText(third.filename)).toBeVisible();
+  expect(reload).toHaveBeenCalledOnce();
+});
+
+it("leaves a new workspace empty when a migration preview answers for the last workspace", async () => {
+  const { choose, page, rerender, reload } = openMigration();
+  const preview = holdRequest();
+  choose(second);
+  rerender(page([], { ...makeBootstrap().workspace, id: "two", urlKey: "two" }));
+  await preview(second);
+  expect(screen.queryByText("Start migration")).toBeNull();
+  expect(reload).not.toHaveBeenCalled();
 });
