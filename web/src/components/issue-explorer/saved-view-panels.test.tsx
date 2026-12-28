@@ -86,6 +86,42 @@ it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and
   expect(read).toHaveBeenCalledTimes(reason === 'epoch rollback' ? 5 : 4)
 })
 
+it.each([500, 503, 403])('shows the fresh count and retries just the estimate after a %i with unchanged buckets', async status => {
+  vi.useFakeTimers()
+  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  let points = '5'
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async query => {
+    if (query.groupBy !== 'estimate') return { groups: [{ value: '', count: 7 }] }
+    if (!points) throw new ApiError('Estimate unavailable', status)
+    return { groups: [{ value: points, count: 7 }] }
+  })
+  const value = () => screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')
+  try {
+    const { rerender } = render(summaryWithEstimates())
+    await advance()
+    expect(value()).toHaveTextContent('35')
+    points = ''
+    if (status === 500) rerender(summaryWithEstimates('1', 'member', 1))
+    else act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: data.workspace.urlKey, issueId: 'other' },
+    })) })
+    await advance(310)
+    await advance(4000)
+    expect(value()).toHaveTextContent('7')
+    expect(value()?.querySelector('.estimate-icon')).toBeNull()
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    const attempts = read.mock.calls.length
+    expect(attempts).toBe(status === 503 ? 6 : 4)
+    points = '3'
+    fireEvent.click(retry)
+    await advance(180000)
+    expect(value()).toHaveTextContent('21')
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(read).toHaveBeenCalledTimes(attempts + 1)
+    expect(read.mock.calls.filter(([query]) => query.groupBy !== 'estimate')).toHaveLength(2)
+  } finally { vi.useRealTimers() }
+})
+
 it('uses complete server estimate buckets, including unestimated issues, for breakdown totals', async () => {
   const team = data.teams[0]
   const withEstimates = { ...data, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci', estimateCountUnestimated: true } } } as BootstrapData

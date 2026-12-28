@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Saved view summaries show the current issue count while estimates load and let you retry estimates separately.
 - Saved view summaries clear previous counts and estimates when access changes or an issue is removed.
 - On phones, Triage shows Try again when the queue fails to load and returns to the list when a linked issue is unavailable.
 - Saved view summaries hide counts while reconnecting and offer Retry if the read keeps failing.

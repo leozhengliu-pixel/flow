@@ -1,6 +1,6 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { readRefused, retryRead } from '@/lib/read-retry'
+import { retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useReducer, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -79,12 +79,15 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   }) : localItems).map(item => tab === 'assignee' && item.id ? { ...item, ...assigneeIdentity(item, users, rows, t('Unknown user')) } : item)
   const enabledTeams = (teams ?? []).filter(item => teamUsesEstimates(estimateSettingsFor(item.id)))
   const estimatesKey = queryKey && enabledTeams.length && remote.key === scope && remote.groups
-    ? JSON.stringify({ scope, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
-  const [remotePoints, setRemotePoints] = useState<{ key?: string; values?: Record<string, number> }>({})
-  useResetOnChange([scope], () => { setRemote({}); setRemotePoints({}) })
+    ? JSON.stringify({ scope, refresh: remote.refresh, revision: remote.revision, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
+  const [remotePoints, setRemotePoints] = useState<{ key?: string; values?: Record<string, number>; error?: boolean }>({})
+  const [pointsRetry, retryPoints] = useReducer((value: number) => value + 1, 0)
+  useResetOnChange([scope], () => setRemote({}))
+  useResetOnChange([remote, estimatesKey, pointsRetry], () => setRemotePoints({}))
   useEffect(() => {
     if (!estimatesKey || remote.refresh !== refresh || remote.revision !== summaryRevision) return
     const abort = new AbortController()
+    const failedPoints = () => { if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, error: true }) }
     const { query, groups, teams: estimateTeams } = JSON.parse(estimatesKey) as { query: IssueQueryInput; groups: { value: string; count: number }[]; teams: { id: string; settings: ReturnType<typeof estimateSettingsFor> }[] }
     // Aggregate the server's estimate buckets, not the bounded cache of loaded
     // issues. Sequential reads keep large breakdowns from flooding the API.
@@ -102,11 +105,9 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
         if (total !== undefined) values[group.value] = total
       }
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
-    }).catch(error => {
-      if (!abort.signal.aborted && readRefused(error)) setRemotePoints({})
-    })
+    }, failedPoints).catch(failedPoints)
     return () => abort.abort()
-  }, [estimatesKey, refresh, remote.refresh, remote.revision, summaryRevision, tab, workspaceKey])
+  }, [estimatesKey, pointsRetry, refresh, remote, summaryRevision, tab, workspaceKey])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name
   const tabLabel = t(tab === 'assignee' ? 'Assignees' : tab === 'labels' ? 'Labels' : tab === 'project' ? 'Projects' : 'Teams')
   return <aside aria-label={t('View sidebar')} className={inline ? `${styles.panel} ${styles.inline}${belowFilterBar ? ` ${styles.belowFilterBar}` : ''}` : styles.panel}>
@@ -133,6 +134,8 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
           return <button aria-label={`${label} ${item.count}`} className={styles.summaryItem} data-unassigned={tab === 'assignee' && !item.id ? '' : undefined} key={item.id} onClick={() => onSummaryItemSelect(tab, item.id, label, item.color)} type="button">
           <SummaryMark color={item.color} userId={item.id} kind={tab} name={label} avatarUrl={item.avatarUrl} unassigned={!item.id} inline={inline}/><span data-i18n-ignore>{label}</span><small>{t('See issues')}</small><b>{points !== undefined && <EstimateIcon size={14}/>}<span>{points !== undefined ? formatEstimatePoints(points) : item.count}</span></b>
         </button>}) : <div className={styles.empty}>{t('No matching data')}</div>}
+        {remotePoints.error && <div role="alert" className={styles.empty}><span>{t('Could not load estimates')}</span>
+          <button type="button" onClick={retryPoints}>{t('Retry')}</button></div>}
       </div>
     </section>
   </aside>
