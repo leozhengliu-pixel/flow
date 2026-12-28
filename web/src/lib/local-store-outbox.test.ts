@@ -706,6 +706,29 @@ it('drains an overlapping retained issue edit before a batch', async () => {
   } finally { tab.close() }
 })
 
+it('replays a label, subscription and its undo in click order after going offline and reopening', async () => {
+  const { tab, patch, pending } = fixture()
+  const inputs = [{ addedLabelIds: ['a'] }, { addedSubscriberIds: ['viewer'] }, { removedSubscriberIds: ['viewer'] }]
+  const signal = new AbortController().signal
+  patch.mockRejectedValue(new TypeError('Failed to fetch'))
+  tab.owner(true)
+  const writes = Promise.allSettled(inputs.map(input => sendIssueChoices(['issue'], input, scope.workspaceKey, scope, signal, vi.fn(), vi.fn())))
+  try {
+    await vi.advanceTimersByTimeAsync(500)
+    expect(pending.map(edit => edit.input)).toEqual(inputs)
+  } finally { tab.close() }
+  await writes
+  const ids = pending.map(edit => edit.id)
+  patch.mockReset().mockImplementation(async () => Response.json({ id: 'issue' }))
+  const reopened = connectLocalOutbox(scope, () => {}, () => {}, () => {})
+  try {
+    reopened.owner(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual(ids)
+    expect(pending).toEqual([])
+  } finally { reopened.close() }
+})
+
 it.each(['retry', 'offline'])('orders an overlapping label batch after the durable receipt (%s)', async mode => {
   const { tab, patch, events } = fixture()
   try {
