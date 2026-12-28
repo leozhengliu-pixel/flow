@@ -48,6 +48,7 @@ const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')]
 const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
+// The command menu imports route preloading through the workspace menu. Resolve it outside this mock.
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {

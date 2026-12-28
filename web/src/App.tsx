@@ -3538,12 +3538,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }),
       "Could not create document",
     );
-    setData((current) =>
-      current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
-        ? withCreatedDocument(current, document)
-        : current,
-    );
-    navigateTo(documentPath(data.workspace.urlKey, document));
+    startTransition(() => {
+      setData((current) =>
+        current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+          ? withCreatedDocument(current, document)
+          : current,
+      );
+      navigateTo(documentPath(data.workspace.urlKey, document));
+    });
   };
   const toggleSelectedRelease = async (releaseId: string) => {
     if (!selectedIssue) return;
@@ -6768,7 +6770,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onCreateReleasePipeline={() =>
             navigateTo(newReleasePipelinePath(data.workspace.urlKey))
           }
-          onOpenReleasePipeline={(pipeline) => {
+          onOpenReleasePipeline={(pipeline) => startTransition(() => {
             setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id && !current.releasePipelines.some(item => item.id === pipeline.id)
               ? { ...current, releasePipelines: [pipeline, ...current.releasePipelines] } : current);
             navigateTo(
@@ -6777,7 +6779,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 pipeline.slugId || pipeline.id,
               ),
             );
-          }}
+          })}
           onOpenIntegration={(provider) =>
             navigateTo(integrationSettingsPath(data.workspace.urlKey, provider))
           }
@@ -6989,14 +6991,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
     });
   };
-  const openProject = (project: Project) => {
+  const openProject = (project: Project, tab: "overview" | "issues" = "overview") => startTransition(() => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    navigateTo(projectPath(data.workspace.urlKey, project));
-  };
-  const openProjectIssues = (project: Project) => {
-    setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    navigateTo(projectPath(data.workspace.urlKey, project, "issues"));
-  };
+    navigateTo(projectPath(data.workspace.urlKey, project, tab));
+  });
+  const openProjectIssues = (project: Project) => openProject(project, "issues");
   const openInitiative = (
     initiative: Initiative,
     tab: import("@/lib/app-routes").InitiativeRouteTab = "overview",
