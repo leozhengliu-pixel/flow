@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -64,6 +65,54 @@ func candidateIDsByBranch(t *testing.T, s *SQLiteStore, q IssueRecordQuery, term
 	return ids
 }
 
+func checkCandidateBranches(t *testing.T, s *SQLiteStore, q IssueRecordQuery, words []string, query string, args []any) {
+	t.Helper()
+	const join = " JOIN issue_records vis"
+	visible := q.Access != nil && !q.Access.Admin
+	var branches, joins, matches int
+	group := false
+	for _, word := range normalizeSearchTerms(words) {
+		switch {
+		case s.dialect == "postgres" && utf8.RuneCountInString(word) >= 3:
+			group = true
+			continue
+		case s.dialect == "mysql" && utf8.RuneCountInString(word) >= 2:
+			matches++
+			phrase := mysqlBooleanPhrase(word)
+			if !slices.Contains(args, any(phrase)) {
+				t.Errorf("missing separate MATCH parameter for %q", word)
+			}
+			if !strings.HasPrefix(phrase, "+") {
+				group = true
+				branches++
+				continue
+			}
+		}
+		branches++
+		if visible {
+			joins++
+			hit, binds := s.issueTextSelection(q.Workspace, word)
+			branch, _ := s.issueTextVisibleSelection(q, hit, binds)
+			if !strings.Contains(query, branch) {
+				t.Errorf("missing branch visibility for %q", word)
+			}
+		}
+	}
+	if group {
+		if s.dialect == "postgres" {
+			branches++
+		}
+		if visible {
+			joins++
+		}
+	}
+	for part, want := range map[string]int{"FROM issue_search_documents s": branches, join: joins, "MATCH(s.content)": matches} {
+		if got := strings.Count(query, part); got != want {
+			t.Errorf("%q: %d occurrences of %q, want %d", words, got, part, want)
+		}
+	}
+}
+
 func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws, public := f.data.Workspace, f.data.Teams[0]
@@ -81,6 +130,8 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 		issue(3, private, "Kestrel"), issue(4, private, "Nimbus"),
 		issue(5, public, "Kestrel Nimbus"), issue(6, public, long),
 		issue(7, public, "literal!_%"), issue(8, public, "東京駅"),
+		issue(9, public, "中文搜索测试"), issue(10, public, `"+gold -silver" path\file`),
+		issue(11, public, "mint mint rose"), issue(12, public, "blue gold mint rose jade navy ruby gray"),
 	}
 	items[2].Permissions = []domain.IssuePermission{{ID: idgen.New("share-"), IssueID: items[2].ID, SubjectType: "user", SubjectID: f.data.Viewer.ID, Role: "viewer", CreatedAt: at, UpdatedAt: at}}
 	items[3].ParentID = &items[2].ID
@@ -103,11 +154,12 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 		t.Helper()
 		var got []string
 		var candidate string
+		var params []any
 		total, searches := 0, 0
-		ctx := WithSQLStatementObserver(t.Context(), func(sql string) {
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(sql string, args []any) {
 			total++
 			if strings.Contains(sql, "issue_search_documents") {
-				candidate = sql
+				candidate, params = sql, slices.Clone(args)
 				searches++
 			}
 		})
@@ -118,14 +170,10 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 		if err != nil || searches != 1 {
 			t.Fatalf("candidate statements=%d total=%d err=%v", searches, total, err)
 		}
-		if f.dialect != "sqlite" && q.Access != nil && !q.Access.Admin && strings.Count(candidate, "JOIN issue_records vis") != 1 {
-			t.Error("expected one visibility join across all text matches")
-		}
-		if slices.Equal(words, terms) {
-			match := map[string]string{"sqlite": "issue_search_fts MATCH", "mysql": "MATCH(s.content)", "postgres": "FROM issue_search_documents s"}[f.dialect]
-			if strings.Count(candidate, match) != 1 {
-				t.Errorf("expected one combined search for %s", f.dialect)
-			}
+		if f.dialect != "sqlite" {
+			checkCandidateBranches(t, f.SQLiteStore, q, words, candidate, params)
+		} else if slices.Equal(words, terms) && strings.Count(candidate, "issue_search_fts MATCH") != 1 {
+			t.Error("expected one combined trigram search")
 		}
 		want := candidateIDsByBranch(t, f.SQLiteStore, q, words, limit)
 		if !slices.Equal(got, want) {
@@ -232,6 +280,28 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 	title := member
 	title.Sort, title.Direction = "title", "asc"
 	read(t, title, []string{long, "Nimbus", "東京", "!", "!_%", `"absent"`}, 100)
+	read(t, member, []string{`""`, `" " ""`}, 100)
+	for _, tc := range []struct {
+		name  string
+		words []string
+	}{
+		{"common words", strings.Fields("blue gold mint rose jade navy ruby gray")},
+		{"Chinese", []string{"中文搜索", "测试", "搜索测试"}},
+		{"empty parts", []string{`""`, `" " ""`, "a b", "the", "中文搜索"}},
+		{"quoted operators", []string{`"+gold -silver"`, `"~gold*"`, "中文搜索"}},
+		{"backslash", []string{`path\file`, "中文搜索"}},
+		{"repeated", []string{"mint mint", "mint", "mint", " mint ", "MINT", "中文搜索"}},
+		{"mixed", []string{"中文搜索", "!", long, "東京", "mint", "中"}},
+		{"short only", []string{"中", "!"}},
+		{"required only", []string{long}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := read(t, member, tc.words, 100)
+			if len(got) == 0 {
+				t.Fatal("expected a visible match")
+			}
+		})
+	}
 	read(t, member, []string{"absentquartz", "absentzircon"}, 5)
 	all := member
 	all.Access = &IssueRecordAccess{Admin: true}
