@@ -370,7 +370,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
-		"project_directory_query.go": "1c9d08afb0e1646e034adb17753c1da0a97cd3d5add29171c00d4f9be3e11de5",
+		"project_directory_query.go": "80e88f0979e241dfc55522c713c5522f3939300cce297c3e55790a005cc061b3",
 		// Issue filters keep copied project headers and validate the lookup policy.
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
