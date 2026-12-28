@@ -84,17 +84,30 @@ async function openField(label: string) {
     expect(saves.at(-1)?.text).toBe(text)
     return saves.at(-1)!.reply
   }
-  const remote = async () => {
+  const remote = async (restore = false) => {
     const updatedAt = at(5)
-    const changed = { ...row, [field]: 'Teammate', updatedAt }
-    const entity = milestone ? { ...project, milestones: [changed], updatedAt } : changed
+    const marker = field === 'name' ? 'summary' : 'name'
+    const changed = { ...row, ...(!restore && { [field]: 'Teammate' }), updatedAt }
+    const entity = { ...(milestone ? { ...project, milestones: [changed], updatedAt } : changed), [marker]: 'Latest' }
     const event = { id: '10', type: initiative ? 'initiative.updated' : 'project.updated', actorId: teammate.id,
       aggregateId: parent.id, createdAt: updatedAt, payload: { entity } }
     stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>())
-    await waitFor(() => expect(read()).toBe('Teammate'))
+    await waitFor(() => expect(screen.getByLabelText((initiative ? 'Initiative ' : 'Project ') + marker)).toHaveValue('Latest'))
+    if (!restore) await waitFor(() => expect(read()).toBe('Teammate'))
   }
   return { save, read, error, remote, saves }
 }
+
+it.each(fields)('keeps a newer revision restoring the original %s', async label => {
+  const { save, read, remote, saves } = await openField(label)
+  const original = read()
+  const reply = await save('Alpha')
+  await remote(true)
+  expect(read()).toBe('Alpha')
+  await act(async () => reply())
+  expect(read()).toBe(original)
+  expect(saves).toHaveLength(1)
+})
 
 it.each(fields)('continues from the newest %s when replies arrive in reverse order', async label => {
   const { save, read, saves } = await openField(label)

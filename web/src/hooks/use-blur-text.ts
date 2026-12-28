@@ -1,22 +1,23 @@
 import { createContext, useContext, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { beginOverviewSave, discardOverviewRecovery, readOverviewRecovery } from '@/lib/issue-title-recovery'
 
-export const OverviewRecovery = createContext<string | undefined>(undefined)
+export const OverviewRecovery = createContext<{ scope?: string; updatedAt?: string }>({})
 type Field = HTMLInputElement | HTMLTextAreaElement
 type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
 
-/** A completed save can precede the record refresh. Show its text until the next server value. */
+/** A completed save can precede the record refresh. Show its text until the next server revision. */
 export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void, field?: string) {
-  const scope = useContext(OverviewRecovery)
+  const { scope, updatedAt } = useContext(OverviewRecovery)
   const key = scope && field ? 'overview:' + scope + ':' + field : undefined
   const [recovered, setRecovered] = useState(() => key && readOverviewRecovery(key))
   const raw = useRef(recovered)
   const revision = useRef(0)
   const refused = useRef(recovered === undefined ? undefined : 0)
   const pending = useRef<{ text: string; revision: number } | undefined>(undefined)
-  const [accepted, setAccepted] = useState<{ source: string; text: string }>()
-  if (accepted && accepted.source !== value) setAccepted(undefined)
-  const saved = accepted?.source === value ? accepted.text : value
+  const [accepted, setAccepted] = useState<{ source: string; updatedAt?: string; text: string }>()
+  const current = accepted?.source === value && accepted.updatedAt === updatedAt
+  if (accepted && !current) setAccepted(undefined)
+  const saved = current ? accepted.text : value
 
   const onChange = (text?: string) => {
     if (recovered !== undefined) setRecovered(undefined)
@@ -43,7 +44,7 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
       setRecovered(undefined)
       pending.current = undefined
       // Team writes return the accepted field before the directory refresh.
-      setAccepted({ source: value, text: typeof result === 'string' ? result : text })
+      setAccepted({ source: value, updatedAt, text: typeof result === 'string' ? result : text })
       if (revision.current === request.revision) raw.current = undefined
       setEdit?.(raw.current)
     }, () => {

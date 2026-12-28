@@ -92,7 +92,8 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const reloadComments = useCallback(async () => { await onReloadWorkspace?.() }, [onReloadWorkspace])
 
   const scope = issueData && JSON.stringify([issueData.viewer.id, issueData.workspace.id, 'project', project.id])
-  return <OverviewRecovery key={scope} value={scope}><TooltipProvider delayDuration={450} skipDelayDuration={400}><div className={`project-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={attachOverviewShell}>
+  const recovery = useMemo(() => ({ scope, updatedAt: project.updatedAt }), [scope, project.updatedAt])
+  return <OverviewRecovery key={scope} value={recovery}><TooltipProvider delayDuration={450} skipDelayDuration={400}><div className={`project-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={attachOverviewShell}>
     {outline.length > 1 && <ProjectOutlineRail items={outline}/>}
     <section className="project-overview__intro">
       <ViewIconPicker surface="page" color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void save(visual)} triggerClassName="project-overview__icon"/>
@@ -127,7 +128,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
 
     <section className="project-overview__milestones" id="project-overview-milestones">
       {(project.milestones?.length ?? 0) > 0 && <h3>Milestones</h3>}
-      <AnimatedMilestones items={project.milestones ?? []}>{milestone => <OverviewMilestone totals={issueSummary ? issueSummary.milestones[milestone.id] ?? {total:0, completed:0} : undefined} issues={projectIssues.filter(issue => issue.projectMilestoneId === milestone.id)} milestone={milestone} onConvert={async () => { await onConvertMilestone(project.id, milestone.id); toast.success(t('Milestone converted to project')) }} onDelete={() => onDeleteMilestone(project.id, milestone.id)} onMove={async targetProjectId => { await onMoveMilestone(project.id, milestone.id, targetProjectId); toast.success(t('Milestone moved')) }} onOpenIssues={() => onOpenMilestoneIssues(milestone.id)} onUpdate={input => onUpdateMilestone(project.id, milestone.id, input)} projects={projects.filter(item => item.id !== project.id && !item.archivedAt)}/>}</AnimatedMilestones>
+      <AnimatedMilestones items={project.milestones ?? []}>{milestone => <OverviewRecovery value={{ updatedAt: milestone.updatedAt }}><OverviewMilestone totals={issueSummary ? issueSummary.milestones[milestone.id] ?? {total:0, completed:0} : undefined} issues={projectIssues.filter(issue => issue.projectMilestoneId === milestone.id)} milestone={milestone} onConvert={async () => { await onConvertMilestone(project.id, milestone.id); toast.success(t('Milestone converted to project')) }} onDelete={() => onDeleteMilestone(project.id, milestone.id)} onMove={async targetProjectId => { await onMoveMilestone(project.id, milestone.id, targetProjectId); toast.success(t('Milestone moved')) }} onOpenIssues={() => onOpenMilestoneIssues(milestone.id)} onUpdate={input => onUpdateMilestone(project.id, milestone.id, input)} projects={projects.filter(item => item.id !== project.id && !item.archivedAt)}/></OverviewRecovery>}</AnimatedMilestones>
       {creatingMilestone && <OverviewMilestoneCreator
         onCancel={() => setCreatingMilestone(false)}
         onCreate={async input => { await onCreateMilestone(project.id, input); setCreatingMilestone(false) }}
