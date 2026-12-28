@@ -586,11 +586,11 @@ function restoreLabelFocus(row: Element, cancel = false) {
   })
 }
 
-function watchLabelTrigger(button: HTMLButtonElement | null) {
+function watchLabelTrigger(button: HTMLButtonElement | null, pendingEdit?: { current: boolean }) {
   if (!button) return
   return () => {
     const row = button.closest('.domain-labels-row')
-    if (row && (button.ariaExpanded === 'true' || row.querySelector('.is-editing'))) restoreLabelFocus(row)
+    if (row && (pendingEdit?.current || button.ariaExpanded === 'true' || row.querySelector('.is-editing'))) restoreLabelFocus(row)
   }
 }
 
@@ -621,9 +621,10 @@ function EditableDescription({ value, editing, archived, onEdit, onCancel, onSav
   return <button type="button" tabIndex={-1} className={`domain-label-description domain-label-description-button${value ? '' : ' is-empty'}`} disabled={archived} onClick={onEdit}>{value || t('Add label description…')}</button>
 }
 
-function MenuShell({ label, kind, children, onCloseAutoFocus }: { onCloseAutoFocus?: (event: Event) => void; label: string; kind: 'group'|'label'|'bulk'; children: ReactNode }) {
+function MenuShell({ label, kind, children, pendingEdit, onCloseAutoFocus }: { pendingEdit?: { current: boolean }; onCloseAutoFocus?: (event: Event) => void; label: string; kind: 'group'|'label'|'bulk'; children: ReactNode }) {
   const { locale } = useI18n()
-  return <DropdownMenu><DropdownMenuTrigger asChild><button ref={watchLabelTrigger} className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent onCloseAutoFocus={onCloseAutoFocus} data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
+  const watchTrigger = useStableCallback((button: HTMLButtonElement | null) => watchLabelTrigger(button, pendingEdit))
+  return <DropdownMenu><DropdownMenuTrigger asChild><button ref={watchTrigger} className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent onCloseAutoFocus={onCloseAutoFocus} data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
 }
 
 function GroupRowMenu({ group, workspaceSlug, resourceType, usage, canConvert, onEdit, onCreateLabel, onMoveToTeams, onArchive, onGroupType, onConvert, onDelete }: { group: LabelGroup; workspaceSlug: string; resourceType: LabelResourceType; usage: number; canConvert: boolean; onEdit: () => void; onCreateLabel?: () => void; onMoveToTeams?: () => Promise<void>; onArchive: () => Promise<void>; onGroupType: (multiSelect: boolean) => void; onConvert: () => void; onDelete: () => Promise<void> }) {
@@ -663,7 +664,7 @@ function LabelRowMenu({ label, groups, href, resourceType, onEdit, onGroup, onAr
   const canMoveToGroup = Boolean(label.groupId) || groupOptions.length > 0
   const move = async () => { if (!onMoveToTeams) return; setMoving(true); try { await onMoveToTeams(); setMoveOpen(false) } finally { setMoving(false) } }
   const viewLabel = resourceType === 'project' ? 'View labeled projects' : resourceType === 'initiative' ? 'View labeled initiatives' : 'View labeled issues'
-  return <><MenuShell kind="label" label={label.name} onCloseAutoFocus={finishClose}>{label.archivedAt ? <><DropdownMenuItem onSelect={onArchive}><MenuIcon name="restore"/><span>{t('Restore')}</span></DropdownMenuItem><DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem></> : <>
+  return <><MenuShell kind="label" label={label.name} pendingEdit={editOnClose} onCloseAutoFocus={finishClose}>{label.archivedAt ? <><DropdownMenuItem onSelect={onArchive}><MenuIcon name="restore"/><span>{t('Restore')}</span></DropdownMenuItem><DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem></> : <>
     <DropdownMenuItem onSelect={() => { editOnClose.current = true }}><MenuIcon name="edit"/><span>{t('Edit label name')}</span><MenuShortcut>E</MenuShortcut></DropdownMenuItem>
     {canMoveToGroup && <DropdownMenuSub><DropdownMenuSubTrigger><MenuIcon name="move"/><span>{t(label.groupId ? 'Change group' : 'Move to group…')}</span></DropdownMenuSubTrigger><DropdownMenuSubContent data-i18n-ignore className="domain-label-group-submenu" sideOffset={4}>{label.groupId && <DropdownMenuItem onSelect={() => void onGroup('')}><span>{t('Remove from group')}</span></DropdownMenuItem>}{label.groupId && groupOptions.length > 0 && <DropdownMenuSeparator/>}{groupOptions.map(group => <DropdownMenuItem key={group.id} onSelect={() => void onGroup(group.id)}><PaletteMark color={group.color}/><span>{group.name}</span></DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>}
     {onConvert && <DropdownMenuItem onSelect={() => void onConvert()}><MenuIcon name="group"/><span>{t('Convert to label group')}</span></DropdownMenuItem>}

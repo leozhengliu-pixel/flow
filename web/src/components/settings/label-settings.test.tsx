@@ -1,3 +1,4 @@
+import { simulateMenuExit } from '@/test/menu-exit'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -311,4 +312,22 @@ it.each(['cancel', 'editor removed', 'menu removed', 'blur'])('returns keyboard 
   await waitFor(() => expect(action === 'cancel' ? trigger : filter).toHaveFocus())
   if (action === 'cancel') expect(screen.getByLabelText('Bug')).toHaveValue('Bug')
   expect(updateWorkspaceLabel).not.toHaveBeenCalled()
+})
+
+it('returns to the filter if the label disappears during the rename handoff', async () => {
+  const styles = simulateMenuExit()
+  try {
+    const user = userEvent.setup()
+    const menu = (removed: boolean) => <I18nProvider><DomainLabelsSettings resourceType="issue" onReload={vi.fn()}
+      data={makeBootstrap({ labels: removed ? [] : [{ id: 'one', name: 'Red', color: '#333' }], labelGroups: [] })}/></I18nProvider>
+    const view = render(menu(false))
+    const trigger = screen.getByLabelText('Open Red menu')
+    await user.click(trigger)
+    const edit = await screen.findByText('Edit label name')
+    await user.click(edit)
+    expect(edit.closest('[role=menu]')).toHaveAttribute('data-state', 'closed')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    view.rerender(menu(true))
+    await waitFor(() => expect(screen.getByLabelText('Filter by name…')).toHaveFocus())
+  } finally { styles.mockRestore() }
 })
