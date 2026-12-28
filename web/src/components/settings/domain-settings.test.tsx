@@ -288,3 +288,19 @@ it.each([[80, 81], [81, 80]])('keeps label drafts and open menus from %i to %i r
   rerender(page(before))
   expect(menu).toBeVisible()
 })
+
+it.each(['name', 'description'])('keeps an unsaved label %s through a live refresh and cancels to the latest value', field => {
+  const settings = (value: string) => <I18nProvider><DomainLabelsSettings resourceType="project" onReload={vi.fn()} data={makeBootstrap({
+    labels: [{ id: 'one', name: value, description: value + ' details', color: '#aabbcc', scope: 'Workspace', resourceType: 'project' }], labelGroups: [],
+  })}/></I18nProvider>
+  const view = render(settings('First'))
+  if (field === 'name') fireEvent.click(screen.getByDisplayValue('First'))
+  else fireEvent.click(screen.getByText('First details'))
+  const editor = screen.getByRole('textbox', { name: /^Edit / })
+  fireEvent.change(editor, { target: { value: 'Unfinished' } })
+  view.rerender(settings('Updated'))
+  expect(editor).toHaveValue('Unfinished')
+  fireEvent.keyDown(editor, { key: 'Escape' })
+  expect(screen.getByDisplayValue('Updated')).toBeVisible()
+  expect(screen.getByText('Updated details')).toBeVisible()
+})

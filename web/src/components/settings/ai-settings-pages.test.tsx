@@ -278,3 +278,20 @@ describe('routes', () => {
     expect(parseAppRoute('/ws/settings/ai/constructor').kind).not.toBe('settings')
   })
 })
+
+it('keeps unsaved workspace guidance through a live refresh and follows later saves', async () => {
+  const page = (agentInstructions: string) => <MemoryRouter><I18nProvider>
+    <FeatureSettingsPage page="ai-agent" data={makeBootstrap({ workspaceSettings: { ...settings, agentInstructions }, viewerRole: 'admin' })} onCreateReleasePipeline={vi.fn()} onOpenReleasePipeline={vi.fn()} onOpenIntegration={vi.fn()} onReload={vi.fn()} />
+  </I18nProvider></MemoryRouter>
+  const view = render(page('Brief'))
+  const field = screen.getByRole('textbox', { name: 'Workspace guidance' })
+  const user = userEvent.setup()
+  await user.type(field, ' draft')
+  view.rerender(page('Changed elsewhere'))
+  expect(field).toHaveValue('Brief draft')
+  await user.tab()
+  expect(updateWorkspaceAgentGuidance).toHaveBeenCalledWith('Brief draft')
+  view.rerender(page('Brief draft'))
+  view.rerender(page('Later'))
+  expect(field).toHaveValue('Later')
+})

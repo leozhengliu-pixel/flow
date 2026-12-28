@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspace guidance, label names and descriptions keep your edits when someone else saves a change.
 - Team agent guidance keeps your unsaved edits and asks before leaving when someone else saves a change.
 - Cycle charts combine other people’s edits and refresh when the tab becomes visible.
 - Viewers stay present on an issue when its title changes.
