@@ -57,6 +57,42 @@ it('keeps the keyboard highlight through reordering and resets it for removal, s
   expect(active()).toHaveTextContent('Release Three')
 })
 
+it.each(['All pipelines…', 'Create new release'])('keeps the %s action highlighted on reorder and opens it on Enter', async action => {
+  const user = userEvent.setup()
+  const items = ['One', 'Two', 'Three'].map(id => ({ ...release(id, 'pipe-1'), issueIds: [] }))
+  const data = makeBootstrap({ issues: [issue], releasePipelines: [pipeline(1)] })
+  const menu = (releases: Release[]) => <MemoryRouter><I18nProvider>
+    <IssueReleasePicker data={{ ...data, releases }} issue={issue} grouped/>
+  </I18nProvider></MemoryRouter>
+  const { rerender } = render(menu(items))
+  await user.click(screen.getByRole('button', { name: 'Set release' }))
+  const input = screen.getByRole('searchbox')
+  if (action === 'Create new release') await user.keyboard('Rel')
+  await user.keyboard('{End}')
+  const option = screen.getByRole('option', { selected: true })
+  expect(option).toHaveTextContent(action)
+  rerender(menu([items[0], items[1], { ...items[2], updatedAt: '2026-10-01T00:00:00Z' }]))
+  expect(input).toHaveFocus()
+  expect(screen.getAllByRole('option')[0]).toHaveTextContent('Release Three')
+  expect(screen.getByRole('option', { selected: true })).toBe(option)
+  await user.keyboard('{Enter}')
+  expect(option).toHaveAttribute('aria-expanded', 'true')
+})
+
+it('navigates only rendered options when the pipeline action is unavailable', async () => {
+  const user = userEvent.setup()
+  setup([], [{ ...release('One', ''), issueIds: [] }])
+  await user.click(screen.getByRole('button', { name: 'Set release' }))
+  const input = screen.getByRole('searchbox')
+  await user.keyboard('{End}')
+  expect(input).toHaveAttribute('aria-activedescendant', 'One')
+  await user.keyboard('missing{ArrowDown}')
+  expect(screen.getByText('No matching releases')).toBeVisible()
+  expect(input).not.toHaveAttribute('aria-activedescendant')
+  await user.clear(input)
+  expect(input).toHaveAttribute('aria-activedescendant', 'One')
+})
+
 it('shows each release of a different pipeline on its own row with an open link', () => {
   setup([pipeline(1), pipeline(2)], [release('a', 'pipe-1'), release('b', 'pipe-2')])
   expect(document.querySelectorAll('.issue-release-pill')).toHaveLength(2)

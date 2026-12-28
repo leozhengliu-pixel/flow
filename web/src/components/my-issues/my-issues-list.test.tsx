@@ -56,7 +56,7 @@ it.each(['membership', 'epoch'])('keeps all status triggers and an open search t
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[data-property="status"]')]
     expect(buttons).toHaveLength(300)
     fireEvent.click(buttons[0])
-    const input = await screen.findByPlaceholderText('Change status...')
+    const input = await screen.findByPlaceholderText<HTMLInputElement>('Change status...')
     await waitFor(() => expect(input).toHaveFocus())
     fireEvent.change(input, { target: { value: 'in' } })
     menu.mockClear()

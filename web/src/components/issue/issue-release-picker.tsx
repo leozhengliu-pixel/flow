@@ -62,16 +62,16 @@ export function IssueReleasePicker({ data, issue, grouped = false, externalAncho
   const availableOptions = filtered.filter(item => !selected.includes(item.id))
   const defaultPipeline = pipelines.find(pipeline => recent.some(item => item.pipelineId === pipeline.id)) ?? pipelines[0]
   const canCreate = Boolean(normalizedQuery && defaultPipeline && !activeReleases.some(item => item.name.toLocaleLowerCase() === normalizedQuery))
-  const itemIds = [...selectedOptions.map(item => item.id), ...availableOptions.map(item => item.id), '__pipelines', ...(canCreate ? ['__create'] : [])]
+  const itemIds = [...selectedOptions.map(item => item.id), ...availableOptions.map(item => item.id), ...(pipelines.length ? ['__pipelines'] : []), ...(canCreate ? ['__create'] : [])]
   const firstItemId = itemIds[0] ?? ''
 
   // Keep the highlighted release through reordering within the same search.
   const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.sync?.authzEpoch, issue.team.id, issue.id])
   const [activeFor, setActiveFor] = useState({ scope, open, query, firstItemId })
   const reset = activeFor.scope !== scope || activeFor.open !== open || activeFor.query !== query
-  if (reset || activeFor.firstItemId !== firstItemId || (open && !itemIds.includes(activeId))) {
+  if (reset || activeFor.firstItemId !== firstItemId || (open && activeId && !itemIds.includes(activeId))) {
     setActiveFor({ scope, open, query, firstItemId })
-    if (open && (reset || !filtered.some(item => item.id === activeId))) setActiveId(firstItemId)
+    if (open && (reset || !itemIds.includes(activeId))) setActiveId(firstItemId)
   }
 
   const close = () => { setOpen(false); setQuery(''); setPipelinesOpen(false); setCreateOpen(false) }
