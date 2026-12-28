@@ -181,6 +181,7 @@ paths['/api/workflow-runs/{runId}/retry'].post.responses = {
   503: unavailable, default: errorResponse,
 }
 paths['/api/notifications'].get.parameters = [{ name: 'skipUnreadCount', in: 'query', description: 'On a cursor page, omit unreadCount when true. Defaults to false.', schema: { type: 'boolean', default: false } }]
+paths['/api/notifications'].get.parameters.unshift({ name: 'cursor', in: 'query', description: 'Pass the previous page’s nextCursor to load the next page.', schema: { type: 'string' } })
 paths['/api/notifications'].get.responses = {
   200: { description: 'Notification page.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {

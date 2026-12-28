@@ -21,8 +21,8 @@ node scripts/generate-openapi.mjs --check  # CI: fails when stale
 ## Inbox pages
 
 The internal `GET /api/notifications` route includes `unreadCount` by default,
-even when the count is zero. For Load more, pass `cursor` and
-`skipUnreadCount=true` to omit that field. The same notifications, order,
+even when the count is zero. For Load more, pass the previous page’s
+`nextCursor` as `cursor` and set `skipUnreadCount=true` to omit that field. The same notifications, order,
 `hasMore` and `nextCursor` apply. Keep the current badge on Load more, even
 if an older server returns a count. Leave the option out on refresh.
 

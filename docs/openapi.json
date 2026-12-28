@@ -22092,6 +22092,14 @@
         "x-flow-source": "main.go",
         "parameters": [
           {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass the previous page’s nextCursor to load the next page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "skipUnreadCount",
             "in": "query",
             "description": "On a cursor page, omit unreadCount when true. Defaults to false.",
