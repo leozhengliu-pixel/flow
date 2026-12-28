@@ -61,9 +61,10 @@ async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, sign
 /** One loaded identifier per team key and digit count: the column is sized from these. */
 const EMPTY_IDENTIFIERS: ReadonlyMap<string, string> = new Map()
 
-export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
+export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
   data: BootstrapData
   query: IssueQueryInput
+  queryAtOpen?: IssueQueryInput
   onOpenIssueRecord: (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor) => void
   onTotalChange?: (count: number) => void
   readBaseTotal?: (signal: AbortSignal) => Promise<void>
@@ -93,7 +94,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const hideGroupHeaders = Boolean(rowProps.hideGroupHeaders) || query.groupBy === 'none'
   const [generation, readController] = useIssueReadGeneration(workspaceKey, false)
   const authority = JSON.stringify([viewerId, workspaceKey, data.workspace.id, data.sync?.authzEpoch, generation])
-  const signature = pagedIssueListSignature(viewerId, authority, query)
+  // Midnight changes the request, while the same view keeps its pages and mounted rows.
+  const requestKey = pagedIssueListSignature(viewerId, authority, query)
+  const signature = queryAtOpen ? pagedIssueListSignature(viewerId, authority, nested ? { ...queryAtOpen, nested: true } : queryAtOpen) : requestKey
   const [fullRetry, setRetry] = useState(0)
   const [estimateRevision, setEstimateRevision] = useState(0)
   const [orderRevision, setOrderRevision] = useState(0)
@@ -332,7 +335,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         settle(request)
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
-  }, [cancelLocalTotal, readBaseTotal, readController, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
+  }, [cancelLocalTotal, readBaseTotal, readController, requestKey, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps

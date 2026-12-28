@@ -10,6 +10,7 @@ import { availableIssueGroupings, unavailableDisplayProperties } from '@/compone
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { useActionGroupsForSelection } from '@/hooks/use-action-groups-for-selection'
 import { useStableCallback } from '@/hooks/use-latest-ref'
+import { useLocalDay } from '@/components/my-issues/use-milestone-overdue'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { clearSelectedModels, setSelectedModels } from '@/lib/selected-models-store'
@@ -229,15 +230,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const bandActive = Boolean(savedView && !viewEditor)
   const effectiveFilters = useMemo(() => bandActive && extraFilters.length ? [...filters, ...extraFilters] : filters, [bandActive, extraFilters, filters])
   const rolling = data.issueCollectionPaged && (display.completedWindow.startsWith('past') || effectiveFilters.some(filter => ['dates', 'releases', 'ai', 'advanced'].includes(filter.field)))
-  const [clock, setClock] = useState(0)
-  useEffect(() => {
-    if (!rolling) return
-    const tick = () => { if (!document.hidden) setClock(Date.now()) }
-    const timer = setInterval(tick, 60_000)
-    document.addEventListener('visibilitychange', tick)
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick) }
-  }, [rolling])
-  const cutoff = useDepsSnapshot([clock, display, effectiveFilters, preferencesKey, savedView?.id, view, JSON.stringify([storageScope, initialInsightFilters?.teamIds, scopeConditions])], Date.now)
+  const day = useLocalDay(Boolean(rolling))
+  const openedAt = useDepsSnapshot([display, effectiveFilters, preferencesKey, savedView?.id, view, JSON.stringify([storageScope, initialInsightFilters?.teamIds, scopeConditions])], Date.now)
+  const cutoff = Math.max(openedAt, day)
   const scopedDisplayQuery = {
     teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds,
     includeSubTeams: scope.kind === 'team' && showSubTeams,
@@ -267,13 +262,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const activeInsightRows = useMemo(() => insightRows.filter(row => !row.archivedAt), [insightRows])
   const groups = useMemo(() => buildExplorerIssueGroups(rows, display, data, view, manualOrder), [data, display, manualOrder, rows, view])
   const summaryRows = useMemo(() => [...new Map(groups.flatMap(group => group.issues).map(row => [row.id, row])).values()], [groups])
-  const buildPagedQuery = useCallback((list: MyIssuesAppliedFilter[]) => {
+  const buildPagedQuery = useCallback((list: MyIssuesAppliedFilter[], now = cutoff) => {
     const triageTeamIds = Object.values(data.teamSettings ?? {}).filter(settings => settings.triageEnabled).map(settings => settings.teamId)
-    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, cutoff, triageTeamIds, data, labelGroupOptions(data, 'issue', scopeTeamIds ? [...scopeTeamIds] : undefined)[0]?.id)
+    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, now, triageTeamIds, data, labelGroupOptions(data, 'issue', scopeTeamIds ? [...scopeTeamIds] : undefined)[0]?.id)
     if (view === 'backlog') conditions.push({ field: 'status', operator: 'is', values: ['backlog'] })
     if (view === 'active') conditions.push({ field: 'status', operator: 'in', values: ['unstarted', 'started'] })
     const includeSubTeams = scope.kind === 'team' && display.showSubTeamIssues !== false
-    return { teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds, includeSubTeams, archived, groupBy, groupCases, labelGroupId, sort, direction, includeViewerActivity: display.properties.has('myActivity') || undefined, filter: { and: [issueFiltersToQueryAst(list, { data, now: cutoff }), ...conditions, ...(scopeConditions ?? [])] } }
+    return { teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds, includeSubTeams, archived, groupBy, groupCases, labelGroupId, sort, direction, includeViewerActivity: display.properties.has('myActivity') || undefined, filter: { and: [issueFiltersToQueryAst(list, { data, now }), ...conditions, ...(scopeConditions ?? [])] } }
   }, [cutoff, data, display, initialInsightFilters?.teamIds, scope, scopeConditions, scopeTeamIds, view])
   const pagedQuery = useMemo(() => buildPagedQuery(effectiveFilters), [buildPagedQuery, effectiveFilters])
   // Compare the same scope and display settings, clearing only personal filters, never the saved view's filters.
@@ -823,6 +818,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       {usesPagedList ? <PagedIssueList
         data={data}
         query={pagedQuery}
+        queryAtOpen={cutoff === openedAt ? undefined : buildPagedQuery(effectiveFilters, openedAt)}
         layout={display.layout === 'board' ? 'board' : 'list'}
         emptyGroups={groups.filter(group => !group.issues.length)}
         showEmptyGroups={display.showEmptyGroups}

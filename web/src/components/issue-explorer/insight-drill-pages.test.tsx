@@ -399,6 +399,9 @@ it.each(rollingCases)('settles delayed $completedWindow reads on $layout (saved=
     expect(calls()).toEqual([1, 3, 1])
     await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
     await settle()
+    expect(calls()).toEqual([1, 3, 1])
+    await act(async () => { await vi.advanceTimersByTimeAsync(new Date().setHours(24, 0, 0, 0) - Date.now()) })
+    await settle()
     expect(calls()).toEqual([2, 5, 1])
     expect(JSON.stringify(groups.mock.calls[1][0].filter)).not.toContain(since)
   } finally {
