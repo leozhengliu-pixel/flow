@@ -4,15 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 
 	"flow/api/internal/domain"
 )
 
 // A stale sequence or an imported/custom ID can collide with a stored issue.
-// Own and lock every possible preimage before the literal single-row writer
-// repeats its read and compares owned references; new IDs are not evidence of
-// absence. The row reader's batch bound and the per-row encoding lease keep
-// these allowances separate from the retained callback results.
+// Own and lock every possible preimage before grouping a new checklist.
+// Keep the ordered single-row comparisons for existing or custom keys.
 func (s *SQLiteStore) writeIssueCreateRows(ctx context.Context, tx *sqlTx, workspace string, rows *issueMutationRows, issues []domain.Issue, data domain.Bootstrap) error {
 	if len(issues) == 1 {
 		if handled, err := s.writeSingleIssueCreateRow(ctx, tx, workspace, issues[0], data); handled || err != nil {
@@ -28,6 +28,31 @@ func (s *SQLiteStore) writeIssueCreateRows(ctx context.Context, tx *sqlTx, works
 		previous, err := rows.load(ctx, ids, true)
 		if err != nil {
 			return err
+		}
+		if len(batch) > 1 && len(batch) == len(issues) && len(previous) == 0 && tx.expectedEpoch == nil &&
+			IssueCreationKey(ctx) == "" && batch[0].TemplateID != "" && batch[0].ParentID == nil {
+			absent := make(map[string][]byte, len(batch))
+			for i, issue := range batch {
+				number := data.NextIssueNumber + i
+				if number < 1 || issue.Number != number || issue.ID != fmt.Sprintf("issue_%d", number) || issue.Version != 1 ||
+					i > 0 && optionalString(issue.ParentID) != batch[0].ID {
+					break
+				}
+				absent[issue.ID] = nil
+			}
+			if len(absent) == len(batch) {
+				writeCtx := withIssueRecordWriteAdmission(ctx, s)
+				for part := range slices.Chunk(batch, 100) {
+					if err := s.recordIssueFieldHistory(writeCtx, tx, workspace, part, absent); err != nil {
+						return err
+					}
+					prepared := context.WithValue(writeCtx, legacyIssueHistoryPreparedKey{}, true)
+					if _, err := s.writeIssueRecordBatch(prepared, tx, workspace, part, data, absent); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 		}
 		written := map[string]bool{}
 		for _, issue := range batch {

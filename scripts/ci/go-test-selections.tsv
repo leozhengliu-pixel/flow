@@ -2288,6 +2288,7 @@ dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
 dialect	./cmd/server	TestTeammateFindsNewViewBySlug
 dialect	./cmd/server	TestTemplateCreateCost
+dialect	./cmd/server	TestTemplateCreateDifferential
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
