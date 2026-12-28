@@ -645,6 +645,7 @@ dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDesktopDeliveryRetryIDMismatch
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDetailReferenceCost
+dialect	./cmd/server	TestDetailReferenceStatements
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
@@ -2883,6 +2884,7 @@ dialect	./internal/store	TestDeliveryWorkspaceHandoffs
 dialect	./internal/store	TestDesktopAckRefreshOutsideLocks
 dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
+dialect	./internal/store	TestDetailReferenceDifferential
 dialect	./internal/store	TestDirectoriesPinnedSnapshot
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges

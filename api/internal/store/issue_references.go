@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,18 +341,61 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 	}
 }
 
+// Keep the first occurrence of each reference in request order. A nil
+// set preserves repeated labels, with a separate charge for each occurrence.
+func referencePages(ids []string, seen map[string]bool, limit int, separateNUL bool) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var page []string
+		size := 0
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			if seen != nil {
+				seen[id] = true
+			}
+			// Detail reads need the requested spelling even when PostgreSQL
+			// strips NUL on binding. Oversized keys also stay point reads.
+			point := len(id) > 16<<10 || separateNUL && strings.IndexByte(id, 0) >= 0
+			if len(page) > 0 && (point || len(page) == limit || size+len(id) > 16<<10 || seen == nil && slices.Contains(page, id)) {
+				if !yield(page) {
+					return
+				}
+				page, size = nil, 0
+			}
+			if point {
+				if !yield([]string{id}) {
+					return
+				}
+				continue
+			}
+			page = append(page, id)
+			size += len(id)
+		}
+		if len(page) > 0 {
+			yield(page)
+		}
+	}
+}
+
+func (s *SQLiteStore) visitReferenceRows(ctx context.Context, query string, args []any, visit func(*sql.Rows) error) error {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
-	seen := map[string]bool{}
-	unique := []string{}
-	for _, id := range ids {
-		if id != "" && !seen[id] {
-			unique = append(unique, id)
-			seen[id] = true
-		}
-	}
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
 	length := metadataByteLength(s.dialect, "data")
@@ -364,7 +409,7 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
 		// Order by original size and charge projected bytes. Rebuild wide
 		// projections only on the accepted side of the join, in this snapshot.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
+		return s.visitReferenceRows(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
 			CASE WHEN p.page_bytes<=`+limit+` THEN
 				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,`+projection+`) END END FROM (
 			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
@@ -376,12 +421,7 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 				) v`+barrier+`
 			) r
 		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=`+limit+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args, func(rows *sql.Rows) error {
 			var row issueCandidateReferenceRow
 			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
@@ -393,10 +433,10 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			}); err != nil {
 				return err
 			}
-		}
-		return rows.Err()
+			return nil
+		})
 	}
-	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+	for ids := range referencePages(ids, map[string]bool{"": true}, MetadataRecordBatchMaxKeys, false) {
 		where, args := bindList("record_key", ids)
 		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
 			return refs, err

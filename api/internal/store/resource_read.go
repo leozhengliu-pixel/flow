@@ -1150,26 +1150,12 @@ func (r *ResourceRead) references(ctx context.Context, p *resourceAccessPolicy, 
 			return err
 		}
 	}
-	point := func(kind, id string, expressions []string, destinations ...any) error {
-		where := "workspace_key=? AND field=? AND " + s.metadataRecordKeyEquals("record_key", "?")
-		if err := r.preflight(ctx, expressions, where, p.workspace, kind, id); err != nil {
-			return err
+	parents := []string{s.jsonText("data", "leadTeamId"), s.jsonText("data", "contributingTeamIds"), s.jsonText("data", "projectIds")}
+	err := r.referenceFields(ctx, p.workspace, "initiatives", parentIDs, initiatives, parents, func(id string, row []sql.NullString) error {
+		if row == nil {
+			return nil
 		}
-		return s.db.QueryRowContext(ctx, "SELECT "+strings.Join(expressions, ",")+" FROM workspace_metadata_records WHERE "+where, p.workspace, kind, id).Scan(destinations...)
-	}
-	for _, id := range parentIDs {
-		if initiatives[id] {
-			continue
-		}
-		initiatives[id] = true
-		var lead, contributing, linked sql.NullString
-		err := point("initiatives", id, []string{s.jsonText("data", "leadTeamId"), s.jsonText("data", "contributingTeamIds"), s.jsonText("data", "projectIds")}, &lead, &contributing, &linked)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
+		lead, contributing, linked := row[0], row[1], row[2]
 		item := domain.Initiative{ID: id, LeadTeamID: lead.String}
 		if contributing.Valid {
 			if err := json.Unmarshal([]byte(contributing.String), &item.ContributingTeamIDs); err != nil {
@@ -1183,35 +1169,35 @@ func (r *ResourceRead) references(ctx context.Context, p *resourceAccessPolicy, 
 		}
 		projectIDs = append(projectIDs, item.ProjectIDs...)
 		data.Initiatives = append(data.Initiatives, item)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if p.selected() {
-		for _, id := range labelIDs {
-			var scope sql.NullString
-			err := point("labels", id, []string{s.jsonText("data", "scope")}, &scope)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
+		if err := r.referenceFields(ctx, p.workspace, "labels", labelIDs, nil, []string{s.jsonText("data", "scope")}, func(id string, row []sql.NullString) error {
+			if row != nil {
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: id, Scope: row[0].String})
 			}
-			if err != nil {
-				return err
-			}
-			data.Labels = append(data.Labels, domain.IssueLabel{ID: id, Scope: scope.String})
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
-	for _, id := range projectIDs {
-		if projects[id] {
-			continue
-		}
-		projects[id] = true
-		var teams, actual sql.NullString
-		err := point("projects", id, []string{s.jsonText("data", "id"), s.jsonText("data", "teamIds")}, &actual, &teams)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && actual.String != id {
+	fields := []string{s.jsonText("data", "id"), s.jsonText("data", "teamIds")}
+	return r.referenceFields(ctx, p.workspace, "projects", projectIDs, projects, fields, func(id string, row []sql.NullString) error {
+		var teams sql.NullString
+		var err error
+		if row != nil && row[0].String == id {
+			teams = row[1]
+		} else {
 			where := "workspace_key=? AND field='projects' AND " + s.metadataRecordKeyEquals(s.jsonText("data", "id"), "?")
 			if err = r.preflight(ctx, []string{s.jsonText("data", "teamIds")}, where, p.workspace, id); err == nil {
 				err = s.db.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "teamIds")+" FROM workspace_metadata_records WHERE "+where+" ORDER BY collection_order,record_key LIMIT 1", p.workspace, id).Scan(&teams)
 			}
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			continue
+			return nil
 		}
 		if err != nil {
 			return err
@@ -1223,6 +1209,64 @@ func (r *ResourceRead) references(ctx context.Context, p *resourceAccessPolicy, 
 			}
 		}
 		data.Projects = append(data.Projects, item)
+		return nil
+	})
+}
+
+func (s *SQLiteStore) referencePredicate(ids []string, args ...any) (string, []any) {
+	point := s.metadataRecordKeyEquals("record_key", "?")
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	if len(ids) == 1 {
+		return point, args
+	}
+	return "(" + point + strings.Repeat(" OR "+point, len(ids)-1) + ")", args
+}
+
+// Preflight only the selected columns on the caller's snapshot. Close the
+// rows before a project miss can issue its ordered JSON identity lookup.
+func (r *ResourceRead) referenceFields(ctx context.Context, workspace, kind string, ids []string, seen map[string]bool, fields []string, visit func(string, []sql.NullString) error) error {
+	s := r.store
+	for page := range referencePages(ids, seen, 100, s.dialect == "postgres") {
+		predicate, args := s.referencePredicate(page, workspace, kind)
+		where := "workspace_key=? AND field=? AND " + predicate
+		if err := r.preflight(ctx, fields, where, args...); err != nil {
+			return err
+		}
+		// preflight includes one fixed lookup charge even on misses.
+		if len(page) > 1 {
+			if err := r.reserve(ctx, uint64(len(page)-1)*4096); err != nil {
+				return err
+			}
+		}
+		query := "SELECT record_key," + strings.Join(fields, ",") + " FROM workspace_metadata_records WHERE " + where
+		values := make(map[string][]sql.NullString, len(page))
+		dest := make([]any, len(fields)+1)
+		var key string
+		dest[0] = &key
+		err := s.visitReferenceRows(ctx, query, args, func(rows *sql.Rows) error {
+			row := make([]sql.NullString, len(fields))
+			for i := range row {
+				dest[i+1] = &row[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				return err
+			}
+			if len(page) == 1 {
+				key = page[0]
+			}
+			values[key] = row
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, id := range page {
+			if err := visit(id, values[id]); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
