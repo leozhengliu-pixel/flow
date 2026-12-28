@@ -442,6 +442,62 @@ func TestPointLabelDeleteSessionScratch(t *testing.T) {
 	}
 }
 
+func TestLabelReferenceChunkLocks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	for _, n := range []int{1, 2} {
+		t.Run(fmt.Sprintf("later-rows-%d", n), func(t *testing.T) {
+			ids := make([]string, MetadataRecordBatchMaxKeys+1)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("chunk-%d-label-%03d", n, i)
+			}
+			seed := beginFenceTx(t, f.SQLiteStore)
+			put := func(key, label string) {
+				journalScalePut(t, seed, ws, "projects", key, domain.Project{ID: key, LabelIDs: []string{label}})
+			}
+			put("z", ids[0])
+			put("zz", ids[0])
+			for _, key := range []string{"a", "b"}[:n] {
+				put(key, ids[len(ids)-1])
+			}
+			if err := seed.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			tx := beginFenceTx(t, f.SQLiteStore)
+			work := &ResourceRead{store: f.SQLiteStore}
+			defer work.Close()
+			var visited []string
+			locks := 0
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if f.dialect == "mysql" && strings.Contains(q, " FOR UPDATE") {
+					locks++
+					if strings.HasSuffix(q, " NOWAIT") != (locks > 1) {
+						t.Fatalf("unexpected lock for chunk %d: %s", locks, q)
+					}
+				}
+			})
+			err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, ids, false, func(k metadataRecordKey, _ metadataRecord, _ func([]byte)) error {
+				visited = append(visited, k.key)
+				if f.dialect == "mysql" && len(visited) == 2 {
+					peer := beginFenceTx(t, f.SQLiteStore)
+					var one int
+					if err := peer.QueryRowContext(t.Context(), "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='a' FOR UPDATE NOWAIT", ws).Scan(&one); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}, work)
+			if f.dialect == "mysql" {
+				if locks != 2 || !errors.Is(err, ErrConcurrentWrite) || !slices.Equal(visited, []string{"z", "zz"}) {
+					t.Fatalf("locks=%d visited=%v conflict=%v", locks, visited, err)
+				}
+			} else if err != nil || len(visited) != 2+n {
+				t.Fatalf("visited=%v err=%v", visited, err)
+			}
+		})
+	}
+}
+
 func TestLabelReferencePageLockOrder(t *testing.T) {
 	f := journalScaleDatabase(t)
 	tx := beginFenceTx(t, f.SQLiteStore)

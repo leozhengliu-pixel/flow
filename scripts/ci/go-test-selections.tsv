@@ -3510,6 +3510,7 @@ dialect	./internal/store	TestLabelDeletionReleasesSlotBeforeRetry
 dialect	./internal/store	TestLabelDeletionSavedViewPostimage
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
+dialect	./internal/store	TestLabelReferenceChunkLocks
 dialect	./internal/store	TestLabelReferenceDiscovery
 dialect	./internal/store	TestLabelReferencePageLockOrder
 dialect	./internal/store	TestLargeInlineRootCancellation

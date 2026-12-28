@@ -355,22 +355,26 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	const cursor = "(field>? OR (field=? AND record_key>?))"
 	// A group can refer to the same project through multiple children.
 	// Deduplicate candidate keys before locking each page.
-	columns, scanLock, batchSize := "field,record_key,collection_order,data", fenceLock(tx, true), 1
+	columns, batchSize := "field,record_key,collection_order,data", 1
 	if work != nil {
-		columns, scanLock, batchSize = "field,record_key", "", MetadataRecordBatchMaxKeys
+		columns, batchSize = "field,record_key", MetadataRecordBatchMaxKeys
 	}
 	seen := map[metadataRecordKey]bool{}
+	lock := fenceLock(tx, true)
 	for part := range slices.Chunk(ids, batchSize) {
 		table, matches, patterns := labelReferenceMatch(tx.dialect, part, indexed)
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND ` + cursor + ` AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
+			` AND ` + cursor + ` AND ` + matches + ` ORDER BY field,record_key LIMIT 100`
+		if work == nil {
+			query += lock
+		}
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
 			args = append(args, last.field, last.field, last.key)
 			batch, err := readLabelReferencePage(ctx, tx, query, append(args, patterns...), work != nil)
 			if err != nil {
-				return err
+				return deleteLockError(err)
 			}
 			if len(batch) == 0 {
 				break
@@ -396,12 +400,12 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 					err := func() error {
 						scratch := &ResourceRead{store: work.store}
 						defer scratch.Close()
-						row, err := readLabelCascadeRow(ctx, tx, workspace, key, fenceLock(tx, true), scratch)
+						row, err := readLabelCascadeRow(ctx, tx, workspace, key, lock, scratch)
 						if errors.Is(err, sql.ErrNoRows) {
 							return ErrConcurrentWrite
 						}
 						if err != nil {
-							return err
+							return deleteLockError(err)
 						}
 						return visit(key, row, nil)
 					}()
@@ -413,13 +417,18 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				keys = append(keys, RecordKey{key.field, key.key})
 			}
 			if len(keys) > 0 {
-				if err := (labelReferenceBatch{}).lockAndVisit(ctx, tx, workspace, keys, visit, work, "", nil); err != nil {
-					return err
+				if err := (labelReferenceBatch{}).lockAndVisit(ctx, tx, workspace, keys, visit, work, lock, "", nil); err != nil {
+					return deleteLockError(err)
 				}
 			}
 			if len(batch) < pageSize {
 				break
 			}
+		}
+		// Each new label chunk restarts the key cursor. Never wait for
+		// an earlier row while holding locks from a previous chunk.
+		if tx.dialect == "mysql" {
+			lock = " FOR UPDATE NOWAIT"
 		}
 	}
 	return nil
