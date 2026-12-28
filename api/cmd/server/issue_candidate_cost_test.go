@@ -59,8 +59,8 @@ func TestIssueCandidateCost(t *testing.T) {
 						t.Run(caller, func(t *testing.T) {
 							label := fmt.Sprintf("db=%s corpus=%s role=%s caller=%s", cfg.Driver, corpus, role, caller)
 							product := candidateCaller(t, ctx, f, user, caller, pools, label)
-							old := candidatePerTermStatement(t, db, product)
-							measureCandidateShapes(t, ctx, scaleDB{search, cfg.Driver}, [2]candidateStatement{old, product}, label, timed)
+							shapes, form := candidateStatements(t, db, caller, product)
+							measureCandidateShapes(t, ctx, scaleDB{search, cfg.Driver}, shapes, label+" product="+form, timed)
 						})
 					}
 				})
@@ -138,7 +138,7 @@ func candidateIDs(t *testing.T, lists [][]byte) []string {
 	return ids
 }
 
-// Alternate old and product SQL in pairs of rounds (A C C A).
+// Alternate per-term and grouped SQL in pairs of rounds (A C C A).
 // Decode IDs only after all readers stop.
 func measureCandidateShapes(t *testing.T, ctx context.Context, db scaleDB, shapes [2]candidateStatement, label string, timed bool) {
 	t.Helper()
