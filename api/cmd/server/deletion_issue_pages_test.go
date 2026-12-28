@@ -70,6 +70,18 @@ func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, cus
 		d.TeamSettings[child.ID] = teamCascadeSettings(child.ID, team.ID)
 		d.TeamSettings[other.ID] = teamCascadeSettings(other.ID, "")
 		d.States = append(d.States, old, domain.WorkflowState{ID: "kept", TeamID: team.ID, Name: "Kept", Type: "started"}, domain.WorkflowState{ID: "finished", TeamID: team.ID, Name: "Finished", Type: "completed"})
+		if workflow && limit == deletionTestLimit {
+			// Unrelated statuses and team settings span more than one metadata page.
+			for i := range 45 {
+				id := fmt.Sprintf("backlog-%02d", i)
+				d.States = append(d.States, domain.WorkflowState{ID: id, TeamID: team.ID, Name: id, Type: "backlog"})
+			}
+			for i := range 6 {
+				id := fmt.Sprintf("extra-%d", i)
+				d.Teams = append(d.Teams, domain.Team{ID: id, Key: fmt.Sprintf("EXT%d", i), Name: id})
+				d.TeamSettings[id] = teamCascadeSettings(id, other.ID)
+			}
+		}
 		d.Projects = make([]domain.Project, projects)
 		for i := range d.Projects {
 			id := fmt.Sprintf("proj-%04d", i)
@@ -253,9 +265,7 @@ func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRe
 	body := decodeErrorBody(t, w)
 	message, _ := body["error"].(string)
 	if w.Header().Get("X-Request-ID") == "" || w.Code != http.StatusRequestEntityTooLarge || body["code"] != "INVALID_INPUT" ||
-		!strings.Contains(message, "exceeds the configured transaction limit") || !strings.Contains(message, "Nothing was changed") ||
-		!strings.Contains(message, "Move") || !strings.Contains(message, "issues") ||
-		(strings.HasPrefix(f.path, "/api/projects/") && !strings.Contains(message, "archive")) {
+		message != "This change exceeds the configured transaction limit. Nothing was changed. If there are linked issues, move some first, including archived issues. An administrator can temporarily raise server.database.maxTransactionBytes." {
 		t.Fatalf("%s: HTTP %d, error %q", f.path, w.Code, message)
 	}
 }
@@ -307,15 +317,26 @@ func TestDeletionTooLargeRefusedEarly(t *testing.T) {
 					writes.Add(1)
 				}
 			})
-			w := httptest.NewRecorder()
-			before, held := deletionLockStats()
-			f.host.Config.Handler.ServeHTTP(w, f.request(ctx))
-			after, total := deletionLockStats()
-			t.Logf("HTTP=%d statementsWritten=%d holds=%d workspaceLock=%s", w.Code, writes.Load(), after-before, total-held)
-			if writes.Load() != 0 || after != before || total != held {
-				t.Error("expected refusal before writes and workspace lock acquisition")
+			for _, keyless := range []bool{false, true} {
+				req, handler := f.request(ctx), f.host.Config.Handler
+				if keyless {
+					handler = newTestHandler(t, &server{store: f.repository, uploadPath: t.TempDir(), authDisabled: true})
+					req.Header.Del("X-Workspace-Key")
+					req.Header.Del("Cookie")
+					if workspaceKey(req) != "" || f.repository.DefaultWorkspaceKey() != f.db.key {
+						t.Fatal("expected a keyless request for the default workspace")
+					}
+				}
+				w := httptest.NewRecorder()
+				before, held := deletionLockStats()
+				handler.ServeHTTP(w, req)
+				after, total := deletionLockStats()
+				t.Logf("keyless=%t HTTP=%d statementsWritten=%d holds=%d workspaceLock=%s", keyless, w.Code, writes.Load(), after-before, total-held)
+				if writes.Load() != 0 || after != before || total != held {
+					t.Error("expected refusal before writes and workspace lock acquisition")
+				}
+				f.checkBudgetRefusal(t, w)
 			}
-			f.checkBudgetRefusal(t, w)
 			deletionLargestFit(t, name, workflow, n, deletionTestLimit)
 		})
 	}
