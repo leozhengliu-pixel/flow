@@ -158,7 +158,7 @@ type discussionSample struct {
 	wall, held                                    time.Duration
 	tx, sql, notices, deliveries, children, order int
 	history, references, comments, subscriptions  int
-	points, ranges, tails                         int
+	probes, points, ranges, tails                 int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -235,6 +235,10 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		finish()
 		result.sql++
+		if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") &&
+			len(args) >= 4 && (args[len(args)-3] == "notification" || args[len(args)-3] == "delivery") {
+			result.probes++
+		}
 		if strings.HasPrefix(q, "DELETE ") && strings.Contains(q, "FROM record_journal_dirty ") {
 			switch {
 			case strings.Contains(q, "record_key>=? AND record_key<=?"):
@@ -415,6 +419,9 @@ func TestDiscussionCreateStatements(t *testing.T) {
 		n := size.recipients
 		s := discussionRequest(t, f, nil, db.driver, size, "create", 0)
 		t.Logf("%s n=%d statements=%d points=%d ranges=%d tails=%d", db.driver, n, s.sql, s.points, s.ranges, s.tails)
+		if s.probes != 0 {
+			t.Errorf("n=%d repeated inbox reads=%d", n, s.probes)
+		}
 		// Activity and comment are singletons. One full page crosses
 		// the delivery/notification boundary in the largest case.
 		if s.points != map[int]int{50: 2, 799: 2}[n] || s.ranges != map[int]int{50: 1, 799: 19}[n] || s.tails != 1 {

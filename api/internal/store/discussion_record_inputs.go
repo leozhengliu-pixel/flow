@@ -28,6 +28,7 @@ type discussionWriteInputs struct {
 	subscriptionThreads []string
 	issueRaw            []byte
 	notificationRows    [][]byte
+	reuseInbox          bool
 	notifications       int
 	deliveries          int
 }
@@ -583,6 +584,7 @@ func (r *discussionWriteInputs) loadNotifications(ctx context.Context, recipient
 		return err
 	}
 	r.notificationRows = r.rows.discussion.raw[start:]
+	r.reuseInbox = r.creation != nil && !r.rows.discussion.blobLocator
 	r.notifications, r.deliveries = len(data.Notifications), len(data.NotificationDeliveries)
 	return nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -351,7 +353,11 @@ func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Boots
 		return err
 	}
 	tx.commentCreateJournal = r.creation != nil
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries)
+	var verified [][]byte
+	if r.reuseInbox {
+		verified = r.notificationRows
+	}
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries, verified)
 }
 
 // lockNotifications checks that the rows are still the ones the callback
@@ -374,7 +380,13 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 		keyBytes, totalBytes := 0, 0
 		for i, body := range raw {
 			id := idAt(i)
+			if r.reuseInbox && (id == "" || !utf8.ValidString(id) || strings.ContainsRune(id, 0) ||
+				kind == "notification" && r.data.Notifications[i].IssueID != resource ||
+				tx.issueInbox.content[kind][contentRecordKey{resource, id}].stored != sha256.Sum256(body)) {
+				r.reuseInbox = false
+			}
 			if prior, duplicate := expected[id]; duplicate {
+				r.reuseInbox = false
 				if !bytes.Equal(prior, body) {
 					return ErrConcurrentWrite
 				}
@@ -446,6 +458,15 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			}
 			if len(locked) != end {
 				return ErrConcurrentWrite
+			}
+			// Unique exact IDs from this primary-key scope also establish
+			// distinct upsert targets under the database collation.
+			if r.reuseInbox && !slices.Equal(page, locked) {
+				for _, id := range locked {
+					if !slices.Contains(page, id) {
+						r.reuseInbox = false
+					}
+				}
 			}
 			ids = ids[end:]
 		}

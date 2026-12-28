@@ -21,6 +21,7 @@ type discussionRowsOwned struct {
 	notificationSlices [][]domain.Notification
 	deliveries         []*[]domain.NotificationDelivery
 	raw                [][]byte
+	blobLocator        bool
 }
 
 func (r *discussionRowsOwned) close() {
@@ -247,6 +248,9 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 		if ordinal != len(bodies) || ordinal >= len(headers) || !size.Valid || size.Int64 != headers[ordinal].size || int64(len(body)) != headers[ordinal].size {
 			rows.Close()
 			return io.ErrUnexpectedEOF
+		}
+		if headers[ordinal].idBlob || headers[ordinal].resourceBlob {
+			r.discussion.blobLocator = true
 		}
 		r.tx.recordInboxRow(kind, headers[ordinal].resource, headers[ordinal].id, body)
 		bodies = append(bodies, body)

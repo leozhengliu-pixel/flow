@@ -355,7 +355,7 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	if err := r.reserveValue(ctx, data.NotificationDeliveries); err != nil {
 		return err
 	}
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries)
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries, nil)
 }
 
 // The fallback owns its issue row, but not notification state or worker
@@ -455,7 +455,7 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	return conflict
 }
 
-func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int) error {
+func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int, verified [][]byte) error {
 	data, store := r.data, r.owner.store
 	if len(data.Notifications) < base || len(data.NotificationDeliveries) < deliveries {
 		return ErrBoundedMetadataCoverage
@@ -467,6 +467,13 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 	if err := persistDiscussion(ctx, tx, workspace, issue, "", content); err != nil {
 		return err
 	}
+	update := func(kind, resource string, i int, item any) error {
+		if verified == nil {
+			return writeContentRecord(ctx, tx, workspace, kind, resource, item)
+		}
+		before := lockedContentRow{exists: true, raw: verified[i], versionUnknown: true}
+		return writeContentRecord(ctx, tx, workspace, kind, resource, item, before)
+	}
 	for i, n := range data.Notifications {
 		if i < base {
 			_, hash, hashErr := contentRecordHash(n)
@@ -476,7 +483,7 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 			if tx.issueInbox.content["notification"][contentRecordKey{issue, n.ID}].loaded == hash {
 				continue
 			}
-			err = writeContentRecord(ctx, tx, workspace, "notification", issue, n)
+			err = update("notification", issue, i, n)
 		} else {
 			err = insertInboxRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
 		}
@@ -493,7 +500,7 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 			if tx.issueInbox.content["delivery"][contentRecordKey{"", d.ID}].loaded == hash {
 				continue
 			}
-			err = writeContentRecord(ctx, tx, workspace, "delivery", "", d)
+			err = update("delivery", "", base+i, d)
 		} else {
 			err = insertInboxRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)
 		}

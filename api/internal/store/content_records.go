@@ -203,10 +203,11 @@ func encodedContentRecordIdentity(raw []byte) (string, string, error) {
 }
 
 type lockedContentRow struct {
-	batch   *issueContentBatch
-	raw     []byte
-	version int
-	exists  bool
+	batch          *issueContentBatch
+	raw            []byte
+	version        int
+	versionUnknown bool
+	exists         bool
 }
 
 func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, item T, locked ...lockedContentRow) error {
@@ -242,7 +243,10 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 	var version int
 	var err error
 	budgetStore, bounded := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
-	if len(locked) != 0 && (!locked[0].exists || locked[0].raw != nil) {
+	// A comparison lock proves the body only. Equal bytes still need
+	// the storage version to decide whether to rewrite the row.
+	useLocked := len(locked) != 0 && (!locked[0].exists || locked[0].raw != nil)
+	if useLocked && !(locked[0].versionUnknown && bytes.Equal(locked[0].raw, raw)) {
 		before := locked[0]
 		previous, version = before.raw, before.version
 		if !before.exists {
