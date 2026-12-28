@@ -1,5 +1,6 @@
+import { I18nProvider } from '@/i18n/i18n'
 import { controlAnimationFrames } from '@/test/animation-frames'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as dialog from './dialog'
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
@@ -74,6 +75,17 @@ describe('ActionDialogHost', () => {
     void promptAction('Rename view', 'Draft')
     const title = await screen.findByRole('heading', { name: 'Rename view' })
     expect(title.closest('.action-dialog')).not.toHaveClass('action-dialog-confirm')
+  })
+
+  it('keeps the rename prompt open during composition', async () => {
+    render(<I18nProvider><ActionDialogHost/></I18nProvider>)
+    const result = promptAction('Rename view', '名前')
+    const input = await screen.findByRole('textbox', { name: 'Rename view' })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(currentActionDialog()).toBeTruthy()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await expect(result).resolves.toBe('名前')
   })
 
   it('trims prompt values submitted with Enter', async () => {

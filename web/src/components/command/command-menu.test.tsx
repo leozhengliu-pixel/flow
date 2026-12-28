@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -451,6 +451,16 @@ describe('context-aware command menu', () => {
     await user.click(row)
     expect(onAskAgent).toHaveBeenCalledTimes(1)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps Tab in the command query during composition', async () => {
+    const { user, onAskAgentQuery, onOpenChange } = setup()
+    await user.type(input(), '進捗')
+    fireEvent.keyDown(input(), { key: 'Tab', keyCode: 229, isComposing: true })
+    expect(onAskAgentQuery).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await user.keyboard('{Tab}')
+    expect(onAskAgentQuery).toHaveBeenCalledExactlyOnceWith('進捗')
   })
 
   it('Tab with a typed question hands it to the chat once and closes the menu', async () => {

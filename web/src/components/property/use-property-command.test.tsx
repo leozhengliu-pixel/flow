@@ -1,5 +1,6 @@
+import { I18nProvider } from '@/i18n/i18n'
 import { useState } from 'react'
-import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { usePropertyCommand } from './use-property-command'
@@ -22,6 +23,16 @@ function CommandHarness({ onSelect, onOpenChange, highlightOnOpen = true }: { on
 }
 
 describe('property command keyboard behavior', () => {
+  it('keeps property shortcuts inactive during composition', () => {
+    const select = vi.fn()
+    render(<I18nProvider><CommandHarness onSelect={select} onOpenChange={vi.fn()}/></I18nProvider>)
+    const input = screen.getByRole('textbox')
+    fireEvent.keyDown(input, { key: '2', keyCode: 229, isComposing: true })
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: '2' })
+    expect(select).toHaveBeenCalledExactlyOnceWith('two')
+  })
+
   it('can wait for keyboard navigation before highlighting a row', async () => {
     const user = userEvent.setup()
     render(<CommandHarness highlightOnOpen={false} onSelect={vi.fn()} onOpenChange={vi.fn()}/>)

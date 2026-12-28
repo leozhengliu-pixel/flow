@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { I18nProvider } from "@/i18n/i18n";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -33,6 +34,16 @@ describe("ContentViewHeader search primitives", () => {
     const box = screen.getByRole("searchbox", { name: "Find a view…" });
     await user.type(box, "board");
     expect(onChange).toHaveBeenCalled();
+  });
+
+  it("keeps the header query on Escape during composition", () => {
+    const change = vi.fn();
+    render(<I18nProvider><ContentViewHeaderSearch placeholder="Find" value="東京" onChange={change}/></I18nProvider>);
+    const search = screen.getByRole("searchbox");
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(change).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("HeaderSearch alwaysVisible shows unified placeholders (LS-0143)", () => {

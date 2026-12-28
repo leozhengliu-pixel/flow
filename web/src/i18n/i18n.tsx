@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { ClientStorage } from '@/lib/client-storage'
 import { SelectControl } from '@/components/ui/select-control'
 
+import { listenForCompositionKeys } from './composition-keys'
 import { initialLocale, LOCALE_STORAGE_KEY, type AppLocale } from './locale'
 import { isChineseDictionaryLoaded, loadChineseDictionary, translateToChinese } from './translate'
 import { formatRelativeTime } from '@/lib/relative-time'
@@ -36,6 +37,7 @@ export function useAccountLanguage(language: string | undefined) {
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
+  useLayoutEffect(listenForCompositionKeys, [])
   const [locale, setLocaleState] = useState<AppLocale>(initialLocale)
   const [dictionaryReady, setDictionaryReady] = useState(isChineseDictionaryLoaded)
   const setLocale = useCallback((next: AppLocale) => {

@@ -744,7 +744,7 @@ describe('DocumentPage header', () => {
     const input = screen.getByRole('textbox', { name: '命令菜单' })
     fireEvent.change(input, { target: { value: '历史' } })
     expect(menuRows()).toEqual(['Show document history'])
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
     expect(screen.queryByRole('dialog', { name: 'History dialog' })).toBeNull()
     fireEvent.keyDown(input, { key: 'ArrowUp', isComposing: true })
     expect(input).toHaveFocus()

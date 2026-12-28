@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -102,6 +102,20 @@ describe('InboxFilterBuilder', () => {
     const menu = screen.getByRole('dialog', {name:'Add filter'})
     expect(menu).toHaveAttribute('data-additional', 'true')
     expect(within(menu).queryByText('F')).not.toBeInTheDocument()
+  })
+
+  it('keeps the Inbox value filter open during composition', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<I18nProvider><InboxFilterBuilder filters={[]} onFiltersChange={vi.fn()}/></I18nProvider>)
+    await user.keyboard('f')
+    await user.type(screen.getByLabelText('Command menu'), 'Issue priority{Enter}')
+    nextFrame()
+    const input = screen.getByLabelText('Command menu')
+    fireEvent.keyDown(input, { key: 'ArrowLeft', isComposing: true })
+    expect(screen.queryByRole('option', { name: 'Notification type' })).toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowLeft' })
+    expect(screen.getByRole('option', { name: 'Notification type' })).toBeVisible()
   })
 
   it('navigates command stages and applies a matching value with the keyboard', async () => {

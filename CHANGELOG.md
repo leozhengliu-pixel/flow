@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - On the Agent page, an edit started in one chat no longer applies to another chat you open. Stop always ends the reply that is running.
+- While composing Chinese, Japanese or Korean text, you can navigate and confirm suggestions or press Escape without selecting a menu item, closing a dialog or submitting a draft.
 - When an agent reply finishes, focus returns to the composer if it’s still on Send or nowhere, even with a tooltip visible. Open menus, dialogs and other focused controls keep focus.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
 - An open project notification menu follows changes to your Pulse preference and shows your selection while saving. If the bell fails to save, it respects newer confirmations. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
