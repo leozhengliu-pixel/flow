@@ -1161,6 +1161,9 @@ dialect	./cmd/server	TestLiveEditPeerLifecycleNotices
 dialect	./cmd/server	TestLiveEditWorkspaceRefreshRetry
 dialect	./cmd/server	TestLoadedTeamNeverDecidesIssueAccess
 dialect	./cmd/server	TestLocalStoreIssuePageResetsRacedCheckpoint
+dialect	./cmd/server	TestLocalStoreIssueVersionRaces
+dialect	./cmd/server	TestLocalStoreIssueVersionRetry
+dialect	./cmd/server	TestLocalStoreIssueVersionsDifferential
 dialect	./cmd/server	TestLocalStoreIssueWriteReplay
 dialect	./cmd/server	TestLocalStoreShadowManifestReadsMembershipWithHead
 dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
