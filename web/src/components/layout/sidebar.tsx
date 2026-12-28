@@ -2019,7 +2019,7 @@ function Nav({
       <span className="nav-label">{label}</span>
       {accessory}
       {badge && badgeStyle !== "none" ? (
-        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel ?? `${badge} unread`}>
+        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel ?? t("{count} unread").replace("{count}", () => String(badge))}>
           {badge > 99 ? "99+" : badge}
         </span>
       ) : count ? (

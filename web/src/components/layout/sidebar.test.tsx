@@ -607,3 +607,12 @@ describe('mounted sidebar updates', () => {
     expect(updateFavorite).toHaveBeenCalledWith('issue', favorite.resourceId, { folderId: folder.id, position: 0 })
   })
 })
+
+it('names the unread badge and community link in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(sidebarTree({ ...sidebarData({}), reviewCount: 4 }))
+  expect.soft(screen.queryByLabelText('4 条未读')).toBeInTheDocument()
+  await userEvent.setup().click(screen.getByRole('button', { name: '打开帮助菜单' }))
+  expect(screen.getByText('社区')).toBeVisible()
+})
