@@ -166,8 +166,7 @@ function resolveExplorerPullRequestLifecycle(
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
 export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
-  const directory = perRow ? [] : [data.projects, data.cycles, data.labels, data.users]
-  return [data.workspace?.urlKey, data.viewer?.id, ...directory, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
+  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -183,8 +182,8 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
  */
 export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
   (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
-  type Entry = { source: Issue; row: MyIssuesRowData }
-  let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
+  type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
+  let previous: { users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
@@ -207,12 +206,13 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const row = cached && cached.source === issue && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
-      rows.set(issue.id, { source: issue, row })
+      const display = cached?.source === issue && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
+      const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
+      rows.set(issue.id, { source: issue, display, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
-    previous = { dependencies, byId, rows }
+    previous = { users: data.users, labels: data.labels, dependencies, byId, rows }
     return result
   }
 }

@@ -57,6 +57,15 @@ describe('issue explorer workflow model', () => {
     expect(issue.labels[0].name).toBe(label.name)
   })
 
+  it('keeps unrelated rows when a label or a person changes in the full list', () => {
+    const data = makeBootstrap({ issues: [makeIssue(), makeIssue({ id: 'other', labels: [], assignee: undefined })] })
+    const rows = createExplorerRowCache()
+    const before = rows(data.issues, data)
+    const next = rows(data.issues, { ...data, labels: [{ ...label, name: 'Berry' }], users: [{ ...viewer, displayName: 'Ari' }, teammate] })
+    expect(next[0]).toMatchObject({ labels: [{ name: 'Berry' }], assignee: { name: 'Ari' } })
+    expect(next[1]).toBe(before[1])
+  })
+
   it('projects hierarchy, release, project, and status-history data into rows', () => {
     const parent = makeIssue({ id: 'parent', identifier: 'TST-1', parentId: 'grandparent', subIssueIds: ['child', 'archived-child'] })
     const grandparent = makeIssue({ id: 'grandparent', identifier: 'TST-0', parentId: 'parent' })
