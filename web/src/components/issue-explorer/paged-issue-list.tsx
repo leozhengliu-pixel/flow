@@ -746,7 +746,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     grown.set(template, issue.identifier)
   }
   if (grown || identifierSamples.signature !== signature) { identifiers = grown ?? identifiers; setIdentifierSamples({ signature, samples: identifiers }) }
-  const identifierColumn = useIdentifierColumnWidth(identifiers.values())
+  const identifierColumn = useIdentifierColumnWidth(identifiers.values(), undefined, JSON.stringify([viewerId, workspaceKey, layout, query]))
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const offsets: number[] = []; let offset = 0
   for (const count of counts) { offsets.push(offset); offset += count }

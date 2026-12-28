@@ -1,3 +1,4 @@
+import { useListPlace } from '@/hooks/use-list-place'
 import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
@@ -284,6 +285,7 @@ export function ProjectsPage({
   // A cursor belongs to one team set, regardless of sidebar order.
   const directoryTeamIds = useMemo(() => scopeIds && [...scopeIds].sort().join(','), [scopeIds])
   const directoryKey = JSON.stringify([workspaceKey, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, viewerId ?? viewer?.id, scopeTeamId, directoryTeamIds, projectFilterQuery])
+  const visit = useListPlace('projects', directoryKey)
   const [directoryScope, setDirectoryScope] = useState(directoryKey)
   const activeDirectory = useLatestRef(directoryKey)
   const [directoryDenied, setDirectoryDenied] = useState(false)
@@ -312,7 +314,7 @@ export function ProjectsPage({
     const removedTeams = new Set<string>()
     let current: AbortController | undefined
     let cursor: string | undefined
-    let depth = Math.max(1, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
+    let depth = Math.max(visit.depth, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
     let loaded = directoryRows.current.length > 0
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
@@ -441,7 +443,7 @@ export function ProjectsPage({
           loaded = true
           cursor = after
           if (!cursor) moreRequested = false
-          depth = append ? requestedDepth : pages.length
+          visit.depth = depth = append ? requestedDepth : pages.length
           break
         }
       } catch (error) {
@@ -571,7 +573,7 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort(reason)
     })
-  }, [activeDirectory, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, directoryTeamIds, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [visit, activeDirectory, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, directoryTeamIds, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)

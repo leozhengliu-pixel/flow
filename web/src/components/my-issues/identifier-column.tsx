@@ -1,3 +1,4 @@
+import { useListPlace } from '@/hooks/use-list-place'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import styles from './my-issues-list.module.css'
 
@@ -13,7 +14,8 @@ export function identifierSamples(identifiers: Iterable<string>): string[] {
  * identifier measured without the row's letter-spacing, cut to whole pixels. Render the returned `probe` anywhere
  * in the list: it is an invisible span that carries the identifier typography.
  */
-export function useIdentifierColumnWidth(identifiers: Iterable<string>, listId?: string) {
+export function useIdentifierColumnWidth(identifiers: Iterable<string>, listId?: string, query?: string) {
+  useListPlace('issues', query)
   const probeRef = useRef<HTMLSpanElement>(null)
   const samples = useMemo(() => identifierSamples(identifiers), [identifiers])
   const signature = samples.join('\n')

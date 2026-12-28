@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -40,6 +40,23 @@ async function scroller() {
   return document.querySelector<HTMLElement>(selector)!
 }
 
+it.each(['issues', 'projects'])('keeps separate positions for two visits to %s', async list => {
+  const { mount } = fixture(list === 'projects')
+  for (const [key, top] of [['first', 887], ['second', 443]] as const) {
+    const view = mount(key)
+    const element = await scroller()
+    expect(element.scrollTop).toBe(0)
+    Object.defineProperties(element, { scrollHeight: { value: 4400 }, offsetHeight: { value: 220 } })
+    fireEvent.scroll(element, { target: { scrollTop: top } })
+    view.unmount()
+  }
+  for (const [key, top] of [['first', 887], ['second', 443]] as const) {
+    const view = mount(key)
+    expect((await scroller()).scrollTop).toBe(top)
+    view.unmount()
+  }
+})
+
 it('reuses only the current issue generation when returning after a reset', async () => {
   const { mount, data } = fixture(false)
   const first = mount('list')
@@ -53,6 +70,21 @@ it('reuses only the current issue generation when returning after a reset', asyn
   clearSessionCaches(data.viewer.id, data.workspace.urlKey)
   mount('list')
   expect(document.querySelector(selector)).toBeNull()
+})
+
+it('leaves a pending directory restore to the user once scrolling starts', async () => {
+  const { mount } = fixture(true)
+  const first = mount('entry')
+  const el = await scroller()
+  fireEvent.scroll(el, { target: { scrollTop: 887 } })
+  first.unmount()
+  mount('entry')
+  fireEvent.wheel(window, { deltaY: 50 })
+  const returned = await scroller()
+  expect(returned.scrollTop).toBe(0)
+  fireEvent.scroll(returned, { target: { scrollTop: 173 } })
+  await act(async () => {})
+  expect(returned.scrollTop).toBe(173)
 })
 
 it('never borrows another query’s first page on the same entry', async () => {
