@@ -10,14 +10,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
-- Automatic rollover can check the next cycle once for many issues and save their activity in batches.
+- Automatic rollover checks that the destination cycle still exists before moving a group of issues and saves their activity in batches.
 - When you change a project’s start date, Flow recalculates progress in one pass through each issue’s status and estimate history.
 - Flow reuses the member directory when checking the people on a new or edited project.
 - Team sync checks sub-team memberships in batches when previewing or applying removals.
 - Offline sync checks issue versions together when loading a page or refreshing a batch.
 - Issue lists can skip long project descriptions and member profiles they don’t display.
 - You can page through larger lists of projects and initiatives within the same memory limit.
-- Project lead and initiative owner menus omit suspended members from new choices.
+- You can’t select a suspended member as a new project lead or initiative owner.
 - Triage keeps suggestions for issues and active projects restored before cleanup.
 - Moving an issue from triage to another team takes less time in workspaces with many documents.
 - Issue history fills in missing status types from the team or shared workflow when available.
@@ -28,8 +28,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
 - Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.
 - Flow can refuse a project or status deletion earlier if it exceeds the transaction limit. The HTTP 413 response confirms nothing changed and suggests moving linked issues before retrying.
-- The API returns HTTP 408 for an issue deletion or team membership change when it confirms you canceled before the change was saved.
-- If account settings, passkeys, loop details or run counts are temporarily unavailable, the API can return HTTP 503 with retry advice.
+- The API can return HTTP 408 when you cancel a request to list loops or look up a loop by slug. For issue deletions and team membership changes, it returns 408 only when it confirms cancellation before commit.
+- The API can return HTTP 503 with retry advice when it temporarily can’t read account settings, passkeys, loop details or loop run counts.
 - Flow checks passkeys one workspace at a time and keeps only matching keys.
 - Chat notifications skip unrelated teams and projects. When required data is temporarily unavailable, affected notifications and triage jobs stay queued for retry.
 - Members who join by invitation can answer coding approvals right away. Flow checks membership again after saving the reply. Ordinary follow-ups skip the approval check.
