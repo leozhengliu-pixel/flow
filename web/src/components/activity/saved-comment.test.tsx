@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
 import { Editor } from '@tiptap/core'
 import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -171,4 +173,21 @@ it.each(['file', 'image'])('closes only the replaced %s menu on a saved comment 
     fireEvent.keyDown(window, { key: 'Escape' })
     vi.unstubAllGlobals()
   }
+})
+
+it('gives saved details a clickable toggle that opens and closes the content', () => {
+  const descriptionStyles = readFileSync('src/components/issue/issue-description-editor.css', 'utf8')
+  const details = { type: 'details', content: [
+    { type: 'detailsSummary', content: [{ type: 'text', text: 'Summary' }] },
+    { type: 'detailsContent', content: data.content },
+  ] }
+  render(<><style>{descriptionStyles}</style><ActivityComment body="" data={{ type: 'doc', content: [details] }}/></>)
+  const toggle = screen.getByRole('button', { name: 'Expand details content' })
+  expect(toggle).toHaveStyle({ width: '21px', height: '20px', cursor: 'pointer' })
+  const content = screen.getByText('Review')
+  expect(content).not.toBeVisible()
+  fireEvent.click(toggle)
+  expect(content).toBeVisible()
+  fireEvent.click(toggle)
+  expect(content).not.toBeVisible()
 })
