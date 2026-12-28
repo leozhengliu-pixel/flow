@@ -65,7 +65,7 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
   const [mode, setMode] = useState<DateMode>('day')
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(() => parseDate(value) ?? startOfDay(new Date()))
-  const selected = parseDate(value)
+  const selected = useMemo(() => parseDate(value), [value])
   const minDate = parseDate(min)
   const maxDate = parseDate(max)
   const clock = useCurrentTimeMs()

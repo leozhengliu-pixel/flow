@@ -2412,6 +2412,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The Start cycle confirmation closes if the cycle can no longer start today.
 - Open cycle date filters refresh their issue counts when the page updates, including across midnight.
 - Saving a title keeps a different draft saved in another tab while the request was pending.
+- The issue release menu keeps the keyboard highlight on the same release as the list reorders.
+- Agent conversations keep your place during title changes and follow streaming text when you are at the bottom.
+- Adding an issue label keeps your chosen layout in an open project saved view.
+- The project target date picker keeps your place in the month list when the saved date stays the same.
+- Project progress stays visible while ordinary issue updates refresh the chart.
+- An open status preview keeps the previous history until the updated issue history arrives and clears it when access changes.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.

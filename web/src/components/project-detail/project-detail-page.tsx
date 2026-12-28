@@ -429,6 +429,10 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
 
   const [routedSavedViewId, setRoutedSavedViewId] = useState(savedView?.id);
   useResetOnChange([issueLabels, project.id, savedView], () => {
+    if (savedView?.projectId === project.id)
+      setViewIssueFilters(filtersFromSavedView(savedView.filters, issueLabels));
+  });
+  useResetOnChange([project.id, savedView], () => {
     const previous = routedSavedViewId;
     setRoutedSavedViewId(savedView?.id);
     // Leaving a saved view's route (e.g. for the Issues tab) leaves the view.
@@ -438,7 +442,6 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     }
     if (savedView.projectId !== project.id) return;
     setActiveSavedViewId(savedView.id);
-    setViewIssueFilters(filtersFromSavedView(savedView.filters, issueLabels));
     setViewIssueDisplay(displayFromSavedView(savedView.display));
   }, { runOnMount: true });
 

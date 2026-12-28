@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { controlAnimationFrames } from '@/test/animation-frames'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -53,6 +54,156 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('a chat read whole and a refreshed list', () => {
+  function transcript() {
+    const viewport = screen.getByRole('group', { name: 'Agent conversation' })
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 300 }, scrollHeight: { value: 1500 },
+      scrollTo: { value: () => { viewport.scrollTop = 1200 } },
+    })
+    return viewport
+  }
+
+  async function reading(saved: AgentSession) {
+    const frame = controlAnimationFrames()
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const { rerender } = render(page(data))
+    await act(async () => {})
+    const viewport = transcript()
+    frame()
+    const scroll = (top: number) => fireEvent.scroll(viewport, { target: { scrollTop: top } })
+    scroll(35)
+    return { viewport, frame, scroll, update: (next: AgentSession, flush = true) => {
+      if (next.id !== saved.id) api.getAgentSession.mockResolvedValue(next)
+      rerender(page({ ...data, agentSessions: [next] }, next.slugId))
+      if (flush) frame()
+    } }
+  }
+
+  it('keeps the reading position for remote questions and follows when opening another chat', async () => {
+    // Older unanswered questions have no pending reply placeholder.
+    const saved = chat({ messages: [message('q1', 'user', 'Plan the release', -900)] })
+    const { viewport, update, scroll } = await reading(saved)
+    update({ ...saved, title: 'Renamed', updatedAt: at(4) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('a1', 'assistant', 'Plan', -800)], updatedAt: at(5) }))
+    expect(viewport.scrollTop).toBe(35)
+    update({ ...saved, updatedAt: at(6) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Next', -700)], updatedAt: at(7) }))
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ messages: [...saved.messages, message('q4', 'user', 'Recent question', 8)], updatedAt: at(8) }))
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ messages: [...saved.messages, message('q5', 'user', 'From elsewhere', 9), message('a5', 'assistant', 'Ready', 10)], updatedAt: at(10) }))
+    expect(viewport).toHaveTextContent('Ready')
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ id: 'different', slugId: 'other', updatedAt: at(11) }))
+    expect(viewport).toHaveTextContent('The dates are set.')
+    expect(viewport.scrollTop).toBe(1200)
+    await act(async () => {})
+  })
+
+  it('checks the reading position again before a queued scroll', async () => {
+    const saved = chat()
+    const { viewport, update, frame, scroll } = await reading(saved)
+    scroll(1200)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Remote', 4)], updatedAt: at(4) }), false)
+    scroll(35)
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    scroll(1190)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Remote', 4), message('a3', 'assistant', 'Done', 5)], updatedAt: at(5) }))
+    expect(viewport.scrollTop).toBe(1200)
+  })
+
+  it.each(['send', 'edit', 'retry'])('follows a local %s once and respects a scroll before acknowledgement', async action => {
+    const saved = chat()
+    if (action === 'retry') saved.messages[3] = message('a2', 'assistant', '', 3, { parts: [{ id: 'error', type: 'error', status: 'error', text: 'Provider timed out' }] })
+    const asked = chat({ messages: action === 'send' ? [...saved.messages, message('q3', 'user', 'Next', 4)] : saved.messages.slice(0, -1) })
+    let acknowledge!: () => void, finish!: () => void
+    const hold = (emit: (event: unknown) => void) => new Promise<void>(resolve => {
+      acknowledge = () => emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    })
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => hold(emit))
+    streams.streamAgentSessionMessageEdit.mockImplementation((_id, _question, _message, emit) => hold(emit))
+    const { viewport, frame, scroll } = await reading(saved)
+    const user = userEvent.setup()
+    if (action === 'send') await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    if (action === 'edit') await user.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
+    await user.click(screen.getByRole('button', { name: action === 'retry' ? 'Retry' : 'Send message' }))
+    frame()
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1200)
+    scroll(35)
+    act(acknowledge)
+    frame()
+    expect.soft(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport).toHaveTextContent('Done')
+    expect(viewport.scrollTop).toBe(35)
+    expect(streams.streamAgentSessionMessage.mock.calls.length + streams.streamAgentSessionMessageEdit.mock.calls.length).toBe(1)
+  })
+
+  it('keeps the reading position when the first send receives its saved chat ID', async () => {
+    const frame = controlAnimationFrames()
+    const asked = chat({ messages: [message('q1', 'user', 'Plan the release', 0)] })
+    let acknowledge!: () => void, finish!: () => void
+    streams.streamNewAgentSession.mockImplementation((_input, emit) => new Promise<void>(resolve => {
+      acknowledge = () => emit({ type: 'session.started', session: asked, messageId: 'a1' })
+      finish = () => { emit({ type: 'session.completed', session: chat() }); resolve() }
+    }))
+    render(page(makeBootstrap({ agentSessions: [] }), ''))
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Plan the release')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    const viewport = transcript()
+    frame()
+    expect(viewport.scrollTop).toBe(1200)
+    fireEvent.scroll(viewport, { target: { scrollTop: 35 } })
+    act(acknowledge)
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport).toHaveTextContent('The dates are set.')
+    expect(viewport.scrollTop).toBe(35)
+  })
+
+  it('follows a send and streaming text until the reader scrolls up', async () => {
+    const saved = chat()
+    const asked = chat({ messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+    let delta!: () => void, finish!: () => void
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+      emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      delta = () => emit({ type: 'text.delta', messageId: 'a3', delta: 'Working' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    }))
+    const { viewport, frame, scroll } = await reading(saved)
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    frame()
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1200)
+    scroll(1190)
+    delta()
+    frame()
+    frame()
+    expect(viewport).toHaveTextContent('Working')
+    expect(viewport.scrollTop).toBe(1200)
+    scroll(35)
+    delta()
+    frame()
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+  })
+
   it('does not redraw unchanged history on workspace refresh, send or completion', async () => {
     const saved = chat()
     const data = makeBootstrap({ agentSessions: [summaryOf(saved)] })

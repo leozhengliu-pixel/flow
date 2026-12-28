@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import * as menus from '@/components/property/property-menu'
+import { clearNavigationCache } from '@/lib/navigation-cache'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import * as people from '@/components/property/people-context'
 import * as issueIcons from '@/components/issue/issue-icons'
 import { labelChoice } from '@/lib/labels'
@@ -36,6 +39,53 @@ it('keeps a closed status trigger idle across unrelated issue edits', () => {
     view.rerender(tree('After'))
     expect(status).not.toHaveBeenCalled()
   } finally { status.mockRestore() }
+})
+
+it.each(['membership', 'epoch'])('keeps all status triggers and an open search through a %s update', async event => {
+  const menu = vi.spyOn(menus, 'PropertyMenu')
+  try {
+    const data = makeBootstrap({ sync: { schema: 2, head: '1', authzEpoch: '1', capabilities: [], collections: {}, revision: 1 } })
+    const issues = Array.from({ length: 300 }, (_, index) => issueToExplorerRow(makeIssue({ id: 'row-' + index, state: backlog }), 'flow'))
+    const change = vi.fn()
+    const rows = <VirtuosoMockContext.Provider value={{ viewportHeight: 16000, itemHeight: 44 }}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues }]} displayProperties={new Set(['status'])}
+        propertyOptions={explorerPropertyOptions(data)} onPropertyChange={change}/>
+    </VirtuosoMockContext.Provider>
+    const page = (snapshot: typeof data) => <I18nProvider><WorkspaceStoreProvider session={null} account={null} data={snapshot}>{rows}</WorkspaceStoreProvider></I18nProvider>
+    const view = render(page(data))
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[data-property="status"]')]
+    expect(buttons).toHaveLength(300)
+    fireEvent.click(buttons[0])
+    const input = await screen.findByPlaceholderText<HTMLInputElement>('Change status...')
+    await waitFor(() => expect(input).toHaveFocus())
+    fireEvent.change(input, { target: { value: 'in' } })
+    menu.mockClear()
+    if (event === 'membership') act(() => {
+      clearNavigationCache(data.viewer.id, data.workspace.urlKey)
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } }))
+    })
+    else view.rerender(page({ ...data, sync: { ...data.sync!, authzEpoch: '2' } }))
+    expect({ detached: buttons.filter(button => !button.isConnected).length, calls: menu.mock.calls.filter(([props]) => props.label === 'Status').length,
+      focused: document.activeElement === input, query: input.isConnected && input.value }).toEqual({ detached: 0, calls: 0, focused: true, query: 'in' })
+    expect(change).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(change).toHaveBeenCalledExactlyOnceWith(issues[0], 'status', started.id)
+  } finally { menu.mockRestore() }
+})
+
+it('checks the current workflow before applying a previously listed status', async () => {
+  const data = makeBootstrap()
+  const issue = issueToExplorerRow(makeIssue({ state: backlog }), 'flow')
+  const change = vi.fn()
+  const row = <MyIssuesRow issue={issue} displayProperties={new Set(['status'])} propertyOptions={explorerPropertyOptions(data)} onPropertyChange={change}/>
+  const page = (states: typeof data.states) => <I18nProvider><WorkspaceStoreProvider session={null} account={null} data={{ ...data, states }}>{row}</WorkspaceStoreProvider></I18nProvider>
+  const view = render(page(data.states))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  const input = await screen.findByPlaceholderText('Change status...')
+  fireEvent.change(input, { target: { value: 'in' } })
+  view.rerender(page([backlog]))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(change).not.toHaveBeenCalled()
 })
 
 it('uses a changed team workflow and the newest action on the first status selection', async () => {

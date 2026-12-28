@@ -1028,30 +1028,25 @@ function Conversation({
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
-  const newestIsUser = session.messages.at(-1)?.role === "user";
+  const previous = useRef({ id: session.id, scrollRequest });
   useEffect(() => {
     const viewport = scrollRef.current;
     if (!viewport) return;
-    if (newestIsUser) followLatestRef.current = true;
+    // Assigning the first server ID acknowledges a send in the same conversation.
+    const opened = previous.current.id !== session.id && !previous.current.id.startsWith("pending-");
+    if (opened || previous.current.scrollRequest !== scrollRequest) followLatestRef.current = true;
+    previous.current = { id: session.id, scrollRequest };
     if (!followLatestRef.current) return;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      if (!followLatestRef.current) return;
       // Phones keep the top of a conversation in view when its overflow is only the transcript's bottom padding,
       // like the reference app; a longer transcript still opens at the newest message.
       if (window.matchMedia?.("(max-width: 767px)").matches && viewport.scrollHeight - viewport.clientHeight <= 48) return;
       if (typeof viewport.scrollTo === "function") viewport.scrollTo({ top: viewport.scrollHeight });
       else viewport.scrollTop = viewport.scrollHeight;
     });
-  }, [newestIsUser, session.messages.length, session.updatedAt, scrollRequest]);
-  useEffect(() => {
-    if (!scrollRequest) return;
-    // A send is an explicit request to follow the new bubble and its reply;
-    // streaming updates after this still respect a later manual scroll.
-    followLatestRef.current = true;
-    const viewport = scrollRef.current;
-    if (!viewport) return;
-    const frame = requestAnimationFrame(() => { viewport.scrollTop = viewport.scrollHeight; });
     return () => cancelAnimationFrame(frame);
-  }, [scrollRequest]);
+  }, [session.id, session.messages, session.updatedAt, scrollRequest]);
   // The reference app's "Latest" pill shows once the newest message is out of view.
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -1066,7 +1061,6 @@ function Conversation({
       viewport.scrollTop = viewport.scrollHeight;
     };
     update();
-    trackFollow();
     viewport.addEventListener("scroll", update, { passive: true });
     viewport.addEventListener("scroll", trackFollow, { passive: true });
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => { update(); grow(); }) : undefined;
