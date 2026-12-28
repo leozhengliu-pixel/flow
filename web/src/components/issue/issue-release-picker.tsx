@@ -65,11 +65,13 @@ export function IssueReleasePicker({ data, issue, grouped = false, externalAncho
   const itemIds = [...selectedOptions.map(item => item.id), ...availableOptions.map(item => item.id), '__pipelines', ...(canCreate ? ['__create'] : [])]
   const firstItemId = itemIds[0] ?? ''
 
-  // While open, the highlight returns to the first row whenever the rows or the query change.
-  const [activeFor, setActiveFor] = useState({ firstItemId, open, query })
-  if (activeFor.firstItemId !== firstItemId || activeFor.open !== open || activeFor.query !== query) {
-    setActiveFor({ firstItemId, open, query })
-    if (open) setActiveId(firstItemId)
+  // Keep the highlighted release through reordering within the same search.
+  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.sync?.authzEpoch, issue.team.id, issue.id])
+  const [activeFor, setActiveFor] = useState({ scope, open, query, firstItemId })
+  const reset = activeFor.scope !== scope || activeFor.open !== open || activeFor.query !== query
+  if (reset || activeFor.firstItemId !== firstItemId || (open && !itemIds.includes(activeId))) {
+    setActiveFor({ scope, open, query, firstItemId })
+    if (open && (reset || !filtered.some(item => item.id === activeId))) setActiveId(firstItemId)
   }
 
   const close = () => { setOpen(false); setQuery(''); setPipelinesOpen(false); setCreateOpen(false) }
