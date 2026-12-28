@@ -1,4 +1,4 @@
-import { lazy, useLayoutEffect, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, useLayoutEffect, useState, type ComponentType } from 'react'
 import { reloadForStaleChunk } from './stale-chunk-reload'
 
 type PageProps<T> = T extends ComponentType<infer Props> ? Props : never
@@ -31,20 +31,23 @@ export function lazyPage<Module, Name extends keyof Module>(
     // resolves, without waiting for a suspense fallback to be replaced.
     // Share successes, but keep a failure with the opening that reports it.
     let result: Awaited<ReturnType<typeof load>> | undefined
-    const open = () => {
-      let failure: { error: unknown } | undefined
-      const opening = renderLoad().then(module => { result = module }, error => { failure = { error } })
-      const subscribe = (notify: () => void) => {
-        let active = true
-        void opening.then(() => { if (active) notify() })
-        return () => { active = false }
-      }
-      return { subscribe, snapshot: () => failure ?? result }
-    }
     const Overlay = (props: PageProps<Module[Name]> & Record<string, unknown>) => {
-      const [request] = useState(open)
-      const current = useSyncExternalStore(request.subscribe, request.snapshot)
+      const [current, setCurrent] = useState<typeof result | { error: unknown }>(() => result)
       const dismiss = !current && options.loadingEscape?.(props)
+      const loading = !current && (!options.loadingEscape || !!dismiss)
+      useLayoutEffect(() => {
+        if (!loading) return
+        let active = true
+        void load().then(module => {
+          result = module
+          if (active) setCurrent(module)
+        }, error => {
+          if (!active) return
+          reloadForStaleChunk(error)
+          setCurrent({ error })
+        })
+        return () => { active = false }
+      }, [loading])
       useLayoutEffect(() => {
         if (!dismiss) return
         const escape = (event: KeyboardEvent) => {

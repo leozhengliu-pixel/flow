@@ -17,6 +17,22 @@ afterEach(() => {
 })
 
 describe('lazyPage preloading', () => {
+  it.each(['unmounted', 'closed'])('ignores a late chunk failure when the overlay is %s', async state => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    const Overlay = (_props: { open: boolean }) => null
+    let fail!: () => void
+    const pending = new Promise<{ Overlay: typeof Overlay }>((_, reject) => { fail = () => reject(missingChunk) })
+    const Page = lazyPage(() => pending, 'Overlay', { emptyWhileLoading: true, loadingEscape: ({ open }) => open ? vi.fn() : undefined })
+    const show = (open: boolean) => <LoadBoundary><Page open={open}/></LoadBoundary>
+    const view = render(show(true), { onCaughtError: () => {} })
+    if (state === 'unmounted') view.unmount()
+    else view.rerender(show(false))
+    await act(async () => { fail(); await pending.catch(() => {}) })
+    expect(reload).not.toHaveBeenCalled()
+    expect(screen.queryByText('Page failed to load')).toBeNull()
+  })
+
   it('opens an on-demand overlay with one import and no suspense fallback renders', async () => {
     const Overlay = vi.fn(({ title }: { title: string }) => <h1>{title}</h1>)
     let finish!: () => void
