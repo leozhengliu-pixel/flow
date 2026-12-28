@@ -3638,6 +3638,7 @@ dialect	./internal/store	TestJournalFlushStatements
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
+dialect	./internal/store	TestJournalRepairRemainingAfterRestart
 dialect	./internal/store	TestKeepPolicyStampGuards
 dialect	./internal/store	TestKeptDocumentApplicationCapture
 dialect	./internal/store	TestKeptDocumentAtOpen

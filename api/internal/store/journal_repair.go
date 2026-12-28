@@ -177,14 +177,17 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 		return true, err
 	}
 	var gaps int
-	query := `SELECT (SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_event_pending WHERE workspace_id=?)+(SELECT COUNT(*) FROM record_journal j WHERE j.workspace_id=? AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
+	query := `SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?)
+		OR EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?)
+		OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=?)
+		OR EXISTS(SELECT 1 FROM record_journal j WHERE j.workspace_id=? AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
 	args := []any{workspace, workspace, workspaceID, workspaceID}
 	if s.dialect == "sqlite" {
-		query += `+(SELECT COUNT(*) FROM record_journal_context i,json_each(i.keys) k WHERE i.id=1 AND json_extract(k.value,'$.workspace')=?)
-			+(SELECT COUNT(*) FROM record_journal_context i,json_each(i.events) e WHERE i.id=1 AND json_extract(e.value,'$.workspaceId')=?)`
+		query += ` OR EXISTS(SELECT 1 FROM record_journal_context i,json_each(i.keys) k WHERE i.id=1 AND json_extract(k.value,'$.workspace')=?)
+			OR EXISTS(SELECT 1 FROM record_journal_context i,json_each(i.events) e WHERE i.id=1 AND json_extract(e.value,'$.workspaceId')=?)`
 		args = append(args, workspace, workspaceID)
 	}
-	err = s.db.QueryRowContext(ctx, query, args...).Scan(&gaps)
+	err = s.db.QueryRowContext(ctx, query+` THEN 1 ELSE 0 END`, args...).Scan(&gaps)
 	return gaps != 0, err
 }
 
