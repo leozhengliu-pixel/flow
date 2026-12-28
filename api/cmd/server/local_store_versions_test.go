@@ -65,6 +65,7 @@ func (f referenceFixture) syncState(t *testing.T) any {
 		reader.rows(t, "SELECT record_key,version,deleted FROM record_versions WHERE workspace_key=? AND field='issues' ORDER BY record_key", ws.URLKey),
 		reader.rows(t, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' ORDER BY resource_id", ws.URLKey),
 		reader.rows(t, "SELECT total FROM issue_collection_counts WHERE workspace_key=?", ws.URLKey),
+		reader.rows(t, "SELECT scope_type,scope_id,state_id,state_type,priority,archived,total FROM issue_scope_counts WHERE workspace_key=? ORDER BY scope_type,scope_id,state_id,state_type,priority,archived", ws.URLKey),
 		reader.rows(t, "SELECT id,event_type,aggregate_id,payload FROM domain_events WHERE workspace_id=? ORDER BY id", ws.ID),
 	}
 }

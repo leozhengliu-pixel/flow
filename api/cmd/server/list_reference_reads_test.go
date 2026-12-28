@@ -35,6 +35,11 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
+	return seedReferenceIssueIDs(t, issues, projects, people, referenceIssue)
+}
+
+func seedReferenceIssueIDs(t *testing.T, issues, projects, people int, issueID func(int) string) referenceFixture {
+	t.Helper()
 	enableLocalStoreShadowTest(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, cfg)
@@ -75,7 +80,7 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 		for i := range part {
 			n := start + i
 			when := at.Add(time.Duration(n) * time.Second)
-			part[i] = domain.Issue{ID: referenceIssue(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
+			part[i] = domain.Issue{ID: issueID(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
 				Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: when, UpdatedAt: when}
 		}
 		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
