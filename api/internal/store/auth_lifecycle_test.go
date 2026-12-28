@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,6 +59,12 @@ func TestAccountIdentityReceiptsSkipReadback(t *testing.T) {
 	}
 }
 
+// Select ^TestName$ to enforce latency in addition to the work checks.
+func measureStoreLatency(t *testing.T) bool {
+	name, _, _ := strings.Cut(t.Name(), "/")
+	return flag.Lookup("test.run").Value.String() == "^"+name+"$"
+}
+
 func TestAccountForUserDoesNotCloneWorkspaceCatalog(t *testing.T) {
 	repository, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "auth-account.db"))
 	if err != nil {
@@ -71,14 +78,28 @@ func TestAccountForUserDoesNotCloneWorkspaceCatalog(t *testing.T) {
 	}
 	key := seedBulkTeams(t, repository, catalogSize)
 	data := repository.Bootstrap()
+	// Check that the membership read supplies workspace details directly.
+	joined := false
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "FROM workspace_memberships") && strings.Contains(query, "JOIN workspace_states") {
+			joined = true
+		}
+	})
+	clones, decodes := WorkspaceMetadataClonesForTesting(), repository.WorkspaceMetadataDecodes()
 	start := time.Now()
 	account, err := repository.AccountForUser(ctx, data.Viewer.ID)
 	elapsed := time.Since(start)
 	if err != nil || len(account.Workspaces) == 0 || account.Workspaces[0].Workspace.URLKey != key {
 		t.Fatalf("account=%#v err=%v", account, err)
 	}
-	if !raceDetector && elapsed > 500*time.Millisecond {
-		t.Fatalf("account lookup cloned workspace catalog: %s", elapsed)
+	if !joined {
+		t.Fatal("account lookup did not read workspace details with memberships")
+	}
+	if WorkspaceMetadataClonesForTesting() != clones || repository.WorkspaceMetadataDecodes() != decodes {
+		t.Fatal("account lookup cloned or decoded the workspace catalog")
+	}
+	if !raceDetector && measureStoreLatency(t) && elapsed > 500*time.Millisecond {
+		t.Fatalf("account lookup took %s", elapsed)
 	}
 }
 

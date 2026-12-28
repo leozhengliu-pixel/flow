@@ -54,6 +54,8 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 		s := newServer(newMetadataReadGate(1, 64, 30*time.Second, 0))
 		var holders, maxHolders, served, hotHeldCold atomic.Int64
 		var hotScoped atomic.Bool
+		release := make(chan struct{})
+		resume := sync.OnceFunc(func() { close(release) })
 		mux := http.NewServeMux()
 		mux.HandleFunc(coldPattern, func(w http.ResponseWriter, r *http.Request) {
 			if !acquireProjection(r) {
@@ -77,6 +79,7 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 					hotHeldCold.Add(1)
 				}
 			}
+			<-release
 			time.Sleep(40 * time.Millisecond)
 			holders.Add(-1)
 			served.Add(1)
@@ -95,7 +98,8 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 		handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, mux))
 		const cold = 12
 		var wait sync.WaitGroup
-		started := time.Now()
+		defer wait.Wait()
+		defer resume()
 		for range cold {
 			wait.Add(1)
 			go func() {
@@ -105,7 +109,9 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 				}
 			}()
 		}
-		time.Sleep(10 * time.Millisecond)
+		// Complete all HOT reads while the first COLD projection owns its
+		// slot and the rest are queued behind it.
+		scaleWait(t, func() bool { return holders.Load() == 1 && s.coldProjectionGate.queued.Load() == cold-1 })
 		var slowest time.Duration
 		for index := range 20 {
 			w, took := send(handler, "/api/issue-records", t.Context())
@@ -115,6 +121,11 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 			slowest = max(slowest, took)
 			time.Sleep(5 * time.Millisecond)
 		}
+		if served.Load() != 0 || s.projectionGate.served.Load() != 20 || s.coldProjectionGate.queued.Load() != cold-1 {
+			t.Fatal("expected all HOT projections to finish before releasing the COLD queue")
+		}
+		started := time.Now()
+		resume()
 		wait.Wait()
 		elapsed := time.Since(started)
 		if served.Load() != cold || maxHolders.Load() != 1 || elapsed < cold*40*time.Millisecond {
@@ -123,7 +134,7 @@ func TestColdLimitAndHotIsolation(t *testing.T) {
 		if hotHeldCold.Load() != 0 || hotScoped.Load() {
 			t.Fatal("SW551 a COLD request held a HOT projection slot or a HOT request ran COLD")
 		}
-		if slowest > 30*time.Millisecond {
+		if measureServerLatency(t) && slowest > 30*time.Millisecond {
 			t.Fatalf("SW551 a HOT request waited %s while COLD requests queued", slowest)
 		}
 		t.Logf("SW551 %d COLD projections serialized in %s; slowest of 20 concurrent HOT requests %s", cold, elapsed.Round(time.Millisecond), slowest)
