@@ -3770,6 +3770,7 @@ dialect	./internal/store	TestMetadataWorkWaitingWriteGoesAheadOfReads
 dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
+dialect	./internal/store	TestMovedDocumentsDeletionAndRollback
 dialect	./internal/store	TestMovedDocumentsDifferential
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
