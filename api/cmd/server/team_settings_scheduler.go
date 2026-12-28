@@ -91,7 +91,7 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 					if mode == "archive" {
 						entry.scope = store.ScheduledIssueArchiveScope(team.ID, now)
 					} else {
-						entry.scope = store.IssueMutationScope{IncludeFamily: true, Payload: map[string]string{"automation": mode}}
+						entry.scope = store.IssueMutationScope{ScheduledClose: true, IncludeFamily: true, Payload: map[string]string{"automation": mode}}
 					}
 					entry.scope.ReuseLockedTarget = true
 				}
