@@ -129,6 +129,26 @@ describe('chat platform entry points', () => {
     expect(api.updateStructuredTeamSettings).not.toHaveBeenCalled()
   })
 
+  it('follows a peer clear after a second normalized channel blur before refresh', async () => {
+    const { page, data, team } = channelPage()
+    const save = api.updateStructuredTeamSettings.mockReset().mockResolvedValue({ ...data.teamSettings[team.id], slackChannelName: '#mine' })
+    const { rerender } = render(page('#start'))
+    const channel = screen.getByRole('textbox')
+    for (const value of ['#mine', '#mine ']) {
+      channel.focus()
+      fireEvent.change(channel, { target: { value } })
+      await act(async () => channel.blur())
+    }
+    expect(channel).toHaveValue('#mine')
+    expect(save).toHaveBeenCalledOnce()
+    rerender(page(''))
+    const first = screen.getByRole('checkbox', { name: 'New project update is posted' })
+    expect.soft(channel).toHaveValue('')
+    expect.soft(first).toBeDisabled()
+    await act(async () => { fireEvent.click(first) })
+    expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { slackChannelName: '#mine' })
+  })
+
   it('only enables switches after a trimmed channel has been confirmed', async () => {
     const { page, data, team } = channelPage()
     const save = api.updateStructuredTeamSettings.mockReset()

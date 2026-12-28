@@ -270,3 +270,24 @@ it.each(['leave', 'team', 'route'])('keeps a queued team prompt bound to its tea
   const values = change === 'leave' ? ['First', 'Last'] : ['First']
   expect(save.mock.calls).toEqual(values.map(projectUpdatePrompt => [team.id, { projectUpdatePrompt }]))
 })
+
+it('follows the next prompt after a second normalized blur before refresh', async () => {
+  const data = makeBootstrap()
+  const team = data.teams[0]
+  const settings = (projectUpdatePrompt: string) => ({ projectUpdatePrompt } as typeof data.teamSettings[string])
+  const page = (value: string) => <MentionShell data={data}><TeamWorkflowSettings team={team} section="ai-updates"
+    data={{ ...data, teamSettings: { [team.id]: settings(value) } }} onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const save = vi.mocked(updateStructuredTeamSettings).mockReset().mockResolvedValue(settings('Mine'))
+  const { rerender } = render(page('Initial'))
+  const input = screen.getByLabelText('Project update prompt')
+  for (const value of ['Mine', 'Mine ']) {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    await act(async () => input.blur())
+  }
+  rerender(page('Initial'))
+  expect(input).toHaveValue('Mine')
+  rerender(page('Peer'))
+  expect(input).toHaveValue('Peer')
+  expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { projectUpdatePrompt: 'Mine' })
+})

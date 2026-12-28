@@ -29,12 +29,8 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
     const session = active.current, owner = currentWriteSession(), workspace = currentWorkspaceKey()
     const preceding = session.pending
     const submit = async () => {
-      if (text === session.saved) {
-        setDraft(current => current === sent ? text : current)
-        return
-      }
       session.pending = text
-      const ok = await save(text)
+      const ok = text === session.saved || await save(text)
       if (active.current !== session) return
       if (ok !== false) {
         session.saved = text
