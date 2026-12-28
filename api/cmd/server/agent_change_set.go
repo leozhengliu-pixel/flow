@@ -697,11 +697,14 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	// not apply them locally), so an open editor shows the restored text right away.
 	ctx = store.ContextWithRealtimeClient(ctx, "")
 	var updated domain.AgentSession
-	var pendingID string
-	var pending *domain.AgentChange
+	pending := func(item target) *domain.AgentChange {
+		marker := *item.call.Change
+		marker.Note, marker.Undoable = warning, false
+		return &marker
+	}
 	cardCtx := store.WithDeliveryWorkspace(r.Context(), data.Workspace.ID)
 	payload := map[string]any{"messageId": messageID, "undo": undo}
-	saveCard := func() error {
+	saveCard := func(changes map[string]*domain.AgentChange) error {
 		return s.mutateAgentConversationFor(cardCtx, workspaceKey(r), data.Viewer.ID, sessionID, "agent.message_changes", payload, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 			// The writer also accepts slugs. Only edit the session locked for this reply.
 			if current.ID != sessionID || data.Workspace.ID == "" {
@@ -712,32 +715,33 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 				if message.ID != messageID {
 					continue
 				}
-				for partIndex := range message.Parts {
-					part := &message.Parts[partIndex]
-					if part.ID == pendingID && part.ToolCall != nil {
-						call := *part.ToolCall
-						call.Change = pending
-						part.ToolCall = &call
-						updated = *current
-						return nil, nil
+				for id, change := range changes {
+					i := slices.IndexFunc(message.Parts, func(part domain.AgentMessagePart) bool {
+						return part.ID == id && part.ToolCall != nil
+					})
+					if i < 0 {
+						return nil, errNotFound
 					}
+					call := *message.Parts[i].ToolCall
+					call.Change = change
+					message.Parts[i].ToolCall = &call
 				}
+				updated = *current
+				return nil, nil
 			}
 			return nil, errNotFound
 		})
 	}
 	succeeded := len(targets) == 0 && failure == nil
-	for _, item := range targets {
+	for i, item := range targets {
 		if ctx.Err() != nil {
 			failure = cmp.Or(failure, ctx.Err())
 			break
 		}
-		marker := *item.call.Change
-		recreate := !undo && marker.Action == "created" && !agentChangeTrashTypes[marker.EntityType]
-		marker.Note, marker.Undoable = warning, false
-		if recreate {
-			pendingID, pending = item.partID, &marker
-			if err := saveCard(); err != nil {
+		original := item.call.Change
+		recreate := !undo && original.Action == "created" && !agentChangeTrashTypes[original.EntityType]
+		if undo && i == 0 || recreate {
+			if err := saveCard(map[string]*domain.AgentChange{item.partID: pending(item)}); err != nil {
 				outcomes[item.partID], failure = "Not saved", err
 				break
 			}
@@ -747,7 +751,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		applied := err == nil
 		uncertain := store.MayHaveCommitted(err)
 		if uncertain {
-			change = marker
+			change = *pending(item)
 		} else if err != nil {
 			outcomes[item.partID] = "Not saved"
 			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
@@ -755,15 +759,21 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 				answer.ConflictReasons[item.partID] = err.Error()
 			}
 			failure = cmp.Or(failure, err)
-			if !recreate {
+			if !undo && !recreate {
 				continue
 			}
-			change = *item.call.Change
+			change = *original
+		}
+		// Save the next Undo warning with this step's result. Only the first
+		// warning needs a separate write, even when undoing a whole reply.
+		changes := map[string]*domain.AgentChange{item.partID: &change}
+		if undo && !uncertain && i+1 < len(targets) {
+			next := targets[i+1]
+			changes[next.partID] = pending(next)
 		}
 		// Only the card can be retried within the remaining request budget.
-		pendingID, pending = item.partID, &change
 		for attempt := 0; attempt < 2 && (attempt == 0 || ctx.Err() == nil); attempt++ {
-			err = saveCard()
+			err = saveCard(changes)
 			if err == nil {
 				answer.AgentSession = updated
 				break

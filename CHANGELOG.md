@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting a label shared by many projects updates their catalog entries in batches.
 - Chat history finds each page once and loads only the selected chats.
 - Project lists sort start and target dates chronologically in every language. Health updated sorts by the latest project update. Missing dates and updates stay last in either direction.
+- After an interrupted Undo, reopening the chat shows which change may already be undone and disables repeat attempts for that step.
 - Repeating an approval decision posts only one notice, even in long coding session threads.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.
