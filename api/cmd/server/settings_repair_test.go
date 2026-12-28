@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -125,6 +126,26 @@ func TestSettingsRepairCycleLocks(t *testing.T) {
 				}
 				if err != nil || issue.Version != version || optionalID(issue.CycleID) != cycle || (issue.ArchivedAt != nil) != (id == "archived") {
 					t.Errorf("%s version=%d cycle=%q archived=%t err=%v", id, issue.Version, optionalID(issue.CycleID), issue.ArchivedAt != nil, err)
+				}
+			}
+			if cycles {
+				db := &scaleDatabase{config: cfg}
+				defer db.sqlDB(t).Close()
+				rows := db.query(t, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' AND resource_id IN ('planned','archived') ORDER BY resource_id`, ws)
+				defer rows.Close()
+				for _, id := range want {
+					var raw []byte
+					var history struct {
+						ID      string
+						Version int64
+						Fields  map[string]int64
+					}
+					if !rows.Next() || rows.Scan(&raw) != nil || json.Unmarshal(raw, &history) != nil || history.ID != id || history.Version != 4 || history.Fields["cycleId"] != 4 {
+						t.Fatalf("%s cycle history: %+v, err=%v", id, history, rows.Err())
+					}
+				}
+				if rows.Next() || rows.Err() != nil {
+					t.Fatalf("unexpected cycle history rows: %v", rows.Err())
 				}
 			}
 			if _, err := f.repository.IssueRecord(t.Context(), ws, "deleted"); !errors.Is(err, sql.ErrNoRows) {
