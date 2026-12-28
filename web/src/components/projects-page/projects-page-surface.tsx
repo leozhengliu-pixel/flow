@@ -32,6 +32,7 @@ import { TeamIcon } from '@/components/issue/issue-icons'
 import { TreeElbow } from '@/components/property/property-menu'
 import { treeGuideLevels } from '@/lib/team-hierarchy'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
+import { hasOpenProjectOverlay, isEditableShortcutTarget } from '@/components/project-detail/project-detail-shortcuts'
 
 export type ProjectsView = {
   id: string
@@ -164,6 +165,16 @@ export function ProjectsPageSurface({
     setOpenSurface(current => current?.kind === kind && current.origin === origin ? null : { kind, origin })
   }
   const toggleFilter = () => toggleSurface('filter', viewEditor ? 'editor' : 'toolbar')
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'f' || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.repeat || event.isComposing) return
+      if (isEditableShortcutTarget(event.target) || hasOpenProjectOverlay() || editorFilterTriggerRef.current?.closest('[inert]')) return
+      event.preventDefault()
+      toggleFilter()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
   const editorActions = <>
     <IconButton active={openSurface?.kind === 'filter' && openSurface.origin === 'editor'} buttonRef={editorFilterTriggerRef} label="Add filter" onClick={toggleFilter}><FilterIcon /></IconButton>
     <IconButton active={openSurface?.kind === 'display' && openSurface.origin === 'editor'} badge={filterCount > 0} buttonRef={editorDisplayTriggerRef} label="Display options" onClick={() => toggleSurface('display', 'editor')}><DisplayIcon /></IconButton>

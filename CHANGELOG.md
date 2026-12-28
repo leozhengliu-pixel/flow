@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Press F to open filters in Projects, including while creating or editing a view.
 - Project lists highlight a sort column only when it matches the selected ordering.
 - Project list arrows show the selected sort direction in Chinese.
 - Project list headers announce the selected sort direction and reverse it on the first click.
