@@ -361,8 +361,10 @@ replacement, both of which also remove omitted hidden labels.
   field history, use `expectedVersion` in the edit or a complete top-level
   `expectedVersions` map for a batch. One invalid target or conflict aborts
   the batch. Repeating a choice that leaves the same set preserves order
-  and version and creates no history, notifications or event. A late retry
-  can reverse a newer edit. Refresh after an uncertain outcome.
+  and version and creates no history, notifications or event. When the browser
+  replays a saved mutation ID, the server checks its receipt before applying
+  the edit, while a fresh choice can reverse a newer edit. Refresh after an
+  uncertain outcome.
 - Each changed PATCH emits one `issue.updated` with resolved `labelIds` in
   v1 and the updated issue in v2. Activity includes displaced siblings.
   Normal subscriber, cycle and SLA rules apply. Label loops match additions.
