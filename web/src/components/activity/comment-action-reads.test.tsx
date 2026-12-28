@@ -23,9 +23,14 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-it('keeps an accept pending across a shared read and refreshes own and mixed edits immediately', async () => {
-  let finish!: (result: actions.CommentActionResolution) => void
+function pendingAccept() {
+  let finish!: (result: Awaited<ReturnType<typeof actions.resolveCommentAction>>) => void
   vi.spyOn(actions, 'resolveCommentAction').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  return () => act(async () => { finish({ issue: makeBootstrap().issues[0], suggestion: { ...proposal, status: 'accepted' } }) })
+}
+
+it('keeps an accept pending across a shared read and refreshes own and mixed edits immediately', async () => {
+  const finish = pendingAccept()
   const view = render(timeline([root]))
   await advance(0)
   fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
@@ -43,15 +48,14 @@ it('keeps an accept pending across a shared read and refreshes own and mixed edi
   view.rerender(timeline([{ ...root, version: 2 }, ...rows.slice(1), incoming(3), mine, incoming(5)]))
   expect(reads).toHaveBeenCalledTimes(2)
   await advance(0)
-  await act(async () => { finish({ issue: makeBootstrap().issues[0], suggestion: { ...proposal, status: 'accepted' } }) })
+  await finish()
   await advance(5000)
   expect(reads).toHaveBeenCalledTimes(2)
   expect(screen.getByText('Accepted')).toBeInTheDocument()
 })
 
 it('shows the last suggestion when an accept finishes during its read', async () => {
-  let finish!: (result: actions.CommentActionResolution) => void
-  vi.spyOn(actions, 'resolveCommentAction').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  const finish = pendingAccept()
   const view = render(timeline([root]))
   await advance(0)
   fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
@@ -61,7 +65,7 @@ it('shows the last suggestion when an accept finishes during its read', async ()
   })
   view.rerender(timeline([root, incoming(1)]))
   await advance(250)
-  await act(async () => { finish({ issue: makeBootstrap().issues[0], suggestion: { ...proposal, status: 'accepted' } }) })
+  await finish()
   await advance(250)
   expect(screen.getByText('Accepted')).toBeInTheDocument()
   expect(document.getElementById('comment-1')).toHaveTextContent('Set priority to Urgent')

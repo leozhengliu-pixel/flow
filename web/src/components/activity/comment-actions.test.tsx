@@ -2,7 +2,7 @@ import { act, render, renderHook, screen, waitFor } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap } from '@/test/fixtures'
+import { makeBootstrap, teammate } from '@/test/fixtures'
 import { CommentActions } from './comment-actions'
 import { useCommentActions } from '@/hooks/use-comment-actions'
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentAction } from '@/lib/comment-actions'
@@ -11,15 +11,16 @@ const api = vi.hoisted(() => ({ listCommentActions: vi.fn(), resolveCommentActio
 vi.mock('@/lib/comment-actions', async original => ({ ...await original<typeof import('@/lib/comment-actions')>(), ...api }))
 
 const proposal: CommentAction = { id: 'a', issueId: 'i', commentId: 'c', targetUserId: 'u', status: 'pending', action: 'priority', arguments: { priority: 1 }, createdAt: '2026-11-04T00:00:00Z' }
+const comments = [{ id: 'c', version: 1, user: teammate, body: 'Original', createdAt: proposal.createdAt, reactions: {} }]
 const wrapper = ({ children }: { children: React.ReactNode }) => <I18nProvider>{children}</I18nProvider>
 
 describe('comment suggested actions', () => {
   beforeEach(() => { vi.resetAllMocks(); api.listCommentActions.mockResolvedValue([proposal]) })
 
   it('waits for comments before reading their actions', async () => {
-    const model = renderHook(key => useCommentActions('i', key, 'u'), { initialProps: '' })
+    const model = renderHook(rows => useCommentActions('i', rows, 'u'), { initialProps: [] as typeof comments })
     expect(api.listCommentActions).not.toHaveBeenCalled()
-    model.rerender('c:1')
+    model.rerender(comments)
     await waitFor(() => expect(model.result.current.actions).toEqual([proposal]))
     expect(api.listCommentActions).toHaveBeenCalledOnce()
   })
@@ -27,7 +28,7 @@ describe('comment suggested actions', () => {
   it('accepts optimistically, prevents duplicate calls and keeps the accepted state', async () => {
     let finish!: (value: unknown) => void
     api.resolveCommentAction.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    const model = renderHook(() => useCommentActions('i', 'c', 'u'))
+    const model = renderHook(() => useCommentActions('i', comments, 'u'))
     await waitFor(() => expect(model.result.current.actions).toHaveLength(1))
     let pending!: Promise<void>
     act(() => { pending = model.result.current.resolve(proposal, 'accepted') })
@@ -41,7 +42,7 @@ describe('comment suggested actions', () => {
 
   it('dismisses immediately and restores a failed resolution', async () => {
     api.resolveCommentAction.mockRejectedValue(new Error('conflict'))
-    const model = renderHook(() => useCommentActions('i', 'c', 'u'))
+    const model = renderHook(() => useCommentActions('i', comments, 'u'))
     await waitFor(() => expect(model.result.current.actions).toHaveLength(1))
     await act(() => model.result.current.resolve(proposal, 'dismissed'))
     expect(model.result.current.actions[0].status).toBe('pending')
@@ -49,7 +50,7 @@ describe('comment suggested actions', () => {
   })
 
   it('refreshes only for its issue and renders accessible controls', async () => {
-    const model = renderHook(() => useCommentActions('i', 'c', 'u'))
+    const model = renderHook(() => useCommentActions('i', comments, 'u'))
     await waitFor(() => expect(model.result.current.actions).toHaveLength(1))
     act(() => window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: 'other' })))
     expect(api.listCommentActions).toHaveBeenCalledTimes(1)
@@ -80,7 +81,7 @@ describe('comment suggested actions', () => {
     const historyChanged = vi.fn()
     window.addEventListener('flow-issue-history-changed', historyChanged)
     try {
-      const model = renderHook(() => useCommentActions('i', 'c', 'original-viewer'))
+      const model = renderHook(() => useCommentActions('i', comments, 'original-viewer'))
       await waitFor(() => expect(model.result.current.actions).toHaveLength(1))
       let pending!: Promise<void>
       act(() => { pending = model.result.current.resolve(proposal, 'accepted') })
@@ -98,7 +99,7 @@ describe('comment suggested actions', () => {
   })
 
   it('drops proposals immediately when the viewer changes or access is lost', async () => {
-    const model = renderHook(({ viewer }) => useCommentActions('i', 'c', viewer), { initialProps: { viewer: 'original' } })
+    const model = renderHook(({ viewer }) => useCommentActions('i', comments, viewer), { initialProps: { viewer: 'original' } })
     await waitFor(() => expect(model.result.current.actions).toHaveLength(1))
     api.listCommentActions.mockRejectedValue(new Error('forbidden'))
     model.rerender({ viewer: 'other' })

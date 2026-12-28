@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, listCommentActions, resolveCommentAction, type CommentAction } from '@/lib/comment-actions'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { accessReadWindow } from '@/lib/inbox-unread'
+import type { Comment } from '@/types/flow'
 import { currentWorkspaceKey } from '@/lib/api-client'
 
-export function useCommentActions(issueId: string | undefined, commentKey: string, viewerId: string) {
+export function useCommentActions(issueId: string | undefined, comments: Comment[], viewerId: string) {
   const scope = `${currentWorkspaceKey()}:${viewerId}:${issueId ?? ''}`
   const [actions, setActions] = useState<CommentAction[]>([])
   const [loadedScope, setLoadedScope] = useState('')
@@ -10,19 +13,24 @@ export function useCommentActions(issueId: string | undefined, commentKey: strin
   const [error, setError] = useState<string>()
   const pending = useRef(new Set<string>())
   const revision = useRef(0)
+  const update = useRef<(rows: Comment[]) => void>(undefined)
   useEffect(() => {
+    const edits = accessReadWindow(910, { quiet: 1100, maximum: 2500 }), listeners = new AbortController()
+    let previous: Comment[] = []
     let active: AbortController | undefined
-    const load = async () => {
-      if (!issueId || !commentKey) return
+    const load = async (remote = false) => {
+      if (!remote) edits.cancel()
       active?.abort()
+      if (!issueId || !previous.length) return
       const controller = new AbortController()
       active = controller
       const version = ++revision.current
       try {
         const next = await listCommentActions(issueId, controller.signal)
-        if (!controller.signal.aborted && version === revision.current) {
+        if (!controller.signal.aborted) {
           setLoadedScope(scope)
-          setActions(current => next.map(item => pending.current.has(item.id) ? current.find(action => action.id === item.id) ?? item : item))
+          setActions(current => next.map(item => pending.current.has(item.id) || version !== revision.current && item.status === 'pending'
+            ? current.find(action => action.id === item.id) ?? item : item))
         }
       } catch {
         if (!controller.signal.aborted && version === revision.current) {
@@ -31,11 +39,23 @@ export function useCommentActions(issueId: string | undefined, commentKey: strin
         }
       }
     }
-    void load()
+    update.current = rows => {
+      const before = previous; previous = rows
+      const intact = before.length <= rows.length && before.every((c, i) => c.id === rows[i].id && c.version === rows[i].version)
+      if (intact && before.length === rows.length) return
+      if (!intact || !before.length || rows.slice(before.length).some(c => !c.user.id || c.user.id === viewerId)) return void load()
+      edits.changed(() => { if (document.visibilityState === 'visible') void load(true) })
+    }
     const changed = (event: Event) => { const id = (event as CustomEvent<string | null | undefined>).detail; if (id === undefined || id === null || id === issueId) void load() }
-    window.addEventListener(COMMENT_ACTIONS_CHANGED, changed)
-    return () => { active?.abort(); window.removeEventListener(COMMENT_ACTIONS_CHANGED, changed) }
-  }, [issueId, commentKey, scope])
+    window.addEventListener(COMMENT_ACTIONS_CHANGED, changed, listeners)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail.reconnect && detail.workspaceKey === currentWorkspaceKey()) void load()
+    }, listeners)
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void load() }, listeners)
+    return () => { active?.abort(); edits.cancel(); listeners.abort() }
+  }, [issueId, viewerId, scope])
+  useEffect(() => { update.current?.(comments) }, [comments, scope])
   const resolve = useCallback(async (action: CommentAction, status: 'accepted' | 'dismissed') => {
     if (!issueId || pending.current.has(action.id)) return
     const workspaceKey = currentWorkspaceKey()
