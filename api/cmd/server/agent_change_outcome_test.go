@@ -678,6 +678,46 @@ func TestAgentChangeLabelGroup(t *testing.T) {
 	e.check(t, id, a, other)
 }
 
+func TestAgentChangeLabelGroupMode(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	groups := e.host.URL + "/api/label-groups"
+	group := authRequest[domain.LabelGroup](t, e.admin, http.MethodPost, groups,
+		map[string]any{"name": "Stage", "multiSelect": true}, e.actor.WorkspaceKey, http.StatusCreated)
+	a, b, c := e.label(t, "Early", group.ID), e.label(t, "Middle", group.ID), e.label(t, "Late", group.ID)
+	pair, single := []string{a, b}, []string{c}
+	first := e.edit(t, pair, single, true)
+	second := e.edit(t, single, pair, true)
+	only := e.edit(t, pair, single, false)
+	e.save()
+	authRequest[domain.LabelGroup](t, e.admin, http.MethodPatch, groups+"/"+group.ID,
+		map[string]bool{"multiSelect": false}, e.actor.WorkspaceKey, http.StatusOK)
+	version := e.check(t, only, c).Version
+	for _, step := range []struct{ action, title string }{{"undo", "Original"}, {"restore", "Edited"}, {"undo", "Original"}} {
+		answer := authRequest[changeAnswer](t, e.admin, http.MethodPost, e.path+step.action, map[string]any{}, e.actor.WorkspaceKey, http.StatusOK)
+		if step.action == "undo" && (answer.Outcomes[only] != "Conflict" || !strings.Contains(answer.ConflictReasons[only], "group differs")) {
+			t.Fatalf("group-only outcome %v, reasons %v", answer.Outcomes, answer.ConflictReasons)
+		}
+		if e.check(t, only, c).Version != version {
+			t.Fatal("group-only issue changed")
+		}
+		if len(answer.Messages) != 1 {
+			t.Fatal("missing reply")
+		}
+		for id, want := range map[string][]string{first: single, second: pair} {
+			if got := answer.Outcomes[id]; !strings.HasPrefix(got, "Partially ") || !strings.Contains(got, "group differs") {
+				t.Fatalf("%s outcome %q", step.action, got)
+			}
+			part := toolPart(answer.Messages[0].Parts, id)
+			if part == nil || part.ToolCall.Change == nil || !slices.Equal(part.ToolCall.Change.Fields, []string{"title"}) {
+				t.Fatalf("%s should keep only the title for the next action", step.action)
+			}
+			if got := e.check(t, id, want...); got.Title != step.title {
+				t.Fatalf("%s title %q", step.action, got.Title)
+			}
+		}
+	}
+}
+
 func TestAgentChangeLabelBatch(t *testing.T) {
 	e := newAgentLabelEdits(t)
 	a, b, c := e.label(t, "Initial", ""), e.label(t, "Replacement", ""), e.label(t, "Personal", "")
