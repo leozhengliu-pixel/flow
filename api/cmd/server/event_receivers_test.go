@@ -1146,13 +1146,12 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 			attempts, passed := 0, false
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
-				if !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
-					return
-				}
-				if args[0] == ws {
+			// Count dispatches: a turn can stop before SQL or read the
+			// revision both to check the installed copy and to load receivers.
+			route := func(ctx context.Context, e *routedEvent, last bool) error {
+				if e == pending {
 					attempts++
-				} else if args[0] == f.workspace && !passed {
+				} else if e.event.ID == healthy.ID && !passed {
 					passed = true
 					if attempts != 1 {
 						t.Errorf("first workspace made %d attempts before healthy one", attempts)
@@ -1160,11 +1159,12 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 					restore()
 					pending.readyAt = time.Time{}
 				}
-			})
+				return f.peer.routeEvent(ctx, e, last)
+			}
 			logs := captureChatLogs(t)
 			if mode == "contended" {
 				// Both entries are due. Run the first turn here so its retry
-				// becomes due only when the healthy receiver starts reading.
+				// becomes due only when the healthy event is dispatched.
 				q.mu.Lock()
 				index, last, _, _ := f.peer.nextEventLocked(&q.eventQueue, false, false)
 				q.mu.Unlock()
@@ -1172,7 +1172,7 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 					t.Fatalf("first dispatch index=%d last=%t", index, last)
 				}
 				attempt, demand := f.reader.WithMetadataReadDemand(ctx)
-				if err := f.peer.routeEvent(attempt, pending, last); !store.MetadataWorkContended(err) {
+				if err := route(attempt, pending, last); !store.MetadataWorkContended(err) {
 					t.Fatalf("expected contention on first dispatch: %v", err)
 				}
 				if demand.Contended() {
@@ -1180,7 +1180,7 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 				}
 				pending.readyAt, _ = ctx.Deadline()
 			}
-			f.peer.routeWaitingEvents(ctx)
+			f.peer.drainEvents(ctx, &q.eventQueue, route)
 			if !passed || !f.queued(t, hook, healthy.ID) {
 				t.Fatal("healthy workspace did not make progress")
 			}
