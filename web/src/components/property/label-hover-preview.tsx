@@ -40,7 +40,8 @@ export function LabelHoverPreviewContent({ label, directory }: LabelPreviewProps
     ? (store ? store.entities.label.get(label.id) : directory.find(item => item.id === label.id))
     : label
   const issueCount = current?.issueCount
-  const description = current?.description
+  // A label missing from the directory keeps the text saved with the issue.
+  const description = (current ?? label).description
   const resource = label.resourceType === 'project' ? 'project' : label.resourceType === 'initiative' ? 'initiative' : 'issue'
   const unverifiedZero = directory && resource === 'issue' && issueCount === 0 && (!store?.data || store.data.issueCollectionPaged)
   const issueCountLabel = issueCount === undefined || unverifiedZero ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
