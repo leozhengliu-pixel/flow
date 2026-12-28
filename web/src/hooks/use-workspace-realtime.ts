@@ -151,7 +151,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             // Both local and paged lists read the same badge independently of row recovery.
             if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
               if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspaceKey)
-              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
+              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 'activity')
               window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
             }
             if (event.type === 'resync' || event.type === 'workspace.resync_required') {

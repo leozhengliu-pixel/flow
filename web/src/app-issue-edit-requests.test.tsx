@@ -1131,3 +1131,33 @@ it.each([204, 409])('omits a gone versionless issue and removes its rendered row
     expect(screen.queryByRole('toolbar', { name: /selected issues/ })).toBeNull()
   }
 })
+
+it('combines indirect Inbox counts and catches up once when the tab returns', async () => {
+  const { edit, reads, send } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  const badge = '/api/notifications?limit=1'
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  for (let i = 0; i < 20; i++) {
+    edit()
+    await advance(500)
+  }
+  await advance(3000)
+  expect(reads(badge)).toBe(2)
+  visibility.mockReturnValue('hidden')
+  for (let i = 0; i < 5; i++) {
+    edit()
+    await advance(1000)
+  }
+  await advance(3000)
+  expect(reads(badge)).toBe(2)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(100)
+  expect(reads(badge)).toBe(3)
+  edit()
+  await advance(100)
+  send('notification.created', { entity: { id: 'notice', recipientId: viewer.id } }, 'notice')
+  await advance(400)
+  expect(reads(badge)).toBe(4)
+  await advance(5000)
+  expect(reads(badge)).toBe(4)
+})
