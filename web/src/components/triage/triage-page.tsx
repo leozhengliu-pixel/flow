@@ -111,12 +111,17 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   // The reference app moves on to the next issue once the selected one leaves triage (accepted, declined, snoozed…).
   const focusedRow = useRef<string | undefined>(undefined)
   const previous = useRef({ displayKey, visible })
+  const announced = useRef<Issue>(undefined)
   const replaced = useRef<string>(undefined)
   useEffect(() => {
     if (pending) return
     const before = previous.current.displayKey === displayKey ? previous.current.visible : []
     previous.current = { displayKey, visible }
-    if (!selectedKey || selected) { replaced.current = undefined; return }
+    if (!selectedKey || selected) {
+      if (selected !== announced.current) announced.current = undefined
+      replaced.current = undefined
+      return
+    }
     if (replaced.current === scope) return
     replaced.current = scope
     const index = before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey)
@@ -124,7 +129,8 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     const remaining = new Map(visible.map(issue => [issue.id, issue]))
     const neighbor = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
     const next = neighbor && remaining.get(neighbor.id)
-    window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    if (before[index] !== announced.current) window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    announced.current = undefined
     if (next && focusedRow.current === before[index].id && document.activeElement === document.body) {
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
@@ -174,6 +180,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   const settle = useStableCallback((updated: Issue) => {
     setMenuAction(undefined)
+    if (selected?.id === updated.id && !predicate(updated)) announced.current = selected
     window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
     void onReload?.(updated)
   })

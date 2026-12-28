@@ -16,7 +16,7 @@ import { backlog, makeBootstrap, makeIssue, started, teammate } from '@/test/fix
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { BootstrapData, Issue, WorkflowState } from '@/types/flow'
 import { TriagePage, type TriagePageProps } from './triage-page'
-import { readTriageDisplay, triageDisplayKey, triageState, writeTriageDisplay } from './triage-model'
+import { readTriageDisplay, TRIAGE_CHANGED_EVENT, triageDisplayKey, triageState, writeTriageDisplay } from './triage-model'
 
 const api = vi.hoisted(() => ({
   listIssueRecords: vi.fn(),
@@ -452,6 +452,33 @@ describe('TriagePage', () => {
     const edited = { ...second, title: 'Edited while accepting' }
     rerender(view({ ...data, issues: [{ ...first, ...change }, edited] }))
     expect(onSelectIssue).toHaveBeenLastCalledWith(edited, { replace: true, sequence: [second.id] })
+  })
+
+  it.each(['selected', 'unselected', 'external'])('announces one change when an issue leaves Triage (%s)', async (mode) => {
+    const first = triageIssue(1), second = triageIssue(2)
+    const data = setup([first, second])
+    const updated = { ...(mode === 'unselected' ? second : first), state: started }
+    const reload = vi.fn(), select = vi.fn(), changed = vi.fn()
+    const page = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage data={snapshot} team={data.teams[0]} onReload={reload} onSelectIssue={select} selectedIdentifier={first.identifier} detail={<div/>}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(page(data))
+    window.addEventListener(TRIAGE_CHANGED_EVENT, changed)
+    try {
+      if (mode !== 'external') {
+        api.updateIssue.mockResolvedValueOnce(updated)
+        fireEvent.contextMenu(screen.getByText(updated.title).closest('a')!)
+        fireEvent.click(await screen.findByRole('menuitem', { name: /Accept/ }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+        await waitFor(() => expect(reload).toHaveBeenCalledWith(updated))
+        expect(api.updateIssue).toHaveBeenCalledOnce()
+        expect(reload).toHaveBeenCalledOnce()
+      }
+      rerender(page({ ...data, issues: data.issues.map(issue => issue.id === updated.id ? updated : issue) }))
+      if (mode === 'unselected') expect(select).not.toHaveBeenCalled()
+      else expect(select.mock.calls).toEqual([[second, { replace: true, sequence: [second.id] }]])
+      expect(changed).toHaveBeenCalledOnce()
+    } finally { window.removeEventListener(TRIAGE_CHANGED_EVENT, changed) }
   })
 
   it('offers Accept / Decline / Mark as duplicate / Snooze / Copy URL in the row menu', async () => {
