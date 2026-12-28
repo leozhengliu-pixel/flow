@@ -656,6 +656,9 @@ dialect	./cmd/server	TestDetailReferenceStatements
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
+dialect	./cmd/server	TestDirectoryGroupsCost
+dialect	./cmd/server	TestDirectoryGroupsDifferential
+dialect	./cmd/server	TestDirectoryGroupsStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
@@ -769,6 +772,10 @@ dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
+dialect	./cmd/server	TestDocumentTrashCost
+dialect	./cmd/server	TestDocumentTrashDifferential
+dialect	./cmd/server	TestDocumentTrashPeerChanges
+dialect	./cmd/server	TestDocumentTrashStatements
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential
 dialect	./cmd/server	TestDocumentUpdateHistoryDifferential

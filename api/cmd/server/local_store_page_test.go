@@ -114,7 +114,7 @@ func TestLocalStorePageStatements(t *testing.T) {
 	})
 	t.Run("key bytes", func(t *testing.T) {
 		// The first 86 keys fill exactly 16 KiB. Count UTF-8 bytes.
-		f := seedReferenceIssueIDs(t, 101, 2, 4, func(i int) string {
+		f := seedReferenceRows(t, 101, 2, 4, referenceSeedOptions{issueID: func(i int) string {
 			if i < 85 {
 				return fmt.Sprintf("%03d", i) + strings.Repeat("é", 94)
 			}
@@ -122,7 +122,7 @@ func TestLocalStorePageStatements(t *testing.T) {
 				return strings.Repeat("z", 149)
 			}
 			return referenceIssue(i)
-		})
+		}})
 		want := f.originalPage(t, 100)
 		ctx, check := observeLocalStoreVersions(t, 86, 14)
 		r := f.request(t, "GET", "/api/sync/records?kind=issues&limit=100", nil)

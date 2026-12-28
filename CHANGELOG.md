@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Moving a document to trash checks people’s roles and team access in groups and checks each subscribed application individually.
+- Directory group lists read team keys and small team records in pages.
 - Deleting a project or initiative removes related drafts, favorites, subscriptions and relations in groups.
 - Clearing many drafts avoids repeated writes to an existing catalog revision.
 - Automatic cleanup now reads less data when closing or archiving small issues.

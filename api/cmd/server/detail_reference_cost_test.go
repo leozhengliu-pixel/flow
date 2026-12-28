@@ -32,7 +32,7 @@ func seedDetailReferences(t *testing.T, issues, projects, members int) detailRef
 	t.Helper()
 	enableLocalStoreShadowTest(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	f := seedReferenceDatabase(t, cfg, issues, projects, members)
+	f := seedReferenceRows(t, issues, projects, members, referenceSeedOptions{config: &cfg})
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}

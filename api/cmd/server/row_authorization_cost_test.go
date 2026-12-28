@@ -66,7 +66,7 @@ func TestRowAuthorizationCost(t *testing.T) {
 	if flag.Lookup("test.run").Value.String() == "^"+t.Name()+"$" {
 		issues, projects, runs = 20_000, 2500, 7
 	}
-	f := seedReferenceIssues(t, issues, projects, 800, func(n int, issue *domain.Issue, users []domain.User) {
+	f := seedReferenceRows(t, issues, projects, 800, referenceSeedOptions{editIssue: func(n int, issue *domain.Issue, users []domain.User) {
 		// Two disjoint sets of 399 creators. Both 500-issue pages also
 		// reference the same team and state. The small batch uses three creators.
 		if n < 1000 {
@@ -74,7 +74,7 @@ func TestRowAuthorizationCost(t *testing.T) {
 		} else {
 			issue.Creator = users[n%3]
 		}
-	})
+	}})
 	rec, err := telemetry.New(telemetry.Options{Enabled: true})
 	if err != nil {
 		t.Fatal(err)

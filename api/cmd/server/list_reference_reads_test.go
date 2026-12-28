@@ -29,34 +29,35 @@ type referenceFixture struct {
 	db     scaleDB
 	viewer domain.User
 	people []string
+	config store.DatabaseConfig
 }
 
 func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
+type referenceSeedOptions struct {
+	config        *store.DatabaseConfig
+	issueID       func(int) string
+	editIssue     func(int, *domain.Issue, []domain.User)
+	seedWorkspace func(*domain.Bootstrap, domain.User, []string)
+}
+
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
-	return seedReferenceIssueIDs(t, issues, projects, people, referenceIssue)
+	return seedReferenceRows(t, issues, projects, people, referenceSeedOptions{})
 }
 
-func seedReferenceIssueIDs(t *testing.T, issues, projects, people int, issueID func(int) string) referenceFixture {
+func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenceSeedOptions) referenceFixture {
 	t.Helper()
-	enableLocalStoreShadowTest(t)
-	return seedReferenceRows(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people, issueID, nil)
-}
-
-func seedReferenceIssues(t *testing.T, issues, projects, people int, edit func(int, *domain.Issue, []domain.User)) referenceFixture {
-	t.Helper()
-	enableLocalStoreShadowTest(t)
-	return seedReferenceRows(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people, referenceIssue, edit)
-}
-
-func seedReferenceDatabase(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int) referenceFixture {
-	t.Helper()
-	return seedReferenceRows(t, cfg, issues, projects, people, referenceIssue, nil)
-}
-
-func seedReferenceRows(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int, issueID func(int) string, edit func(int, *domain.Issue, []domain.User)) referenceFixture {
-	t.Helper()
+	var cfg store.DatabaseConfig
+	if opts.config != nil {
+		cfg = *opts.config
+	} else {
+		enableLocalStoreShadowTest(t)
+		cfg = platformDatabaseFixtureScaleDatabaseConfig(t)
+	}
+	if opts.issueID == nil {
+		opts.issueID = referenceIssue
+	}
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
@@ -81,6 +82,9 @@ func seedReferenceRows(t *testing.T, cfg store.DatabaseConfig, issues, projects,
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := repo.MutateWorkspace(ctx, ws.URLKey, "test.references", "", nil, func(d *domain.Bootstrap) error {
 		d.Users, d.Members = users, members
+		if opts.seedWorkspace != nil {
+			opts.seedWorkspace(d, viewer, ids)
+		}
 		d.Projects = make([]domain.Project, projects)
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
@@ -95,10 +99,10 @@ func seedReferenceRows(t *testing.T, cfg store.DatabaseConfig, issues, projects,
 		for i := range part {
 			n := start + i
 			when := at.Add(time.Duration(n) * time.Second)
-			part[i] = domain.Issue{ID: issueID(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
+			part[i] = domain.Issue{ID: opts.issueID(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
 				Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: when, UpdatedAt: when}
-			if edit != nil {
-				edit(n, &part[i], users)
+			if opts.editIssue != nil {
+				opts.editIssue(n, &part[i], users)
 			}
 		}
 		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
@@ -116,7 +120,7 @@ func seedReferenceRows(t *testing.T, cfg store.DatabaseConfig, issues, projects,
 			t.Fatal(err)
 		}
 	}
-	return referenceFixture{f, db, viewer, ids}
+	return referenceFixture{scalePlatformFixture: f, db: db, viewer: viewer, people: ids, config: cfg}
 }
 
 func (f referenceFixture) request(t *testing.T, method, path string, input any) *http.Request {
