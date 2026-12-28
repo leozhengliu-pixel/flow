@@ -1219,6 +1219,47 @@ it.each(['unconfirmed', 'timeout'])('keeps only the unmatched issue selected aft
   expect(patches).toEqual([{ id: 'row-2', change: add('B') }])
 })
 
+it.each([2, 501])('keeps a newer refusal selected across the last timeout read of %i issues', async size => {
+  const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'large' + size)
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  const last = deferred(), refusal = deferred()
+  const chunks: number[] = []
+  const list = api.listIssueRecords
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (...args) => {
+    const page = await list(...args)
+    if (args[0]?.filter?.field === 'id') {
+      chunks.push(page.items.length)
+      if (page.items.at(-1)?.id === issues.at(-1)?.id) await last.promise
+    }
+    return page
+  })
+  reply.mockImplementationOnce(async () => {
+    for (const row of issues) {
+      row.labels.push({ ...label, id: 'A', name: 'A', groupId: undefined })
+      row.version++
+    }
+    return new Promise<Response>(() => {})
+  }).mockImplementationOnce(async () => {
+    if (size === 501) await refusal.promise
+    return Response.json({}, { status: 403 })
+  })
+  await pick('A')
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(chunks).toEqual(size === 501 ? [500, 1] : [2])
+  await pick('B')
+  expect(batches).toHaveLength(2)
+  last.release()
+  await flush()
+  refusal.release()
+  await flush()
+  expect(screen.queryByText(size + ' selected')).toBeVisible()
+  await pick('C')
+  expect(batches.at(-1)).toEqual({ issueIds: issues.map(row => row.id), update: add('C') })
+  expect(patches).toHaveLength(0)
+})
+
 it('checks the missing subscriber result while keeping queued label choices on both rows', async () => {
   const gate = deferred()
   const { issues, reply, batches, patches } = await openProject()

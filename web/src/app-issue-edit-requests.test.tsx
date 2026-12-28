@@ -6,6 +6,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
+import * as panels from '@/components/issue-explorer/saved-view-panels'
+import * as surface from '@/components/my-issues/my-issues-surface'
+import * as lists from '@/components/my-issues/my-issues-list'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import * as historyReader from '@/hooks/use-issue-history'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -129,7 +133,7 @@ type Probe = {
   setupLabels?: (rows: Issue[], data: BootstrapData) => void
   edit?: (id: string, input: IssueUpdateInput, key: string | null) => Promise<Response>
   pending?: OutboxEdit[]
-  titleSave?: (body: { title: string }) => Promise<Response>
+  titleSave?: (body: { title: string; expectedVersion?: number }) => Promise<Response>
   recordLabels?: Issue['labels']
   editReply?: (issue: Issue, body: unknown) => Issue
   truncatedGraph?: boolean
@@ -139,6 +143,7 @@ type Probe = {
   missingVersion?: boolean
   switched?: boolean
   versionReadStatus?: number
+  readback?: (ids: string[]) => Promise<Response>
   refreshSignal?: AbortSignal | null
   triage?: boolean
   preview?: boolean | 'split'
@@ -372,6 +377,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
       if (path === records && JSON.parse(params.get('filter') ?? 'null')?.field === 'id') {
         probe.refreshSignal = init.signal
+        if (probe.readback) return probe.readback(JSON.parse(params.get('filter')!).values)
       }
       const rows = [issue, ...rest].filter(item => !removed.has(item.id) && item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
       if (probe.many) return Response.json(path === groups
@@ -1240,8 +1246,9 @@ const firstComment = { id: 'existing', version: 1, body: 'Before opening the iss
 
 function pending<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function observeWorkspace() {
@@ -1886,6 +1893,286 @@ async function pickOption(name: string) {
   await advance(200)
 }
 
+it('reuses a confirmed Assigned drill row on another issue update and removes the label', async () => {
+  const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  const list = vi.spyOn(lists, 'MyIssuesList')
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const labelWrites: unknown[] = []
+  let first!: Issue
+  const { send, data } = await openPage({ ...previewList, page: 'assigned' }, {
+    labelGate: Promise.resolve(), labelWrites,
+    setupLabels(issues, workspace) {
+      first = issues[0]
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  act(() => toolbar.mock.lastCall![0].onInsightsOpenChange!(true))
+  const drill = { ...issueToExplorerRow(first, data.workspace.urlKey), viewMatch: true, myActivityAt: first.createdAt }
+  act(() => panel.mock.lastCall![0].onDrillChange!([drill]))
+  const row = () => list.mock.lastCall![0].groups.flatMap(group => group.issues).find(item => item.id === first.id)!
+  fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+  await pickOption('Alpha')
+  const confirmed = row()
+  expect(confirmed).toMatchObject({ version: 2, myActivityAt: first.createdAt, viewMatch: true })
+  const issue = makeIssue({ id: 'issue-8', identifier: 'TST-8', isSummary: true, version: 2 })
+  send('issue.updated', { issue }, issue.id)
+  await advance(80)
+  expect(stores.mock.lastCall![0]?.issues.some(item => item.id === issue.id)).toBe(true)
+  expect(row()).toBe(confirmed)
+  await pickOption('Alpha')
+  expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }, { removedLabelIds: ['Alpha'] }])
+})
+
+it('retries the newer team label after an older timeout read finishes', async () => {
+  const read = pending<Response>(), batches: Batch[] = []
+  const rows: Issue[] = []
+  const { probe, data } = await openPage(previewList, {
+    batches, batchReply: pending<Response>().promise, readback: () => read.promise,
+    setupLabels(issues, workspace) {
+      rows.push(...issues.slice(0, 2))
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+    },
+  })
+  for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+  const choose = async (name: string) => {
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    await pickOption('Change or add labels')
+    await pickOption(name)
+  }
+  await choose('Alpha')
+  for (const row of rows) { row.labels = [data.labels[0]]; row.version++ }
+  await advance(31_000)
+  expect(probe.refreshSignal).toBeDefined()
+  probe.batchReply = Promise.resolve(Response.json({}, { status: 403 }))
+  await choose('Beta')
+  expect(batches).toHaveLength(2)
+  read.resolve(Response.json({ items: rows, hasMore: false }))
+  await advance(1000)
+  for (const n of [1, 2]) expect(issueRow(n)).toHaveAttribute('data-selected', 'true')
+  probe.batchReply = Promise.resolve(Response.json(rows.map(row => ({ ...row, version: 3, labels: data.labels }))))
+  await choose('Beta')
+  expect(batches[2]).toEqual({ issueIds: rows.map(row => row.id), update: { addedLabelIds: ['Beta'] } })
+})
+
+async function checkingAlpha(bulk = false) {
+  const write = pending<Response>(), read = pending<Response>(), next = pending<Response>()
+  const readback = vi.fn<NonNullable<Probe['readback']>>(() => read.promise)
+  const edit = vi.fn().mockReturnValueOnce(write.promise).mockReturnValueOnce(next.promise)
+  const rows: Issue[] = [], batches: Batch[] = []
+  const { send, data, probe } = await openPage(previewList, {
+    edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
+      rows.push(...issues.slice(0, 2))
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      for (const row of rows) row.labels = [workspace.labels[1]]
+    },
+  })
+  const chip = () => issueRow().querySelector('[data-property="labels"]')!
+  const select = () => {
+    for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+  }
+  const choose = async (many: boolean) => {
+    if (many) {
+      fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+      await pickOption('Change or add labels')
+    } else fireEvent.click(chip())
+    await pickOption('Alpha')
+    if (!many) fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  }
+  if (bulk) select()
+  await choose(bulk)
+  send('issue.shared', {}, 'issue-3')
+  await advance(2000)
+  const saved = rows.slice(0, bulk ? 2 : 1).map(row => ({ ...row, version: 2, labels: data.labels }))
+  write.resolve(Response.json(bulk ? saved : saved[0]))
+  probe.batchReply = next.promise
+  await advance(100)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  expect(readback).toHaveBeenCalledExactlyOnceWith(saved.map(row => row.id))
+  return { edit, read, next, saved, batches, choose, select, chip, readback, rows, probe, send, data }
+}
+
+it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice during a recheck', async mode => {
+  const { edit, read, next, saved, batches, choose, select, chip, rows, data } = await checkingAlpha(mode === 'checked')
+  if (mode === 'mixed') select()
+  await choose(mode !== 'single')
+  const adding = mode === 'mixed'
+  const update = adding ? { addedLabelIds: ['Alpha'] } : { removedLabelIds: ['Alpha'] }
+  if (mode === 'single') expect(edit.mock.calls.map(([, input]) => input)).toEqual([{ addedLabelIds: ['Alpha'] }, update])
+  else {
+    expect(batches).toHaveLength(adding ? 1 : 2)
+    expect(batches.at(-1)).toEqual({ issueIds: rows.map(row => row.id), update })
+  }
+  const changed = rows.map(row => ({ ...row, version: 3, labels: adding ? data.labels : row.labels }))
+  next.resolve(Response.json(mode === 'single' ? changed[0] : changed))
+  await advance(500)
+  expect(chip().getAttribute('aria-label')?.includes('Alpha')).toBe(adding)
+  read.resolve(Response.json({ items: saved, hasMore: false }))
+  await advance(1000)
+  expect(chip().getAttribute('aria-label')?.includes('Alpha')).toBe(adding)
+  edit.mockResolvedValueOnce(Response.json({ ...changed[0], version: 4, labels: adding ? rows[0].labels : data.labels }))
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual(adding ? { removedLabelIds: ['Alpha'] } : { addedLabelIds: ['Alpha'] })
+})
+
+it.each(['older', 'busy', 'offline', 'stalled', 'retry refused', 'retry empty', 'retry success', 'removed'])('keeps confirmed labels through a bounded %s recheck', async mode => {
+  const { read, next, saved, readback, rows, probe, send, edit, chip, choose } = await checkingAlpha()
+  const older = () => Response.json({ items: [rows[0]], hasMore: false })
+  const busy = () => Response.json({}, { status: 503, headers: { 'Retry-After': '2' } })
+  const gone = ['retry refused', 'retry empty', 'removed'].includes(mode)
+  if (gone) probe.deletedId = rows[0].id
+  readback.mockImplementation(async () => {
+    if (mode === 'retry refused') return Response.json({}, { status: 403 })
+    if (mode === 'retry empty') return Response.json({ items: [], hasMore: false })
+    if (mode === 'retry success') return Response.json({ items: saved, hasMore: false })
+    return mode === 'older' ? older() : busy()
+  })
+  if (mode === 'offline') read.reject(new TypeError('Failed to fetch'))
+  else if (mode !== 'stalled') read.resolve(mode === 'older' ? older() : busy())
+  await advance(400)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  if (mode === 'removed') send('issue.deleted', { issueIds: [rows[0].id], deleted: true })
+  if (mode === 'offline') act(() => window.dispatchEvent(new Event('online')))
+  await advance(9700)
+  if (mode === 'stalled') expect(probe.refreshSignal?.aborted).toBe(true)
+  expect(readback).toHaveBeenCalledTimes(mode === 'stalled' || mode === 'removed' ? 1 : mode.startsWith('retry') ? 2 : 3)
+  if (gone) {
+    expect(issueRow()).toBeNull()
+    fireEvent.click(issueRow(2).querySelector('[role="checkbox"]')!)
+    expect(issueRow(2)).toHaveAttribute('data-selected', 'true')
+    return
+  }
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual({ removedLabelIds: ['Alpha'] })
+  next.resolve(Response.json({ ...rows[0], version: 3 }))
+  read.resolve(older())
+  await advance(1000)
+  expect(chip().getAttribute('aria-label')).not.toContain('Alpha')
+})
+
+it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a page-only label after an unrelated share (%s)', async outcome => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const held = () => stores.mock.lastCall?.[0]?.issues.find(row => row.id === 'issue-1')
+  const write = pending<Response>(), read = pending<Response>()
+  const readback = vi.fn(() => read.promise)
+  const edit = vi.fn().mockReturnValueOnce(write.promise)
+  let first!: Issue
+  const { send, data, probe, head } = await openPage(previewList, {
+    edit, readback, setupLabels(issues, workspace) {
+      first = issues[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  const chip = (n = 1) => issueRow(n).querySelector('[data-property="labels"]')!
+  fireEvent.click(chip())
+  await pickOption('Alpha')
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  send('issue.shared', {}, 'issue-3')
+  await advance(2000)
+  expect(held()).toBeUndefined()
+  const saved = { ...first, version: 2, labels: data.labels }
+  write.resolve(Response.json(saved))
+  await advance(500)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  expect(readback).toHaveBeenCalledExactlyOnceWith(['issue-1'])
+  fireEvent.click(chip())
+  expect(screen.getByRole('option', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'true')
+  expect(edit).toHaveBeenCalledOnce()
+  if (outcome === 'superseded') {
+    probe.deletedId = first.id
+    send('issue.unshared', {})
+    await advance(2000)
+  }
+  if (outcome === 'duplicate') {
+    const event = { workspaceKey: data.workspace.urlKey, force: true, eventId: 'issue.shared' + head() }
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: event })))
+  }
+  // Subsequent page reads reflect the same visibility as the ID read.
+  if (outcome === 'missing' || outcome === 'refused') probe.deletedId = first.id
+  read.resolve(outcome === 'refused' ? Response.json({}, { status: 403 })
+    : Response.json({ items: outcome === 'missing' ? [] : [{ ...saved, version: 3 }], hasMore: false }))
+  await advance(1000)
+  if (outcome === 'visible' || outcome === 'duplicate') {
+    expect(held()?.version).toBe(3)
+    expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+    edit.mockResolvedValueOnce(Response.json({ ...first, version: 4 }))
+    await pickOption('Alpha')
+    expect(edit.mock.calls.map(([, input]) => input)).toEqual([{ addedLabelIds: ['Alpha'] }, { removedLabelIds: ['Alpha'] }])
+  } else {
+    expect(held()).toBeUndefined()
+    expect(issueRow()).toBeNull()
+    fireEvent.click(issueRow(2).querySelector('[role="checkbox"]')!)
+    expect(issueRow(2)).toHaveAttribute('data-selected', 'true')
+  }
+  expect(readback).toHaveBeenCalledOnce()
+})
+
+it.each(['preview', 'deleted', 'child', 'recheck', 'timeout', 'conflict'])('reads a restored record after removal during a late %s reply', async kind => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const write = pending<Response>(), read = pending<Response>()
+  const edit = vi.fn().mockReturnValueOnce(write.promise)
+  const readback = vi.fn(() => read.promise)
+  let first!: Issue
+  const { send, probe, data, reads, history } = await openPage(previewList, {
+    preview: true, edit, readback, batches: [], batchReply: write.promise,
+    setupLabels(rows, workspace) {
+      first = rows[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  if (kind === 'preview') {
+    await openPreview(1)
+    act(() => { field().focus(); field().editor.commands.setContent('Updated') })
+    await advance(700)
+  } else if (kind === 'conflict') {
+    for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    await pickOption('Change priority')
+    await pickOption('Medium')
+  } else {
+    fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+    await pickOption('Alpha')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  }
+  expect(kind === 'conflict' ? probe.batches : edit.mock.calls).toHaveLength(1)
+  if (kind === 'child') first.parentId = 'issue-2'
+  const saved = { ...first, title: 'Updated', version: 2, labels: data.labels }
+  if (kind === 'recheck') {
+    send('issue.shared', {}, 'issue-3')
+    await advance(2000)
+    write.resolve(Response.json(saved))
+    await advance(500)
+  }
+  if (kind === 'timeout') await advance(31_000)
+  if (kind === 'timeout' || kind === 'recheck') expect(readback).toHaveBeenCalledOnce()
+  probe.deletedId = first.id
+  if (kind === 'preview' || kind === 'conflict') send('issue.batch_updated', { issueIds: [first.id], removedIssueIds: [first.id] })
+  else send('issue.deleted', { issueIds: [first.id], deleted: true }, kind === 'child' ? 'issue-2' : first.id)
+  await advance(1000)
+  expect(issueRow()).toBeNull()
+  write.resolve(kind === 'conflict' ? Response.json({ code: 'VERSION_CONFLICT', current: [saved] }, { status: 409 }) : Response.json(saved))
+  read.resolve(Response.json({ items: [saved], hasMore: false }))
+  await advance(1000)
+  expect(stores.mock.lastCall?.[0]?.issues.find(row => row.id === first.id)?.id).toBeUndefined()
+  const previous = reads(history)
+  probe.deletedId = undefined
+  Object.assign(first, { version: 4, title: 'Restored' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(1000)
+  expect(reads('/api/issue-records/TST-1')).toBe(1)
+  expect(reads(history)).toBeGreaterThan(previous)
+  expect(field()).toHaveTextContent('Restored')
+  edit.mockResolvedValueOnce(Response.json({ ...first, version: 5, title: 'Final' }))
+  act(() => { field().focus(); field().editor.commands.setContent('Final') })
+  act(() => field().blur())
+  await advance(1000)
+  expect(edit.mock.lastCall?.[1]).toMatchObject({ expectedVersion: 4, title: 'Final' })
+})
+
 it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   const held = (id: string) => stores.mock.lastCall?.[0]?.issues.find(row => row.id === id)
@@ -2125,6 +2412,58 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(error).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
+})
+
+it.each(['Third', 'Two', 'draft'])('keeps the newest preview title through an earlier queue (%s)', async newest => {
+  const reply = pending<Response>()
+  let first!: Issue
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>().mockReturnValueOnce(reply.promise)
+    .mockImplementation(async ({ title, expectedVersion }) => Response.json({ ...first, title, version: Number(expectedVersion) + 1 }))
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  const type = (title: string) => act(() => { field().focus(); field().editor.commands.setContent(title) })
+  await openPreview(1)
+  type('One')
+  await advance(700)
+  type('Two')
+  await openPreview(2)
+  await openPreview(1)
+  type(newest)
+  if (newest !== 'draft') act(() => field().blur())
+  reply.resolve(Response.json({ ...first, version: 2, title: 'One' }))
+  await advance(1200)
+  expect(titleSave.mock.calls.map(([body]) => body.title)).toEqual(['One', newest])
+  expect(field()).toHaveTextContent(newest)
+  expect(screen.queryByText('Download local changes')).toBeNull()
+  type('Final')
+  act(() => field().blur())
+  await advance(1000)
+  expect(titleSave.mock.lastCall?.[0]).toMatchObject({ title: 'Final', expectedVersion: 3 })
+})
+
+it.each([403, 500, 409])('recovers a refused title after switching previews (%i) and saves the next edit', async status => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>()
+    .mockReturnValueOnce(reply.promise)
+    .mockImplementation(async ({ title }) => Response.json(makeIssue({ title, version: 2 })))
+  await openPage(previewList, { preview: true, titleSave })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  await openPreview(1)
+  act(() => { field().focus(); field().editor.commands.setContent('Unsent review') })
+  await openPreview(2)
+  expect(titleSave).toHaveBeenCalledOnce()
+  reply.resolve(Response.json({}, { status }))
+  await advance(1000)
+  expect(field()).toHaveTextContent('Task 2')
+  expect(screen.queryByText('Download local changes')).toBeNull()
+  await openPreview(1)
+  const recovery = () => document.querySelector('a[download="issue-title.txt"]')
+  expect(recovery()?.getAttribute('href')).toContain(encodeURIComponent('Unsent review'))
+  act(() => { field().focus(); field().editor.commands.insertContentAt(1, 'X') })
+  act(() => field().blur())
+  await advance(1000)
+  expect(titleSave.mock.calls.map(([body]) => body.title)).toEqual(['Unsent review', 'XTask 1'])
+  expect(recovery()).toBeNull()
 })
 
 it.each(['before', 'after'])('keeps continued typing on blur %s the first title refusal', async order => {

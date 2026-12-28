@@ -75,16 +75,24 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const [openAdvancedId, setOpenAdvancedId] = useState<string>()
   const [insightsOpen,setInsightsOpen]=useState(false)
   const [drillSnapshot, setDrillRows] = useState<MyIssuesRowData[]>()
-  const drillRows = useMemo(() => {
-    if (!drillSnapshot?.length) return drillSnapshot
-    const current = new Map(data.issues.map(issue => [issue.id, issue]))
-    return drillSnapshot.map(row => {
-      const issue = current.get(row.id)
-      if (!issue || issue.team.id !== row.teamId || (issue.version ?? 0) <= (row.version ?? 0)) return row
-      const updated = issueToExplorerRow(issue, workspaceSlug, data.issues, data)
+  const projectDrill = useMemo(() => {
+    const rows = new Map(drillSnapshot?.map(row => [row.id, row]))
+    const project = createExplorerRowCache((issue, hierarchy, data) => {
+      const row = rows.get(issue.id)!
+      const updated = issueToExplorerRow(issue, workspaceSlug, hierarchy, data)
       return { ...updated, viewMatch: row.viewMatch, myActivityAt: updated.myActivityAt ?? row.myActivityAt }
     })
-  }, [data, drillSnapshot, workspaceSlug])
+    return (data: BootstrapData) => {
+      if (!drillSnapshot?.length) return drillSnapshot
+      const newer = data.issues.filter(issue => {
+        const row = rows.get(issue.id)
+        return row && issue.team.id === row.teamId && (issue.version ?? 0) > (row.version ?? 0)
+      })
+      const projected = new Map(project(newer, data).map(row => [row.id, row]))
+      return drillSnapshot.map(row => projected.get(row.id) ?? row)
+    }
+  }, [drillSnapshot, workspaceSlug])
+  const drillRows = useMemo(() => projectDrill(data), [data, projectDrill])
   const [insightsConfig,setInsightsConfig]=useState<Record<string,unknown>>(()=>readInsights(`${workspaceSlug}:my-issues:${initialView}:insights`))
   const [previewIssueId, setPreviewIssueId] = useState<string>()
   const [mutationErrors, setMutationErrors] = useState<Map<string, string>>(new Map())

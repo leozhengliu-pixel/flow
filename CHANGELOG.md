@@ -2383,12 +2383,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Reopening a removed issue checks the current record and history, including after an edit finishes.
+- Switching issue previews keeps the most recently typed title when earlier saves finish.
+- Clicking a label during a visibility check applies the choice shown in the menu to every selected issue.
+- Saved labels stay visible while Flow retries an unavailable or outdated access check.
+- If a title save fails after you switch issue previews, reopen the issue to download the unsaved title.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.
 - Assigned Insights shows saved labels immediately, so the next click reverses the change.
-- After a label save times out, the selection keeps only issues whose changes could not be confirmed.
-- Issue edits that finish after an access change update only issues still in the workspace cache.
+- After a label save times out, Flow checks which changes were saved and keeps newer failed edits selected for retry.
+- After an access change, Flow checks edited issues outside the workspace cache before showing the saved values.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.
