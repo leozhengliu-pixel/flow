@@ -1,27 +1,28 @@
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
-import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
 import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@/types/flow'
 import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { useMilestoneOverdue } from '@/components/my-issues/use-milestone-overdue'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
-import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
+import { currentIssueDisplay, currentWorkflow, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
+import { issuePageHierarchy, nestedIssuePage, nestedPageLines, offsetIndex, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
 import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
 import { pagedGroupFilter, pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
-import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
 import styles from '@/components/my-issues/my-issues-list.module.css'
 import boardStyles from './issue-board.module.css'
 import { BoardPickerProvider, BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
@@ -31,7 +32,7 @@ import { useBoardEstimateTotals } from './use-board-estimate-totals'
 import { openPagedIssueNavigation } from './paged-issue-navigation'
 import { issueNavigationPage, stepIssueNavigation, type IssueNavigationCursor } from '@/lib/paged-issue-navigation'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
 /** The server's customer group for requests whose customer no longer exists. */
 const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
@@ -39,15 +40,18 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 const PAGE_SIZE = 100
 type Group = IssueListGroup
 /** One load of the list (groups and first page) and the page fetches made under it. */
-type ListRequest = { removals: Set<Set<string>>; signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
+type ListRequest = { cleared?: boolean; removals: Set<Set<string>>; signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
-async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true, part = readParts()): Promise<{ page: IssuePageBlock; removed: Set<string> }> {
+async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, directory: BootstrapData, includeHierarchy = true, part = readParts()): Promise<{ page: IssuePageBlock; removed: Set<string> }> {
   const { page, removed } = await part(JSON.stringify(query), async () => {
     const removed = new Set<string>()
     request.removals.add(removed)
-    return { page: await listIssueRecords(query, signal, workspaceKey).catch(error => { request.removals.delete(removed); throw error }), removed }
+    const page = await listIssueRecords(query, signal, workspaceKey).catch(error => { request.removals.delete(removed); throw error })
+    for (const issue of page.items) noteIssueReply(issue, directory)
+    for (const issue of page.descendants ?? []) noteIssueReply(issue, directory)
+    return { page, removed }
   })
   const projected = query.nested ? nestedIssuePage(page) : page
   const related = includeHierarchy ? await readIssueHierarchy(projected.items, workspaceKey, signal, false, part) : []
@@ -57,11 +61,13 @@ async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, sign
 /** One loaded identifier per team key and digit count: the column is sized from these. */
 const EMPTY_IDENTIFIERS: ReadonlyMap<string, string> = new Map()
 
-export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
+export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
   data: BootstrapData
   query: IssueQueryInput
+  queryAtOpen?: IssueQueryInput
   onOpenIssueRecord: (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor) => void
   onTotalChange?: (count: number) => void
+  readBaseTotal?: (signal: AbortSignal) => Promise<void>
   onPruneIssue?: (id: string) => void
   onLoadedIssuesChange?: (issues: Issue[]) => void
   onGroupSummariesChange?: (groups: IssueGroupSummary[]) => void
@@ -78,6 +84,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const previewLabels = useLabelPreview(undefined, false)
   const translate = useOptionalTranslate()
   useIssueRowShortcuts(layout === 'list')
+  const overdue = useMilestoneOverdue(layout === 'list' && !!rowProps.displayProperties?.has('milestone'))
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
   // Nested sub-issues (list layout): the server leaves sub-issues whose parent is in the list out of the groups and
   // returns them with the parent's page, wherever their own group is (like the full list). The board stays flat.
@@ -87,7 +94,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const hideGroupHeaders = Boolean(rowProps.hideGroupHeaders) || query.groupBy === 'none'
   const [generation, readController] = useIssueReadGeneration(workspaceKey, false)
   const authority = JSON.stringify([viewerId, workspaceKey, data.workspace.id, data.sync?.authzEpoch, generation])
-  const signature = pagedIssueListSignature(viewerId, authority, query)
+  // Midnight changes the request, while the same view keeps its pages and mounted rows.
+  const requestKey = pagedIssueListSignature(viewerId, authority, query)
+  const signature = queryAtOpen ? pagedIssueListSignature(viewerId, authority, nested ? { ...queryAtOpen, nested: true } : queryAtOpen) : requestKey
   const [fullRetry, setRetry] = useState(0)
   const [estimateRevision, setEstimateRevision] = useState(0)
   const [orderRevision, setOrderRevision] = useState(0)
@@ -96,12 +105,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const pointsPending = useRef(false)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const active = useRef<ListRequest | undefined>(undefined)
+  // A local edit starts its total immediately. Its trailing list reload takes over that read.
+  const localTotal = useRef<AbortController>(undefined)
+  const cancelLocalTotal = useCallback(() => { localTotal.current?.abort(); localTotal.current = undefined }, [])
+  useEffect(() => cancelLocalTotal, [cancelLocalTotal, signature, readBaseTotal])
   // Set once the refresh timer fires, until that reload starts: it reads after any write that lands meanwhile.
   const reloadQueued = useRef(false)
   // A load or page fetch still in flight is never abandoned for a write: on a busy workspace the next write lands
   // before a restarted load returns, so the list would never render. The list reloads once after it settles instead.
-  // Allow for the 80 ms stream drain. The normal list delay overlaps the window on trailing reads.
-  const edits = useRef(accessReadWindow(910))
+  // Keep a steady stream of edits from restarting the quiet period indefinitely.
+  const edits = useRef(accessReadWindow(3000, { quiet: 1100, maximum: 5000 }))
   const requestRefresh = useCallback((delay = 80, points = true) => {
     pointsPending.current ||= points
     const request = active.current
@@ -135,6 +148,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
+  const loadingRef = useLatestRef(loading)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
       const value = typeof next === 'function' ? next(current) : next
@@ -179,18 +193,21 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   })
   // Cached pages that predate the latest refresh: shown as they are until their rows are on screen, then re-fetched in place.
   const staleKeys = useRef(new Set<string>())
+  const rebuilt = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
   const dependencies = explorerRowDependencies(data, true)
-  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
+  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; states: BootstrapData['states']; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
     issue = currentIssueDisplay(issue, data)
     const index = explorerDataIndex(data), project = index.projectsById.get(issue.project?.id ?? ''), cycle = index.cyclesById.get(issue.cycleId ?? '')
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
-    if (cached && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
+    if (cached && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy &&
+      (cached.states === data.states || currentWorkflow(cached.row, issue, items, data)) &&
+      (layout === 'board' && !rowProps.displayProperties?.has('timeInStatus') || currentStatusTime(cached.row)) &&
       dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
-    rowModels.current.set(issue, { dependencies, project, cycle, hierarchy, row })
+    rowModels.current.set(issue, { dependencies, project, cycle, states: data.states, hierarchy, row })
     return row
   }
   const renderedSignature = useRef(signature)
@@ -211,6 +228,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const readFailed = useCallback((request: ListRequest, error: unknown) => {
     if (request.abort.signal.aborted) return
     if (readRefused(error)) {
+      cancelLocalTotal()
       request.abort.abort()
       request.retryTimer?.abort()
       edits.current.cancel()
@@ -224,15 +242,27 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       setLoading(false)
     }
     setError(error instanceof Error ? error.message : String(error))
-  }, [cache, updateGroups, setLoading, setError])
+  }, [cache, updateGroups, setLoading, setError, cancelLocalTotal])
   useEffect(() => {
     const request: ListRequest = { removals: new Set(), signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
+    // A forced refresh already cleared the selection, records and groups together.
+    const cleared = active.current?.cleared && loadingRef.current && !groupsRef.current.length &&
+      !cachedState.groups.length && !cache.retainedEntities && !groupSelection.current.records.size
+    const inherited = reloadQueued.current && localTotal.current
+    if (inherited) {
+      localTotal.current = undefined
+      request.abort.signal.addEventListener('abort', () => inherited.abort(), { once: true })
+    } else cancelLocalTotal()
     active.current = request
     reloadQueued.current = false
     pointsPending.current = false
     const changed = renderedSignature.current !== signature
     renderedSignature.current = signature
-    if (changed || !cache.retainedEntities) { recordsRef.current?.([]); updateGroups([]); setLoading(true) }
+    if (!cleared && (changed || !cache.retainedEntities)) {
+      recordsRef.current?.([])
+      updateGroups(current => current.length ? [] : current)
+      setLoading(true)
+    }
     const initialQuery = queryRef.current
     // A refresh of a list that is already showing rows keeps them (and the scroll position): see `revalidate`.
     const refreshing = !changed && cache.retainedEntities > 0 && groupsRef.current.length > 0
@@ -245,13 +275,14 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (readRefused(error)) readFailed(request, error)
       throw error
     }
-    const firstPage = (value: string, part: ReadPart) => fetchIssuePage(request, { ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, true, part).catch(checkRefusal)
+    const firstPage = (value: string, part: ReadPart) => fetchIssuePage(request, { ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, dataRef.current, true, part).catch(checkRefusal)
     const separateTotal = totalRef.current && (initialQuery.nested || initialQuery.groupBy === 'labels' || initialQuery.groupBy === 'customer' || initialQuery.groupBy === 'labelGroup')
     let haveCounts = false
     void retryRead(request.abort.signal, async part => {
       const pageFor = (value: string) => part('page:' + value, () => firstPage(value, part))
       // Start the likely first page alongside counts. Only successful work is reused.
       const initial = haveCounts || firstGroup === undefined ? undefined : pageFor(firstGroup).then(page => ({ page }), error => ({ error }))
+      if (readBaseTotal && !inherited) void part('base', () => readBaseTotal(request.abort.signal)).catch(() => undefined)
       const [result, totals] = await Promise.all([
         part('groups', () => listIssueRecordGroups(initialQuery, request.abort.signal, workspaceKey).catch(checkRefusal)),
         separateTotal ? part('total', () => listIssueRecordGroups({ ...initialQuery, groupBy: 'none', nested: false }, request.abort.signal, workspaceKey).catch(checkRefusal)) : undefined,
@@ -266,6 +297,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const loaded = before ? Math.min(before.loaded, group.count) : 0
         return { ...group, loaded, hasMore: loaded < group.count && (!loaded || !!before?.hasMore) }
       })
+      rebuilt.current = new Set(groups.filter(group => rebuilt.current.has(group.value) && previous?.get(group.value)?.count === group.count).map(group => group.value))
       const count = (totals?.groups ?? groups).reduce((total, group) => total + group.count, 0)
       if (refreshing) {
         cache.retainGroups(new Set(groups.filter(group => group.loaded).map(group => group.value)))
@@ -303,7 +335,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         settle(request)
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
-  }, [readController, signature, retry, cache, updateGroups, workspaceKey, settle, readFailed])
+  }, [cancelLocalTotal, readBaseTotal, readController, requestKey, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps
@@ -342,6 +374,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
+      if (event.type === ISSUE_SELECTION_VERSIONS) return
+      cancelLocalTotal()
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
         active.current?.removals.forEach(removed => removed.add(id))
@@ -383,30 +417,41 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (detail.force && detail.eventId && detail.eventId === forcedEventId.current) return
       if (detail.force) forcedEventId.current = detail.eventId
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
-      if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
-      if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
-      else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
+      if (detail.force) {
+        if (active.current) active.current.cleared = true
+        groupSelection.current.records.clear()
+        cache.clear()
+        setLastContentEpoch(value => value + 1)
+        recordsRef.current?.([])
+        updateGroups([])
+        setLoading(true)
+        clearTimeout(refreshTimer.current)
+        setRetry(value => value + 1)
+      } else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
         // This refresh covers all groups and marks every cached page in this list for revalidation.
-        if (detail.issueId && edits.current.pending()) edits.current.cancel()
+        if (edits.current.pending()) edits.current.cancel()
         requestRefresh()
       }
     }
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-  }, [cache, invalidateSelection, requestRefresh, updateGroups])
-  const details = issueIndex(data.issues)
-  const observedIssues = useRef(details)
+    const events = [ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS]
+    events.forEach(name => window.addEventListener(name, invalidate))
+    return () => events.forEach(name => window.removeEventListener(name, invalidate))
+  }, [cache, cancelLocalTotal, invalidateSelection, requestRefresh, updateGroups])
+  const observedIssues = useRef(data.issues)
   useEffect(() => {
-    if (observedIssues.current === details) return
-    const oldRecords = observedIssues.current
-    observedIssues.current = details
-    let foreign = true, refresh = false, updated = false, estimatesChanged = false
+    if (observedIssues.current === data.issues) return
+    // Merging a summary creates a new object. The whole series still identifies remote edits.
+    const foreign = onlyRemoteIssues(observedIssues.current, data.issues)
+    cancelLocalTotal()
+    const oldRecords = issueIndex(observedIssues.current)
+    observedIssues.current = data.issues
+    let refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
       if (oldRecord === issue) continue
-      if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       const previous = cache.update(issue)
-      const before = previous ?? oldRecord
+      const selected = groupSelection.current.records.get(issue.id)
+      const before = previous ?? oldRecord ?? (selectionVersions.current.get(issue.id) === issue.version && selected?.version === issue.version ? selected : undefined)
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
       if (confirmedIssueChoices.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
         const unchanged = () => !before || !issueQueryChanged(before, issue, queryRef.current, 'filter')
@@ -415,7 +460,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
-      if (!previous && !issueMayMatchQuery(issue, query, dataRef.current) && !(oldRecord && issueMayMatchQuery(oldRecord, query, dataRef.current))) continue
+      if (!previous && !issueMayMatchQuery(issue, query, dataRef.current)) {
+        // An unseen issue could have left the result. Only a prior exclusion or a
+        // complete set of cached rows establishes that it wasn't in this query.
+        if (oldRecord && !issueMayMatchQuery(oldRecord, query, dataRef.current)) continue
+        if (!oldRecord && active.current?.ready && groupsRef.current.every(group =>
+          !group.count || !group.hasMore && cache.peek(group.value, 0)?.items.length === group.count)) continue
+      }
       if (changed) refresh = true
       // A late page can predate the most recent edit in the detail cache.
       if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, 'points')))) estimatesChanged = true
@@ -423,20 +474,68 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     selectionVersions.current.clear()
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
+    // An excluded issue can change the unfiltered count. Never replace a queued list refresh.
+    if (readBaseTotal && (!foreign || !refresh && !edits.current.pending())) {
+      const read = () => { if (active.current) void readBaseTotal(active.current.abort.signal) }
+      if (foreign) edits.current.changed(read)
+      else if (refresh || updated && edits.current.pending()) {
+        localTotal.current = new AbortController()
+        void readBaseTotal(localTotal.current.signal)
+      } else read()
+    }
     if (refresh && foreign) {
       pointsPending.current ||= estimatesChanged
-      const due = Date.now() + 80
-      edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now()), false))
-    } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(80, estimatesChanged); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
+      edits.current.changed(() => requestRefresh(80, false))
+    } else if (refresh || (!foreign && updated && edits.current.pending())) {
+      edits.current.cancel()
+      requestRefresh(80, estimatesChanged)
+      if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records())
+      return
+    }
+    // Publish loaded rows and their actions while the server checks order and membership.
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
-    else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, details, invalidateSelection, requestRefresh, rowProps.selectedIds])
+    if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
+  }, [cache, cancelLocalTotal, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
+  const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
+    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
+    request.removals.delete(removed)
+    const key = cache.key(group, index)
+    if (!cache.hasCursor(group, index) || cursor !== cache.cursors.get(key)) return
+    staleKeys.current.delete(key)
+    if (!staleKeys.current.size) {
+      request.retryTimer?.abort()
+      request.retryTimer = undefined
+      request.pageFailures = 0
+    }
+    const start = cache.start(group, index)
+    const count = !page.hasMore && index && !queryRef.current.nested ? groupsRef.current.find(item => item.value === group)?.count : undefined
+    if (count && start + page.items.length < count && !rebuilt.current.has(group)) {
+      rebuilt.current.add(group)
+      // An in-flight refresh of the preceding page already supplies the new cursor.
+      // Leave the tail on screen and let its probe retry when that refresh lands.
+      if (refreshed && request.pending.has(cache.readKey(group, index - 1))) {
+        staleKeys.current.add(key)
+        return
+      }
+      cache.truncateAfter(group, index - 2)
+    } else {
+      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues, staleKeys.current,
+        refreshed ? new Set([...mounted].map(row => row.id)) : undefined)
+      const end = start + page.items.length
+      if (count && end >= count) rebuilt.current.delete(group)
+      recordsRef.current?.(cache.records(), refreshed)
+      updateGroups(current => current.map(item => item.value !== group ? item : {
+        ...item, loaded: page.hasMore ? Math.max(item.loaded, end) : end, hasMore: page.hasMore && (end >= item.loaded || item.hasMore),
+      }))
+    }
+    setRevision(value => value + 1)
+  }, [cache, mounted, updateGroups])
   const load = useCallback((group: string, pageIndex: number) => {
-    const request = active.current, key = cache.key(group, pageIndex)
+    const request = active.current, key = cache.readKey(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return
     if (request.session.aborted) return
     request.pending.add(key)
-    const cursor = cache.cursors.get(key)
+    const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const controller = new AbortController()
     const signal = AbortSignal.any([request.abort.signal, request.session, controller.signal])
     const clearError = () => setPageErrors(current => {
@@ -453,18 +552,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       clearError()
     }
     const showError = (message: string) => {
-      if (!signal.aborted) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
+      if (!signal.aborted && key === cache.readKey(group, pageIndex)) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
     }
     const query = { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }
-    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, true, part), showError).then(({ page, removed }) => {
+    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, dataRef.current, true, part), showError).then(result => {
       if (signal.aborted) return
       clearError()
-      request.removals.delete(removed)
-      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
-      recordsRef.current?.(cache.records())
-      const end = cache.start(group, pageIndex) + page.items.length
-      updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: Math.max(item.loaded, end), hasMore: end >= item.loaded ? page.hasMore : item.hasMore } : item))
-      setRevision(value => value + 1)
+      acceptPage(request, group, pageIndex, cursor, result)
     }).catch(error => {
       if (readRefused(signal.reason)) readFailed(request, signal.reason)
       else if (!signal.aborted && readRefused(error)) readFailed(request, error)
@@ -474,39 +568,26 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       request.pending.delete(key)
       settle(request)
     })
-  }, [cache, signature, updateGroups, setRevision, setPageErrors, readFailed, workspaceKey, settle])
-  /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
+  }, [cache, signature, acceptPage, setPageErrors, readFailed, workspaceKey, settle])
+  /** Re-fetches a stale page in place with its current cursor. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
-    const request = active.current, key = cache.key(group, pageIndex)
-    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(key)) return
+    const request = active.current, key = cache.readKey(group, pageIndex)
+    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(cache.key(group, pageIndex))) return
+    if (pageIndex && rebuilt.current.has(group) && request.pending.has(cache.readKey(group, pageIndex - 1))) return
     request.pending.add(key)
-    const cursor = cache.cursors.get(key)
+    const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, true, part)).then(({ page, removed }) => {
+    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(result => {
       if (request.abort.signal.aborted) return
       request.pageParts.delete(key)
-      staleKeys.current.delete(key)
-      if (!staleKeys.current.size) {
-        request.retryTimer?.abort()
-        request.retryTimer = undefined
-        request.pageFailures = 0
-      }
-      const previousLength = cache.get(group, pageIndex)?.items.length
-      request.removals.delete(removed)
-      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
-      // A page that changed length moves every later page: those are fetched again, in order, as they are reached.
-      const resized = previousLength !== page.items.length
-      if (resized) cache.truncateAfter(group, pageIndex)
-      const end = cache.start(group, pageIndex) + page.items.length
-      recordsRef.current?.(cache.records(), true)
-      updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: resized ? end : item.loaded, hasMore: resized || end >= item.loaded ? page.hasMore : item.hasMore } : item))
-      setRevision(value => value + 1)
+      acceptPage(request, group, pageIndex, cursor, result, true)
     }).catch(error => {
       // One wake-up for all stale pages. Only mounted probes read again.
       if (request.abort.signal.aborted) return
       if (readRefused(error)) { readFailed(request, error); return }
-      if (!transientReadFailure(error)) { request.pageParts.delete(key); staleKeys.current.delete(key); return }
+      if (key !== cache.readKey(group, pageIndex)) return
+      if (!transientReadFailure(error)) { request.pageParts.delete(key); staleKeys.current.delete(cache.key(group, pageIndex)); return }
       request.pageParts.set(key, part)
       if (request.retryTimer !== undefined) return
       const wait = request.retryTimer = new AbortController()
@@ -515,7 +596,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         setRevision(value => value + 1)
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
-  }, [cache, signature, updateGroups, setRevision, readFailed, workspaceKey, settle])
+  }, [cache, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
   const milestoneById = useMemo(() => {
     if (query.groupBy !== 'milestone') return
     const index = new Map<string, ProjectMilestone>()
@@ -691,7 +772,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     let cursor: string | undefined
     try {
       do {
-        const { page, removed } = await fetchIssuePage(request, { ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, false)
+        const { page, removed } = await fetchIssuePage(request, { ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, dataRef.current, false)
         pages.push({ page, cursor, removed })
         cursor = page.hasMore ? page.nextCursor : undefined
       } while (cursor)
@@ -748,13 +829,24 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     grown.set(template, issue.identifier)
   }
   if (grown || identifierSamples.signature !== signature) { identifiers = grown ?? identifiers; setIdentifierSamples({ signature, samples: identifiers }) }
-  const identifierColumn = useIdentifierColumnWidth(identifiers.values())
+  const id = useId()
+  // Reattach the width observer when the scroller appears or changes kind.
+  // Keep the probe in windowed mode while LastContent retains a previous list.
+  const listId = layout === 'list' && !loading && groups.some(group => group.count) ? id + (flatList ? '-flat' : '-grouped') : ''
+  const identifierColumn = useIdentifierColumnWidth(identifiers.values(), listId)
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const offsets: number[] = []; let offset = 0
-  for (const count of counts) { offsets.push(offset); offset += count }
+  // Virtuoso includes headers in key indices but excludes them from content indices.
+  for (const count of counts) { offsets.push(offset); offset += count + 1 }
+  const itemKey = (value: string, index: number) => {
+    const page = cache.pageAt(value, index)
+    const issue = cache.peek(value, page)?.items[index - cache.start(value, page)]
+    if (!issue) return JSON.stringify([value, index]) // Header (-1) or unloaded slot.
+    return JSON.stringify(cache.repeated(value, page, issue.id) ? [value, issue.id, page] : [value, issue.id])
+  }
   const renderList = (): ReactNode => {
     const missingPage = (group: string, pageIndex: number) => {
-      const failure = pageErrors.get(cache.key(group, pageIndex))
+      const failure = pageErrors.get(cache.readKey(group, pageIndex))
       return failure ? <MyIssuesListError {...failure}/> : <IssuePagePlaceholder load={() => load(group, pageIndex)}/>
     }
     const retryLoad = () => { active.current?.abort.abort(); setRetry(value => value + 1) }
@@ -809,12 +901,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
           return <VisibleIssueColumn key={group.value} label={columnLabel}>
           <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
-            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} context={revision} increaseViewportBy={240} itemContent={index => {
+            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} computeItemKey={index => itemKey(group.value, index)} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
               if (!issue) return missingPage(group.value, pageIndex)
-              const row = rowFor(issue, issuePageHierarchy(page!))
+              const items = issuePageHierarchy(page!), row = rowFor(issue, items)
+              const inputs = [issue, issue.parentId || issue.subIssueIds?.length ? items : undefined, ...dependencies]
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
-              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
@@ -824,17 +917,25 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       </div></BoardPickerProvider>
     }
     const renderRow = (index: number, groupIndex: number) => {
-        const group = listGroups[groupIndex], localIndex = index - offsets[groupIndex]
+        const group = listGroups[groupIndex], localIndex = index + groupIndex - offsets[groupIndex]
         const pageIndex = cache.pageAt(group.value, localIndex), page = cache.get(group.value, pageIndex)
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
+        return <PagedRow id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
+          revision={revision} run={() => revalidate(group.value, pageIndex)} issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)}
+          active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties}
+          nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions}
+          mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))}
+          onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/>
     }
-    const listProps = { className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
+    const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
-      ? <Virtuoso {...listProps} totalCount={counts[0]} itemContent={index => renderRow(index, 0)}/>
-      : <GroupedVirtuoso {...listProps} groupCounts={counts}
+      ? <Virtuoso {...listProps} totalCount={counts[0]} computeItemKey={index => itemKey(listGroups[0].value, index)} itemContent={index => renderRow(index, 0)}/>
+      : <GroupedVirtuoso {...listProps} groupCounts={counts} computeItemKey={index => {
+          const group = offsetIndex(offsets, index)
+          return itemKey(listGroups[group].value, index - offsets[group] - 1)
+        }}
         groupContent={index => {
           const group = listGroups[index]
           const isCollapsed = collapsed(group)
@@ -847,9 +948,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   return <LastContent key={authority + (hideGroupHeaders ? 'flat' : 'grouped')} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
-function PagedCard(props: React.ComponentProps<typeof IssueBoardCard>) {
+function PagedCard({ inputs, ...props }: React.ComponentProps<typeof IssueBoardCard> & { inputs: unknown[] }) {
   const latest = useLatestRef(props)
-  return useDepsSnapshot([props.issue, props.selected, props.dragging, props.dropBefore, ...props.properties], () =>
+  // The record and hierarchy cover edits. Directory changes only affect the fields shown on the card.
+  const { issue, properties } = props
+  const project = properties.has('project') && issue.project
+  return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties, ...(issue.subIssues?.map(child => child.state) ?? []),
+    ...(properties.has('labels') ? issue.labels ?? [] : []), properties.has('status') && issue.state, properties.has('cycle') && issue.cycleName,
+    project && project.name, project && project.icon, project && project.color, properties.has('timeInStatus') && issue.timeInStatusMinutes != null && formatTimeInStatus(issue.timeInStatusMinutes),
+    ...(properties.has('assignee') ? [issue.assignee?.name, issue.assignee?.avatarUrl, issue.delegate?.name, issue.delegate?.avatarUrl] : [])], () =>
     <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
       onDragStart={() => latest.current.onDragStart()} onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)
 }
@@ -860,17 +967,30 @@ function LastContent({ content, loading, epoch }: { content: ReactNode; loading:
   let node = remembered.epoch === epoch ? remembered.node : null
   if (!loading && node !== content) node = content
   if (remembered.node !== node || remembered.epoch !== epoch) setRemembered({ node, epoch })
+  const focus = useRef<{ target: Element; frame: HTMLElement } | null>(null)
+  // Virtual rows and their portalled menus can detach after the parent layout effect.
+  useLayoutEffect(() => queueMicrotask(() => {
+    const last = focus.current
+    if (last && !last.target.isConnected && document.activeElement === document.body) last.frame.focus({ preventScroll: true })
+  }))
   // A blank first page needs immediate feedback.
-  return <LoadingContainer loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
+  return <LoadingContainer tabIndex={-1} style={{ outline: 'none' }} data-row-focus-fallback onBlurCapture={() => { focus.current = null }} onFocusCapture={({ target, currentTarget }) => { focus.current = { target, frame: currentTarget } }}
+    loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
 }
 
 function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
-  useEffect(() => {
-    if (!ref.current || typeof IntersectionObserver === 'undefined') return
+  useLayoutEffect(() => {
+    const column = ref.current
+    if (!column?.parentElement || typeof IntersectionObserver === 'undefined') return
+    // Start the first card or page placeholder at the board's actual scroll position before observation.
+    const board = column.parentElement.getBoundingClientRect()
+    const rect = column.getBoundingClientRect()
+    if (Math.max(rect.left, board.left, 0) < Math.min(rect.right, board.right, window.innerWidth)
+      && Math.max(rect.top, board.top, 0) < Math.min(rect.bottom, board.bottom, window.innerHeight)) setVisible(true)
     const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)), { rootMargin: '0px 348px' })
-    observer.observe(ref.current)
+    observer.observe(column)
     return () => observer.disconnect()
   }, [])
   return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
@@ -901,8 +1021,27 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, 
   return [...fields].some(field => value(before, field) !== value(after, field)) || Boolean(query.q && (before.title !== after.title || before.description !== after.description))
 }
 
+type PageProbe = { id: string; mounted: Set<{ id: string }>; stale: boolean; revision: number; run: () => void }
+
+function StalePageProbe(props: PageProbe) {
+  useStalePage(props)
+  return null
+}
+
+function PagedRow({ id, mounted, stale, revision, run, ...props }: PageProbe & React.ComponentProps<typeof MyIssuesRow>) {
+  useStalePage({ id, mounted, stale, revision, run })
+  const onOpen = useOptionalAction(props.onOpen), onSelect = useOptionalAction(props.onSelect)
+  const onPropertyChange = useOptionalAction(props.onPropertyChange), onContextAction = useOptionalAction(props.onContextAction)
+  const onRetryMutation = useOptionalAction(props.onRetryMutation)
+  const { issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves } = props
+  return useMemo(() => <MyIssuesRow {...{ issue, active, selected, milestoneOverdue, displayProperties, nestedLines,
+    propertyOptions, mutationError, menuMoves, onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation }}/>,
+  [issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves,
+    onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation])
+}
+
 /** Starts a stale page's re-fetch once one of its rows is rendered, and again whenever a refresh lands (`revision`). */
-function StalePageProbe({ id, mounted, stale, revision, run }: { id: string; mounted: Set<{ id: string }>; stale: boolean; revision: number; run: () => void }) {
+function useStalePage({ id, mounted, stale, revision, run }: PageProbe) {
   useInsertionEffect(() => {
     const row = { id }
     mounted.add(row)
@@ -911,7 +1050,6 @@ function StalePageProbe({ id, mounted, stale, revision, run }: { id: string; mou
   const runRef = useRef(run)
   useInsertionEffect(() => { runRef.current = run })
   useEffect(() => { if (stale) runRef.current() }, [stale, revision])
-  return null
 }
 
 /** A not-yet-fetched page: fetches it and shows the list-footer caret meanwhile. */

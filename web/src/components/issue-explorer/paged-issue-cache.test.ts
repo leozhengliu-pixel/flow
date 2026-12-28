@@ -1,8 +1,36 @@
 import { describe, expect, it, vi } from 'vitest'
-import { makeIssue } from '@/test/fixtures'
+import { currentIssueDisplay, noteIssueReply } from './issue-explorer-model'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { PagedIssueCache } from './paged-issue-cache'
 
 describe('bounded issue page cache', () => {
+  it('keeps equal summaries on a page refresh and accepts same-version directory edits', () => {
+    const cache = new PagedIssueCache()
+    const items = Array.from({ length: 100 }, (_, i) => makeIssue({ id: String(i), version: 1 }))
+    const first = cache.put('a', 0, { items, hasMore: false })
+    const incoming = structuredClone(items)
+    incoming[0].labels[0] = { ...incoming[0].labels[0], name: 'Renamed' }
+    const mounted = new Set(items.map(issue => issue.id))
+    const next = cache.put('a', 0, { items: incoming, hasMore: false }, undefined, undefined, [], undefined, mounted)
+    expect(next.items[0].labels[0].name).toBe('Renamed')
+    expect(next.items.filter((issue, i) => issue !== first.items[i])).toHaveLength(1)
+  })
+
+  it('respects the directory snapshot of a new reply even for identical issue data', () => {
+    const cache = new PagedIssueCache()
+    const data = makeBootstrap()
+    const reply = () => structuredClone(makeIssue())
+    const first = reply()
+    noteIssueReply(first, data)
+    const previous = cache.put('a', 0, { items: [first], hasMore: false }).items[0]
+    const renamed = { ...data, users: data.users.map(user => ({ ...user, displayName: 'Renamed' })) }
+    expect(currentIssueDisplay(previous, renamed).creator.displayName).toBe('Renamed')
+    const second = reply()
+    noteIssueReply(second, renamed)
+    const refreshed = cache.put('a', 0, { items: [second], hasMore: false }, undefined, undefined, [], undefined, new Set([second.id])).items[0]
+    expect(currentIssueDisplay(refreshed, renamed).creator.displayName).toBe(second.creator.displayName)
+  })
+
   it('retains subscribers when loading and updating a list row', () => {
     const cache = new PagedIssueCache()
     const row = makeIssue({ isSummary: true, version: 1, subscriberIds: ['viewer'] })
@@ -191,6 +219,17 @@ describe('bounded issue page cache', () => {
     expect(cache.hasCursor('a', 2)).toBe(false)
     expect(cache.start('a', 2)).toBe(0)
   })
+  it('recognises an issue that already stands on an earlier page of the same group', () => {
+    const cache = new PagedIssueCache()
+    const moved = makeIssue({ id: 'moved' })
+    cache.put('a', 1, { items: [moved], hasMore: false })
+    cache.put('b', 0, { items: [moved], hasMore: false })
+    expect(cache.repeated('a', 1, 'moved')).toBe(false)
+    cache.put('a', 0, { items: [moved, makeIssue({ id: 'other' })], hasMore: true })
+    expect(cache.repeated('a', 1, 'moved')).toBe(true)
+    expect(cache.repeated('a', 0, 'moved')).toBe(false)
+    expect(cache.repeated('b', 0, 'moved')).toBe(false)
+  })
   it('drops everything cached for groups that disappeared', () => {
     const cache = new PagedIssueCache()
     cache.put('a', 0, { items: [makeIssue({ id: 'a0' })], hasMore: false })
@@ -200,4 +239,19 @@ describe('bounded issue page cache', () => {
     expect(cache.records().map(issue => issue.id)).toEqual(['b0'])
     expect(cache.retainedEntities).toBe(1)
   })
+})
+
+it.each(['changed', 'terminal'])('invalidates later bookmarks on a %s cursor with unchanged length', mode => {
+  const cache = new PagedIssueCache()
+  const items = [makeIssue()]
+  cache.put('a', 0, { items, hasMore: true, nextCursor: 'first' })
+  cache.put('a', 1, { items, hasMore: true, nextCursor: 'second' }, 'first')
+  cache.put('a', 2, { items, hasMore: false }, 'second')
+  const hasMore = mode === 'changed'
+  cache.put('a', 0, { items, hasMore, nextCursor: hasMore ? 'new' : undefined })
+  expect(cache.peek('a', 1)).toBeUndefined()
+  expect(cache.peek('a', 2)).toBeUndefined()
+  expect(cache.hasCursor('a', 1)).toBe(hasMore)
+  expect(cache.hasCursor('a', 2)).toBe(false)
+  expect(cache.pageAt('a', 2)).toBe(1)
 })

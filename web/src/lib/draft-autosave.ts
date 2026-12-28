@@ -47,6 +47,7 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
+  clearDeviceCopy?: () => void
   prepareClear?: (id?: string, revision?: string) => () => void
   prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
@@ -59,7 +60,10 @@ export interface DetachedDraft {
   restore: () => boolean
 }
 
+export type FailedPost = { body: string; json?: Record<string, unknown>; creationKey?: string }
+
 interface Generation {
+  failedPost?: FailedPost
   sent?: (body: string) => void
   id?: string
   clientKey: string
@@ -156,6 +160,10 @@ export class DraftAutosave {
     return this.pending ?? this.generation.wanted?.input
   }
 
+  // Retry identity belongs to this draft alone and never enters a draft write.
+  get failedPost() { return this.generation.failedPost }
+  rememberFailedPost(post: FailedPost) { this.generation.failedPost = post }
+
   get draftId() { return this.generation.id }
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
@@ -184,7 +192,9 @@ export class DraftAutosave {
   schedule(input: DraftSaveInput | null) {
     this.clearDebounce()
     const generation = this.generation
+    if (!input) generation.failedPost = undefined
     if (input ? draftFingerprint(input) === (generation.wanted?.fingerprint ?? generation.confirmed) : pristine(generation)) {
+      if (!input) this.hooks.clearDeviceCopy?.()
       this.pending = undefined
       return
     }
@@ -460,6 +470,10 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       local.retire()
     },
     cleared: () => local && local.clear(),
+    // Before the first save there is no server draft to discard. Retire only the copy opened here.
+    clearDeviceCopy: local && resourceType !== 'issue' && persisted && !id && local.value && !local.value.id &&
+      local.value.body === persisted.body && local.value.updatedAt === persisted.updatedAt
+      ? draftCleanup(composerDraftKey(type, resourceId, userId, workspaceId), local.retire, ClientStorage.stringify(local.value)) : undefined,
     prepareClear: local ? (discardedId, revision) => {
       const key = composerDraftKey(type, resourceId, userId, workspaceId)
       const raw = ClientStorage.getString(key)

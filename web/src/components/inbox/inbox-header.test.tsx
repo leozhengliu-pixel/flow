@@ -1,11 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
-import { InboxHeader } from './inbox-page-shell'
+import { InboxHeader, InboxPageShell } from './inbox-page-shell'
 
 const display = { ordering: 'newest', showSnoozed: false, showRead: true, showUnreadFirst: false, priorityInbox: false, unreadGrouping: 'none' } as const
 
@@ -14,6 +14,53 @@ function renderHeader() {
 }
 
 describe('inbox header', () => {
+  it('keeps an open actions menu current through pending, unread and handler changes', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const user = userEvent.setup()
+    const previous = vi.fn()
+    const current = vi.fn()
+    const view = (unreadCount: number, bulkPending: boolean, onMarkAllRead = previous) => (
+      <I18nProvider><TooltipProvider><InboxPageShell displayOptions={display} onDisplayOptionsChange={vi.fn()}
+        onDeleteAll={vi.fn()} onDeleteAllRead={vi.fn()} onDeleteAllReadCompleted={vi.fn()}
+        unreadCount={unreadCount} bulkPending={bulkPending} onMarkAllRead={onMarkAllRead}>
+        <span>Notifications</span>
+      </InboxPageShell></TooltipProvider></I18nProvider>
+    )
+    const { rerender } = render(view(0, false))
+    await user.click(screen.getByRole('button', { name: 'Notification actions' }))
+    expect(screen.queryByText('Mark all as read')).toBeNull()
+    rerender(view(1, true))
+    const mark = screen.getByRole('menuitem', { name: /Mark all as read/ })
+    expect(mark).toHaveAttribute('aria-disabled', 'true')
+    rerender(view(1, false))
+    mark.focus()
+    rerender(view(1, false, current))
+    expect(mark).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(current).toHaveBeenCalledOnce()
+    expect(previous).not.toHaveBeenCalled()
+  })
+
+  it('updates the team options without losing an open filter query', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const user = userEvent.setup()
+    const view = (label: string) => <I18nProvider><TooltipProvider>
+      <InboxHeader displayOptions={display} onDisplayOptionsChange={vi.fn()} onDeleteAll={vi.fn()} onDeleteAllRead={vi.fn()}
+        onDeleteAllReadCompleted={vi.fn()} filterOptions={{ team: [{ id: 'team', label }] }}/>
+    </TooltipProvider></I18nProvider>
+    const { rerender } = render(view('Platform'))
+    await user.click(screen.getByRole('button', { name: 'Add filter' }))
+    await user.click(screen.getByRole('option', { name: 'Team' }))
+    const search = screen.getAllByRole('searchbox').at(-1)!
+    await user.type(search, 'Plat')
+    rerender(view('Platform team'))
+    expect(search).toHaveFocus()
+    expect(search).toHaveValue('Plat')
+    expect(screen.getByRole('option', { name: 'Platform team' })).toBeVisible()
+  })
+
   it('searches phone notification actions by their translated labels', async () => {
     const media = window.matchMedia
     await loadChineseDictionary()

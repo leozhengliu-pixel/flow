@@ -1,3 +1,4 @@
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { subscriberChoice } from '@/lib/labels'
 import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -22,7 +23,7 @@ import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import type { BootstrapData, Issue, IssueRelation, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesCreateContext, MyIssuesRowData } from './my-issues-list'
-import { IssueRowActionContext, useIssueRowActions, useTeamEstimateSettings, type IssueRowActionContextValue } from './use-issue-row-actions'
+import { RowDirectoryContext, rowDirectory, RowLabelsContext, useRowLabels, IssueEstimateContext, useEstimateResolver, IssueRowActionContext, useIssueRowActions, useTeamEstimateSettings, type IssueRowActionContextValue } from './use-issue-row-actions'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
@@ -32,7 +33,18 @@ import { MenuSubmenu } from '@/components/ui/menu-submenu'
 import '@/components/issue/issue-team-picker.css'
 
 export function IssueRowActionsProvider({ value, children }: { value: IssueRowActionContextValue; children: ReactNode }) {
-  return <IssueRowActionContext.Provider value={value}>{children}</IssueRowActionContext.Provider>
+  const { users, states, labels: issueLabels, cycles, projects, viewerRole, workspaceSettings } = value.data
+  const directory = useDepsSnapshot([users, states, issueLabels, cycles, projects, viewerRole, workspaceSettings?.preventGuestAgents],
+    () => rowDirectory(value.data))
+  const estimates = useEstimateResolver(value.data.teamSettings)
+  const labels = useRowLabels(value.data)
+  return <IssueRowActionContext.Provider value={value}>
+    <IssueEstimateContext.Provider value={estimates}>
+      <RowLabelsContext.Provider value={labels}>
+        <RowDirectoryContext.Provider value={directory}>{children}</RowDirectoryContext.Provider>
+      </RowLabelsContext.Provider>
+    </IssueEstimateContext.Provider>
+  </IssueRowActionContext.Provider>
 }
 
 type MarkAs = { id: string; label: string; shortcut?: string; relation?: IssueRelationType }

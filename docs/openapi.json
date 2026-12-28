@@ -17699,13 +17699,33 @@
           "issue-records"
         ],
         "summary": "GET /api/issue-records/groups",
-        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. Supply each query parameter at most once. Use archived=false (default) or archived=all. Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Issue groups or a complete count chart or page fallback for insightCountsV1.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "groups"
+                      ],
+                      "properties": {
+                        "groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/InsightCountsV1"
+                    }
+                  ]
+                }
               }
             }
           },
@@ -17714,7 +17734,117 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "name": "aggregate",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "estimatePoints",
+                "insightCountsV1"
+              ]
+            }
+          },
+          {
+            "name": "groupBy",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slice",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "status",
+                "statusType",
+                "priority"
+              ]
+            }
+          },
+          {
+            "name": "segment",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "priority",
+                "none"
+              ]
+            }
+          },
+          {
+            "name": "hideEmptySlice",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "hideEmptySegment",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "teamId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeSubTeams",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "stateId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "releaseId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/issue-records/project-summary": {
@@ -54386,6 +54516,165 @@
           "urlKey"
         ],
         "type": "object"
+      },
+      "InsightCountsV1": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "complete",
+              "fallback"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "insightCountsV1"
+                ]
+              },
+              "complete": {
+                "enum": [
+                  false
+                ]
+              },
+              "fallback": {
+                "enum": [
+                  "pages"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "complete",
+              "slice",
+              "segment",
+              "issueCount",
+              "rows",
+              "segments",
+              "cells",
+              "states"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "insightCountsV1"
+                ]
+              },
+              "complete": {
+                "enum": [
+                  true
+                ]
+              },
+              "slice": {
+                "enum": [
+                  "status",
+                  "statusType",
+                  "priority"
+                ]
+              },
+              "segment": {
+                "enum": [
+                  "priority",
+                  "none"
+                ]
+              },
+              "issueCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "count"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              },
+              "segments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "count"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              },
+              "cells": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "row",
+                    "segment",
+                    "count"
+                  ],
+                  "properties": {
+                    "row": {
+                      "type": "string"
+                    },
+                    "segment": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              },
+              "states": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "type",
+                    "color"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "parameters": {

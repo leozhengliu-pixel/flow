@@ -1,11 +1,11 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { readParts, retryRead } from '@/lib/read-retry'
+import { readParts, readRefused, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
-const PAGE_SIZE = 250
+const PAGE_SIZE = 500
 const MAX_PENDING_ISSUES = 2000
 const allIssues = () => true
 const EMPTY_ISSUES: Issue[] = []
@@ -78,7 +78,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const queryKey = paged ? JSON.stringify(query) : ''
   const cycleArrival = useRef<((ids: string[]) => void) | undefined>(undefined)
   const [attempt, restart] = useReducer((value: number) => value + 1, 0)
-  const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
+  const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; refused?: boolean; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   const reading = useRef(false)
@@ -120,7 +120,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
         if (!controller.signal.aborted) setRemote(result)
       }).catch(error => {
         members = undefined
-        if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
+        if (!controller.signal.aborted) setRemote({ scope, issues: [], refused: readRefused(error), error: String(error.message ?? error) })
       }).finally(() => { if (!controller.signal.aborted) reading.current = false; schedule([]) })
     }
     load()
@@ -153,5 +153,5 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     setRemote(undefined)
     restart()
   }
-  return { issues, hierarchy, loading: paged && !result, error: result?.error, retry }
+  return { issues, hierarchy, loading: paged && !result, error: result?.error, refused: result?.refused, retry }
 }

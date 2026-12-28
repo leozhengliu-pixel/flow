@@ -1,3 +1,4 @@
+import { sameJsonValue } from '@/lib/same-json-value'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, fetchPulseFeed, markPulseSeen } from '@/lib/api'
@@ -166,12 +167,19 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       const current = itemsRef.current
       const tail = page.items.at(-1)
       gap.current = Boolean(page.nextCursor && (!current.some(item => fresh.has(item.id)) || (query.view === 'following' && tail && recentOrder(tail, current[0]) < 0)))
+      const refresh = (item: PulseItem & { unsubscribedHere?: boolean }) => {
+        const incoming = fresh.get(item.id)
+        if (!incoming) return item
+        const value = item.unsubscribedHere && !incoming.subscribed ? { ...incoming, unsubscribedHere: true } : incoming
+        return sameJsonValue(item, value) ? item : value
+      }
       const next = current
         // Keep cards the reader just unsubscribed from (they turn into the "Unsubscribed" note).
         .filter(item => fresh.has(item.id) || !before.has(item.id) || active.current.has(item.id) ||
           (query.view === 'following' && item.unsubscribedHere) ||
           (page.nextCursor && (!tail || query.view === 'popular' || recentOrder(item, tail) > 0)))
-        .map(item => item.unsubscribedHere && !fresh.get(item.id)?.subscribed ? item : fresh.get(item.id) ?? item)
+        .map(refresh)
+      setDrafts(old => old.cards.length ? { ...old, cards: old.cards.map(refresh) } : old)
       applied.current++
       setNextCursor(cursor => cursor ?? page.nextCursor)
       setItems(next)

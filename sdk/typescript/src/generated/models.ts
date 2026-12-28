@@ -1427,6 +1427,37 @@ export interface InitiativeWebhookEvent {
   webhookTimestamp: number
 }
 
+export type InsightCountsV1 = {
+  kind: "insightCountsV1"
+  complete: false
+  fallback: "pages"
+} | {
+  kind: "insightCountsV1"
+  complete: true
+  slice: "status" | "statusType" | "priority"
+  segment: "priority" | "none"
+  issueCount: number
+  rows: {
+    key: string
+    count: number
+  }[]
+  segments: {
+    key: string
+    count: number
+  }[]
+  cells: {
+    row: string
+    segment: string
+    count: number
+  }[]
+  states: {
+    id: string
+    name: string
+    type: string
+    color: string
+  }[]
+}
+
 /** Issue follows Flow's public GraphQL entity naming and relationship shape. */
 export interface Issue {
   addedToCycle?: string

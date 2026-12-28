@@ -111,6 +111,31 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('keeps a document title autosave pending on Escape after a rename', async () => {
+    const { props, rerender } = renderPage()
+    const input = screen.getByLabelText('Document title')
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: 'Typing' } })
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Remote', updatedBy: teammate, version: 2 }}/></I18nProvider>)
+    expect(input).toHaveValue('Typing')
+    const saved = { ...flowDocument, title: 'Typing', version: 3 }
+    api.updateDocument.mockResolvedValueOnce(saved)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveValue('Typing')
+    expect(input).toHaveFocus()
+    expect(api.updateDocument).not.toHaveBeenCalled()
+    await waitFor(() => expect(props.onReload).toHaveBeenCalledWith(saved))
+    expect(api.updateDocument).toHaveBeenCalledExactlyOnceWith(flowDocument.id, { title: 'Typing' }, props.data.workspace.urlKey)
+    rerender(<I18nProvider><DocumentPage {...props} document={saved}/></I18nProvider>)
+    await act(async () => { await flushBeforeSessionEnd() })
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+    api.updateDocument.mockResolvedValueOnce({ ...saved, title: 'Next', version: 4 })
+    fireEvent.change(input, { target: { value: 'Next' } })
+    await act(async () => input.blur())
+    expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Next' }, props.data.workspace.urlKey)
+  })
+
   it.each([['before', 2], ['after', 2], ['before', 3], ['after', 3]] as const)('keeps the draft and retry when the earlier title refresh arrives %s failure at v%i', async (timing, version) => {
     const saved = { ...flowDocument, title: 'First', updatedBy: viewer, version: 2 }
     let finish!: () => void
@@ -746,6 +771,34 @@ describe('DocumentPage header', () => {
     expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.replaceDocumentPermissions).toHaveBeenCalledWith(flowDocument.id, [{ subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { subjectType: 'user', subjectId: teammate.id, role: 'editor' }]))
+  })
+
+  it('keeps the workspace directory live in the open Share dialog', async () => {
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
+    const members = [viewer, teammate].map(user => ({ user, role: 'member' as const, status: 'active' as const, joinedAt: '' }))
+    directory.loadResourceMembers.mockResolvedValue(members)
+    const { data, props, rerender } = renderPage({ dataOverrides: { members } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    expect(await screen.findByRole('combobox', { name: 'Access for Teammate' })).toBeVisible()
+    rerender(<I18nProvider><DocumentPage {...props} data={{ ...data, members: [members[0]], users: [viewer] }}/></I18nProvider>)
+    expect(screen.queryByRole('combobox', { name: 'Access for Teammate' })).toBeNull()
+  })
+
+  it('retries a temporary directory failure from Share', async () => {
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
+    directory.loadResourceMembers.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce([])
+    renderPage()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    await waitFor(() => expect(toasts.error).toHaveBeenCalled())
+    expect(toasts.error).toHaveBeenCalledWith('Unavailable', { action: { label: 'Retry', onClick: expect.any(Function) } })
+    await act(async () => { await toasts.error.mock.calls[0][1].action.onClick() })
+    expect(await screen.findByRole('heading', { name: 'People with access' })).toBeVisible()
   })
 
   it('keeps the compatibility Share dialog closed if the directory read is refused', async () => {

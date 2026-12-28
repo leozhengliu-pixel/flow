@@ -55,7 +55,7 @@ import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { NAVIGATION_PAGES, navigationOptions, navigationPageLabels } from './navigation-commands'
 
 /** A Settings › Security "who can" permission for the viewer; without workspace data the command stays listed. */
-function viewerAllowed(data: BootstrapData | undefined, key: 'templatePermission' | 'teamCreatePermission') {
+function viewerAllowed(data: BootstrapData | undefined, key: 'templatePermission' | 'teamCreatePermission' | 'labelPermission') {
   return !data || roleAllowed(data.viewerRole, data.workspaceSettings?.[key])
 }
 
@@ -263,9 +263,9 @@ export function CommandMenu({
   const actions: CommandAction[] = [
     { id: 'create-issue', group: 'Issues', label: 'Create new issue…', icon: <Plus/>, shortcut: ['C'], keywords: 'new ticket task', run: closeAnd(onCreateIssue) },
     ...(onCreateIssueFullscreen ? [{ id: 'create-issue-fullscreen', group: 'Issues', label: 'Create issue in fullscreen…', icon: <Plus/>, shortcut: ['V'], keywords: 'new ticket task expanded', run: closeAnd(onCreateIssueFullscreen) }] : []),
-    ...(onCreateLabel ? [{ id: 'create-label', group: 'Issues', label: 'Create new label…', icon: <FlowGlyph name="labels"/>, keywords: 'new tag label', run: closeAnd(onCreateLabel) }] : []),
+    ...(onCreateLabel && viewerAllowed(data, 'labelPermission') ? [{ id: 'create-label', group: 'Issues', label: 'Create new label…', icon: <FlowGlyph name="labels"/>, keywords: 'new tag label', run: closeAnd(onCreateLabel) }] : []),
     { id: 'create-project', group: 'Projects', label: 'Create new project…', icon: <Box/>, shortcut: ['N', 'then', 'P'], run: closeAnd(onCreateProject) },
-    ...(onCreateProjectTemplate ? [{ id: 'create-project-template', group: 'Projects', label: 'Create new project template…', icon: <FileText/>, run: closeAnd(onCreateProjectTemplate) }] : []),
+    ...(onCreateProjectTemplate && viewerAllowed(data, 'templatePermission') ? [{ id: 'create-project-template', group: 'Projects', label: 'Create new project template…', icon: <FileText/>, run: closeAnd(onCreateProjectTemplate) }] : []),
     { id: 'create-view', group: 'Views', label: 'Create view…', icon: <Layers3/>, run: closeAnd(onCreateView) },
     { id: 'create-initiative', group: 'Initiatives', label: 'Create new initiative', icon: <Lightbulb/>, shortcut: ['N', 'then', 'I'], run: closeAnd(onCreateInitiative) },
     ...(onGoToCustomers ? [{ id: 'create-customer', group: 'Customers', label: 'Create new customer…', icon: <CustomerCommandIcon/>, keywords: 'add create', run: closeAnd(onNavigateCustomers) }] : []),

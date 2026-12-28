@@ -18,7 +18,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
 import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
 import { TemplateEditor, TemplateSettings } from './issues-projects-settings'
-import { Shell } from './mention-field-shell'
+import { EditorShell as Shell } from './mention-field-shell'
 import { documentMarkdown, paste, pickDocument, stubEditorDom } from './mention-field-test-kit'
 
 const docChip = () => document.querySelector('a[data-agent-entity="document"]')

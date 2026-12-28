@@ -1,12 +1,12 @@
 import { expect, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
-import type { BootstrapData, Document, Issue, Project } from '../src/types/flow'
+import type { BootstrapData, FlowDocument, Issue, Project } from '../src/types/flow'
 
 // Every rich-text editor shows its empty-line hint on the same line as the caret: the placeholder's line box and the
 // native caret share a vertical centre (0.5px) and the placeholder starts exactly where the caret sits. The reference does the
 // same: its placeholder is a zero-height float (first line) or an absolutely placed span (hint) inside the paragraph's own line box.
 
-type Fixture = { issue: Issue; project: Project; document: Document; commentDocument: Document; initiative: { slugId: string }; loop: { id: string }; teamKey: string; workspaceKey: string }
+type Fixture = { issue: Issue; project: Project; document: FlowDocument; commentDocument: FlowDocument; initiative: { slugId: string }; loop: { id: string }; teamKey: string; workspaceKey: string }
 // Placeholder colours measured in the reference: page editors use the tertiary text pair, composers (comments, create-issue dialog, project update) their own pair.
 const pagePair = { light: 'lch(64.64 1.25 282)', dark: 'lch(36.975 1.2 272)' }
 const composerPair = { light: 'lch(66 1 282)', dark: 'lch(39.452 1.425 272)' }
@@ -103,14 +103,14 @@ for (const theme of themes) for (const viewport of viewports) test.describe(`${t
       const data = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
       const issue = await (await request.post('/api/issues', { headers, data: { title: 'Caret line', teamId: data.teams[0].id } })).json() as Issue
       const project = await (await request.post('/api/projects', { headers, data: { name: 'Caret line project', teamIds: [data.teams[0].id] } })).json() as Project
-      const document = await (await request.post('/api/documents', { headers, data: { title: 'Caret line document', content: '' } })).json() as Document
+      const emptyDocument = await (await request.post('/api/documents', { headers, data: { title: 'Caret line document', content: '' } })).json() as FlowDocument
       const loop = await (await request.post('/api/loops', { headers, data: { name: 'Caret line loop', level: 'workspace', status: 'draft', triggerType: 'schedule', triggerConfig: { interval: 1, unit: 'day', time: '23:00' } } })).json() as { id: string }
       expect((await request.post(`/api/issues/${issue.id}/comments`, { headers, data: { body: 'First comment' } })).ok()).toBe(true)
-      const commentDocument = await (await request.post('/api/documents', { headers, data: { title: 'Caret line thread document', content: 'Selected text' } })).json() as Document
+      const commentDocument = await (await request.post('/api/documents', { headers, data: { title: 'Caret line thread document', content: 'Selected text' } })).json() as FlowDocument
       const pulseInitiative = await (await request.post('/api/initiatives', { headers, data: { name: 'Caret line pulse', status: 'active' } })).json() as { id: string }
       if (surface.name === 'pulse comment') expect((await request.post(`/api/initiatives/${pulseInitiative.id}/updates`, { headers, data: { body: 'Weekly status', health: 'onTrack' } })).ok()).toBe(true)
       const initiative = await (await request.post('/api/initiatives', { headers, data: { name: 'Caret line initiative', status: 'active' } })).json() as { slugId: string }
-      await surface.open(page, { issue, project, document, commentDocument, initiative, loop, teamKey: data.teams[0].key, workspaceKey })
+      await surface.open(page, { issue, project, document: emptyDocument, commentDocument, initiative, loop, teamKey: data.teams[0].key, workspaceKey })
       const editor = page.locator(surface.selector).first()
       await editor.waitFor()
       await page.evaluate(() => document.fonts.ready)

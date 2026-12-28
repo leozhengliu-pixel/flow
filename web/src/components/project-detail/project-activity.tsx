@@ -414,7 +414,7 @@ function ProjectCommentCard({ comment, replies, users, viewerId, canModerate, th
     try { await onDelete(deleting.id); setDeleting(undefined) } catch { /* the caller reports the failure */ } finally { setBusy(false) }
   }
   const body = (item: Comment, className: string) => editing === item.id
-    ? <Composer compact initialData={item.bodyData} initialValue={item.body} placeholder="Edit comment…" users={users} onCancel={() => setEditing(undefined)} onSubmit={async (next, data) => { await onEdit(item.id, next, data); setEditing(undefined) }} onUpload={onUpload}/>
+    ? <Composer compact initialData={item.bodyData} initialValue={item.body} placeholder="Edit comment…" users={users} onCancel={() => setEditing(undefined)} onSubmit={async (next, data) => { await onEdit(item.id, next, data) }} onSent={() => setEditing(undefined)} onUpload={onUpload}/>
     : <div className={className}><ActivityComment body={item.body} data={item.bodyData} version={item.version}/></div>
   const card = <article className="project-activity__comment-card" data-activity-anchor={`comment-${comment.id}`} data-resolved={comment.resolved || undefined} id={`comment-${comment.id}`}>
     <header>

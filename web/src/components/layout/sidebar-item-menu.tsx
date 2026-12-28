@@ -3,6 +3,7 @@ import { Check, ChevronRight, Plus } from 'lucide-react'
 import { useContext, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useI18n } from '@/i18n/i18n'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { SidebarItemMenuContext, copySidebarLink } from './sidebar-item-menu-context'
 import {
@@ -52,9 +53,10 @@ export function SidebarItemMenu({ entry, href, children }: { entry?: SidebarEntr
     : entry === 'agent'
       ? <ContextMenu.Item onSelect={() => navigate(context.agentHref)}><Plus className="sidebar-item-menu-icon" /><span>{t('New chat')}</span></ContextMenu.Item>
       : undefined
-  return (
+  const trigger = <span className="sidebar-item-menu-trigger" style={{ WebkitTouchCallout: 'none' }}>{children}</span>
+  return <DeferredMenu trigger={trigger}>{slot => (
     <ContextMenu.Root onOpenChange={open => { if (!open) setFilter('') }}>
-      <ContextMenu.Trigger asChild><span className="sidebar-item-menu-trigger">{children}</span></ContextMenu.Trigger>
+      <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content data-flow-motion="floating" className="sidebar-popover sidebar-team-menu sidebar-item-menu" collisionPadding={8}>
           {extra && <>{extra}<ContextMenu.Separator /></>}
@@ -113,5 +115,5 @@ export function SidebarItemMenu({ entry, href, children }: { entry?: SidebarEntr
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
-  )
+  )}</DeferredMenu>
 }

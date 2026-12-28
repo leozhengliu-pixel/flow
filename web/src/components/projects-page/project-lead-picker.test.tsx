@@ -1,6 +1,7 @@
 import { simulateMenuExit } from '@/test/menu-exit'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setRuntimePreferences } from '@/lib/runtime-preferences'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { I18nProvider } from '@/i18n/i18n'
 import { PeopleProvider } from '@/components/property/people-provider'
@@ -10,7 +11,11 @@ import { ProjectLeadPicker } from './project-lead-picker'
 import { ProjectPropertyPicker } from './project-property-picker'
 import { ProjectFilterValues } from './projects-page-surface'
 
-beforeEach(()=>localStorage.setItem('flow:locale','en-US'))
+beforeEach(() => {
+  setRuntimePreferences({})
+  localStorage.setItem('flow:locale', 'en-US')
+})
+afterEach(() => { localStorage.removeItem('flow:locale') })
 
 it('only converts the project directory when opening the lead picker', () => {
   const users = [viewer, teammate]
@@ -55,9 +60,13 @@ it('uses the directory avatar when a project row only supplies a lead ID and nam
 it('shares personnel rendering for lead filters while retaining project counts and bounded rows',async()=>{
   const users=Array.from({length:10000},(_,i)=>({...viewer,id:`u-${i}`,displayName:`Person ${i}`,email:`person${i}@example.test`,avatarUrl:i===9999?'https://example.test/avatar.png':undefined} as User))
   const select=vi.fn()
-  render(<I18nProvider><PeopleProvider users={users}><VirtuosoMockContext.Provider value={{viewportHeight:320,itemHeight:32}}><ProjectFilterValues field="Lead" options={[{id:'',label:'No lead',count:0},...users.map(user=>({id:user.id,label:user.displayName,count:2}))]} onSelect={select}/></VirtuosoMockContext.Provider></PeopleProvider></I18nProvider>)
-  await waitFor(()=>expect(screen.getAllByRole('option').length).toBeGreaterThan(0))
-  expect(screen.getAllByRole('option').length).toBeLessThan(30)
+  // Commit the mock viewport's measurements before counting accessible rows.
+  await act(async () => {
+    render(<I18nProvider><PeopleProvider users={users}><VirtuosoMockContext.Provider value={{viewportHeight:320,itemHeight:32}}><ProjectFilterValues field="Lead" options={[{id:'',label:'No lead',count:0},...users.map(user=>({id:user.id,label:user.displayName,count:2}))]} onSelect={select}/></VirtuosoMockContext.Provider></PeopleProvider></I18nProvider>)
+  })
+  const options = screen.getAllByRole('option')
+  expect(options.length).toBeGreaterThan(0)
+  expect(options.length).toBeLessThan(30)
   fireEvent.change(screen.getByRole('textbox'),{target:{value:'person9999@example.test'}})
   const row=screen.getByRole('option',{name:/Person 9999/})
   expect(row).toHaveTextContent('2 projects')

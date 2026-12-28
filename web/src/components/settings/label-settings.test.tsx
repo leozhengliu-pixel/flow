@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { simulateMenuExit } from '@/test/menu-exit'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -211,4 +212,122 @@ it('opens the selected project label group with all its labels', async () => {
   if (route.kind !== 'label') throw Error(route.kind)
   render(<I18nProvider><WorkspaceSecondaryPage {...route} data={makeBootstrap(overrides)} onNavigate={vi.fn()} onReload={vi.fn()} /></I18nProvider>)
   for (const item of projects) expect(screen.getByText(item.name)).toBeInTheDocument()
+})
+
+it('skips retained label menus during search and a neighboring edit', async () => {
+  const user = userEvent.setup()
+  const labels = ['Label 1', 'Label 10', 'Other'].map(name => ({ id: name, name, color: '#333' }))
+  const menus = vi.spyOn(await import('@/components/ui/dropdown-menu'), 'DropdownMenuContent')
+  const calls = () => menus.mock.calls.filter(([props]) => props.className?.includes('is-label-menu')).length
+  try {
+    const data = makeBootstrap({ labels, labelGroups: [] })
+    const list = (items: typeof labels) => <I18nProvider><DomainLabelsSettings resourceType="issue" data={{ ...data, labels: items }} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>
+    const view = render(list(labels))
+    expect(calls()).toBeGreaterThanOrEqual(3)
+    menus.mockClear()
+    await user.type(screen.getByLabelText('Filter by name…'), 'Label 1')
+    expect(screen.getAllByTestId('domain-label-row')).toHaveLength(2)
+    expect.soft(calls()).toBe(0)
+    menus.mockClear()
+    await user.click(screen.getByLabelText('Label 1'))
+    await user.clear(screen.getByLabelText('Edit Name'))
+    await user.keyboard('Revised label{Enter}')
+    await waitFor(() => expect(updateWorkspaceLabel).toHaveBeenCalledWith('Label 1', { name: 'Revised label' }))
+    view.rerender(list(labels.map(item => ({ ...item, name: item.id === 'Label 1' ? 'Revised label' : item.name }))))
+    expect(screen.getAllByTestId('domain-label-row')).toHaveLength(1)
+    expect(calls()).toBeLessThanOrEqual(2)
+  } finally { menus.mockRestore() }
+})
+
+it('keeps the inline draft and uses refreshed usage and actions on the first menu opening', async () => {
+  const user = userEvent.setup()
+  const data = makeBootstrap({ labelGroups: [] })
+  const label = { id: 'one', name: 'Bug', color: '#333', issueCount: 0 }
+  const list = (item: typeof label, reload = vi.fn()) => <I18nProvider><DomainLabelsSettings resourceType="issue" data={{ ...data, labels: [item] }} onReload={reload}/></I18nProvider>
+  const view = render(list(label))
+  await user.click(screen.getByLabelText('Bug'))
+  await user.keyboard('Draft')
+  view.rerender(list({ ...label, color: '#ff8800', issueCount: 7 }))
+  expect(screen.getByLabelText('Edit Name')).toHaveFocus()
+  expect(screen.getByLabelText('Edit Name')).toHaveValue('Draft')
+  await user.keyboard('{Escape}')
+  view.rerender(list({ ...label, name: 'Regression', issueCount: 7 }))
+  const reload = vi.fn().mockResolvedValue(undefined)
+  view.rerender(list({ ...label, name: 'Regression', issueCount: 7 }, reload))
+  expect(screen.getByLabelText('View 7 labeled issues')).toBeVisible()
+  await user.click(screen.getByLabelText('Open Regression menu'))
+  expect(await screen.findByText('View labeled issues')).toBeVisible()
+  expect(screen.queryByText('Convert to label group')).toBeNull()
+  await user.click(screen.getByText('Edit label name'))
+  expect(await screen.findByLabelText('Edit Name')).toHaveValue('Regression')
+  expect(screen.getByLabelText('Edit Name')).toHaveFocus()
+  await user.keyboard('Follow-up{Enter}')
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  expect(updateWorkspaceLabel).toHaveBeenCalledWith('one', { name: 'Follow-up' })
+})
+
+it('selects Shift ranges in the current filtered order', async () => {
+  const user = userEvent.setup()
+  page('issue', { labels: ['Red A', 'Red B', 'Red C', 'Red D'].map(name => ({ id: name, name, color: '#333', description: name === 'Red B' ? '' : 'match' })) })
+  await user.click(screen.getAllByLabelText('Select label')[0])
+  const search = screen.getByLabelText('Filter by name…')
+  await user.type(search, 'match')
+  await user.keyboard('{Shift>}')
+  await user.click(screen.getAllByLabelText('Select label')[2])
+  await user.keyboard('{/Shift}')
+  await user.clear(search)
+  expect(screen.getAllByLabelText('Select label').map(box => (box as HTMLInputElement).checked)).toEqual([true, false, true, true])
+})
+
+it('refreshes the relative last-applied date on the next minute tick', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-10-02T11:59:30Z'))
+    page('issue', { labels: [{ id: 'one', name: 'Bug', color: '#333', lastAppliedAt: '2026-10-02T00:00:00Z' }] })
+    expect(screen.getByText('Today')).toBeVisible()
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(screen.getByText('1 day ago')).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['cancel', 'editor removed', 'menu removed', 'blur'])('returns keyboard focus after label edits (%s)', async action => {
+  const user = userEvent.setup()
+  const data = makeBootstrap({ labelGroups: [] })
+  const label = { id: 'one', name: 'Bug', color: '#333', issueCount: 0 }
+  const list = (labels: typeof label[]) => <I18nProvider><DomainLabelsSettings resourceType="issue" data={{ ...data, labels }} onReload={vi.fn()}/></I18nProvider>
+  const view = render(list([label]))
+  const trigger = screen.getByLabelText('Open Bug menu')
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const edit = await screen.findByText('Edit label name')
+  if (action !== 'menu removed') {
+    await user.click(edit)
+    expect(await screen.findByLabelText('Edit Name')).toHaveFocus()
+    if (action !== 'blur') await user.keyboard('Draft')
+  }
+  const filter = screen.getByLabelText('Filter by name…')
+  if (action === 'cancel') await user.keyboard('{Escape}')
+  else if (action === 'blur') await user.click(filter)
+  else view.rerender(list([]))
+  await waitFor(() => expect(action === 'cancel' ? trigger : filter).toHaveFocus())
+  if (action === 'cancel') expect(screen.getByLabelText('Bug')).toHaveValue('Bug')
+  expect(updateWorkspaceLabel).not.toHaveBeenCalled()
+})
+
+it('returns to the filter if the label disappears during the rename handoff', async () => {
+  const styles = simulateMenuExit()
+  try {
+    const user = userEvent.setup()
+    const menu = (removed: boolean) => <I18nProvider><DomainLabelsSettings resourceType="issue" onReload={vi.fn()}
+      data={makeBootstrap({ labels: removed ? [] : [{ id: 'one', name: 'Red', color: '#333' }], labelGroups: [] })}/></I18nProvider>
+    const view = render(menu(false))
+    const trigger = screen.getByLabelText('Open Red menu')
+    await user.click(trigger)
+    const edit = await screen.findByText('Edit label name')
+    await user.click(edit)
+    expect(edit.closest('[role=menu]')).toHaveAttribute('data-state', 'closed')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    view.rerender(menu(true))
+    await waitFor(() => expect(screen.getByLabelText('Filter by name…')).toHaveFocus())
+  } finally { styles.mockRestore() }
 })

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useStableCallback } from "@/hooks/use-latest-ref";
+import { useResetOnChange } from "@/hooks/use-reset-on-change";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { useI18n } from "@/i18n/i18n";
 import { chatErrorMessage, fetchChatIntegration, fetchChatIntegrationChats, fetchChatProjectGroups } from "@/lib/chat-integrations-api";
-import type { BotChat, ChatBinding, ChatIntegrationEvent, ChatIntegrationProvider, ChatIntegrationSettings, ChatProjectGroups } from "@/types/chat-integrations";
+import type { BotChat, ChatBinding, ChatIntegrationEvent, ChatIntegrationProvider } from "@/types/chat-integrations";
 
 /** The projects a binding covers (bindings saved before project sets name one projectId); undefined when it covers all. */
 export function bindingProjectIds(binding?: Pick<ChatBinding, "projectId" | "projectIds">): string[] | undefined {
@@ -74,32 +76,49 @@ export async function confirmRemoveBinding(binding: ChatBinding, t: (source: str
   return confirmAction(t("Remove group binding?"), { description: binding.chatName, confirmLabel: t("Remove"), danger: true });
 }
 
+function useChatRead<T>(read: (() => Promise<T>) | undefined, describeError?: (cause: unknown) => string) {
+  const [value, setValue] = useState<T | null>(null);
+  const [loading, setLoading] = useState(Boolean(read));
+  const [error, setError] = useState("");
+  const latest = useRef<symbol | null>(null);
+  useResetOnChange([read], () => {
+    setValue(null);
+    setError("");
+    setLoading(Boolean(read));
+  });
+  const reload = useStableCallback(async () => {
+    if (!read || latest.current === null) return;
+    const request = Symbol();
+    latest.current = request;
+    // Keep the group editor mounted during a refresh of the same project.
+    if (describeError) { setLoading(true); setError(""); }
+    try {
+      const next = await read();
+      if (request === latest.current) setValue(next);
+    } catch (cause) {
+      if (request !== latest.current) return;
+      if (describeError) setError(describeError(cause));
+      else setValue(null);
+    } finally {
+      if (request === latest.current) setLoading(false);
+    }
+  });
+  useLayoutEffect(() => {
+    const initial = Symbol();
+    latest.current = initial;
+    if (read) queueMicrotask(() => { if (initial === latest.current) void reload(); });
+    return () => { latest.current = null; };
+  }, [read, reload, describeError]);
+  return { value, loading, error, setError, reload };
+}
+
 /** Loads a chat integration's settings for a page outside the integration settings. */
 export function useChatIntegrationSettings(provider: ChatIntegrationProvider | undefined) {
   const { t } = useI18n();
-  const [settings, setSettings] = useState<ChatIntegrationSettings | null>(null);
-  const [loading, setLoading] = useState(Boolean(provider));
-  const [error, setError] = useState("");
-  const mounted = useRef(true);
-  const load = useCallback(async () => {
-    if (!provider) return;
-    setLoading(true);
-    setError("");
-    try {
-      const next = await fetchChatIntegration(provider);
-      if (mounted.current) setSettings(next);
-    } catch (cause) {
-      if (mounted.current) setError(chatErrorMessage(cause, t, "Could not load integration"));
-    } finally {
-      if (mounted.current) setLoading(false);
-    }
-  }, [provider, t]);
-  useEffect(() => {
-    mounted.current = true;
-    queueMicrotask(() => { if (mounted.current) void load(); });
-    return () => { mounted.current = false; };
-  }, [load]);
-  return { settings, loading, error, setError, reload: load };
+  const read = useMemo(() => provider && (() => fetchChatIntegration(provider)), [provider]);
+  const describeError = useCallback((cause: unknown) => chatErrorMessage(cause, t, "Could not load integration"), [t]);
+  const { value: settings, ...rest } = useChatRead(read, describeError);
+  return { settings, ...rest };
 }
 
 /**
@@ -107,25 +126,7 @@ export function useChatIntegrationSettings(provider: ChatIntegrationProvider | u
  * them. The project's chat property and its group dialog read this for every viewer, managers included.
  */
 export function useChatProjectGroups(provider: ChatIntegrationProvider | undefined, projectId: string) {
-  const [state, setState] = useState<ChatProjectGroups | null>(null);
-  const [loading, setLoading] = useState(Boolean(provider));
-  const mounted = useRef(true);
-  const load = useCallback(async () => {
-    if (!provider) return;
-    try {
-      const next = await fetchChatProjectGroups(provider, projectId);
-      if (mounted.current) setState(next);
-    } catch {
-      // The property falls back to its connect label; the dialog's settings request reports the error.
-      if (mounted.current) setState(null);
-    } finally {
-      if (mounted.current) setLoading(false);
-    }
-  }, [provider, projectId]);
-  useEffect(() => {
-    mounted.current = true;
-    queueMicrotask(() => { if (mounted.current) void load(); });
-    return () => { mounted.current = false; };
-  }, [load]);
-  return { groups: state?.groups, canManage: state?.canManage, loading, reload: load };
+  const read = useMemo(() => provider && (() => fetchChatProjectGroups(provider, projectId)), [provider, projectId]);
+  const { value, loading, reload } = useChatRead(read);
+  return { groups: value?.groups, canManage: value?.canManage, loading, reload };
 }

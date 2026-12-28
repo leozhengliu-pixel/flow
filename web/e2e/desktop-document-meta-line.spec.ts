@@ -17,14 +17,14 @@ for (const profile of acceptanceProfiles) test.describe(`document metadata line 
     expect(created.status()).toBe(201)
     const doc = await created.json() as FlowDocument
     const editor = { id: 'editor-1', name: 'Ada Lovelace', displayName: 'Ada Lovelace', email: 'ada@example.test', active: true }
-    const restyle = (item: FlowDocument): FlowDocument => ({ ...item, updatedAt: EDITED, updatedBy: editor, revisions: [] })
+    const restyle = <T extends object>(item: T) => ({ ...item, updatedAt: EDITED, updatedBy: editor, revisions: [] })
     await page.route(url => url.pathname === '/api/sync/batch' && url.searchParams.get('surface') === 'resource-window', async route => {
       const response = await route.fetch()
       if (!response.ok()) return route.fulfill({ response })
       const data = await response.json() as { items: SyncWireRecord[] }
       for (const item of data.items) {
         const { kind, id } = modelRecordKey(item.key)
-        if (kind === 'document' && id === doc.id && item.data) item.data = restyle(item.data as FlowDocument)
+        if (kind === 'document' && id === doc.id && item.data) item.data = restyle(item.data)
       }
       await route.fulfill({ response, json: data })
     })

@@ -10,7 +10,7 @@ test.use({ launchOptions: { args: ['--disable-gpu', '--num-raster-threads=1', '-
 for (const width of [1440, 390]) {
   test.describe(`resource windows ${width}`, () => {
     const height = width === 1440 ? 900 : 844
-    test.use({ viewport: { width, height }, screen: { width, height }, deviceScaleFactor: 1, isMobile: width < 500, hasTouch: width < 500 })
+    test.use({ viewport: { width, height }, contextOptions: { screen: { width, height } }, deviceScaleFactor: 1, isMobile: width < 500, hasTouch: width < 500 })
     test('real record transports preserve screens and document, trash, people and picker behavior', async ({ page, request, workspaceKey, resourceWindowURL }) => {
       test.setTimeout(180_000)
       const headers = { 'X-Workspace-Key': workspaceKey }

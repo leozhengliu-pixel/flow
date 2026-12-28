@@ -50,6 +50,137 @@ it.each([false, true])('shows Teams even for a single team and drills into it (p
   expect(select).toHaveBeenCalledWith('team', issue.team.id, issue.team.name, undefined)
 })
 
+function summaryWithEstimates(epoch = '1', role: BootstrapData['viewerRole'] = 'member', revision = 0) {
+  const team = data.teams[0]
+  const withEstimates = { ...data, viewerRole: role, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci' } } } as BootstrapData
+  return <I18nProvider><IssueRowActionContext.Provider value={{ data: withEstimates, onUpdateIssue: vi.fn() }}>
+    <SavedViewDetailsPanel inline viewerId={data.viewer.id} viewerRole={role} authzEpoch={epoch} favorite={false}
+      menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} teams={data.teams}
+      users={data.users} view={view} workspace={data.workspace} summaryRevision={revision} summaryQuery={{}}/>
+  </IssueRowActionContext.Provider></I18nProvider>
+}
+
+it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and points on %s', async reason => {
+  const groups = { groups: [{ value: '', count: 7 }] }
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValueOnce(groups)
+    .mockResolvedValueOnce({ groups: [{ value: '5', count: 7 }] })
+  const { rerender } = render(summaryWithEstimates())
+  const button = await screen.findByRole('button', { name: 'No assignee 7' })
+  await waitFor(() => expect(button.querySelector('b')).toHaveTextContent('35'))
+  if (reason === 'epoch rollback') {
+    read.mockImplementationOnce(() => new Promise(() => {}))
+    rerender(summaryWithEstimates('2'))
+    expect(button).not.toBeInTheDocument()
+  }
+  let finish!: (value: typeof groups) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ groups: [{ value: '3', count: 7 }] })
+  if (reason === 'removal') act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+    detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: ['gone'] },
+  })) })
+  else rerender(summaryWithEstimates('1', reason === 'role' ? 'guest' : 'member'))
+  expect(screen.queryByRole('button', { name: 'No assignee 7' })).toBeNull()
+  expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+  await act(async () => finish(groups))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('21'))
+  expect(read).toHaveBeenCalledTimes(reason === 'epoch rollback' ? 5 : 4)
+})
+
+it('ignores a late summary during the quiet period after removal', async () => {
+  const groups = { groups: [{ value: '', count: 7 }] }
+  let finish!: (value: typeof groups) => void
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ groups: [] })
+  render(summaryWithEstimates())
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+    detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: ['gone'] },
+  })) })
+  await act(async () => finish(groups))
+  expect(read.mock.calls[0][1]?.aborted).toBe(true)
+  expect(screen.queryByRole('button', { name: 'No assignee 7' })).toBeNull()
+  expect(read).toHaveBeenCalledOnce()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+})
+
+it.each([true, false])('reads the summary again when a refresh is announced around a removal (%s)', async removal => {
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValueOnce({ groups: [{ value: '', count: 7 }] })
+    .mockResolvedValue({ groups: [] })
+  render(summaryWithEstimates())
+  await screen.findByRole('button', { name: 'No assignee 7' })
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  read.mockClear()
+  const announce = (detail: object) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+    detail: { workspaceKey: data.workspace.urlKey, ...detail },
+  }))
+  act(() => { announce({ force: true, eventId: '12' }) })
+  await waitFor(() => expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true'))
+  act(() => {
+    if (removal) announce({ removedIssueIds: ['gone'] })
+    announce({ force: true, eventId: '12' })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
+  expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
+  expect(read).toHaveBeenCalledTimes(removal ? 2 : 1)
+})
+
+it('reads the summary soon after a removal while other edits keep arriving', async () => {
+  vi.useFakeTimers()
+  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+    render(summaryWithEstimates())
+    await advance()
+    read.mockClear()
+    const announce = (detail: object) => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: data.workspace.urlKey, ...detail },
+    })) })
+    announce({ removedIssueIds: ['gone'] })
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+    for (let edit = 0; edit < 5; edit++) {
+      announce({ issueIds: [`edited-${edit}`] })
+      await advance(200)
+    }
+    expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
+it.each([500, 503, 403])('shows the fresh count and retries just the estimate after a %i with unchanged buckets', async status => {
+  vi.useFakeTimers()
+  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  let points = '5'
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async query => {
+    if (query.groupBy !== 'estimate') return { groups: [{ value: '', count: 7 }] }
+    if (!points) throw new ApiError('Estimate unavailable', status)
+    return { groups: [{ value: points, count: 7 }] }
+  })
+  const value = () => screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')
+  try {
+    const { rerender } = render(summaryWithEstimates())
+    await advance()
+    expect(value()).toHaveTextContent('35')
+    points = ''
+    if (status === 500) rerender(summaryWithEstimates('1', 'member', 1))
+    else act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: data.workspace.urlKey, issueId: 'other' },
+    })) })
+    await advance(310)
+    await advance(4000)
+    expect(value()).toHaveTextContent('7')
+    expect(value()?.querySelector('.estimate-icon')).toBeNull()
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    const attempts = read.mock.calls.length
+    expect(attempts).toBe(status === 503 ? 6 : 4)
+    points = '3'
+    fireEvent.click(retry)
+    await advance(180000)
+    expect(value()).toHaveTextContent('21')
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(read).toHaveBeenCalledTimes(attempts + 1)
+    expect(read.mock.calls.filter(([query]) => query.groupBy !== 'estimate')).toHaveLength(2)
+  } finally { vi.useRealTimers() }
+})
+
 it('uses complete server estimate buckets, including unestimated issues, for breakdown totals', async () => {
   const team = data.teams[0]
   const withEstimates = { ...data, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci', estimateCountUnestimated: true } } } as BootstrapData
@@ -150,6 +281,64 @@ it('keeps saved counts through three busy refresh attempts and clears them on re
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     expect(screen.queryByRole('button', { name: 'No assignee 4' })).toBeNull()
     expect(read).toHaveBeenCalledTimes(5)
+  } finally { vi.useRealTimers() }
+})
+
+it('hides the saved summary until reconnect confirms access and retries failed reads', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
+  const page = (epoch: string, viewerId = data.viewer.id, id = view.id, workspace = data.workspace) =>
+    <I18nProvider><SavedViewDetailsPanel inline viewerId={viewerId} authzEpoch={epoch} favorite={false} menu={null}
+      onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users}
+      view={{ ...view, id }} workspace={workspace} summaryQuery={{}}/></I18nProvider>
+  const force = (reconnect: boolean) => act(() => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true, reconnect } }))
+  })
+  vi.useFakeTimers()
+  const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+  try {
+    const { rerender } = render(page('1'))
+    await advance()
+    const frame = screen.getByRole('tabpanel')
+    const button = screen.getByRole('button', { name: 'No assignee 4' })
+    button.focus()
+    read.mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+    force(true)
+    expect.soft(button).not.toBeInTheDocument()
+    expect(screen.getByRole('tabpanel')).toBe(frame)
+    await advance()
+    expect(screen.getByRole('button', { name: 'No assignee 7' })).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(2)
+    const fresh = () => screen.queryByRole('button', { name: 'No assignee 7' })
+    for (const next of [page('2'), page('2', 'other'), page('2', 'other', 'v2'), page('2', 'other', 'v2', { ...data.workspace, id: 'different' })]) {
+      rerender(next)
+      expect(screen.getByRole('tabpanel')).toBe(frame)
+      expect(fresh()).toBeNull()
+      await advance()
+      expect(fresh()).toBeVisible()
+    }
+    force(false)
+    expect(fresh()).toBeNull()
+    await advance()
+    read.mockRejectedValueOnce(new ApiError('Denied', 403))
+    force(true)
+    expect.soft(fresh()).toBeNull()
+    await advance()
+    expect(fresh()).toBeNull()
+    expect(screen.getByText('Could not load view summary')).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(8)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await advance()
+    expect(fresh()).toBeVisible()
+    read.mockRejectedValue(new ApiError('Busy', 503))
+    force(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(180000) })
+    expect(fresh()).toBeNull()
+    expect(read).toHaveBeenCalledTimes(15)
+    read.mockResolvedValue({ groups: [{ value: '', count: 9 }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(screen.getByRole('button', { name: 'No assignee 9' })).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(16)
   } finally { vi.useRealTimers() }
 })
 

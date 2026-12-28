@@ -28,7 +28,7 @@ for (const variant of ['sender', 'follower', 'phone-follower']) {
     await page.goto(issues)
     await expect(page.getByText(title, { exact: true })).toBeVisible()
     await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toHaveProperty('resume')
-    await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held?.filter(lock => lock.name.startsWith('flow-sync:')).length)).toBe(1)
+    await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held?.filter(lock => lock.name?.startsWith('flow-sync:')).length)).toBe(1)
 
     const editingTab = follower ? await context.newPage() : page
     if (follower) {

@@ -16,7 +16,7 @@ import { MarkdownPaste } from './markdown-paste'
 import { useComposerSelectionActions } from './selection-issue'
 import { Button } from '@/components/ui/button'
 import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
-import { composerDraftAutosave, draftFingerprint, linkedDraft, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput } from '@/lib/draft-autosave'
+import { composerDraftAutosave, draftFingerprint, linkedDraft, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput, type FailedPost } from '@/lib/draft-autosave'
 import type { Draft, User } from '@/types/flow'
 import type { Editor } from '@tiptap/react'
 import { usePeopleDirectory } from '@/components/property/people-context'
@@ -41,7 +41,9 @@ import { useI18n } from '@/i18n/i18n'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { encodeDirectiveUrl } from '@/lib/directive-url'
 
-type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
+type DetachedPost = FailedPost & { draft?: DetachedDraft; error: string; id: string }
+
+type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSent?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
 
 export function Composer(props: ComposerProps) {
   // A composer edits one draft context: another issue gets its own editor and draft, so no text or draft crosses over.
@@ -49,7 +51,7 @@ export function Composer(props: ComposerProps) {
   return <ComposerEditor entityData={entityData} key={props.draftType && props.draftResourceId ? `${entityData?.workspace.id}:${props.draftType}:${props.draftResourceId}` : 'composer'} {...props}/>
 }
 
-function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
+function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSent, onSubmit, onCreateComment, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
   const { t } = useI18n()
   const directory=usePeopleDirectory()
   const mentionUsers=(users??[...directory.users.values()]).filter(user=>user.active&&(!user.app||user.appScopes?.includes('app:mentionable')))
@@ -62,6 +64,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
   const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
+  const revision = useRef(0)
   const touched = useRef(!!restored?.body)
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
@@ -84,7 +87,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     content: initialDocument?.type === 'doc' ? initialDocument : initialBody,
     contentType: initialDocument?.type === 'doc' ? 'json' : 'markdown',
     editorProps: { handleTextInput: handleEmoticonInput, attributes: { class: 'comment-prosemirror', role: 'textbox', 'aria-label': t(placeholder), 'aria-multiline': 'true' }, handleKeyDown: (_view, event) => { const current=mentionRef.current;if(current&&!event.isComposing){const options=optionsRef.current;if(event.key==='Escape'){setMention(undefined);mentionRef.current=undefined;return true}if(options.length&&(event.key==='ArrowDown'||event.key==='ArrowUp')){const next={...current,index:(current.index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length};mentionRef.current=next;setMention(next);event.preventDefault();return true}if(options.length&&(event.key==='Enter'||event.key==='Tab')&&editor){event.preventDefault();insertMention(editor,options[current.index]??options[0]);return true}} if (!event.isComposing && !isMathInput(_view.state) && commentShortcutMatches(event)) { event.preventDefault(); void submit(); return true } if (handleSelectionShortcut(event, _view.state.selection, _view.state.doc, selectionActionsRef.current, editorRef.current)) return true; if (event.key === 'Escape' && onCancel) { event.preventDefault(); onCancel(); return true } return false } },
-    onUpdate: ({editor}) => { touched.current = true; const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
+    onUpdate: ({editor}) => { revision.current++; touched.current = true; const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
     onSelectionUpdate:({editor})=>updateMention(editor),
   })
   useEffect(() => {
@@ -135,40 +138,72 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const editing = Boolean(initialValue || initialData)
   // The draft being sent leaves the context with it: it is deleted once the comment is in (after any save it still has in
   // flight, so it cannot come back), or handed back when the send fails.
-  const failedSend = useRef<{ body: string; json?: Record<string, unknown>; draft?: DetachedDraft }>(undefined)
-  const sending = useRef(false)
-  const submit = async (retry = false) => {
+  const failedSend = useRef<FailedPost>(undefined)
+  const [detached, setDetached] = useState<DetachedPost[]>([])
+  const sending = useRef(0)
+  const submit = async (pending?: DetachedPost) => {
     if (!editor) return
-    const pending = retry ? failedSend.current : undefined
+    // Restored text sent with the button or the keyboard is the same retry.
+    const failed = pending ?? (autosave ? autosave.failedPost : failedSend.current)
     const json = pending ? pending.json : editor.getJSON() as Record<string, unknown>
     const body = pending ? pending.body : commentBody(commentText(editor), json)
     const immediate = !editing
     if (!body || (!immediate && (saving || sending.current))) return
-    failedSend.current = undefined
-    setError('')
+    const unchanged = failed && failed.body === body && JSON.stringify(failed.json) === JSON.stringify(json)
+    const creationKey = unchanged ? failed.creationKey : onCreateComment && crypto.randomUUID()
+    if (pending) setDetached(posts => posts.filter(post => post !== pending))
+    else {
+      failedSend.current = undefined
+      setError('')
+    }
+    sending.current++
     const sentDraft = pending ? pending.draft : autosave?.detach()
-    if (immediate) { if (!pending) editor.commands.clearContent() } else { sending.current = true; setSaving(true) }
+    if (immediate) { if (!pending) editor.commands.clearContent() } else setSaving(true)
+    const submitted = revision.current
     try {
-      const posted = Promise.resolve(onSubmit?.(body, json))
+      const posted = Promise.resolve(onCreateComment && creationKey ? onCreateComment(body, json, creationKey) : onSubmit?.(body, json))
       await (sentDraft?.trackPost(body, posted) ?? posted)
-      if (!immediate) editor.commands.clearContent()
+      if (!pending && !detached.length && sending.current === 1 && rootRef.current && submitted === revision.current) {
+        if (!immediate) editor.commands.clearContent()
+        onSent?.()
+      }
     } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Comment could not be submitted'
       if (immediate) {
+        const failed = { body, json, creationKey }
+        if (!rootRef.current) {
+          // An editor opened since this send may already own a different draft.
+          if (autosave && sentDraft?.restore()) autosave.rememberFailedPost(failed)
+          return
+        }
         if (editor.isEmpty && json?.type === 'doc') {
-          // The restored text is the draft again; if the composer already started another one, that one takes it over.
           if (sentDraft && !sentDraft.restore()) void sentDraft.discard()
+          if (autosave) autosave.rememberFailedPost(failed)
+          else failedSend.current = failed
           editor.commands.setContent(json, { emitUpdate: true })
-        } else failedSend.current = { body, json, draft: sentDraft }
-        editor.commands.focus('end')
+        } else {
+          // Each earlier send keeps its own draft and Retry alongside the current text.
+          const post = { ...failed, draft: sentDraft, error: message, id: creationKey ?? crypto.randomUUID() }
+          setDetached(posts => [...posts, post])
+          return
+        }
       } else sentDraft?.restore()
-      setError(reason instanceof Error ? reason.message : 'Comment could not be submitted')
-    } finally { if (!immediate) { sending.current = false; setSaving(false) } }
+      setError(message)
+    } finally {
+      sending.current--
+      if (!immediate) setSaving(false)
+    }
   }
+  const retries = detached.map(post => <div key={post.id} className="composer-error" role="alert">
+    <span>{post.error} · <span data-i18n-ignore>{post.body.slice(0, 60)}</span></span>
+    <button type="button" onClick={() => void submit(post)}>Retry</button>
+  </div>)
   const toolbar = useMemo(() => editor && <SelectionToolbar editor={editor} actions={selectionActions}/>, [editor, selectionActions])
   return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative', display: useEditorPrinting() ? 'none' : undefined}}>
     <EditorContent editor={editor}/>
     {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}>{toolbar}</BubbleMenu>}
-    {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit(Boolean(failedSend.current))}>Retry</button></div>}
+    {retries}
+    {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit()}>Retry</button></div>}
     <div className="composer-toolbar"><div className="composer-tools">
       <button type="button" aria-label="Attach images, files, or videos" onClick={attachFiles}>{mobileIssue ? <AttachmentIcon size={14}/> : <Paperclip size={14}/>}</button>
     </div><div className="composer-submit">{onCancel && <Button className="composer-cancel" type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>}<Button className="composer-send" type="button" size="icon" aria-label="Submit comment" disabled={saving || empty} onClick={() => void submit()}>{mobileIssue ? <CommentSendIcon size={14}/> : <ArrowUp size={14}/>}</Button></div></div>

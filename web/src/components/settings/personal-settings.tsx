@@ -103,6 +103,7 @@ import { TeamIcon } from "@/components/issue/issue-icons";
 import { GridLoader } from '@/components/ui/grid-loader'
 import {
   SettingsPageTitle,
+  UnsavedSettings,
   SettingsRow,
   SettingsGroup,
   SettingsSection,
@@ -1172,6 +1173,7 @@ function Profile({ data, onReload, onBack, p }: PersonalProps) {
       </PersonalSection>
       {dirty && (
         <div className="personal-save-bar">
+          {!busy && <UnsavedSettings />}
           <Action
             onClick={() => {
               setDisplayName(data.viewer.displayName);
@@ -2866,7 +2868,7 @@ function CommitSigningKeyCreatePage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !event.defaultPrevented && !busy) {
         event.preventDefault();
         cancelRef.current();
       }
@@ -3130,7 +3132,7 @@ function APIKeyCreatePage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         if (teamMenuOpen) {
           setTeamMenuOpen(false);
           return;

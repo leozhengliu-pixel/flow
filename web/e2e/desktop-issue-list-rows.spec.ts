@@ -4,6 +4,40 @@ import type { BootstrapData, SavedView } from '../src/types/flow'
 test.skip(({ isMobile }) => isMobile, 'Desktop issue list metrics')
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
 
+test('first status hover and Escape share the pending history preview', async ({ page, issueList }) => {
+  const issue = issueList.issues[0]
+  const history = Promise.withResolvers<void>()
+  let reads = 0
+  await page.route(`**/api/issue-records/${issue.id}/history`, async route => {
+    reads++
+    await history.promise
+    await route.fulfill({ json: { comments: [], activities: [{
+      id: 'change', type: 'issue.updated', actor: issueList.data.viewer,
+      createdAt: new Date(Date.parse(issue.createdAt) + 1).toISOString(),
+      metadata: { stateBefore: 'Awaiting review', state: issue.state.name, stateId: issue.state.id },
+    }] } })
+  })
+  await page.goto(issueList.route)
+  const status = page.locator(`[data-issue-row-id="${issue.id}"]`).getByLabel(/Current status is/)
+  const preview = page.locator('.property-rich-hover > .status-hover-preview')
+  try {
+    await status.hover()
+    await expect(preview).toBeVisible()
+    await expect.poll(() => reads).toBe(1)
+    await status.click()
+    const search = page.getByPlaceholder('Change status...')
+    await expect(search).toBeFocused()
+    await expect(preview).toBeHidden()
+    await search.press('Escape')
+    await expect(status).toBeFocused()
+    await expect(preview).toBeVisible()
+  } finally {
+    history.resolve()
+  }
+  await expect(preview).toContainText('Awaiting review')
+  expect(reads).toBe(1)
+})
+
 test('keeps compact rows, a dim disclosure and nested elbow connectors', async ({ page, request, workspaceKey, issueList }) => {
   const child = issueList.issues[1]
   const headers = { 'X-Workspace-Key': workspaceKey }
@@ -107,7 +141,7 @@ test('creates a filtered view from Save and persists a Teams breakdown filter', 
   expect(response.ok()).toBeTruthy()
   const view = await response.json() as SavedView
   await expect(page).toHaveURL(new RegExp(`/view/${view.slugId || view.id}$`))
-  expect(view.filters.some(filter => filter.field === 'status')).toBeTruthy()
+  expect(view.filters).toContainEqual(expect.objectContaining({ field: 'status' }))
   const panel = page.getByRole('complementary', { name: 'View sidebar' })
   await panel.getByRole('tab', { name: 'Teams', exact: true }).click()
   await panel.getByRole('tabpanel', { name: 'Teams', exact: true }).getByRole('button').first().click()
@@ -117,11 +151,11 @@ test('creates a filtered view from Save and persists a Teams breakdown filter', 
   await page.getByRole('menuitem', { name: /Save to this view/ }).click()
   const update = await patched
   expect(update.ok()).toBeTruthy()
-  expect(((await update.json()) as SavedView).filters.some(filter => filter.field === 'team')).toBeTruthy()
+  expect(((await update.json()) as SavedView).filters).toContainEqual(expect.objectContaining({ field: 'team' }))
   await page.reload()
   await expect(panel).toBeVisible()
   await expect(page.locator('[data-saved-view-band-commands]')).toHaveCount(0)
   const bootstrap = await request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': workspaceKey } })
   expect(bootstrap.ok()).toBeTruthy()
-  expect(((await bootstrap.json()) as BootstrapData).savedViews.find(item => item.id === view.id)?.filters.some(filter => filter.field === 'team')).toBeTruthy()
+  expect(((await bootstrap.json()) as BootstrapData).savedViews.find(item => item.id === view.id)?.filters).toContainEqual(expect.objectContaining({ field: 'team' }))
 })

@@ -41,7 +41,7 @@ test.describe('mobile document options', () => {
       expect(rect?.height).toBe(450)
       expect(Math.abs((rect?.y ?? 0) - viewport.height * .13)).toBeLessThan(1)
       expect((await rows.first().boundingBox())?.height).toBe(46)
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await expect(menu.getByRole('separator')).toHaveCount(2)
       await search.fill('no matching command')
       await expect(menu.getByText('No results', { exact: true })).toBeVisible()
@@ -124,7 +124,7 @@ test.describe('mobile document view', () => {
         const bounds = await page.locator(selector).boundingBox()
         expect(bounds?.height).toBe(32)
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
       expect((await page.locator('.document-meta-trigger').boundingBox())?.height).toBe(24)
       await page.locator('.document-meta-trigger').click()
@@ -141,7 +141,7 @@ test.describe('mobile document view', () => {
       const ownerName = 'Skyler Anderson'
       const document = await seedMetadataDocument(request, workspaceKey, '[mobile] Metadata parity', ownerName)
       const editedAt = '2026-10-29T06:26:00Z'
-      const withLastEdit = (doc: FlowDocument): FlowDocument => ({
+      const withLastEdit = (doc: Pick<FlowDocument, 'creator'>) => ({
         ...doc,
         updatedAt: editedAt,
         updatedBy: { ...doc.creator, name: ownerName, displayName: ownerName },
@@ -154,7 +154,7 @@ test.describe('mobile document view', () => {
         const data = await response.json() as { items: SyncWireRecord[] }
         for (const item of data.items) {
           const { kind, id } = modelRecordKey(item.key)
-          if (kind === 'document' && id === document.id && item.data) item.data = withLastEdit(item.data as FlowDocument)
+          if (kind === 'document' && id === document.id && item.data) item.data = withLastEdit(item.data as Pick<FlowDocument, 'creator'>)
         }
         await route.fulfill({ response, json: data })
       })
@@ -192,7 +192,7 @@ test.describe('mobile document view', () => {
       await expect(time).toHaveAttribute('datetime', editedAt)
       await expect(time).toHaveText('Oct 28, 11:26 PM')
       expect((await time.boundingBox())!.x - editor.x - editor.width).toBeCloseTo(12, 1)
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await acceptanceCrop(popover, `mobile-doc-edited-date-${viewport.width}`)
     })
 
@@ -258,7 +258,7 @@ nativeScaleTest.describe('mobile document subscribers', () => {
       await expect(page.getByTestId('document-subscriber-chip')).toHaveText('Document ⋅ [mobile] Subscribers')
       await expect(page.locator('.document-subscribers__filter')).toBeVisible()
       await expect(page.locator('.document-subscribers__row[data-subscribed="true"]')).toHaveCount(1)
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await page.keyboard.press('Escape')
       const longTitle = '[mobile] A document title that is much too long to fit in the subscriber chip'
       const title = page.getByRole('textbox', { name: 'Document title', exact: true })
@@ -309,7 +309,7 @@ test.describe('mobile document history', () => {
       await expect(page.locator('.document-history-doc p')).toHaveText('123123123')
       await expect(page.getByRole('button', { name: 'Restore version' })).toBeDisabled()
       expect((await page.locator('.document-history-shell-panel').boundingBox())?.width).toBeGreaterThan(viewport.width - 64)
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     })
   }
 })

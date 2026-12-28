@@ -72,7 +72,7 @@ async function flush() {
   await act(async () => { await vi.advanceTimersByTimeAsync(50) })
 }
 
-async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
+async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default', pageSize?: number) {
   const summary = mode === 'cycle-summary'
   if (summary) mode = 'cycle'
   vi.useFakeTimers()
@@ -170,6 +170,10 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     if (path === records) {
       const filter = JSON.parse(searchParams.get('filter') ?? 'null')
       if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
+      if (pageSize) {
+        const start = Number(searchParams.get('cursor')), end = start + pageSize
+        return Response.json({ items: pages.slice(start, end).map(row => ({ ...row, isSummary: true })), hasMore: end < pages.length, nextCursor: String(end) })
+      }
       if (mode.startsWith('large')) return Response.json({ items: pages.map(row => ({ ...row, isSummary: true })), hasMore: false })
       if (mode === 'hundred') return Response.json({ items: pages, hasMore: false })
       // A cursor still points past the same issue after a preceding row is removed.
@@ -1199,20 +1203,136 @@ it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'
     }
   })
 
-it('keeps only the unmatched issue selected after an unconfirmed batch', async () => {
+it.each(['unconfirmed', 'timeout'])('keeps only the unmatched issue selected after a batch (%s)', async mode => {
+  const error = vi.spyOn(toast, 'error')
   const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'loaded')
   await selectRow(1)
   await selectRow(2)
   reply.mockImplementationOnce(async () => {
     issues[0].labels.push({ ...label, id: 'A', name: 'A', groupId: undefined })
     issues[0].version++
+    if (mode === 'timeout') return new Promise<Response>(() => {})
     return Response.json({ code: 'write_unconfirmed' }, { status: 503 })
   })
   await pick('A')
+  if (mode === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
   expect(screen.getByText('1 selected')).toBeVisible()
   await pick('B')
   expect(batches).toHaveLength(1)
   expect(patches).toEqual([{ id: 'row-2', change: add('B') }])
+})
+
+it('keeps all ten pages selected after a refusal during an earlier positive check', async () => {
+  const gate = deferred(), last = deferred()
+  const { issues, batches, stream, reply, pages } = await openProject(false, undefined, gate.promise, 'large1000', 100)
+  const list = api.listIssueRecords, chunks: number[] = []
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (...args) => {
+    const page = await list(...args)
+    if (args[0]?.filter?.field === 'id') {
+      chunks.push(page.items.length)
+      if (chunks.length === 2) await last.promise
+    }
+    return page
+  })
+  const select = async () => {
+    fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+    await flush()
+    expect(screen.queryByText('1000 selected')).toBeVisible()
+  }
+  await select()
+  await pick('A')
+  const event = { id: '41', type: 'issue.shared', aggregateId: 'elsewhere', actorId: teammate.id, createdAt: new Date().toISOString(), payload: {} }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+  gate.release()
+  await flush()
+  expect(chunks).toEqual([500, 500])
+  pages.splice(0, pages.length, ...issues)
+  await select()
+  reply.mockImplementation(async () => Response.json({}, { status: 403 }))
+  await pick('A')
+  const removal = { issueIds: issues.map(row => row.id), update: remove('A') }
+  expect(batches[1]).toEqual(removal)
+  expect(screen.queryByText('1000 selected')).toBeVisible()
+  const requests = vi.spyOn(globalThis, 'fetch')
+  last.release()
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+  expect.soft(document.querySelector('output')?.textContent).toBe('1000 selected')
+  expect.soft(requests.mock.calls.filter(([url]) => String(url).includes('/groups'))).toHaveLength(0)
+  await pick('A')
+  expect((batches[2] as { issueIds: string[] }).issueIds).toHaveLength(1000)
+  expect(batches[2]).toEqual(removal)
+  expect(chunks).toEqual([500, 500])
+})
+
+it('ends a timeout check between chunks when permissions change', async () => {
+  const { stream, reply } = await openProject(false, undefined, undefined, 'large501')
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  const gate = deferred(), chunks: number[] = []
+  const list = api.listIssueRecords
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (...args) => {
+    const page = await list(...args)
+    if (args[0]?.filter?.field === 'id') {
+      chunks.push(page.items.length)
+      await gate.promise
+    }
+    return page
+  })
+  reply.mockImplementationOnce(() => new Promise<Response>(() => {}))
+  await pick('A')
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(chunks).toEqual([500])
+  const event = { id: '41', type: 'issue.permissions_updated', actorId: teammate.id, createdAt: new Date().toISOString(), payload: {} }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  gate.release()
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+  expect(chunks).toEqual([500])
+})
+
+it.each([2, 501])('keeps a newer refusal selected across the last timeout read of %i issues', async size => {
+  const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'large' + size)
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  const last = deferred(), refusal = deferred()
+  const chunks: number[] = []
+  const list = api.listIssueRecords
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (...args) => {
+    const page = await list(...args)
+    if (args[0]?.filter?.field === 'id') {
+      chunks.push(page.items.length)
+      if (page.items.at(-1)?.id === issues.at(-1)?.id) await last.promise
+    }
+    return page
+  })
+  reply.mockImplementationOnce(async () => {
+    for (const row of issues) {
+      row.labels.push({ ...label, id: 'A', name: 'A', groupId: undefined })
+      row.version++
+    }
+    return new Promise<Response>(() => {})
+  }).mockImplementationOnce(async () => {
+    if (size === 501) await refusal.promise
+    return Response.json({}, { status: 403 })
+  })
+  await pick('A')
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(chunks).toEqual(size === 501 ? [500, 1] : [2])
+  await pick('B')
+  expect(batches).toHaveLength(2)
+  last.release()
+  await flush()
+  refusal.release()
+  await flush()
+  expect(screen.queryByText(size + ' selected')).toBeVisible()
+  await pick('C')
+  expect(batches.at(-1)).toEqual({ issueIds: issues.map(row => row.id), update: add('C') })
+  expect(patches).toHaveLength(0)
 })
 
 it('checks the missing subscriber result while keeping queued label choices on both rows', async () => {
@@ -1384,7 +1504,7 @@ it.each([1, 2])('bounds the whole label retry and reads back the selection for %
   const requests = vi.spyOn(globalThis, 'fetch')
   await act(async () => { await vi.advanceTimersByTimeAsync(27000) })
   expect(reply.mock.calls.map(([, input]) => input)).toEqual([add('A'), add('A'), add('B')])
-  expect(error).toHaveBeenCalledExactlyOnceWith('Could not update selected issue labels')
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
   expect(requests.mock.calls.some(([url]) => {
     const filter = new URL(String(url), location.origin).searchParams.get('filter')
     return filter && JSON.parse(filter).field === 'id'

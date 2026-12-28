@@ -1,3 +1,4 @@
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useEffect, useState } from "react";
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -68,7 +69,7 @@ export function IdentityProviderSettingsPage({
   const provider = data.identityProviders.find((item) => item.id === providerId);
   const [settings, setSettings] = useState(data.workspaceSettings);
   const [tokens, setTokens] = useState<SCIMToken[]>([]);
-  const [roleGroups, setRoleGroups] = useState({
+  const [roleGroups, setRoleGroups] = useState<Record<string, string>>({
     admin: data.workspaceSettings.scimRoleGroups?.admin ?? "",
     member: data.workspaceSettings.scimRoleGroups?.member ?? "",
     guest: data.workspaceSettings.scimRoleGroups?.guest ?? "",
@@ -79,17 +80,31 @@ export function IdentityProviderSettingsPage({
   const [busy, setBusy] = useState("");
   const [revealedSecret, setRevealedSecret] = useState("");
 
-  useResetOnChange([data.workspaceSettings], () => setSettings(data.workspaceSettings))
-  useResetOnChange([data.workspaceSettings.scimRoleGroups], () =>
-    setRoleGroups({
-      admin: data.workspaceSettings.scimRoleGroups?.admin ?? "",
-      member: data.workspaceSettings.scimRoleGroups?.member ?? "",
-      guest: data.workspaceSettings.scimRoleGroups?.guest ?? "",
-    }),
-  );
-  useResetOnChange([data.workspaceSettings.scimTeamGroupMapping], () =>
-    setTeamGroups(data.workspaceSettings.scimTeamGroupMapping ?? {}),
-  );
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, provider?.id])
+  type Groups = Record<string, string>
+  type Mapping = 'scimRoleGroups' | 'scimTeamGroupMapping'
+  type Pending = Record<string, { value: string }>
+  const [sent, setSent] = useState<Partial<Record<Mapping, Pending>>>({})
+  const latest = useLatestRef(sent)
+  useResetOnChange([scope, data.workspaceSettings], () => setSettings(data.workspaceSettings))
+  const [previous, setPrevious] = useState({ scope, settings })
+  useResetOnChange([scope, settings, data.teams], () => {
+    const remaining: Record<Mapping, Pending> = { scimRoleGroups: {}, scimTeamGroupMapping: {} }
+    const merge = (field: Mapping, keys: string[], draft: Groups) =>
+      Object.fromEntries(keys.map(key => {
+        const old = previous.settings[field]?.[key], fresh = settings[field]?.[key]
+        const submitted = sent[field]?.[key]
+        const acknowledged = submitted?.value.trim() === (fresh ?? '')
+        const removed = old !== undefined && fresh === undefined
+        if (submitted && !acknowledged && !removed) remaining[field][key] = submitted
+        const keep = acknowledged ? draft[key] !== submitted.value : !removed && draft[key] !== (old ?? '')
+        return [key, previous.scope === scope && keep && key in draft ? draft[key] : fresh ?? '']
+      }))
+    setRoleGroups(merge('scimRoleGroups', Object.keys(roleGroups), roleGroups))
+    setTeamGroups(merge('scimTeamGroupMapping', data.teams.map(team => team.id), teamGroups))
+    setSent(previous.scope === scope ? remaining : {})
+    setPrevious({ scope, settings })
+  })
 
   useEffect(() => {
     void listSCIMTokens()
@@ -119,39 +134,43 @@ export function IdentityProviderSettingsPage({
   const activeTokens = tokens.filter((token) => !token.revokedAt);
   const scimBaseURL = `${window.location.origin}/scim/v2/${encodeURIComponent(data.workspace.urlKey)}`;
 
-  const saveSettings = async (next: WorkspaceSettings, message: string) => {
-    setSettings(next);
+  const runChange = async <T,>(action: () => Promise<T>, message: string, fallback = 'Could not save settings') => {
     try {
-      await updateWorkspacePreferences(next);
-      refreshAfterConfirmedWrite(onReload);
-      toast.success(message);
+      const saved = await action()
+      refreshAfterConfirmedWrite(onReload)
+      toast.success(message)
+      return saved
     } catch (error) {
-      setSettings(data.workspaceSettings);
-      toast.error(
-        error instanceof Error ? error.message : "Could not save settings",
-      );
+      toast.error(error instanceof Error ? error.message : fallback)
     }
-  };
+  }
+  const saveSettings = async (next: Partial<WorkspaceSettings>, message: string) => {
+    setSettings({ ...settings, ...next })
+    if (!await runChange(() => updateWorkspacePreferences(next), message)) setSettings(data.workspaceSettings)
+  }
+  const saveGroups = async (field: Mapping, draft: Groups, message: string) => {
+    const edits = Object.entries(draft).filter(([key, value]) => value !== (sent[field]?.[key]?.value ?? settings[field]?.[key] ?? ''))
+    if (!edits.length) return
+    const submitted = Object.fromEntries(edits.map(([key, value]) => [key, { value }]))
+    setSent(current => ({ ...current, [field]: { ...current[field], ...submitted } }))
+    const changes = Object.fromEntries(edits.map(([key, value]) => [key, value.trim()]))
+    const saved = await runChange(() => updateWorkspacePreferences({ [field]: changes }), message)
+    const pending = edits.filter(([key]) => latest.current[field]?.[key] === submitted[key])
+    if (!pending.length) return
+    if (!saved) return setSent(current => {
+      const remaining = { ...current[field] }
+      for (const [key] of pending) if (remaining[key] === submitted[key]) delete remaining[key]
+      return { ...current, [field]: remaining }
+    })
+    const patch = Object.fromEntries(pending.map(([key]) => [key, saved[field]?.[key]]))
+    setSettings(current => ({ ...current, [field]: { ...current[field], ...patch } }))
+  }
 
-  const mutateProvider = async (
-    action: () => Promise<unknown>,
-    message: string,
-  ) => {
-    setBusy(provider.id);
-    try {
-      await action();
-      refreshAfterConfirmedWrite(onReload);
-      toast.success(message);
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Identity provider operation failed",
-      );
-    } finally {
-      setBusy("");
-    }
-  };
+  const mutateProvider = async (action: () => Promise<unknown>, message: string) => {
+    setBusy(provider.id)
+    await runChange(action, message, 'Identity provider operation failed')
+    setBusy('')
+  }
 
   return (
     <div className="identity-provider-page">
@@ -237,7 +256,7 @@ export function IdentityProviderSettingsPage({
             label="Enable SCIM"
             checked={Boolean(settings.scimEnabled)}
             onChange={(scimEnabled) =>
-              void saveSettings({ ...settings, scimEnabled }, "SCIM updated")
+              void saveSettings({ scimEnabled }, "SCIM updated")
             }
           />
         </Row>
@@ -287,7 +306,6 @@ export function IdentityProviderSettingsPage({
             onChange={(value) =>
               void saveSettings(
                 {
-                  ...settings,
                   scimDeprovisionAction: value as "suspend" | "remove",
                 },
                 "Deprovisioning setting saved",
@@ -423,19 +441,7 @@ export function IdentityProviderSettingsPage({
         <div className="settings-section-action">
           <ActionButton
             primary
-            onClick={() =>
-              void saveSettings(
-                {
-                  ...settings,
-                  scimRoleGroups: {
-                    admin: roleGroups.admin.trim(),
-                    member: roleGroups.member.trim(),
-                    guest: roleGroups.guest.trim(),
-                  },
-                },
-                "Role groups saved",
-              )
-            }
+            onClick={() => void saveGroups("scimRoleGroups", roleGroups, "Role groups saved")}
           >
             Save role groups
           </ActionButton>
@@ -447,7 +453,7 @@ export function IdentityProviderSettingsPage({
             options={["member", "guest", "admin"]}
             onChange={(value) =>
               void saveSettings(
-                { ...settings, scimDefaultRole: value },
+                { scimDefaultRole: value },
                 "Default SCIM role saved",
               )
             }
@@ -482,19 +488,7 @@ export function IdentityProviderSettingsPage({
         <div className="settings-section-action">
           <ActionButton
             primary
-            onClick={() =>
-              void saveSettings(
-                {
-                  ...settings,
-                  scimTeamGroupMapping: Object.fromEntries(
-                    Object.entries(teamGroups)
-                      .map(([teamId, group]) => [teamId, group.trim()])
-                      .filter(([, group]) => group),
-                  ),
-                },
-                "Team groups saved",
-              )
-            }
+            onClick={() => void saveGroups("scimTeamGroupMapping", teamGroups, "Team groups saved")}
           >
             Save team groups
           </ActionButton>

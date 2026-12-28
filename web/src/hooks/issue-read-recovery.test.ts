@@ -35,6 +35,12 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('does not store workspace generations for inactive scopes', () => {
+  const writes = vi.spyOn(Map.prototype, 'set')
+  for (let i = 0; i < 100; i++) clearNavigationCache('viewer', 'unknown-' + i)
+  expect(writes).not.toHaveBeenCalledWith(expect.stringMatching(/^unknown-/), expect.any(Number))
+})
+
 it('reconciles an overflowing cycle queue in one refresh', async () => {
   const query = { filter: { field: 'cycle', values: ['current'] } }
   const issueIds = Array.from({ length: 2001 }, (_, i) => String(i))
@@ -70,7 +76,7 @@ it('bounds cycle arrival reads at 20,000 rows and keeps query order and membersh
     { initialProps: [{ ...joined, cycleId: 'other', version: 1 }] })
   await advance(0)
   expect(result.current.issues).toHaveLength(19999)
-  expect(requests).toHaveBeenCalledTimes(80)
+  expect(requests).toHaveBeenCalledTimes(40)
   requests.mockClear()
   rows = 0
   records = [...members.slice(0, 10000), joined, ...members.slice(10000)]
@@ -216,8 +222,12 @@ it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with
   expect(result.current).toBe('4')
   status = 503
   invalidate(false)
-  // The successful Insights read included both retry waits.
-  await advance(name === 'useInsights' ? 5 * (750 + 1500) : 300)
+  // Retry waits count toward Insights spacing, capped at the first edit's deadline.
+  if (name === 'useInsights') {
+    await advance(9999)
+    expect(read).toHaveBeenCalledTimes(4)
+    await advance(1)
+  } else await advance(300)
   expect(read).toHaveBeenCalledTimes(5)
   unmount()
   await advance(60_000)
@@ -640,4 +650,26 @@ it.each([200, 403])('ignores a late window milestone response after session end 
   expect.soft(signal.aborted).toBe(true)
   expect(result.current).toBe(previous)
   expect(refresh.onError).not.toHaveBeenCalled()
+})
+
+it('reads 20,000 scoped issues in 40 requests with no partial display', async () => {
+  const template = makeIssue()
+  const requests = vi.fn(async (url: string) => {
+    const params = new URL(url, location.href).searchParams
+    const start = Number(params.get('cursor'))
+    const end = Math.min(20000, start + Number(params.get('limit')))
+    const items = Array.from({ length: end - start }, (_, i) => ({ ...template, id: String(start + i) }))
+    return Response.json({ items, hasMore: end < 20000, nextCursor: String(end) })
+  })
+  vi.stubGlobal('fetch', requests)
+  const displayed = new Set<number>()
+  const { result } = renderHook(() => {
+    const scope = useScopedIssueRecords(data, {})
+    displayed.add(scope.issues.length)
+    return scope
+  })
+  await advance(0)
+  expect(result.current.issues).toHaveLength(20000)
+  expect([...displayed]).toEqual([0, 20000])
+  expect(requests).toHaveBeenCalledTimes(40)
 })

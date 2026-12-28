@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useStableCallback } from "@/hooks/use-latest-ref";
+import { sameJsonValue } from "@/lib/same-json-value";
+import { useRowInput } from "@/components/initiatives/use-row-input";
+import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, Search, Settings2, UserRound, X } from "lucide-react";
 import { PlusIcon } from "@/components/ui/view-action-icons";
 import { UserAvatar } from "@/components/ui/user-avatar";
-import { PropertyMenu } from "@/components/property/property-menu";
+import { PropertyMenu, type PropertyOption } from "@/components/property/property-menu";
 import { updateLoop } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { TeamIcon } from "@/components/issue/issue-icons";
@@ -52,6 +55,7 @@ function runsLabel(label: string) {
   const parts = /^(.*\()(.*)(\).*)$/.exec(label);
   return parts ? <>{parts[1]}{parts[2]}{parts[3]}</> : label;
 }
+const LoopMenuData = createContext<BootstrapData | undefined>(undefined);
 const TRIGGER_ORDER: LoopTriggerType[] = ["schedule", "issue", "project", "initiative", "release", "team", "cycle"];
 type LoopGroup = { key: string; label: string; icon: ReactNode; entityName?: boolean; loops: Loop[] };
 
@@ -255,28 +259,35 @@ export function LoopList({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [rowIds, selected.length, toggleSelect]);
-  const selectedLoops = useMemo(() => allLoops.filter((loop) => selected.includes(loop.id)), [allLoops, selected]);
+  const selectedLoops = useRowInput(useMemo(() => allLoops.filter((loop) => selected.includes(loop.id)), [allLoops, selected]));
 
-  const replace = (next: Loop) => {
+  const replace = useStableCallback((next: Loop) => {
     setLoops(allLoops.map((loop) => (loop.id === next.id ? next : loop)));
     void onReload(next).catch(() => undefined);
-  };
-  const replaceMany = (changed: Loop[]) => {
+  });
+  const replaceMany = useStableCallback((changed: Loop[]) => {
     const byId = new Map(changed.map((loop) => [loop.id, loop]));
     setLoops(allLoops.map((loop) => byId.get(loop.id) ?? loop));
     void onReload().catch(() => undefined);
-  };
-  const drop = (id: string) => dropMany([id]);
-  const dropMany = (ids: string[]) => {
+  });
+  const dropMany = useStableCallback((ids: string[]) => {
     setLoops(allLoops.filter((loop) => !ids.includes(loop.id)));
     setSelected((current) => current.filter((id) => !ids.includes(id)));
     void onReload().catch(() => undefined);
-  };
+  });
   // Duplicate opens the copy's draft; it is in the list (and the app's loops) right away.
-  const added = (copy: Loop) => {
+  const added = useStableCallback((copy: Loop) => {
     setLoops([copy, ...allLoops.filter((loop) => loop.id !== copy.id)]);
     void onReload(copy).catch(() => undefined);
-  };
+  });
+  const navigate = useStableCallback(onNavigate);
+  const select = useStableCallback(toggleSelect);
+  const hover = useStableCallback((id: string, inside: boolean) => {
+    if (inside) hovered.current = id;
+    else if (hovered.current === id) hovered.current = undefined;
+  });
+  const owners = useRowInput(useMemo(() => data.users.filter(user => user.active !== false && !user.app)
+    .map(user => ({ id: user.id, label: user.displayName || user.name, person: user, i18nIgnore: true })), [data.users]));
   // A row links to its loop page, or to the editor for a draft.
   const href = (loop: Loop) =>
     isLoopDraft(loop) ? `${newLoopPath(data.workspace.urlKey, originTeamKey)}?draftId=${encodeURIComponent(loop.id)}` : loopPath(data.workspace.urlKey, loop);
@@ -419,7 +430,7 @@ export function LoopList({
             })}
           </div>
           {loops.length === 0 && <p className="loops-table-empty">{t(tab === "mine" && !filtering ? "You don't own any loops yet." : "No loops match.")}</p>}
-          {groups.map((group) =>
+          <LoopMenuData.Provider value={data}>{groups.map((group) =>
             group.loops.length ? (
               <div className="loops-group" role="rowgroup" key={group.key}>
                 {grouped && (
@@ -444,29 +455,25 @@ export function LoopList({
                 {!(grouped && collapsed.includes(group.key)) && group.loops.map((loop) => (
                   <LoopRow
                     key={loop.id}
-                    data={data}
                     loop={loop}
-                    columns={COLUMNS.map((column) => column.id)}
+                    owner={loopOwner(data, loop)}
+                    owners={owners}
+                    age={compactAge(loop.lastRunAt)}
                     selected={selected.includes(loop.id)}
                     selection={selected.length > 1 && selected.includes(loop.id) ? selectedLoops : undefined}
-                    onToggleSelect={(range) => toggleSelect(loop.id, range)}
-                    onHover={(inside) => {
-                      if (inside) hovered.current = loop.id;
-                      else if (hovered.current === loop.id) hovered.current = undefined;
-                    }}
+                    onToggleSelect={select}
+                    onHover={hover}
                     href={href(loop)}
-                    onOpen={() => onNavigate(href(loop))}
-                    onNavigate={onNavigate}
+                    onNavigate={navigate}
                     onChanged={replace}
                     onChangedMany={replaceMany}
-                    onDeleted={() => drop(loop.id)}
                     onDeletedMany={dropMany}
                     onDuplicated={added}
                   />
                 ))}
               </div>
             ) : null,
-          )}
+          )}</LoopMenuData.Provider>
         </div>
       )}
       <LoopCreateDialog data={data} open={createOpen} originTeamKey={originTeamKey} onOpenChange={setCreateOpen} onNavigate={onNavigate} onReload={onReload} />
@@ -487,46 +494,45 @@ function readTab(): "mine" | "all" {
   }
 }
 
-function LoopRow({
-  data,
+const LoopRow = memo(function LoopRow({
   loop,
-  columns,
+  owner,
+  owners,
+  age,
   selected,
   selection,
   onToggleSelect,
   onHover,
   href,
-  onOpen,
   onNavigate,
   onChanged,
   onChangedMany,
-  onDeleted,
   onDeletedMany,
   onDuplicated,
 }: {
-  data: BootstrapData;
   loop: Loop;
-  columns: Column[];
+  owner?: User;
+  owners: PropertyOption[];
+  age: string;
   selected: boolean;
   /** Set when this row is part of a multi-row selection: the menu acts on all of it. */
   selection?: Loop[];
-  onToggleSelect: (range: boolean) => void;
-  onHover: (inside: boolean) => void;
+  onToggleSelect: (id: string, range: boolean) => void;
+  onHover: (id: string, inside: boolean) => void;
   /** Where the row links: the loop page, or the editor for a draft. */
   href: string;
-  onOpen: () => void;
   onNavigate: (path: string) => void;
   onChanged: (loop: Loop) => void;
   onChangedMany: (loops: Loop[]) => void;
-  onDeleted: () => void;
   onDeletedMany: (ids: string[]) => void;
   onDuplicated: (copy: Loop) => void;
 }) {
   const { t } = useI18n();
-  const owner = loopOwner(data, loop);
   const draft = isLoopDraft(loop);
   // The reference app has no ⋯ button on list rows; the loop menu opens where the row is right-clicked.
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
+  // Only an open menu needs the full workspace for teams, people and favorites.
+  const data = menuAt ? use(LoopMenuData) : undefined;
   const openMenu = (event: MouseEvent<HTMLElement>) => {
     // Events from the portalled menu bubble through React; only the row itself opens it.
     if (!event.currentTarget.contains(event.target as Node)) return;
@@ -541,8 +547,8 @@ function LoopRow({
       role="row"
       aria-selected={selected}
       onContextMenu={openMenu}
-      onMouseEnter={() => onHover(true)}
-      onMouseLeave={() => onHover(false)}
+      onMouseEnter={() => onHover(loop.id, true)}
+      onMouseLeave={() => onHover(loop.id, false)}
     >
       {/* The row is a link: ⌘/Ctrl- and middle-click open the loop in a new tab, Shift-click extends the selection. */}
       <a
@@ -551,12 +557,12 @@ function LoopRow({
         onClick={(event) => {
           if (event.shiftKey) {
             event.preventDefault();
-            onToggleSelect(true);
+            onToggleSelect(loop.id, true);
             return;
           }
           if (opensElsewhere(event)) return;
           event.preventDefault();
-          onOpen();
+          onNavigate(href);
         }}
         aria-label={loop.name || t("Untitled loop")}
       />
@@ -569,7 +575,7 @@ function LoopRow({
         className="loops-row-check"
         onClick={(event) => {
           event.stopPropagation();
-          onToggleSelect(event.shiftKey);
+          onToggleSelect(loop.id, event.shiftKey);
         }}
       >
         {selected && <Check size={10} strokeWidth={3} />}
@@ -585,7 +591,7 @@ function LoopRow({
         </span>
         {loop.description && <small data-i18n-ignore>{loop.description}</small>}
       </span>
-      {columns.map((column) =>
+      {COLUMNS.map(({ id: column }) =>
         column === "trigger" ? (
           <span key={column} role="cell" className="loops-cell-muted">
             {triggerSummary(loop, t)}
@@ -594,7 +600,7 @@ function LoopRow({
           <span key={column} role="cell" className="loops-cell-owner">
             <PropertyMenu label="Owner" ariaLabel="Change owner" selectedId={owner?.id} triggerClassName="loops-owner-button" triggerRole="button"
               trigger={<>{owner && <UserAvatar avatarUrl={owner.avatarUrl} className="avatar loops-avatar" name={owner.displayName || owner.name} userId={owner.id}/>}<span data-i18n-ignore>{owner?.displayName || owner?.name}</span></>}
-              options={data.users.filter(user => user.active !== false && !user.app).map(user => ({ id: user.id, label: user.displayName || user.name, person: user, i18nIgnore: true }))}
+              options={owners}
               onChange={async ownerId => { try { onChanged(await updateLoop(loop.id, { ownerId })); } catch (error) { toast.error(error instanceof Error ? error.message : t("Could not update loop")); } }}/>
           </span>
         ) : column === "runs" ? (
@@ -603,11 +609,11 @@ function LoopRow({
           </span>
         ) : (
           <span key={column} role="cell" className="loops-cell-muted is-end" title={loop.lastRunAt ? new Date(loop.lastRunAt).toLocaleString() : undefined}>
-            {loop.lastRunAt ? compactAge(loop.lastRunAt) : t("Never")}
+            {loop.lastRunAt ? age : t("Never")}
           </span>
         ),
       )}
-      {menuAt && selection && (
+      {menuAt && data && selection && (
         <LoopBulkActionsMenu
           data={data}
           loops={selection}
@@ -618,7 +624,7 @@ function LoopRow({
           trigger={<span className="loops-row-menu-anchor" aria-hidden="true" style={{ left: menuAt.x, top: menuAt.y }} />}
         />
       )}
-      {menuAt && !selection && (
+      {menuAt && data && !selection && (
         <LoopActionsMenu
           align="start"
           data={data}
@@ -627,14 +633,14 @@ function LoopRow({
           onOpenChange={(next) => !next && setMenuAt(undefined)}
           onNavigate={onNavigate}
           onChanged={onChanged}
-          onDeleted={onDeleted}
+          onDeleted={() => onDeletedMany([loop.id])}
           onDuplicated={onDuplicated}
           trigger={<span className="loops-row-menu-anchor" aria-hidden="true" style={{ left: menuAt.x, top: menuAt.y }} />}
         />
       )}
     </div>
   );
-}
+}, sameJsonValue);
 
 /** The reference app's "No loops matching the filters" state with the hidden count and Clear Filters. */
 function LoopsFilteredEmpty({ hiddenCount, onClear }: { hiddenCount: number; onClear: () => void }) {

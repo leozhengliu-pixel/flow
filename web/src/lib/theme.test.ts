@@ -31,6 +31,21 @@ describe('theme persistence', () => {
     localStorage.clear()
   })
 
+  it.each(['Light', 'Dark'])('leaves matching %s root styles untouched on account refresh', async interfaceTheme => {
+    const { applyAccountTheme } = await import('./theme')
+    const root = document.documentElement
+    applyAccountTheme({ interfaceTheme })
+    const observer = new MutationObserver(() => {})
+    observer.observe(root, { attributes: true })
+    applyAccountTheme({ interfaceTheme })
+    const changes = observer.takeRecords()
+    observer.disconnect()
+    expect.soft(changes.map(record => record.attributeName)).toEqual([])
+    const panel = root.style.getPropertyValue('--bg-panel')
+    applyAccountTheme({ interfaceTheme: interfaceTheme === 'Light' ? 'Dark' : 'Light' })
+    expect(root.style.getPropertyValue('--bg-panel')).not.toBe(panel)
+  })
+
   it('initializeTheme reads flow.theme before account settings arrive', async () => {
     localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: 'dark' }))
     const { initializeTheme, getResolvedTheme } = await import('./theme')

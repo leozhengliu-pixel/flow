@@ -5,9 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
+import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
+import { inaccessible } from '@/lib/realtime-entity-sync'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
@@ -22,7 +25,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { createExplorerRowCache, explorerUpdateForProperty, explorerBulkOptions, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, explorerUpdateForProperty, explorerBulkOptions, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -71,7 +74,25 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const [filterOpenSignal, setFilterOpenSignal] = useState(0)
   const [openAdvancedId, setOpenAdvancedId] = useState<string>()
   const [insightsOpen,setInsightsOpen]=useState(false)
-  const [drillRows,setDrillRows]=useState<MyIssuesRowData[]>()
+  const [drillSnapshot, setDrillRows] = useState<MyIssuesRowData[]>()
+  const projectDrill = useMemo(() => {
+    const rows = new Map(drillSnapshot?.map(row => [row.id, row]))
+    const project = createExplorerRowCache((issue, hierarchy, data) => {
+      const row = rows.get(issue.id)!
+      const updated = issueToExplorerRow(issue, workspaceSlug, hierarchy, data)
+      return { ...updated, viewMatch: row.viewMatch, myActivityAt: updated.myActivityAt ?? row.myActivityAt }
+    })
+    return (data: BootstrapData) => {
+      if (!drillSnapshot?.length) return drillSnapshot
+      const newer = data.issues.filter(issue => {
+        const row = rows.get(issue.id)
+        return row && issue.team.id === row.teamId && (issue.version ?? 0) > (row.version ?? 0)
+      })
+      const projected = new Map(project(newer, data).map(row => [row.id, row]))
+      return drillSnapshot.map(row => projected.get(row.id) ?? row)
+    }
+  }, [drillSnapshot, workspaceSlug])
+  const drillRows = useMemo(() => projectDrill(data), [data, projectDrill])
   const [insightsConfig,setInsightsConfig]=useState<Record<string,unknown>>(()=>readInsights(`${workspaceSlug}:my-issues:${initialView}:insights`))
   const [previewIssueId, setPreviewIssueId] = useState<string>()
   const [mutationErrors, setMutationErrors] = useState<Map<string, string>>(new Map())
@@ -82,13 +103,15 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const sourceIssues = useMemo(() => data.issueCollectionPaged ? pagedIssues : issuesForView(data, projectedView), [data, projectedView, pagedIssues])
   const sourceIssueIds = useMemo(() => new Set(sourceIssues.map(issue => issue.id)), [sourceIssues])
   const hierarchyIssues = useMemo(() => data.issueCollectionPaged ? sourceIssues : issuesWithHierarchyContext(sourceIssues, data.issues), [data.issueCollectionPaged, data.issues, sourceIssues])
-  const pagedRows = useMemo(() => createExplorerRowCache((issue, hierarchy, current) => toRow(issue, workspaceSlug, current, true, hierarchy)), [workspaceSlug])
+  const pagedRows = useMemo(() => createMyIssuesRowCache(workspaceSlug), [workspaceSlug])
+  const scopedRows = useMemo(() => createMyIssuesRowCache(workspaceSlug), [workspaceSlug])
   const initialGroups = useMemo(() => groupIssues(hierarchyIssues, workspaceSlug, data, sourceIssueIds,
     data.issueCollectionPaged ? pagedRows(hierarchyIssues, data) : undefined), [data, hierarchyIssues, pagedRows, sourceIssueIds, workspaceSlug])
   const groupsForIssues = useCallback((issues: Issue[], hierarchy: Issue[], showTree: boolean) => {
     const rows = showTree ? issuesWithHierarchyContext(issues, hierarchy) : issues
-    return groupIssues(rows, workspaceSlug, { ...data, issues: hierarchy }, new Set(issues.map(issue => issue.id)))
-  }, [workspaceSlug, data])
+    const snapshot = { ...data, issues: hierarchy }
+    return groupIssues(rows, workspaceSlug, snapshot, new Set(issues.map(issue => issue.id)), scopedRows(rows, snapshot))
+  }, [workspaceSlug, data, scopedRows])
   const pagedDisplay = useMemo(() => data.issueCollectionPaged ? { data, groupsForIssues } : undefined, [data, groupsForIssues])
   const groupingContext = useMemo(() => ({ data }), [data])
   const desktop = useDesktopLayout()
@@ -125,7 +148,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
   const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
-  const { pickerOptions, rowOptions } = useRowPickerOptions(data, issueRecords)
+  const { pickerOptions, rowOptions, filterOptions } = useRowPickerOptions(data, issueRecords)
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
@@ -145,6 +168,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     if (!fieldLabel || !option) return
     controller.addFilter({ id: `${field}-${option.id}-${Date.now()}`, field, fieldLabel, operator: 'is', value: option.id, valueLabel: option.label, color: option.color })
   }
+  const savedRow = useStableCallback((issue: Issue) => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView)))
   const bulkChoices = useBulkChoices()
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
     if (isIssueChoice(input)) return onUpdateIssue(row.id, input)
@@ -160,7 +184,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     try {
       const updated = await request
       if (mutationSequence.current.get(row.id) === sequence) {
-        controller.replaceGroups(current => replaceRow(current, toRow(updated, workspaceSlug, data, issueMatchesView(updated, data, projectedView))))
+        const confirmed = savedRow(updated)
+        controller.replaceGroups(current => replaceRow(current, confirmed))
         retryUpdates.current.delete(row.id)
       }
       return updated
@@ -221,11 +246,38 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const boardGroups = displayedGroups
   const allInsightRows=useMemo(()=>insightsOpen?applyExplorerFilters(issuesForView(data,projectedView,true),controller.filters,data).map(issue=>issueToExplorerRow(issue,workspaceSlug,data.issues,data)):[],[controller.filters,data,insightsOpen,projectedView,workspaceSlug])
   const insightRows = useMemo(() => allInsightRows.filter(row => !row.archivedAt), [allInsightRows])
-  const insightQuery = useDepsSnapshot([controller.filters, membershipKey], () => ({ filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] } }))
+  const insightQuery = useDepsSnapshot([controller.filters, membershipKey, myIssuesPagedQuery.includeViewerActivity, data.projects, data.labels, data.releases, data.states, data.teams, data.teamSettings, data.users, data.viewer.id], () => (now: number) => ({
+    includeViewerActivity: myIssuesPagedQuery.includeViewerActivity,
+    filter: { and: [issueFiltersToQueryAst(controller.filters, { data, now }), membership] },
+  }))
   const insightsView:SavedView={id:`my-issues-${controller.view}`,name:({assigned:'Assigned to me',created:'Created by me',subscribed:'Subscribed',activity:'Activity',shared:'Shared with me'} as const)[controller.view],description:'',resource:'issues',scope:'personal',ownerId:data.viewer.id,view:'all',filters:controller.filters,display:{},insights:insightsConfig,createdAt:'',updatedAt:''}
   const split = controller.display.layout === 'split'
-  const splitRowIds = useMemo(() => displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), [displayedGroups])
-  if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
+  const listGroups = useMemo(() => displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [displayedGroups, controller.display.hiddenGroupIds])
+  const splitRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
+  const [resumeDrill, setResumeDrill] = useState<string>()
+  const forcedEvent = useRef<string>(undefined)
+  useEffect(() => {
+    if (!data.issueCollectionPaged) return
+    const invalidate = (event: Event) => {
+      const { workspaceKey, force, reconnect, removedIssueIds, eventId } = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (workspaceKey !== workspaceSlug) return
+      const removed = removedIssueIds?.includes(previewIssueId ?? resumeDrill ?? '')
+      if (force && eventId && forcedEvent.current === eventId && !removed) return
+      if (force) forcedEvent.current = eventId
+      // Outside a drill the mounted preview verifies visibility on reconnect.
+      if (!removed && (!force || reconnect && !drillSnapshot)) return
+      setResumeDrill(reconnect && !removed ? previewIssueId ?? resumeDrill : undefined)
+      setPreviewIssueId(undefined)
+      setPagedPreview(undefined)
+      if (drillSnapshot) { setDrillRows([]); setPagedIssues([]) }
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+  }, [data.issueCollectionPaged, workspaceSlug, previewIssueId, resumeDrill, drillSnapshot])
+  if (resumeDrill && (!drillRows || splitRowIds.length)) setResumeDrill(undefined)
+  if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) {
+    setPreviewIssueId(resumeDrill && splitRowIds.includes(resumeDrill) ? resumeDrill : splitRowIds[0])
+  }
   useEffect(() => {
     if (!split || usesPagedList) return
     const onKey = (event: KeyboardEvent) => {
@@ -241,8 +293,26 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     return () => removeEventListener('keydown', onKey)
   }, [previewIssueId, split, splitRowIds, usesPagedList])
   const splitProperties = useMemo(() => new Set([...controller.display.properties].filter(property => property === 'id' || property === 'status' || property === 'priority' || property === 'assignee')), [controller.display.properties])
-  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
-  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : undefined
+  const cachedPreview = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
+  const drillRow = split && drillRows && previewIssueId && splitRowIds.includes(previewIssueId) ? drillRows.find(row => row.id === previewIssueId) : undefined
+  const loadedPreview = (cachedPreview?.version ?? 0) < (drillRow?.version ?? 0) ? undefined : cachedPreview
+  const missingId = loadedPreview ? undefined : drillRow?.id
+  const [drillPreview, setDrillPreview] = useState<Issue>()
+  if (drillPreview && (drillPreview.id !== missingId || (drillPreview.version ?? 0) < (drillRow?.version ?? 0))) setDrillPreview(undefined)
+  useEffect(() => {
+    if (!missingId) return
+    const request = new AbortController()
+    void fetchIssueRecord(missingId, request.signal, workspaceSlug).then(issue => {
+      if (!request.signal.aborted) setDrillPreview(issue)
+    }).catch(error => {
+      if (request.signal.aborted) return
+      if (inaccessible(error)) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspaceSlug, removedIssueIds: [missingId] } }))
+      toast.error('Could not load issue')
+    })
+    return () => request.abort()
+  }, [missingId, drillRow?.version, workspaceSlug])
+  const previewIssue = drillRows && !drillRow ? undefined : loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
+  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : drillRow
   const openRow = (row: MyIssuesRowData) => {
     // The issue's list position spans every visible group.
     const sequence = boundedIssueSequence(displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), row.id)
@@ -276,7 +346,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       }}
       filterOpenSignal={filterOpenSignal}
       filters={controller.filters}
-      filterOptions={field => explorerFilterOptions(field, rowOptions)}
+      filterOptions={filterOptions}
       issueCountScope={controller.showTree ? undefined : { data, query: { archived: myIssuesPagedQuery.archived, filter: membership } }}
       viewCounts={usesPagedList ? { [controller.view]: pagedTotal } : controller.counts}
       viewHref={controller.viewHref}
@@ -291,7 +361,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       onViewChange={view => { setProjectedView(view); controller.changeView(view) }}
       filterBar={<MyIssuesFilterBar
         filters={controller.filters}
-        filterOptions={filter => explorerFilterOptions(filter.field, rowOptions)}
+        filterOptions={filter => filterOptions(filter.field)}
         saveState={controller.filterSaveState}
         onAdd={() => setFilterOpenSignal(value => value + 1)}
         onClear={controller.clearFilters}
@@ -299,7 +369,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onRemove={controller.removeFilter}
         onSave={onPersistFilters ? controller.saveFilters : undefined}
         onValuesChange={controller.changeFilterValues}
-        renderFilter={filter => filter.field === 'advanced' ? <AdvancedFilterChip key={filter.id} defaultOpen={filter.id === openAdvancedId} filter={filter} filterOptions={field => explorerFilterOptions(field, rowOptions)} onChange={tree => controller.setFilterTree(filter.id, tree)} onOpenChange={open => { if (!open) setOpenAdvancedId(undefined) }} onRemove={() => controller.removeFilter(filter.id)}/> : undefined}
+        renderFilter={filter => filter.field === 'advanced' ? <AdvancedFilterChip key={filter.id} defaultOpen={filter.id === openAdvancedId} filter={filter} filterOptions={filterOptions} onChange={tree => controller.setFilterTree(filter.id, tree)} onOpenChange={open => { if (!open) setOpenAdvancedId(undefined) }} onRemove={() => controller.removeFilter(filter.id)}/> : undefined}
       />}
     >
       <IssuesSplitLayout
@@ -355,7 +425,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       /> : <MyIssuesList
         windowed={windowedList}
         emptyState={desktop && controller.view === 'assigned' && !controller.filters.length ? <MyIssuesAssignedEmpty onCreateIssue={onCreateIssue ? () => onCreateIssue() : undefined}/> : undefined}
-        groups={displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? ''))}
+        groups={listGroups}
         loading={loading || controller.scopedDisplay.loading}
         error={error ?? controller.scopedDisplay.error}
         selectedIds={controller.selectedIds}
@@ -401,7 +471,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
           />
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(displayedGroups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => controller.changeDisplay({ ...controller.display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(splitRowIds).size} onShow={() => controller.changeDisplay(showDrillMatches(controller.display, drillRows))}/>}
       {insightsOpen && <SavedViewInsightsPanel
         allRows={allInsightRows}
         data={data}
@@ -413,7 +483,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onClose={() => setInsightsOpen(false)}
         viewTitle={t('My issues')}
         canSetDefault={false}
-        filterControl={{ filters: controller.filters, options: field => explorerFilterOptions(field, rowOptions), onToggle: (field, option) => { const fieldLabel = FILTER_LABELS[field]; if (fieldLabel) controller.toggleFilter(field, fieldLabel, option) }, onAdvanced: () => { const chip = createAdvancedFilter(); setOpenAdvancedId(chip.id); controller.addFilter(chip) } }}
+        filterControl={{ filters: controller.filters, options: filterOptions, onToggle: (field, option) => { const fieldLabel = FILTER_LABELS[field]; if (fieldLabel) controller.toggleFilter(field, fieldLabel, option) }, onAdvanced: () => { const chip = createAdvancedFilter(); setOpenAdvancedId(chip.id); controller.addFilter(chip) } }}
         onSave={async (config: SavedViewInsightsConfig) => {
           const value = config as unknown as Record<string, unknown>
           setInsightsConfig(value)
@@ -453,12 +523,18 @@ function issuesWithHierarchyContext(primary: Issue[], issues: Issue[]) {
   return issues.filter(issue=>included.has(issue.id)&&!issue.archivedAt)
 }
 
+function createMyIssuesRowCache(workspaceSlug: string) {
+  return createExplorerRowCache((issue, hierarchy, current) => toRow(issue, workspaceSlug, current, true, hierarchy))
+}
+
 function groupIssues(issues: Issue[], workspaceSlug: string, data: BootstrapData, viewMatches: ReadonlySet<string>, projected?: MyIssuesRowData[]): MyIssuesGroupData[] {
   const groups = new Map<string, MyIssuesGroupData>()
   for (const [index, issue] of issues.entries()) {
     const id = issue.state.type === 'started' ? 'other-active' : issue.state.id
     const group = groups.get(id) ?? { id, label: issue.state.type === 'started' ? 'Other active' : issue.state.name, translatableLabel: issue.state.type === 'started' || undefined, stateType: issue.state.type, state: issue.state, createContext: issue.state.type === 'started' ? undefined : { stateId: issue.state.id }, issues: [] }
-    group.issues.push(projected?.[index] ?? toRow(issue, workspaceSlug, data, viewMatches.has(issue.id))); groups.set(id, group)
+    const row = projected?.[index] ?? toRow(issue, workspaceSlug, data)
+    group.issues.push(viewMatches.has(issue.id) ? row : { ...row, viewMatch: false })
+    groups.set(id, group)
   }
   return [...groups.values()]
 }

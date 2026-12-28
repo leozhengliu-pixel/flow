@@ -14,6 +14,24 @@ function renderPicker(value?: string, onChange = vi.fn()) {
   return onChange
 }
 
+it('keeps the month scroll position until the saved target changes', () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 1))
+  const picker = (value: string) => <I18nProvider><ProjectDatePicker label="Target date" resolution="month" onChange={vi.fn()} value={value}>Target</ProjectDatePicker></I18nProvider>
+  const { rerender } = render(picker('2027-03-31'))
+  fireEvent.click(screen.getByRole('button', { name: /Change project target date/ }))
+  const selected = () => screen.getByRole('dialog').querySelector('[data-selected="true"]')!
+  expect(selected()).toHaveTextContent('Mar')
+  const scroller = selected().closest('section')!.parentElement!
+  Object.defineProperty(scroller, 'clientHeight', { value: 100 })
+  scroller.scrollTop = 35
+  rerender(picker('2027-03-31'))
+  expect(scroller.scrollTop).toBe(35)
+  rerender(picker('2027-04-30'))
+  expect(selected()).toHaveTextContent('Apr')
+  expect(scroller.scrollTop).toBe(0)
+})
+
 it('keeps a newer focus choice when date precision changes', () => {
   const nextFrame = controlAnimationFrames()
   renderPicker()

@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { mixedIssueEdits } from '@/lib/realtime-event-queue'
+import { removedIssueIds } from '@/store/apply-realtime-patch'
+import { liveReads } from '@/lib/live-reads'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
@@ -53,6 +56,9 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   const active = useLatestRef(activeId)
   const [link] = useState({ scope: scopeKey, id: selectedId })
   const generation = useRef(0)
+  // Keep newer page-one replies separate from the rows a reload can remove.
+  const duringReload = useRef<Set<string> | undefined>(undefined)
+  const firstPageChanges = useRef<Set<string> | null>(null)
   const visibility = useRef<AbortController | null>(null)
   const morePending = useRef(false)
 
@@ -61,6 +67,8 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [workspaceKey])
 
   const reload = useCallback(async () => {
+    firstPageChanges.current = null
+    const newer = duringReload.current = new Set<string>()
     visibility.current?.abort()
     visibility.current = new AbortController()
     const run = ++generation.current
@@ -82,7 +90,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         const result = await fetchInboxNotifications(query(Math.min(MAX_RELOAD, target - items.length), cursor))
         if (run !== generation.current || scopeRef.current !== targetScope) return
         pages++
-        applyCount(result.unreadCount)
+        if (!newer.size) applyCount(result.unreadCount)
         items.push(...(result.notifications ?? []))
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
         if (!result.nextCursor || cursor === result.nextCursor) hasMore = false
@@ -99,12 +107,16 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (active.current === id && row?.id === id && !row.deletedAt && !row.archivedAt &&
             !(row.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now())) items.push(row)
       }
-      setPage({ scope: targetScope, run, pages: Math.max(pageRef.current.pages ?? 0, pages), items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
+      setPage(current => ({ scope: targetScope, run, pages: Math.max(current.pages ?? 0, pages), cursor, hasMore,
+        items: newer.size ? upsertAll(items, current.items.filter(item => newer.has(item.id))) : items,
+        loading: false, loadingMore: false, error: false, settled: true }))
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         morePending.current = false
         setPage(current => ({ ...current, run, loading: false, loadingMore: false, error: 'refresh', settled: true }))
       }
+    } finally {
+      if (run === generation.current) duringReload.current = undefined
     }
   }, [active, applyCount, link, pageRef, scopeKey, scopeRef, workspaceKey])
 
@@ -170,19 +182,23 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [activePage, enabled, loadMore])
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */
-  const refreshFirstPage = useCallback(async () => {
+  const refreshFirstPage = useCallback(async (signal?: AbortSignal) => {
     const run = generation.current
-    const targetScope = scopeKey
+    const changed = firstPageChanges.current = new Set<string>()
     try {
       const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE))
-      if (run !== generation.current || scopeRef.current !== targetScope) return
-      applyCount(result.unreadCount)
-      setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, result.notifications ?? []) } : current)
+      if (signal?.aborted || changed !== firstPageChanges.current || run !== generation.current || scopeRef.current !== scopeKey) return
+      if (!changed.size) applyCount(result.unreadCount)
+      const incoming = (result.notifications ?? []).filter(item => !changed.has(item.id))
+      for (const item of incoming) duringReload.current?.add(item.id)
+      setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, incoming) } : current)
     } catch { /* the next event retries */ }
+    finally { if (changed === firstPageChanges.current) firstPageChanges.current = null }
   }, [applyCount, scopeKey, scopeRef])
 
   const upsert = useCallback((notification: Notification | undefined) => {
     if (!notification || typeof notification !== 'object' || !('id' in notification)) return
+    firstPageChanges.current?.add(notification.id)
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, [notification]) } : current)
   }, [scopeKey])
@@ -190,6 +206,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   /** Applies the answer to an action on a row that is still listed. */
   const replace = useCallback((notification: Notification | undefined) => {
     if (!notification || typeof notification !== 'object' || !('id' in notification)) return
+    firstPageChanges.current?.add(notification.id)
     setPage(current => current.scope === scopeKey ? { ...current, items: current.items.map(item => item.id === notification.id ? notification : item) } : current)
   }, [scopeKey])
 
@@ -218,7 +235,10 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   useEffect(() => {
     if (!enabled) return
     const changed = live.filter(item => seenLive.current.get(item.id) !== item)
-    for (const item of changed) seenLive.current.set(item.id, item)
+    for (const item of changed) {
+      firstPageChanges.current?.add(item.id)
+      seenLive.current.set(item.id, item)
+    }
     if (changed.length) setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, changed) } : current)
   }, [enabled, live, scopeKey])
 
@@ -229,23 +249,30 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     let timer: ReturnType<typeof setTimeout> | undefined
     let full = false
     const access = accessReadWindow()
+    const activity = liveReads(refreshFirstPage)
+    let direct = false
+    const schedule = () => {
+      if (direct || full) activity.cancel()
+      if (timer) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (full) void reload()
+        else if (direct) void refreshFirstPage()
+        else activity.refresh(true)
+        direct = full = false
+      }, 500)
+    }
     const onActivity = (event: Event) => {
       if (inboxUnread.overlayEnabled(workspaceKey)) return
       const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
       if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
-      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => void reload()); return }
-      const removed = detail?.payload?.removedIssueIds
+      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => { activity.cancel(); void reload() }); return }
+      const removed = detail?.type ? removedIssueIds(detail) : []
       if (detail?.type?.startsWith('notifications.')
-        || removed?.length && pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId))) full = true
-      // One re-read per window while events keep coming (never postponed indefinitely).
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        const reloadAll = full
-        full = false
-        void (reloadAll ? reload() : refreshFirstPage())
-      }, 500)
+        || removed.length && (firstPageChanges.current || pageRef.current.loading || pageRef.current.loadingMore || pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId)))) full = true
+      direct ||= detail?.actorId === viewerId || mixedIssueEdits.has(detail) || removed.length > 0 || Boolean(detail?.type?.startsWith('notification.'))
+      schedule()
     }
     const onState = (event: Event) => {
       const detail = (event as CustomEvent<InboxStateActivity>).detail
@@ -255,18 +282,14 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       // A changed row can be on an older loaded page. Re-read that window;
       // fetching just page one would leave mark/read/archive state stale.
       full = full || state.invalidated || Boolean(state.changedIds?.some(id => pageRef.current.items.some(item => item.id === id)))
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        const reloadAll = full
-        full = false
-        void (reloadAll ? reload() : refreshFirstPage())
-      }, 500)
+      direct = true
+      schedule()
     }
     window.addEventListener(INBOX_ACTIVITY_EVENT, onActivity)
     window.addEventListener(INBOX_STATE_EVENT, onState)
     return () => {
       if (timer) clearTimeout(timer)
+      activity.cancel()
       access.cancel()
       window.removeEventListener(INBOX_ACTIVITY_EVENT, onActivity)
       window.removeEventListener(INBOX_STATE_EVENT, onState)

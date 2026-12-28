@@ -3,6 +3,7 @@ import { firstById } from '@/lib/first-by-id'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { Virtuoso } from "react-virtuoso";
 import { toast } from "@/lib/toast";
 
@@ -42,6 +43,7 @@ import { UserAvatar } from "@/components/ui/user-avatar";
 import { PersonHover } from "@/components/property/person-info";
 import { CodeReviewAccessActions } from "./code-review-access-actions";
 import { resolveCodeReviewAccess } from "@/lib/code-access";
+import { ReviewDraftHost } from "./review-drafts";
 import { DiffView } from "./diff-view";
 import { EditableDiffView } from "./editable-diff-view";
 import { PullRequestHeader } from "./pull-request-header";
@@ -594,9 +596,12 @@ function ReviewDetail({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [embedded, fullWindow, onToggleFull, onNavigate, backPath]);
+  const navigationKey = useLocation().key;
+  const revealedHash = useRef("");
+  useEffect(() => { revealedHash.current = ""; }, [navigationKey, review.id, tab, data.workspace.urlKey]);
   useEffect(() => {
     const hash = typeof window !== "undefined" ? window.location.hash : "";
-    if (!hash) return;
+    if (!hash || hash === revealedHash.current) return;
     const anchored = getAnchoredCommentEvent(review.events, hash);
     if (anchored && tab !== (anchored.path ? "changes" : "overview")) {
       onNavigate(getAnchoredCommentRedirectPath({
@@ -608,9 +613,11 @@ function ReviewDetail({
       return;
     }
     if (anchored?.path) return;
-    const timer = window.setTimeout(() => scrollToAnchoredComment(hash), 50);
+    const timer = window.setTimeout(() => {
+      if (scrollToAnchoredComment(hash)) revealedHash.current = hash;
+    }, 50);
     return () => window.clearTimeout(timer);
-  }, [review.events, review.id, tab, data.workspace.urlKey, onNavigate, review]);
+  }, [navigationKey, review.events, review.id, tab, data.workspace.urlKey, onNavigate, review]);
 
   const tabSearch = agentSessionId && agentInURL ? `?showAgent=${agentShown}&agentSessionId=${encodeURIComponent(agentSessionId)}` : agentShown ? "?showAgent=true" : "";
   const pageUrl = new URL(reviewPath(data.workspace.urlKey, review, tab) + tabSearch, location.origin).href;
@@ -699,10 +706,14 @@ function ReviewDetail({
           />
         ) : tab === "review" ? (
           <ReviewGuide review={review} />
-        ) : editableDiff ? (
-          <EditableDiffView review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
         ) : (
-          <DiffView review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
+          <ReviewDraftHost key={review.id}>
+            {editableDiff ? (
+              <EditableDiffView review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
+            ) : (
+              <DiffView review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
+            )}
+          </ReviewDraftHost>
         )}
       </div>
       {agentSessionId && agentShown && (

@@ -632,8 +632,9 @@ func TestDiscussionFrontierMySQLCollations(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "mysql" {
 		t.Skip("MySQL parent column collations")
 	}
-	driver, raw := freshExternalDatabase(t)
-	database, err := url.Parse(raw)
+	// This name prefix is one CI may create databases for.
+	config := preparationDatabase(t)
+	database, err := url.Parse(config.URL)
 	if err != nil {
 		t.Fatal("invalid scratch database URL")
 	}
@@ -641,7 +642,7 @@ func TestDiscussionFrontierMySQLCollations(t *testing.T) {
 		params := database.Query()
 		params.Set("interpolateParams", interpolate)
 		database.RawQuery = params.Encode()
-		repo, err := OpenDatabase(DatabaseConfig{Driver: driver, URL: database.String(), MaxOpenConns: 4})
+		repo, err := OpenDatabase(DatabaseConfig{Driver: config.Driver, URL: database.String(), MaxOpenConns: 4})
 		if err != nil {
 			t.Fatal(err)
 		}

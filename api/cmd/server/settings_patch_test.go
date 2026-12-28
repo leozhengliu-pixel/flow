@@ -125,3 +125,31 @@ func TestSettingsPatchKeyCase(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsPatchClearsOnlyNamedSCIMGroups(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ws, url := f.data.Workspace.URLKey, f.host.URL+"/api/workspace/preferences"
+		patch := func(fields map[string]any) domain.WorkspaceSettings {
+			t.Helper()
+			return authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, url, fields, ws, http.StatusOK)
+		}
+		first := f.data.Teams[0].ID
+		patch(map[string]any{
+			"scimTeamGroupMapping": map[string]string{first: "First", "other": "Second"},
+			"scimRoleGroups":       map[string]string{"admin": "Leads", "member": "Staff"},
+		})
+		patch(map[string]any{"scimRoleGroups": map[string]string{"admin": ""}})
+		saved := patch(map[string]any{"scimTeamGroupMapping": map[string]string{first: "", "blank": "  "}})
+		if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+		for _, settings := range []domain.WorkspaceSettings{saved, reloaded} {
+			if len(settings.SCIMTeamGroupMapping) != 1 || settings.SCIMTeamGroupMapping["other"] != "Second" ||
+				len(settings.SCIMRoleGroups) != 1 || settings.SCIMRoleGroups["member"] != "Staff" {
+				t.Fatalf("group mappings after clear: teams %v, roles %v", settings.SCIMTeamGroupMapping, settings.SCIMRoleGroups)
+			}
+		}
+	}
+}

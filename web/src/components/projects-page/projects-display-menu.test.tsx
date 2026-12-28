@@ -15,6 +15,19 @@ function propertyButtons() {
 }
 
 describe('ProjectsDisplayMenu', () => {
+  it.each(['{Tab}', '{ArrowDown}'])('chooses the next grouping with %s and Enter', async key => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<ProjectsDisplayMenu onChange={onChange} settings={ungrouped}/>)
+    await user.click(screen.getAllByRole('combobox')[0])
+    nextFrame()
+    expect(screen.getByRole('option', { name: 'No grouping' })).toHaveFocus()
+    const next = screen.getAllByRole('option')[1]
+    await user.keyboard(key + '{Enter}')
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ grouping: next.textContent }))
+  })
+
   it('focuses the selected display option and returns to the trigger on Escape', async () => {
     const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()

@@ -1,6 +1,7 @@
 import type { BootstrapData, Issue } from '@/types/flow'
 import type { IssueQueryInput } from '@/lib/api'
 
+export const ISSUE_SELECTION_VERSIONS = 'flow-issue-selection-versions'
 export const ISSUE_QUERY_INVALIDATED = 'flow-issue-query-invalidated'
 /** `eventId` names the realtime event behind it: the stream announces a forced event on arrival and again when it applies it. */
 export type IssueQueryInvalidation = { workspaceKey: string; issueId?: string; issueIds?: string[]; removedIssueIds?: string[]; selectionVersions?: Map<string, number>; issue?: Issue; force?: boolean; reconnect?: boolean; labelIds?: string[]; eventId?: string; appliedEventId?: string }

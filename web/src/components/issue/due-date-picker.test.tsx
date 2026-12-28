@@ -1,11 +1,27 @@
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 
 import { DueDateCommand, DueDatePicker } from './due-date-picker'
 
 describe('DueDateCommand', () => {
+  it.each([
+    ['Tomorrow', '2026-11-08'],
+    ['In one week', '2026-11-14'],
+    ['End of this week', '2026-11-13'],
+  ])('updates %s at local midnight while open', async (label, expected) => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-06T23:59:59'))
+      const onSelect = vi.fn().mockResolvedValue(undefined)
+      render(<I18nProvider><DueDateCommand onSelect={onSelect}/></I18nProvider>)
+      act(() => vi.advanceTimersByTime(2000))
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: new RegExp(label) })) })
+      expect(onSelect).toHaveBeenCalledWith(expected)
+    } finally { vi.useRealTimers() }
+  })
+
   it('keeps the desktop end-of-week preset on Friday and applies it', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-30T12:00:00'))

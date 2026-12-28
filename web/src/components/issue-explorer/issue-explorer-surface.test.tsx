@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import * as tooltips from '@/components/ui/tooltip'
+import { makeBootstrap } from '@/test/fixtures'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { IssueExplorerSurface } from './issue-explorer-surface'
 import { setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences'
@@ -12,6 +14,34 @@ Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value:
 
 const display = { layout: 'list', grouping: 'status', subGrouping: 'none', properties: new Set(), hiddenGroupIds: [] } as never
 beforeEach(() => localStorage.setItem('flow:locale', 'en-US'))
+it('waits to mount team action hints and opens the latest controls on first use', async () => {
+  const team = makeBootstrap().teams[0]
+  const hints = vi.spyOn(tooltips, 'FlowTooltip')
+  const user = userEvent.setup(), favorite = vi.fn(), toggle = vi.fn()
+  const page = (updated: boolean) => <I18nProvider><TooltipProvider delayDuration={0}>
+    <IssueExplorerSurface scopeName={updated ? 'New name' : team.name} scopeTeam={team} activeView="all" viewHref={() => '#'}
+      teamFavorite={updated} onToggleTeamFavorite={updated ? favorite : vi.fn()} onCreateIssue={vi.fn()}
+      filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={updated ? toggle : vi.fn()}
+      onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()}
+      filterOptions={field => field === 'priority' ? [{ id: '2', label: 'High' }] : undefined}>Content</IssueExplorerSurface>
+  </TooltipProvider></I18nProvider>
+  try {
+    const view = render(page(false))
+    view.rerender(page(true))
+    expect.soft(hints.mock.calls.filter(([props]) => ['Favorite page', 'Remove from favorites', 'Create new issue', 'Create new view', 'Open details'].includes(String(props.label)))).toHaveLength(0)
+    expect(screen.getByText('New name')).toBeVisible()
+    const star = screen.getByRole('switch', { name: 'Remove from favorites' })
+    await user.hover(star)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Remove from favorites')
+    await user.click(star)
+    expect(favorite).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Add filter' }))
+    fireEvent.mouseMove(await screen.findByRole('option', { name: 'Priority' }))
+    await user.click(await screen.findByRole('option', { name: /^High/ }))
+    expect(toggle).toHaveBeenCalledWith('priority', { id: '2', label: 'High' })
+  } finally { hints.mockRestore() }
+})
+
 it('opens the filter shortcut while its tooltip is visible', async () => {
   const user = userEvent.setup()
   render(<I18nProvider><TooltipProvider delayDuration={0}><IssueExplorerSurface scopeName="Workspace" activeView="all" viewHref={() => '#'} filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => []}>Content</IssueExplorerSurface></TooltipProvider></I18nProvider>)

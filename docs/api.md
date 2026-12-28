@@ -18,6 +18,31 @@ node scripts/generate-openapi.mjs          # writes docs/openapi.json
 node scripts/generate-openapi.mjs --check  # CI: fails when stale
 ```
 
+## Insights count charts
+
+For `aggregate=insightCountsV1`, the internal groups route requires
+`groupBy=none`, `slice` and `segment`. Supply each query parameter at most once.
+Pass multiple IDs in a single comma-separated value.
+
+```http
+GET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority
+```
+
+Use `status`, `statusType` or `priority` for the slice and `priority` or
+`none` for the segment. The same workspace, viewer, team restrictions,
+`teamId`, `includeSubTeams`, `projectId`, `stateId`, `q` and `filter` apply
+as on issue pages. Use `archived=false` (default) or `archived=all`. The optional booleans
+`hideEmptySlice` and `hideEmptySegment` exclude priority zero on that axis.
+
+A complete `InsightCountsV1` answer carries `kind`, `complete`, `slice`,
+`segment`, `issueCount`, positive `rows` and `segments` (key and count),
+`cells` (row, segment and count), and contributing `states` (id, name,
+type and color). Both status slices use raw state IDs for workflow merging.
+Priority keys are strings from `0` through `4`. The unsegmented key is
+`all`. Missing cells count as zero. Read ordinary issue pages for drill-down,
+for a release scope, or on `{"kind":"insightCountsV1","complete":false,"fallback":"pages"}`.
+A fallback has no figures. Access errors end the read.
+
 ## Authentication
 
 | Credential | Header | Rate-limit bucket |
