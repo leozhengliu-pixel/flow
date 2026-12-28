@@ -1425,6 +1425,8 @@ dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
+dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
+dialect	./cmd/server	TestProjectPeopleWriteDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectReadsDuringPeerEdits

@@ -9,29 +9,6 @@ import (
 	"flow/api/internal/store"
 )
 
-// boundedProjectedUser is the literal knownPerson's data.Users: every
-// member's user, and for a guest only themselves and members of their
-// visible teams.
-func (s *server) boundedProjectedUser(r *http.Request, access store.AccessContext, userID, id string) (bool, error) {
-	members, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
-	if err != nil {
-		return false, err
-	}
-	if !slices.ContainsFunc(members, func(member domain.WorkspaceMember) bool { return member.User.ID == id }) {
-		return false, nil
-	}
-	if access.ViewerRole() != "guest" || id == userID {
-		return true, nil
-	}
-	teams, err := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(teams, func(membership domain.TeamMember) bool {
-		return membership.UserID == id && access.TeamRowVisible(membership.TeamID)
-	}), nil
-}
-
 // boundedInitiativeVisibleByID is "some projected initiative has this ID":
 // the literal projection removes every initiative for guests and hides one
 // scoped only to resources the viewer cannot read.
@@ -116,10 +93,39 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 	if allowed, err := s.boundedAllProjectsAllowed(r, access, input.DependencyIDs, false); err != nil || !allowed {
 		return false, err
 	}
+	// A retry resolves both directories again with its own access. Guests
+	// need team visibility only for another current directory entry.
+	var members, teammates map[string]bool
 	knownPerson := func(id string) (bool, error) {
-		known, err := s.boundedProjectedUser(r, access, userID, id)
-		if err != nil || known {
-			return known, err
+		if members == nil {
+			rows, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
+			if err != nil {
+				return false, err
+			}
+			members = make(map[string]bool, len(rows))
+			for _, member := range rows {
+				members[member.User.ID] = true
+			}
+		}
+		if members[id] {
+			if access.ViewerRole() != "guest" || id == userID {
+				return true, nil
+			}
+			if teammates == nil {
+				rows, err := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
+				if err != nil {
+					return false, err
+				}
+				teammates = make(map[string]bool)
+				for _, row := range rows {
+					if access.TeamRowVisible(row.TeamID) {
+						teammates[row.UserID] = true
+					}
+				}
+			}
+			if teammates[id] {
+				return true, nil
+			}
 		}
 		return s.formerMemberOutsideWrite(r.Context(), workspace, id)
 	}
