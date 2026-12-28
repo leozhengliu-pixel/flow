@@ -150,6 +150,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					return err
 				}
 				batch := []domain.Issue{}
+				var page deletionIssuePage
 				for rows.Next() {
 					var raw []byte
 					var issue domain.Issue
@@ -161,6 +162,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 						rows.Close()
 						return err
 					}
+					page.add(lastID, raw)
 					batch = append(batch, issue)
 				}
 				err = rows.Err()
@@ -172,7 +174,8 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					break
 				}
 				started = true
-				for _, issue := range batch {
+				for i := range batch {
+					issue := &batch[i]
 					now := time.Now().UTC()
 					if issue.Project != nil && issue.Project.ID != "" && issue.State.Type != replacement.Type {
 						progress[issue.Project.ID] = true
@@ -192,9 +195,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					}
 					issue.Version++
 					issue.UpdatedAt = now
-					if err := s.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
-						return err
-					}
+				}
+				if err := s.writeDeletionIssuePage(ctx, tx, workspace, batch, page); err != nil {
+					return err
 				}
 			}
 		}

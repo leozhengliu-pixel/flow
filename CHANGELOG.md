@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting a workflow status now moves issues to its replacement in batches, including issues on teams that inherit the workflow.
 - CSV imports group new activity records and skip redundant writes to unchanged projects.
 - Issue lists can load project and user details on PostgreSQL 15 and earlier.
 - Issue edits wait up to two seconds for authorization retries while the workspace’s local copy catches up with API key activity.

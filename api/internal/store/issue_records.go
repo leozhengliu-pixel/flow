@@ -870,7 +870,7 @@ func (s *SQLiteStore) insertIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 				return err
 			}
 			raw := values[len(values)-1].([]byte)
-			if end > start && size+len(raw) > 4<<20 {
+			if end > start && size+len(raw) > issueRecordBatchBytes {
 				release()
 				break
 			}
