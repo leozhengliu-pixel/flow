@@ -180,8 +180,9 @@ type captureRow struct {
 func (r captureRow) id() string { return strings.Join(r.pk, "\x00") }
 
 type capturePlan struct {
-	table *captureTable
-	st    captureStatement
+	groupedPermissions bool
+	table              *captureTable
+	st                 captureStatement
 	// pre: rows read (locked) before the statement, by stored key.
 	pre      map[string]captureRow
 	preOrder []captureRow
@@ -350,6 +351,7 @@ func (tx *sqlTx) captureBefore(ctx context.Context, query string, args []any) (*
 		}
 		return plan, tx.capturePreFilter(ctx, plan)
 	case captureDelete:
+		plan.groupedPermissions = table.name == "issue_permission_records" && ctx.Value(groupedIndexDeleteKey{}) != nil
 		if table.name == "domain_events" {
 			return nil, nil
 		}
@@ -454,7 +456,10 @@ func (tx *sqlTx) capturePreFilter(ctx context.Context, plan *capturePlan) error 
 	query += " FOR UPDATE"
 	return tx.captureQuery(ctx, query, st.filterArgs, func(rows *sql.Rows) error {
 		row, err := scanCaptureRow(rows, plan.table)
-		if err == nil && plan.pre[row.id()].pk == nil {
+		if err == nil && plan.groupedPermissions {
+			// A single-table tuple lookup returns each physical row once.
+			plan.preOrder = append(plan.preOrder, row)
+		} else if err == nil && plan.pre[row.id()].pk == nil {
 			plan.pre[row.id()] = row
 			plan.preOrder = append(plan.preOrder, row)
 		}
@@ -568,7 +573,7 @@ func (tx *sqlTx) captureAfter(ctx context.Context, plan *capturePlan, result sql
 		}
 		// A grouped issue index delete covers one workspace. Preserve the
 		// epoch increment of each point delete in application capture.
-		if table.name == "issue_permission_records" && strings.HasPrefix(plan.st.where, "(workspace_key,issue_id,subject_type,subject_id) IN (") {
+		if plan.groupedPermissions {
 			effects.permissionRows = int(affected)
 		}
 		if err := tx.captureDeleted(ctx, plan, effects); err != nil {

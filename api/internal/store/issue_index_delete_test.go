@@ -17,6 +17,9 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	var f scaleFixture
 	if config.Driver == "mysql" {
+		t.Run("automatic permission capture", func(t *testing.T) {
+			checkIndexPermissionCapture(t, journalScaleDatabase(t))
+		})
 		f = seedJournalScaleDatabase(t, openApplicationFixture(t, config))
 	} else {
 		f = openJournalScaleDatabase(t, config)
@@ -234,6 +237,9 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 			t.Fatalf("budget: %v", err)
 		}
 	})
+	if f.dialect == "mysql" {
+		t.Run("application permission capture", func(t *testing.T) { checkIndexPermissionCapture(t, f) })
+	}
 	if f.dialect == "sqlite" {
 		t.Run("attachment promotion", checkIndexDeletePromotion)
 	} else {
@@ -469,5 +475,110 @@ func checkIndexDeletePromotion(t *testing.T) {
 			t.Fatalf("retry outcome: %+v", got)
 		}
 		f.clean(t)
+	}
+}
+
+// Check the change visible to the next transaction in each capture mode.
+func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
+	t.Helper()
+	ctx, ws := t.Context(), f.data.Workspace
+	t.Logf("capture=%s triggers=%t", f.RecordJournalCapture(), f.db.captureTriggers.Load())
+	begin := func() *sqlTx {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	epoch := func(tx *sqlTx) int64 {
+		var n int64
+		if err := tx.QueryRowContext(ctx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?", ws.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	ids := []string{"a", "a\x00user\x00b"}
+	insert := func(tx *sqlTx, id, subject string) {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,'user',?,'viewer')", ws.URLKey, id, subject); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(point bool) int64 {
+		t.Helper()
+		seed := begin()
+		defer seed.Rollback()
+		insert(seed, ids[0], "b\x00user\x00c")
+		insert(seed, ids[1], "c")
+		insert(seed, ids[0], "second")
+		if point {
+			insert(seed, ids[0], "keep")
+		}
+		if err := seed.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		head := scaleHead(t, f)
+		tx := begin()
+		defer tx.Rollback()
+		before := epoch(tx)
+		work := ctx
+		if point {
+			work = WithSingleIssueIndexDeletesForTesting(work)
+		}
+		deletes := 0
+		work = WithSQLStatementObserver(work, func(q string) {
+			if strings.HasPrefix(q, "DELETE FROM issue_permission_records ") {
+				deletes++
+			}
+		})
+		if err := syncIssueIndexRows(work, tx, ws.URLKey, "issue_permission_records", []string{"issue_id", "subject_type", "subject_id", "role"}, 3, ids, [][]string{{ids[0], "user", "keep", "viewer"}}); err != nil {
+			t.Fatal(err)
+		}
+		step := epoch(tx) - before
+		dirty, err := queryStrings(ctx, tx, "SELECT record_key FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field='@authz'", tx.journalToken, ws.URLKey)
+		slices.Sort(dirty)
+		if err != nil || !slices.Equal(dirty, ids) || step < 3 || point && deletes != 3 || !point && deletes != 1 {
+			t.Fatalf("dirty=%q epoch step=%d deletes=%d err=%v", dirty, step, deletes, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		left, err := queryStrings(ctx, f.db, "SELECT subject_id FROM issue_permission_records WHERE workspace_key=?", ws.URLKey)
+		if err != nil || !slices.Equal(left, []string{"keep"}) {
+			t.Fatalf("committed permissions=%q err=%v", left, err)
+		}
+		changes, _ := readAllChanges(t, f.SQLiteStore, ws.ID, head)
+		current, err := f.AuthzEpoch(ctx, ws.ID)
+		if err != nil || len(changes) != 1 || changes[0].AuthzEpoch != current || !slices.Equal(changes[0].Invalidations, []string{"authz"}) {
+			t.Fatalf("committed changes=%+v err=%v", changes, err)
+		}
+		return step
+	}
+	point, group := run(true), run(false)
+	if group != point {
+		t.Fatalf("epoch step grouped=%d point=%d", group, point)
+	}
+	if f.RecordJournalCapture() != RecordJournalCaptureApplication {
+		return
+	}
+	// Other bulk statements keep their own per-statement capture semantics.
+	bulk := func(where string, args ...any) int64 {
+		tx := begin()
+		defer tx.Rollback()
+		insert(tx, "one", "x")
+		insert(tx, "two", "x")
+		before := epoch(tx)
+		result, err := tx.ExecContext(ctx, "DELETE FROM issue_permission_records WHERE "+where, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 2 {
+			t.Fatalf("deleted=%d err=%v", n, err)
+		}
+		return epoch(tx) - before
+	}
+	ordinary := bulk("workspace_key=? AND subject_id=?", ws.URLKey, "x")
+	tuple := bulk("(workspace_key,issue_id,subject_type,subject_id) IN ((?,?,?,?),(?,?,?,?)) AND role='viewer'", ws.URLKey, "one", "user", "x", ws.URLKey, "two", "user", "x")
+	if tuple != ordinary {
+		t.Fatalf("unrelated permission deletes: epoch steps %d and %d", tuple, ordinary)
 	}
 }

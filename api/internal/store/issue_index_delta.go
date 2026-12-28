@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,7 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 }
 
 type singleIndexDeleteKey struct{}
+type groupedIndexDeleteKey struct{}
 
 // WithSingleIssueIndexDeletesForTesting runs the point statements for comparison.
 func WithSingleIssueIndexDeletesForTesting(ctx context.Context) context.Context {
@@ -188,17 +190,9 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	if err := checkNewIssueLabelReferences(ctx, tx, workspace, addedLabels); err != nil {
 		return err
 	}
-	predicates := make([]string, keyColumns)
-	for i, c := range columns[:keyColumns] {
-		predicates[i] = c + "=?"
-	}
 	if len(previous) > 0 {
-		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(predicates, " AND ")
-		keys := make([][]string, 0, len(previous))
-		for _, row := range previous {
-			keys = append(keys, row[:keyColumns])
-		}
-		slices.SortFunc(keys, slices.Compare[[]string])
+		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(columns[:keyColumns], "=? AND ") + "=?"
+		keys := slices.SortedFunc(maps.Values(previous), slices.Compare[[]string])
 		limit := 200
 		if testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil {
 			limit = 1
@@ -207,6 +201,7 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 			args := make([]any, 0, min(limit, len(keys))*(keyColumns+1))
 			n, size := 0, 0
 			for _, row := range keys[:min(limit, len(keys))] {
+				row = row[:keyColumns]
 				cost := len(single) + len(workspace)
 				for _, v := range row {
 					cost += len(v)
@@ -221,13 +216,14 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 					args = append(args, v)
 				}
 			}
-			query := single
+			query, execCtx := single, ctx
 			if n > 1 {
+				execCtx = context.WithValue(ctx, groupedIndexDeleteKey{}, true)
 				tuple := "(?" + strings.Repeat(",?", keyColumns) + ")"
 				query = "DELETE FROM " + table + " WHERE (workspace_key," + strings.Join(columns[:keyColumns], ",") +
 					") IN (" + strings.Repeat(tuple+",", n-1) + tuple + ")"
 			}
-			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			if _, err := tx.ExecContext(execCtx, query, args...); err != nil {
 				return err
 			}
 			// Exec must see the original first-write state before we charge
