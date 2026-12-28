@@ -164,6 +164,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [pagedTotal, setPagedTotal] = useState(0)
   const [pagedIssues, setPagedIssues] = useState<Issue[]>([])
   const [pagedGroups, setPagedGroups] = useState<IssueGroupSummary[]>([])
+  const receiveGroups = useCallback((groups: IssueGroupSummary[]) => {
+    setPagedGroups(current => groups.length || current.length ? groups : current)
+  }, [])
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
   const [viewSaving, setViewSaving] = useState(false)
   const [pendingView, setPendingView] = useState<Pick<SavedView, 'name' | 'color' | 'icon'>>()
@@ -236,7 +239,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
-  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData).map((row, index) => rowOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, rowOverrides, visibleIssues])
+  const trackStatusTime = display.properties.has('timeInStatus') || display.ordering === 'timeInStatus'
+  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData, trackStatusTime).map((row, index) => rowOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, rowOverrides, visibleIssues, trackStatusTime])
   const rows = useMemo(() => drillRows?.map(row => {
     const current = issuesById.get(row.id)
     return current && current.version > (row.version ?? 0)
@@ -782,8 +786,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onShowGroup={id => changeDisplay({ ...display, hiddenGroupIds: display.hiddenGroupIds.filter(value => value !== id) })}
         onMoveIssueRecord={(issue, input) => onUpdateIssue(issue.id, input)}
         onTotalChange={setPagedTotal}
-        onLoadedIssuesChange={setPagedIssues}
-        onGroupSummariesChange={desktop ? undefined : setPagedGroups}
+        onLoadedIssuesChange={issues => setPagedIssues(current => issues.length || current.length ? issues : current)}
+        onGroupSummariesChange={desktop ? undefined : receiveGroups}
         emptyState={viewEmptyState}
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}

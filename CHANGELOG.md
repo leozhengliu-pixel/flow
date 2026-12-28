@@ -21,6 +21,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a file leaves a review, you can copy or discard your unsent comment beside its original path.
 - Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
 - Inbox keeps unsent line comments with their reviews across tabs and notifications, and asks before leaving with drafts.
+- Issue lists update elapsed status minutes when the view displays or sorts by them.
+- Display options load on first interaction with the current view settings.
+- Refreshing issue access clears the previous rows in one update.
+- Paged issue lists size the identifier column without redrawing the first page.
+- Sidebar issue shortcuts load when you interact with the link.
+- Breadcrumb hints load on first interaction and follow the current link.
+- Confirmation dialogs wait for the first request before loading their controls.
+- Refreshing the same theme leaves document colours in place.
+- Team issue toolbar hints load when you interact with their controls.
+- Issue labels load their previews when you interact with the badge.
+- Issue rows load their context menus on first interaction.
+- Issue lists skip redrawing unchanged rows when only their action handlers change.
+- Connecting to a workspace with no other viewers skips redundant presence updates.
+- Issue lists keep the toolbar in place while waiting for the first page.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.

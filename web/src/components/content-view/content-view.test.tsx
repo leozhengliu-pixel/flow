@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import * as hints from '@/components/ui/tooltip'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import {
   ContentViewContainer,
   ContentViewHeader,
@@ -12,6 +14,23 @@ import {
 } from './index'
 
 describe('ContentView kit', () => {
+  it('skips idle breadcrumb hints and follows a changed team on first focus and click', async () => {
+    const tips = vi.spyOn(hints, 'FlowTooltip')
+    onTestFinished(() => tips.mockRestore())
+    const open = vi.fn()
+    const page = (team: string) => <ContentViewHeaderBreadcrumb items={[
+      { label: team, href: '/' + team, tooltip: team + ' overview', onClick: () => open(team) },
+    ]}/>
+    const view = render(page('Original'))
+    view.rerender(page('Renamed'))
+    expect.soft(tips).not.toHaveBeenCalled()
+    const user = userEvent.setup()
+    await user.tab()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Renamed overview')
+    await user.keyboard('{Enter}')
+    expect(open).toHaveBeenCalledWith('Renamed')
+  })
+
   it('renders a framed container with tall inset', () => {
     const { container } = render(
       <ContentViewContainer framed inset="tall" aria-label="My issues">

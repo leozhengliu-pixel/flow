@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { AppLink } from '@/components/ui/app-link'
-import { FlowTooltip } from '@/components/ui/tooltip'
+import { DeferredTooltip } from '@/components/ui/deferred-tooltip'
 import { cn } from '@/lib/utils'
 import styles from './content-view.module.css'
 
@@ -78,7 +78,7 @@ export function ContentViewHeaderBreadcrumbLink({
         {body}
       </AppLink>
     )
-    return tooltip ? <FlowTooltip label={tooltip}>{link}</FlowTooltip> : link
+    return tooltip ? <DeferredTooltip label={tooltip}>{link}</DeferredTooltip> : link
   }
   if (onClick) {
     return (
