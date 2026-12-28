@@ -518,7 +518,21 @@ func (r *issueRowInputs) assemble(ctx context.Context) (domain.Bootstrap, *metad
 			if shape != "array" && shape != "map" {
 				return ErrIssueWriteShape
 			}
-			if err := appendResidentMetadataRow(data, row, shape); err != nil {
+			// Moves use only links. Keep the stored revision markers in
+			// r.rows for the scope patch and out of the callback image.
+			if row.Field == "documents" && shape == "array" {
+				var links struct {
+					ID string `json:"id"`
+					documentScopeLinks
+				}
+				if err := json.Unmarshal(row.Data, &links); err != nil {
+					return err
+				}
+				data.Documents = append(data.Documents, domain.Document{
+					ID: links.ID, IssueID: links.IssueID, ProjectIDs: links.ProjectIDs,
+					IssueTeamID: links.IssueTeamID, InheritedTeamIDs: links.InheritedTeamIDs,
+				})
+			} else if err := appendResidentMetadataRow(data, row, shape); err != nil {
 				return err
 			}
 			if index, _, _ := metadataLogicalField(row.Field); shape == "array" {
