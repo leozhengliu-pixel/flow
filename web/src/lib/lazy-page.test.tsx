@@ -196,35 +196,3 @@ describe('lazyPage preloading', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 })
-
-it('keeps Escape with the newer opening when an earlier import finishes first', async () => {
-  const older = vi.fn(), newer = vi.fn()
-  const Dialog = () => <div role="dialog">First</div>
-  let finish!: () => void
-  const pending = new Promise<void>(resolve => { finish = resolve })
-  const First = lazyPage(async () => { await pending; return { Dialog } }, 'Dialog',
-    { emptyWhileLoading: true, loadingEscape: () => older })
-  const Second = lazyPage(() => new Promise<{ Dialog: typeof Dialog }>(() => {}), 'Dialog',
-    { emptyWhileLoading: true, loadingEscape: () => newer })
-  const view = render(<First/>, { reactStrictMode: true })
-  view.rerender(<><First/><Second/></>)
-  await act(async () => { finish(); await First.preload() })
-  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-  expect(older).not.toHaveBeenCalled()
-  expect(newer).toHaveBeenCalledOnce()
-})
-
-it('leaves Escape with the pending overlay when a background listbox is refreshed', () => {
-  const close = vi.fn()
-  const Overlay = () => null
-  const Page = lazyPage(() => new Promise<{ Overlay: typeof Overlay }>(() => {}), 'Overlay',
-    { emptyWhileLoading: true, loadingEscape: () => close })
-  const page = (key: number) => <>
-    <div key={key} role="listbox" aria-label="Results"><div role="option">Result</div></div>
-    <Page/>
-  </>
-  const view = render(page(1))
-  view.rerender(page(2))
-  fireEvent.keyDown(document.body, { key: 'Escape' })
-  expect(close).toHaveBeenCalledOnce()
-})

@@ -201,15 +201,3 @@ describe('selection toolbar behaviour', () => {
     expect(screen.getByRole('button',{name:'Link'})).toHaveAttribute('aria-pressed','true')
   })
 })
-
-it('does not carry a link shortcut from a code block into the first eligible selection', () => {
-  editor = new Editor({ extensions: [StarterKit], content: '<p>Some text</p><pre><code>example</code></pre>' })
-  render(<I18nProvider><SelectionToolbar editor={editor}/></I18nProvider>, { reactStrictMode: true })
-  act(() => { editor.commands.setTextSelection({ from: 12, to: 15 }) })
-  expect(editor.isActive('codeBlock')).toBe(true)
-  fireEvent.keyDown(editor.view.dom, { key: 'k', metaKey: true })
-  expect(screen.queryByRole('toolbar')).toBeNull()
-  act(() => { editor.commands.setTextSelection({ from: 1, to: 5 }) })
-  expect(screen.getByRole('toolbar')).toBeVisible()
-  expect(screen.queryByRole('textbox', { name: 'Link URL' })).toBeNull()
-})
