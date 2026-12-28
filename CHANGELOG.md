@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project tabs and panel buttons skip redraws during unrelated issue changes.
 - Paged issue lists keep unchanged rows in place during page refreshes.
 - Issue rows follow directory and estimate changes without reading unrelated issue updates.
 - The chat buttons stay in place while teammates edit issues.
