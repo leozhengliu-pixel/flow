@@ -1,3 +1,4 @@
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Popover from '@radix-ui/react-popover'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
@@ -121,10 +122,14 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
     {compactCalendar || mode === 'day' ? <DayPanel cursor={cursor} locale={locale} max={maxDate} min={minDate} onChangeCursor={setCursor} onChoose={date => choose(date)} selected={selected}/> : <PeriodPanel cursor={cursor} label={label} locale={locale} max={maxDate} min={minDate} mode={mode} onChoose={(date, nextResolution) => choose(date, nextResolution)} selected={selected}/>}
   </Popover.Content>
 
-  return <Popover.Root open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next) }}>
-    {externalAnchor ? <Popover.Anchor virtualRef={externalAnchor}/> : <FlowTooltip disabled={open} label={tooltip ? t(tooltip) : undefined} shortcut={tooltipShortcut}><Popover.Trigger asChild><button aria-expanded={open} aria-label={t(ariaLabel ?? `Change project ${label.toLowerCase()}`)} className={`lp-project-property-trigger ${buttonClassName}`} ref={triggerRef} role={triggerRole === 'combobox' ? 'combobox' : undefined} type="button">{children}</button></Popover.Trigger></FlowTooltip>}
+  const trigger = <button aria-haspopup="dialog" aria-expanded={open} aria-label={t(ariaLabel ?? `Change project ${label.toLowerCase()}`)} className={`lp-project-property-trigger ${buttonClassName}`} ref={triggerRef} role={triggerRole === 'combobox' ? 'combobox' : undefined} type="button">{children}</button>
+  const menu = (slot: React.ReactElement) => <Popover.Root open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next) }}>
+    {externalAnchor ? <Popover.Anchor virtualRef={externalAnchor}/> : <FlowTooltip disabled={open} label={tooltip ? t(tooltip) : undefined} shortcut={tooltipShortcut}><Popover.Trigger asChild>{slot}</Popover.Trigger></FlowTooltip>}
     {portalled ? <Popover.Portal>{content}</Popover.Portal> : content}
   </Popover.Root>
+  return compactPeriods && !externalAnchor && !triggerRef && !tooltip
+    ? <DeferredMenu trigger={trigger} open={open}>{menu}</DeferredMenu>
+    : menu(trigger)
 }
 
 export function DayPanel({ cursor, locale, max, min, onChangeCursor, onChoose, selected, navigation = true, outsideDays = true }: { cursor: Date; locale: AppLocale; max?: Date; min?: Date; onChangeCursor: (date: Date) => void; onChoose: (date: Date) => void; selected?: Date; navigation?: boolean; outsideDays?: boolean }) {

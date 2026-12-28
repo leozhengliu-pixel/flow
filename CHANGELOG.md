@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative and project rows wait until you interact with a property before opening its menu controls.
 - The initiatives list and overview keep unchanged rows in place while project health and selection update.
 - Initiative roadmaps reuse unchanged project controls when you scroll, zoom or drag dates.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
