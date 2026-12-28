@@ -34,7 +34,15 @@ export function DeferredMenu({ trigger, open, children }: {
     onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
     onPointerDownCapture: start, onPointerMoveCapture: start,
     onBlur: () => { pending.current = undefined },
-    onFocus: event => { pending.current = props => props.onFocus?.(event); setStarted(true) },
+    onFocus: event => {
+      // React clears the current target after dispatch, before the bound handler runs.
+      const target = event.currentTarget
+      pending.current = props => {
+        event.currentTarget = target
+        props.onFocus?.(event)
+      }
+      setStarted(true)
+    },
     onPointerEnter: event => {
       // Start the tooltip delay after Strict Mode has replayed mount effects.
       let move: TriggerProps['onPointerMove']
