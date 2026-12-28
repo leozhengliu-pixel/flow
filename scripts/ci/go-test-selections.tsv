@@ -2439,6 +2439,7 @@ dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopDuringCompletion
+dialect	./cmd/server	TestWorkerChatStopDuringResponseResolution
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatStopKeepsRecordedWrite
 dialect	./cmd/server	TestWorkerChatStopRetriesRunRead
@@ -5273,6 +5274,7 @@ dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
 dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
 dialect	./internal/store	TestWorkspaceRenameLocksRecordSources
 dialect	./internal/store	TestWorkspaceRenameLocksRunBeforeChildren
+dialect	./internal/store	TestWorkspaceRenameRetriesDuringTerminalChatSave
 dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -48,6 +50,115 @@ func TestWorkspaceRenameLocksRunBeforeChildren(t *testing.T) {
 	}
 	if _, err := f.UpdateWorkspace(t.Context(), next.URLKey, f.data.Workspace); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceRenameRetriesDuringTerminalChatSave(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := sessionPointFixtureWithConfig(t, config, 1, false)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	run := enqueueTestRun(t, f.SQLiteStore, ws, "agent_session_000", AgentRunKindChat)
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.ReloadWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	save := func(ctx context.Context) error {
+		return saveSessionPoint(WithTerminalChatRun(ctx, run), f, peer, run.SessionID, "complete", func(d *domain.Bootstrap) error {
+			if len(d.AgentSessions) != 1 || len(d.AgentSessions[0].Messages) != 1 || d.AgentSessions[0].Messages[0].ID != "reply" {
+				return errors.New("expected one selected reply")
+			}
+			msg := &d.AgentSessions[0].Messages[0]
+			msg.Content, msg.Status, msg.UpdatedAt = "Ready.", "", nil
+			msg.Outcome = &domain.AgentReplyOutcome{Status: "completed"}
+			d.AgentActivities = append(d.AgentActivities, domain.AgentActivity{ID: "answer", SessionID: run.SessionID, Body: msg.Content})
+			return nil
+		})
+	}
+	next := f.data.Workspace
+	next.URLKey += "-moved"
+	if f.dialect == "sqlite" {
+		// SQLite serializes writers.
+		if err := save(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.UpdateWorkspace(ctx, ws, next); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// Pause the save after its run lock until the move releases the session.
+		move, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		locked, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var saveErr error
+		startSave := func() {
+			defer close(done)
+			locking, paused := false, false
+			saveErr = save(WithSQLStatementObserver(move, func(q string) {
+				if locking && !paused {
+					paused = true
+					close(locked)
+					select {
+					case <-resume:
+					case <-move.Done():
+					}
+				}
+				locking = strings.Contains(q, "FROM agent_runs WHERE id=") && strings.Contains(q, "FOR UPDATE")
+			}))
+		}
+		attempts, checks := 0, 0
+		started := false
+		observed := WithSQLStatementObserver(move, func(q string) {
+			switch {
+			case strings.HasPrefix(q, "SELECT workspace_key FROM workspace_states WHERE workspace_id=") && strings.Contains(q, "FOR UPDATE"):
+				attempts++
+				if attempts == 2 && started {
+					close(resume)
+					<-done
+				}
+			case attempts == 1 && !started && strings.HasPrefix(q, "SELECT id FROM issue_records") && strings.Contains(q, "FOR UPDATE"):
+				// The move holds the root and metadata, including the session.
+				started = true
+				go startSave()
+				select {
+				case <-locked:
+				case <-done:
+					cancel()
+				}
+			case strings.Contains(q, "FROM agent_runs ") && strings.Contains(q, "FOR UPDATE NOWAIT"):
+				checks++
+			case attempts == 1 && strings.HasPrefix(q, "UPDATE agent_runs "):
+				t.Error("expected the first move to release the session before updating the busy run")
+				cancel()
+			}
+		})
+		_, err = f.UpdateWorkspace(observed, ws, next)
+		cancel()
+		if started {
+			<-done
+		}
+		if !started || err != nil || saveErr != nil || attempts != 2 || checks != 2 {
+			t.Fatalf("attempts=%d run checks=%d rename=%v save=%v", attempts, checks, err, saveErr)
+		}
+	}
+	defer func() {
+		if _, err := f.UpdateWorkspace(ctx, next.URLKey, f.data.Workspace); err != nil {
+			t.Error(err)
+		}
+	}()
+	if moved, err := f.AgentRun(ctx, run.ID); err != nil || moved.WorkspaceKey != next.URLKey {
+		t.Fatalf("moved run key=%q err=%v", moved.WorkspaceKey, err)
+	}
+	read, err := f.ReadAgentConversation(ctx, next.URLKey, f.data.Viewer.ID, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if messages := read.Session.Messages; len(messages) != 2 || messages[1].Status != "" || messages[1].Content != "Ready." {
+		t.Fatal("expected the completed reply under the new key")
 	}
 }
 

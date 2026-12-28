@@ -1370,6 +1370,13 @@ func workerChatQuestionDelta(messageID string, input workerChatActivity) domain.
 // resolve is the activity as stored: with what applying it needs from Flow at the time it arrived.
 func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity) (workerChatStoredActivity, error) {
 	stored := workerChatStoredActivity{workerChatActivity: input}
+	recordStop := func(current store.AgentRun) {
+		stored.End = "stop"
+		// Replay and the terminal save must agree even on a repeated sequence.
+		if current.Attempts == c.run.Attempts {
+			c.run.CancelRequested = true
+		}
+	}
 	switch input.Type {
 	case "action", "action.result":
 		stored.Connector, stored.RemoteTool = c.connectorOf(ctx, input.Content.Action)
@@ -1393,7 +1400,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil {
 			return stored, err
 		} else if c.run.CancelRequested || current.CancelRequested || current.Status == store.AgentRunCanceled {
-			stored.End = "stop"
+			recordStop(current)
 			break
 		}
 		if input.Elicitation.Kind == "approval" {
@@ -1413,7 +1420,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil && !errors.Is(err, store.ErrAgentRunNotFound) {
 			return stored, err
 		} else if current.CancelRequested || current.Status == store.AgentRunCanceled {
-			stored.End = "stop"
+			recordStop(current)
 		} else if input.Type == "response" {
 			stored.End = "complete"
 			stored.Answer, stored.BudgetStop, err = c.s.workerChatCheckedAnswer(ctx, c.run, c.info, input.Body, true)
