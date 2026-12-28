@@ -1,3 +1,4 @@
+import { useServerDraft } from '@/hooks/use-server-draft'
 import { useEffect, useInsertionEffect, useRef, useState, type ReactNode } from 'react'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { AgentBadge } from '@/components/agent/agent-badge'
@@ -48,17 +49,16 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   onSave: (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => void
 }) {
   const { t } = useI18n()
-  const [name, setName] = useState(initialName), [description, setDescription] = useState(initialDescription)
+  const [name, setName] = useServerDraft(initialName), [description, setDescription] = useState(initialDescription)
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
   const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
   const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
   const [target, setTarget] = useState(initialTarget ?? saveTargets[0])
-  // New initial values from the parent replace the draft (compared during render rather than in an effect).
-  const initialKey = JSON.stringify([initialColor, initialDescription, initialIcon, initialName])
+  const initialKey = JSON.stringify([initialColor, initialDescription, initialIcon])
   const [seenInitialKey, setSeenInitialKey] = useState(initialKey)
   if (seenInitialKey !== initialKey) {
     setSeenInitialKey(initialKey)
-    setName(initialName); setDescription(initialDescription); setDescriptionTouched(Boolean(initialDescription)); setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
+    setDescription(initialDescription); setDescriptionTouched(Boolean(initialDescription)); setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
   }
   const [seenInitialTarget, setSeenInitialTarget] = useState(initialTarget)
   if (seenInitialTarget !== initialTarget) {

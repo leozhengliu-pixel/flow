@@ -23,6 +23,7 @@ export type MentionTextFieldProps = {
   autoFocus?: boolean
   /** Cmd/Ctrl+Enter. */
   onSubmit?: () => void
+  blurDraft?: React.RefObject<string | undefined>
   onBlur?: () => void
   editorRef?: (editor: Editor | null) => void
   /** Extra actions on the floating selection toolbar (Ask agent, Create issue from selection). */
@@ -35,7 +36,7 @@ export type MentionTextFieldProps = {
  * field. It replaces a `<textarea>` that holds markdown: `value` / `onChange` carry the same markdown string, so records
  * and the API stay as they are. Clearing `value` (after a submit) empties the editor even while it has focus.
  */
-export function MentionTextField({ value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, onSubmit, onBlur, editorRef, selectionActions }: MentionTextFieldProps) {
+export function MentionTextField({ value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, onSubmit, onBlur, blurDraft, editorRef, selectionActions }: MentionTextFieldProps) {
   const directory = usePeopleDirectory()
   const people = useMemo(() => users ?? [...directory.users.values()], [directory.users, users])
   const editor = useRef<Editor | null>(null)
@@ -58,12 +59,13 @@ export function MentionTextField({ value, onChange, state, ariaLabel, placeholde
   }
   useEffect(() => {
     const current = editor.current
-    if (value === '' && current && !current.isDestroyed && !current.isEmpty) current.commands.clearContent(false)
-  }, [value])
+    if (!blurDraft && value === '' && current && !current.isDestroyed && !current.isEmpty) current.commands.clearContent(false)
+  }, [blurDraft, value])
   return <div className={['mention-text-field', className].filter(Boolean).join(' ')}>
     <IssueDescriptionEditor
       ariaLabel={ariaLabel}
       editorRef={attach}
+      blurDraft={blurDraft}
       onBlur={onBlur}
       onChange={snapshot => onChange(snapshot.markdown, snapshot)}
       onSubmit={onSubmit}

@@ -142,7 +142,7 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
   const [titleEditor, setTitleEditor] = useState<Editor | null>(null)
   const recoveryKey = titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id)
   const recovered = useSyncExternalStore(watchTitleRecovery, () => readTitleRecovery(recoveryKey))
-  const {state:saveState,schedule,flush,retry}=useIssueAutosave(async input => {
+  const {state:saveState,schedule,flush,retry,cancelPendingTitle}=useIssueAutosave(async input => {
     await onUpdate(input)
     if (!full && input.title !== undefined) keepTitleRecovery(recoveryKey)
   }, undefined, recoveryKey, () => titleEditor?.getText())
@@ -153,7 +153,7 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
   const savingTitle = saveState === 'saving' || saveState === 'error'
   if (titleSource.id !== issue.id || (!savingTitle && titleSource.title !== issue.title)) {
     setTitleSource({ id: issue.id, title: issue.title })
-    if (!titleEditor?.isFocused) setTitle(issue.title)
+    if (!titleEditor?.isFocused || title === titleSource.title) setTitle(issue.title)
   }
   // A conflict can arrive before blur or from the save that blur starts.
   const refusedTitle = recovered === title && title !== issue.title && !titlePending && !savingTitle
@@ -227,7 +227,7 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
     />}
     <div className="issue-scroll"><div className="issue-layout">
       <IssueAgentTasksProvider key={`${data.workspace.id}:${issue.id}`} issue={issue} data={data} onUpload={uploadCommentFile}><article className="issue-document">
-        <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} onEnter={()=>void flush()}/>
+        <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} syncFocused={title === issue.title && !savingTitle} onEscape={() => { if (cancelPendingTitle()) setTitle(issue.title) }} onEnter={()=>void flush()}/>
         {recovered && recovered !== issue.title && recovered !== title && saveState !== 'saving' && <div role="alert" className="issue-description-save-error">
           <span>{t('Unsaved local changes are available to download.')}</span>
           <a download="issue-title.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{t('Download local changes')}</a>

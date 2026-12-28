@@ -36,9 +36,11 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
   const scheduled=cycle.status!=='completed',bounds:{min?:string;max?:string}=scheduled&&mode&&mode!=='details'?cycleDateBounds(cycles,cycle,mode):{}
   const{t}=useI18n(),[name,setName]=useState(cycle.name),[description,setDescription]=useState(cycle.description),[capacity,setCapacity]=useState(overrideText(cycle)),[startsAt,setStartsAt]=useState(cycle.startsAt.slice(0,10)),[endsAt,setEndsAt]=useState(cycle.endsAt.slice(0,10)),[saving,setSaving]=useState(false)
   const [matrix,setMatrix]=useState<Record<string,Record<string,number>>>(cycle.capacityByMember ?? {})
-  // The form restarts from the cycle whenever the cycle changes or the dialog opens or closes.
   const [synced,setSynced]=useState({cycle,open})
-  if(synced.cycle!==cycle||synced.open!==open){setSynced({cycle,open});setName(cycle.name);setDescription(cycle.description);setCapacity(overrideText(cycle));setMatrix(cycle.capacityByMember ?? {});setStartsAt(cycle.startsAt.slice(0,10));setEndsAt(cycle.endsAt.slice(0,10))}
+  if(synced.cycle!==cycle||synced.open!==open){
+    if(synced.open!==open||synced.cycle.id!==cycle.id||name===synced.cycle.name)setName(cycle.name)
+    setSynced({cycle,open});setDescription(cycle.description);setCapacity(overrideText(cycle));setMatrix(cycle.capacityByMember ?? {});setStartsAt(cycle.startsAt.slice(0,10));setEndsAt(cycle.endsAt.slice(0,10))
+  }
   const automatic=t(capacityUnit==='issues'?'Automatic ({count} issues)':'Automatic ({count} points)').replace('{count}',() => formatEstimatePoints(cycle.capacityAutomatic??cycle.capacity))
   const save=async()=>{
     if(scheduled&&(mode==='start'||mode==='end')){

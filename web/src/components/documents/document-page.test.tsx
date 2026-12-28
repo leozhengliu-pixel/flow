@@ -111,6 +111,25 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('cancels an unsent document title to the newest rename on Escape', async () => {
+    const { props, rerender } = renderPage()
+    const input = screen.getByLabelText('Document title')
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: 'Typing' } })
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Remote', updatedBy: teammate, version: 2 }}/></I18nProvider>)
+    expect(input).toHaveValue('Typing')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveValue('Remote')
+    expect(input).not.toHaveFocus()
+    await act(async () => { await flushBeforeSessionEnd() })
+    expect(api.updateDocument).not.toHaveBeenCalled()
+    api.updateDocument.mockResolvedValueOnce({ ...flowDocument, title: 'Next', version: 3 })
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: 'Next' } })
+    await act(async () => input.blur())
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+  })
+
   it.each([['before', 2], ['after', 2], ['before', 3], ['after', 3]] as const)('keeps the draft and retry when the earlier title refresh arrives %s failure at v%i', async (timing, version) => {
     const saved = { ...flowDocument, title: 'First', updatedBy: viewer, version: 2 }
     let finish!: () => void

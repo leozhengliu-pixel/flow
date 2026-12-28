@@ -206,3 +206,32 @@ describe('cycle date actions', () => {
     await waitFor(() => expect(onUpdate).toHaveBeenCalledWith({ startsAt: '2026-11-09', shiftFollowing: true }))
   })
 })
+
+it('keeps a changed cycle name until Save or Cancel and reopens with the newest name', async () => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const view = (name: string) => <MentionShell data={data}><CycleActions cycle={{ ...data.cycles[0], name }} onUpdate={save} onReload={vi.fn()}/></MentionShell>
+  const { rerender } = render(view('Initial'))
+  const open = async () => {
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    return screen.findByLabelText('Cycle name')
+  }
+  const input = await open()
+  rerender(view('New'))
+  expect(input).toHaveValue('New')
+  await user.clear(input)
+  await user.type(input, 'Local')
+  rerender(view('Remote'))
+  expect(input).toHaveFocus()
+  await user.keyboard(' more')
+  expect(input).toHaveValue('Local more')
+  await user.keyboard('{Escape}')
+  expect(save).not.toHaveBeenCalled()
+  const again = await open()
+  expect(again).toHaveValue('Remote')
+  await user.clear(again)
+  await user.type(again, 'Next')
+  rerender(view('Later'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Next' }))
+})

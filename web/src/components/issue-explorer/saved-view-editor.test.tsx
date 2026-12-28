@@ -46,3 +46,19 @@ it('does not translate a real workspace named Workspace', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: '保存到 Workspace' }))
   expect(screen.getByRole('menuitemradio', { name: 'Workspace' })).toBeVisible()
 })
+
+it('keeps an edited view name through a refresh and saves it with the current description', async () => {
+  const save = vi.fn(), user = userEvent.setup()
+  const view = (name: string) => <I18nProvider><SavedViewEditor mode="edit" initialName={name} initialDescription={name} onCancel={vi.fn()} onSave={save}/></I18nProvider>
+  const { rerender } = render(view('Original'))
+  const input = screen.getByLabelText('View name')
+  await user.click(input)
+  rerender(view('New'))
+  expect(input).toHaveValue('New')
+  await user.clear(input)
+  await user.keyboard('Typing')
+  rerender(view('Remote'))
+  expect(input).toHaveFocus()
+  await user.keyboard(' more{Enter}')
+  expect(save).toHaveBeenCalledExactlyOnceWith('Typing more', 'Remote', undefined, expect.any(Object))
+})
