@@ -48,7 +48,7 @@ func (s *SQLiteStore) VisitDocumentTrashRecipients(ctx context.Context, workspac
 		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
 		JOIN (SELECT user_id AS id,-1 AS pos FROM workspace_memberships WHERE 1=0 UNION ALL ` + strings.Join(selection, " UNION ALL ") + `) requested ON m.user_id=requested.id
 		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
-		WHERE m.workspace_id=? ORDER BY t.team_id`
+		WHERE m.workspace_id=? AND m.status='active' ORDER BY t.team_id`
 		if err := s.db.visitAuthorizationRows(ctx, telemetry.AuthorizationPrincipal, telemetry.PresenceMembership, query, append(args, workspaceID), func(rows *sql.Rows) error {
 			var pos, active int
 			var m domain.WorkspaceMember
