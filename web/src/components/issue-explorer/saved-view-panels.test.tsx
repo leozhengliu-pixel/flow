@@ -1,3 +1,4 @@
+import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -50,15 +51,94 @@ it.each([false, true])('shows Teams even for a single team and drills into it (p
   expect(select).toHaveBeenCalledWith('team', issue.team.id, issue.team.name, undefined)
 })
 
-function summaryWithEstimates(epoch = '1', role: BootstrapData['viewerRole'] = 'member', revision = 0) {
+function summaryWithEstimates(epoch = '1', role: BootstrapData['viewerRole'] = 'member', revision = 0, issues = data.issues) {
   const team = data.teams[0]
   const withEstimates = { ...data, viewerRole: role, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci' } } } as BootstrapData
   return <I18nProvider><IssueRowActionContext.Provider value={{ data: withEstimates, onUpdateIssue: vi.fn() }}>
     <SavedViewDetailsPanel inline viewerId={data.viewer.id} viewerRole={role} authzEpoch={epoch} favorite={false}
       menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} teams={data.teams}
-      users={data.users} view={view} workspace={data.workspace} summaryRevision={revision} summaryQuery={{}}/>
+      users={data.users} view={view} workspace={data.workspace} summaryRevision={revision} summaryIssues={issues} summaryQuery={{}}/>
   </IssueRowActionContext.Provider></I18nProvider>
 }
+
+const announceSummary = (detail: object) => fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+  detail: { workspaceKey: data.workspace.urlKey, ...detail },
+}))
+const advanceSummary = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it.each(['invalidation', 'revision', 'patch', 'deadline'])('finishes counts and estimates before one follow-up for %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async query => {
+      await new Promise(resolve => setTimeout(resolve, mode === 'deadline' ? 12_000 : 900))
+      return { groups: [{ value: query.groupBy === 'estimate' ? '5' : '', count: 7 }] }
+    })
+    const { rerender } = render(summaryWithEstimates())
+    let issues = data.issues
+    const change = (i: number) => {
+      if (mode === 'invalidation') return announceSummary({ issueId: String(i) })
+      if (mode === 'revision') return rerender(summaryWithEstimates('1', 'member', i))
+      const next = [makeIssue({ version: i })]
+      linkRemoteIssues(issues, next)
+      issues = next
+      rerender(summaryWithEstimates('1', 'member', 0, issues))
+    }
+    const steps = mode === 'deadline' ? 120 : 9
+    for (let i = 0; i < 2 * steps; i++) {
+      if (i === steps) expect(read.mock.calls.map(([q]) => q.groupBy)).toEqual(['assignee', 'estimate'])
+      if (i === 0 || (mode !== 'patch' && i % 4 === 0)) change(i + 1)
+      await advanceSummary(100)
+    }
+    expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('35')
+    for (let i = 0; i < 4; i++) await advanceSummary(12_000)
+    expect(read.mock.calls.map(([q]) => q.groupBy)).toEqual(['assignee', 'estimate', 'assignee', 'estimate'])
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['duplicate force', 'Retry'])('keeps exactly one ordinary refresh around %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+    if (mode === 'Retry') read.mockRejectedValueOnce(new ApiError('Denied', 403))
+    render(summaryWithEstimates())
+    const force = { force: true, eventId: '12' }
+    await advanceSummary()
+    if (mode === 'duplicate force') announceSummary(force)
+    await advanceSummary()
+    read.mockClear()
+    announceSummary({ issueId: 'edited' })
+    if (mode === 'Retry') fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    else announceSummary(force)
+    await advanceSummary()
+    await advanceSummary(1000)
+    expect(read.mock.calls.map(([q]) => q.groupBy)).toEqual(['assignee', 'estimate'])
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['access', 'removal', 'tab'])('retires the running estimate and queued edits on %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    const groups = { groups: [{ value: '', count: 7 }] }
+    let finish!: (value: typeof groups) => void
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValueOnce(groups)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(groups)
+    const { rerender } = render(summaryWithEstimates())
+    await advanceSummary()
+    announceSummary({ issueId: 'edited' })
+    rerender(summaryWithEstimates('1', 'member', 1))
+    expect(read).toHaveBeenCalledTimes(2)
+    if (mode === 'access') rerender(summaryWithEstimates('2', 'member', 1))
+    if (mode === 'removal') announceSummary({ removedIssueIds: ['gone'] })
+    if (mode === 'tab') fireEvent.click(screen.getByRole('tab', { name: 'Labels' }))
+    expect(read.mock.calls[1][1]?.aborted).toBe(true)
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+    await act(async () => finish({ groups: [{ value: '5', count: 7 }] }))
+    await advanceSummary(300)
+    await advanceSummary(12_000)
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(screen.queryByText('35')).toBeNull()
+  } finally { vi.useRealTimers() }
+})
 
 it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and points on %s', async reason => {
   const groups = { groups: [{ value: '', count: 7 }] }

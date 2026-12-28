@@ -391,7 +391,7 @@ it('keeps the sent text until the next snapshot if the answer precedes the refre
   expect(read()).toBe('Foreign')
 })
 
-it('shows newer typing after Escape while the same initiative save is pending', async () => {
+it('shows the saved name once a save covers the spacing left on Escape', async () => {
   const { type, save, refresh, read, blur, writes } = await editField('Initiative name')
   const request = pendingSave()
   save.mockReturnValueOnce(request.promise)
@@ -402,8 +402,8 @@ it('shows newer typing after Escape while the same initiative save is pending', 
   refresh('Hello')
   await act(async () => request.accept())
   expect(writes()).toEqual(['Hello'])
-  expect(read()).toBe('Hello ')
-  type(read() + 'world')
+  expect(read()).toBe('Hello')
+  type(read() + ' world')
   await blur()
   expect(writes()).toEqual(['Hello', 'Hello world'])
 })
