@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- File and image menus in comments close when someone replaces or removes the attachment.
 - A finished agent reply no longer closes a menu you opened on the Agent page.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers.
 - An open project notification menu follows changes to your Pulse preference and keeps your selection while it saves.
