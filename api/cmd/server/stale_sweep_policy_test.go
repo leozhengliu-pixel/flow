@@ -334,7 +334,7 @@ func TestStaleSweepDeferredConflict(t *testing.T) {
 		}
 		changes++
 		peer := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "projects")
-		if err := f.repository.MutateWorkspace(peer, ws, "test.project_title", "triage-p-public", nil, func(d *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(peer, ws, "project.updated", "triage-p-public", nil, func(d *domain.Bootstrap) error {
 			project, err := fullProjectByID(d, "triage-p-public")
 			if err != nil {
 				return err
@@ -362,8 +362,15 @@ func TestStaleSweepDeferredConflict(t *testing.T) {
 	if err != nil || events.HasMore || events.ResyncRequired || len(events.Records) != changes+3 {
 		t.Fatalf("events=%d err=%v", len(events.Records), err)
 	}
-	for i, r := range events.Records[changes:] {
-		if i < 2 && (r.Event.Type != "issue.updated" || r.Event.AggregateID != ids[i+1]) || i == 2 && r.Event.Type != "settings.project_archive" {
+	for i, r := range events.Records {
+		kind, id := "project.updated", "triage-p-public"
+		switch i {
+		case changes, changes + 1:
+			kind, id = "issue.updated", ids[i-changes+1]
+		case changes + 2:
+			kind, id = "settings.project_archive", "workspace"
+		}
+		if r.Event.Type != kind || r.Event.AggregateID != id {
 			t.Fatalf("event %d = %s on %s", i, r.Event.Type, r.Event.AggregateID)
 		}
 	}
