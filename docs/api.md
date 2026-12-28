@@ -521,7 +521,8 @@ downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
 ## Import size
 
-A file can fit the upload limit and still exceed the transaction limit when saved.
+CSV and JSON uploads over 20 MiB return `413 INVALID_INPUT`. A smaller file
+can still exceed the transaction limit when saved.
 The import and migration preview routes, `POST /api/imports/{id}/commit` and local
 migration execution return `413 INVALID_INPUT` for a confirmed size refusal. That
 request saved no changes. A refused preview releases its create key. A refused
@@ -530,9 +531,11 @@ Keep linked records together in a smaller, self-contained migration bundle.
 
 A `202` queues the import. Check `GET /api/imports/{id}` or `GET /api/imports` for
 the result. If saving exceeds the limit, the job reports `status: failed` and
-an `error` with no issues imported. Optional `suggestedRows` estimates how many
-independent rows to try per file. Repeat the CSV header in each file. Each file
-commits separately. Shorten a single oversized row before retrying.
+an `error` with no issues imported. Use `rowsTotal` for the input row count,
+including skipped rows, when a saved job omits `rows`. New failures omit
+`suggestedRows`. Older estimates cannot guarantee that a smaller file will fit.
+Correct skipped rows or remove duplicates before retrying. If you split
+independent rows across files, repeat the CSV header. Each file commits separately.
 
 ## Workspace migrations
 

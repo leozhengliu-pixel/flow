@@ -1172,7 +1172,9 @@ export interface ImportJobStatus {
   id: string
   status: string
   error?: string
-  /** Estimated rows per smaller file after an atomic import exceeds the transaction limit. */
+  /** Input row count, including skipped rows. Available even when the response omits the rows. */
+  rowsTotal?: number
+  /** Older jobs may include an unverified estimate. Do not use it to choose a file size. */
   suggestedRows?: number
 }
 
