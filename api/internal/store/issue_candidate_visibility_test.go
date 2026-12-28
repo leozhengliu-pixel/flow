@@ -159,9 +159,66 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 		})
 	}
 	firstHidden := []string{hidden[0].Identifier, "Kestrel", "Nimbus"}
-	if got, _ := read(t, member, firstHidden, 3); !slices.Equal(got, []string{items[0].ID, items[1].ID, items[2].ID}) {
+	firstVisible := []string{items[0].ID, items[1].ID, items[2].ID}
+	if got, _ := read(t, member, firstHidden, 3); !slices.Equal(got, firstVisible) {
 		t.Fatalf("first visible ties %v", got)
 	}
+	if got, _ := read(t, member, []string{"AAA Kestrel Nimbus", hidden[0].Identifier}, 3); len(got) != 0 {
+		t.Fatalf("expected no visible matches, got %v", got)
+	}
+	t.Run("bounded", func(t *testing.T) {
+		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws.URLKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.releaseMetadataLogicalSources()
+		source, err := view.BeginIssueSuggestionCandidates(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Close()
+		baseline := view.MetadataWorkUsedForTesting()
+		words := slices.Clone(firstHidden)
+		for len(words) < 32 {
+			words = append(words, fmt.Sprintf("absentword%02d", len(words)))
+		}
+		for _, stop := range []bool{false, true} {
+			var got []string
+			var searches, bodies int
+			ctx, cancel := context.WithCancel(source.Context(t.Context()))
+			ctx = WithSQLStatementObserver(ctx, func(sql string) {
+				if strings.Contains(sql, "issue_search_documents") {
+					searches++
+				}
+				if strings.Contains(sql, "output.list_data ELSE NULL END") {
+					bodies++
+					if stop {
+						cancel()
+					}
+				}
+			})
+			err := view.SearchIssueCandidateTerms(ctx, member, words, nil, 3, func(item domain.Issue) error {
+				got = append(got, item.ID)
+				return nil
+			})
+			cancel()
+			// SQLite carries the rowids from preflight into the body query.
+			wantSearches := 2
+			if f.dialect == "sqlite" {
+				wantSearches = 1
+			}
+			if searches != wantSearches || bodies != 1 || view.MetadataWorkUsedForTesting() != baseline {
+				t.Fatalf("cancel=%t searches=%d bodies=%d work=%d baseline=%d err=%v", stop, searches, bodies, view.MetadataWorkUsedForTesting(), baseline, err)
+			}
+			if stop {
+				if !errors.Is(err, context.Canceled) || len(got) != 0 {
+					t.Fatalf("canceled body query returned %v, err=%v", got, err)
+				}
+			} else if err != nil || !slices.Equal(got, firstVisible) {
+				t.Fatalf("bounded order %v, err=%v", got, err)
+			}
+		}
+	})
 	key := member
 	key.AllowedTeamIDs = []string{public.ID}
 	if got, _ := read(t, key, terms, 100); !slices.Equal(got, []string{items[4].ID, items[0].ID, items[1].ID, items[5].ID}) {
