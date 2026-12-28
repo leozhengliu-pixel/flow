@@ -663,7 +663,7 @@ export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
     return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
-      ? { dotClassName: styles.optionColor, dotColor: option.color }
+      ? { dotClassName: styles.optionColor }
       : { icon: option.icon ?? <MyIssuesOptionIcon option={option}/> }), ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
   }
   return <PropertyMenu label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>

@@ -779,6 +779,7 @@ function StoredViewEditDialog({ view, open, onOpenChange, onSave }: { view?: Ini
   const save = async () => {
     if (saving) return
     const nextName = name.trim() || view.name
+    if (nextName === view.name.trim() && description.trim() === view.description.trim() && icon === view.icon && color.toLowerCase() === view.color.toLowerCase()) return onOpenChange(false)
     setSaving(true)
     try {
       await onSave({ ...view, icon, color, name: nextName, description: description.trim(), slugId: `${slugifyView(nextName)}-${view.id.replaceAll('-', '').slice(-12)}` })

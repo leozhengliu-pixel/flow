@@ -55,6 +55,15 @@ describe('editing a saved view', () => {
         name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
     }
 
+    it.each([false, true])('closes an unchanged list view without saving, peer refresh %s', async peer => {
+      const { name, refresh, update } = editor()
+      if (peer) refresh('Updated')
+      fireEvent.change(name, { target: { value: peer ? ' Updated ' : ' Mine ' } })
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).not.toHaveBeenCalled()
+      expect(name).not.toBeInTheDocument()
+    })
+
     it('keeps focus and both fields read-only until a save is refused', async () => {
       const user = userEvent.setup()
       const { name, description, update } = editor()
@@ -117,6 +126,27 @@ describe('editing a saved view', () => {
     expect(input).not.toHaveProperty('ownerId')
     expect(input).not.toHaveProperty('resource')
     expect(finish).toHaveBeenCalled()
+  })
+
+  it('closes without sending stale settings when the saved filters and display change during editing', async () => {
+    const { data, savedView } = setup({ filters: [urgent] })
+    const update = vi.fn(), finish = vi.fn()
+    const view = (savedView: SavedView) => page(data, { savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish })
+    const { rerender } = render(view(savedView))
+    rerender(view({ ...savedView, filters: [high], display: { grouping: 'priority' }, icon: 'Rocket', color: '#654321' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).not.toHaveBeenCalled()
+    expect(finish).toHaveBeenCalledOnce()
+  })
+
+  it('saves an edit to just the filters', async () => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup()
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    await addPriorityFilter(user, /Urgent/)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledWith(savedView.id, expect.objectContaining({ filters: [expect.objectContaining({ field: 'priority' })] }))
   })
 
   it('moves the view through "Save to" while editing', async () => {

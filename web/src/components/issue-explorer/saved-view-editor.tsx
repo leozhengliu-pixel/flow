@@ -27,8 +27,9 @@ export type SavedViewDraft = { name: string; description: string; visual: ViewVi
  * Save / Create view, and a bottom section (filter chips + filter / display buttons) passed as `actions`.
  * Suggestions from the filters fill the name placeholder, an empty description and a default icon.
  */
-export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'create', initialName = '', namePlaceholder = 'All issues', suggestedName, suggestedDescription, suggestedIcon, initialDescription = '', initialIcon = DEFAULT_VIEW_ICON, initialColor = DEFAULT_VIEW_COLOR, initialTarget, saveTargets = [], saving = false, onCancel, onDraftChange, onSave }: {
+export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New view', mode = 'create', initialName = '', namePlaceholder = 'All issues', suggestedName, suggestedDescription, suggestedIcon, initialDescription = '', initialIcon = DEFAULT_VIEW_ICON, initialColor = DEFAULT_VIEW_COLOR, initialTarget, saveTargets = [], saving = false, onCancel, onDraftChange, onSave }: {
   actions?: ReactNode
+  settingsChanged?: () => boolean
   ariaLabel?: string
   mode?: 'create' | 'edit'
   initialName?: string
@@ -73,7 +74,12 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   useEffect(() => { draftRef.current?.({ name, description: shownDescription, visual: { icon: shownIcon, color: shownColor } }) }, [name, shownDescription, shownIcon, shownColor])
   const placeholder = suggestedName || t(namePlaceholder)
   const resolvedName = name.trim() || placeholder
-  const save = () => { if (!saving) onSave(resolvedName, shownDescription.trim(), target, shownVisual) }
+  const save = () => {
+    if (saving) return
+    if (mode === 'edit' && !settingsChanged?.() && (!selected || destination === (initialTarget && targetKey(initialTarget))) &&
+      resolvedName.trim() === initialName.trim() && description.trim() === initialDescription.trim() && visual.icon === initialIcon && visual.color.toLowerCase() === initialColor.toLowerCase()) return onCancel()
+    onSave(resolvedName, shownDescription.trim(), target, shownVisual)
+  }
   // Escape (with no popover open) leaves the editor and discards the draft.
   const cancelRef = useRef(onCancel)
   useInsertionEffect(() => { cancelRef.current = onCancel })

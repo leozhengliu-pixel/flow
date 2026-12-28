@@ -45,7 +45,6 @@ export interface PropertyOption {
   id: string
   label: string
   dotClassName?: string
-  dotColor?: string
   labelContent?: ReactNode
   ariaLabel?: string
   color?: string
@@ -668,8 +667,8 @@ function CommandOption({ option, position, active, checked, icon, groupName, lab
   const { t } = useI18n()
   const phone = usePhoneLayout()
   if (option.renderRow) option = { ...option.renderRow(), ...option }
-  if (option.dotClassName && option.dotColor) {
-    option = { ...option, icon: <i className={option.dotClassName} style={{ backgroundColor: option.dotColor }}/> }
+  if (option.dotClassName && option.color) {
+    option = { ...option, icon: <i className={option.dotClassName} style={{ backgroundColor: option.color }}/> }
   }
   const person = option.person
   if (person) option = { ...option, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' }

@@ -243,6 +243,7 @@ export function ProjectNewView({
   editingView?: boolean;
 }) {
   const nameInput = useRef<HTMLInputElement>(null);
+  const openedSettings = useDepsSnapshot([JSON.stringify([savedView?.filters, savedView?.display])], () => ({ filters: filters.map(filterSnapshot), display }));
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
@@ -265,6 +266,8 @@ export function ProjectNewView({
         filters: filters.map(filterSnapshot),
         display: displaySnapshot(display),
       };
+      if (savedView && input.name === savedView.name.trim() && icon === (savedView.icon || "CustomView") && color.toLowerCase() === (savedView.color || "#8a8f98").toLowerCase() &&
+        issueDisplayEqual(display, openedSettings.display) && JSON.stringify(input.filters) === JSON.stringify(openedSettings.filters)) return onOpenSavedView ? onOpenSavedView(savedView) : onTabChange("issues");
       const created =
         savedView && onUpdateSavedView
           ? await onUpdateSavedView(savedView.id, input)
@@ -527,7 +530,7 @@ export function ProjectIssues({
     editReads.current = controller;
     return () => controller.abort();
   }, []);
-  const bulkChoices = useBulkChoices();
+  const bulkChoices = useBulkChoices(), latestBulk = useRef(0);
   const [editingLists, setEditingLists] = useState(false);
   const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
@@ -688,7 +691,8 @@ export function ProjectIssues({
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, deleteRows, value) => {
-            const finish = (keep: Set<string>) => setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
+            const submission = ++latestBulk.current;
+            const finish = (keep: Set<string>) => submission === latestBulk.current && setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
             if (action === "labels" && bulkChoices(action, deleteRows, value, finish)) return;
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
@@ -733,7 +737,7 @@ export function ProjectIssues({
                 if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
                 return onDeleteIssues(targets, versions);
               },
-            }).then(result => { if (result !== null && !session.aborted) clearActed(); }, () => {});
+            }).then(result => { if (result !== null && !session.aborted && submission === latestBulk.current) clearActed(); }, () => {});
           }}
           onClear={() => setSelected(new Set())}
         />

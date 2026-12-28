@@ -106,6 +106,29 @@ describe('cycle edit dialog capacity', () => {
     expect(field(/mon capacity/)).toHaveValue(0)
   })
 
+  it.each(['unchanged', 'peer', 'weekday'])('checks normalized cycle details before saving (%s)', async mode => {
+    const data = mentionFixture(), user = userEvent.setup(), update = vi.fn().mockResolvedValue(undefined)
+    const member = data.users[0]
+    const cycle = { ...data.cycles[0], name: 'Plan', capacityOverride: 12, capacityByMember: undefined }
+    const menu = (item: Cycle) => <MentionShell data={data}><CycleActions cycle={item} members={[member]} onUpdate={update} onReload={vi.fn()}/></MentionShell>
+    const { rerender } = render(menu(cycle))
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    const dialog = await screen.findByRole('dialog')
+    if (mode === 'peer') rerender(menu({ ...cycle, name: 'Next', description: 'Updated', capacityOverride: 14, capacityByMember: { [member.id]: { tue: 2 } } }))
+    else {
+      fireEvent.change(screen.getByLabelText('Cycle name'), { target: { value: ' Plan ' } })
+      fireEvent.change(screen.getByRole('spinbutton', { name: /Cycle capacity/ }), { target: { value: '012' } })
+      const day = screen.getByRole('spinbutton', { name: /mon capacity/ })
+      fireEvent.change(day, { target: { value: '4' } })
+      if (mode === 'unchanged') fireEvent.change(day, { target: { value: '0' } })
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    if (mode === 'weekday') expect(update).toHaveBeenCalledWith(expect.objectContaining({ capacityByMember: { [member.id]: { mon: 4 } } }))
+    else expect(update).not.toHaveBeenCalled()
+    expect(dialog).not.toBeInTheDocument()
+  })
+
   it('shows the automatic capacity, saves a typed override and leaves capacity out when untouched', async () => {
     const user = userEvent.setup()
     const cycle = { ...mentionFixture().cycles[0], capacity: 8, capacityAutomatic: 8, capacitySource: 'velocity', capacityOverride: undefined } as Cycle
@@ -115,6 +138,7 @@ describe('cycle edit dialog capacity', () => {
     expect(field).toHaveValue(null)
     expect(field).toHaveAttribute('placeholder', 'Automatic (8 points)')
     expect(dialog).toHaveTextContent("Average completed in the team's last completed cycles (up to three).")
+    await user.type(within(dialog).getByLabelText('Cycle name'), ' renamed')
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1))
     expect(onUpdate.mock.calls[0][0]).not.toHaveProperty('capacity')

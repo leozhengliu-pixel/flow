@@ -12,6 +12,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saved breakdowns refresh after combined teammate edits and batch updates.
 - Cancelling a color drag restores the previous color. Leaving HEX untouched no longer commits a preview.
 - After Undo, formatted cycle descriptions use the latest saved text on blur and Save.
+- Saving an unchanged view or cycle closes the editor without sending an update, including after a teammate edits it.
+- Label dots in issue row menus use the same theme-adjusted colors as other label pickers.
+- A queued priority edit still checks the displayed priority after you select the current assignee again.
+- Selected issues stay selected for retry when a second quick bulk edit fails.
 - Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
 - Milestone names and descriptions keep pending and refused edits when you reopen them.
 - Saved issue and project lists keep edited view names and descriptions through refreshes. Both fields stay read-only while saving.

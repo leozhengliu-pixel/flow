@@ -81,6 +81,8 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
       if(value===(mode==='start'?cycle.startsAt:cycle.endsAt).slice(0,10)){onOpenChange(false);return}
       if(mode==='start'||neighbor){setPending({mode,input:mode==='start'?{startsAt}:{endsAt},neighbor});onOpenChange(false);return}
     }
+    if (mode === 'details' && name.trim() === cycle.name.trim() && description.trim() === cycle.description.trim() && capacityChange(cycle, capacity).capacity === undefined &&
+      Object.entries(matrix).every(([id, days]) => Object.entries(days).every(([day, value]) => value === (cycle.capacityByMember?.[id]?.[day] ?? 0)))) return onOpenChange(false)
     setSaving(true);try{await onSubmit(mode==='details'?{name:name.trim(),description,...capacityChange(cycle,capacity),capacityByMember:matrix}:mode==='start'?{startsAt}:{endsAt});if(isCurrent(visit))onOpenChange(false)}finally{if(isCurrent(visit))setSaving(false)}
   }
   const outOfBounds=(value:string)=>Boolean(bounds.min&&value<bounds.min||bounds.max&&value>bounds.max)
