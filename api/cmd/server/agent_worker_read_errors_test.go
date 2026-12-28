@@ -13,6 +13,29 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestWorkerTokenStorageFailure(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		claim := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		run, err := repo.AgentRun(t.Context(), claim.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := refuseWorkerRead(t, "INSERT INTO agent_run_tokens", "")
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/token", nil)
+		w := httptest.NewRecorder()
+		h.s.createAgentRunToken(w, request, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		if w.Code < 500 || w.Code >= 600 {
+			t.Fatalf("token storage failure returned %d", w.Code)
+		}
+		h.call(t, run, "/complete", map[string]string{"status": "failed", "error": "Could not start."}, http.StatusOK)
+		ended, err := repo.AgentRun(t.Context(), run.ID)
+		if err != nil || ended.Status != store.AgentRunFailed {
+			t.Fatalf("run status=%s err=%v", ended.Status, err)
+		}
+	}
+}
+
 func TestWorkerChatRetryAfterResetReadFailure(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

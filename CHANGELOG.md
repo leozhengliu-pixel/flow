@@ -11,7 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Thread progress and replies stay with the current worker attempt after a run is reassigned.
 - A stopped chat stays canceled when the last response arrives before an earlier update.
 - Agent chat shows an error when a worker finishes without delivering an answer.
-- Agent runs report a startup error if the worker cannot open the session.
+- Agent runs retry temporary token storage errors and report a startup error if the worker cannot open the session.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.

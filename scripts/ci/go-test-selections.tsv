@@ -2370,6 +2370,7 @@ dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
 dialect	./cmd/server	TestWorkerThreadChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerThreadRetriesRunLookup
+dialect	./cmd/server	TestWorkerTokenStorageFailure
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes

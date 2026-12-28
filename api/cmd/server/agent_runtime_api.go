@@ -368,8 +368,14 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 func (s *server) createAgentRunToken(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
 	token, expires, err := s.mintAgentRunToken(r.Context(), run)
 	if err != nil {
-		if !writeReceiverConflict(w, err) {
+		// The worker treats a conflict as a lost claim.
+		switch {
+		case errors.Is(err, store.ErrAgentRunLeaseLost):
 			writeError(w, http.StatusConflict, "a token cannot be issued for this run")
+		case errors.Is(err, store.ErrAuthForbidden):
+			writeError(w, http.StatusForbidden, "the run has no valid principal")
+		default:
+			writeStoreFailure(w, err, "the run token could not be saved")
 		}
 		return
 	}
