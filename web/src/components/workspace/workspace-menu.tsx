@@ -9,6 +9,8 @@ import { useOptionalTranslate } from '@/i18n/i18n';
 import { useOnlineStatus } from '@/hooks/use-online-status';
 import { OfflineIndicator } from './offline-indicator';
 import { WorkspaceInitials } from './workspace-initials';
+import { settingsPath } from '@/lib/app-routes';
+import { preloadRoute } from '@/lib/route-preload';
 import { workspaceAvatarColor } from '@/lib/avatar-color';
 import type { AccountBootstrap, BootstrapData, Workspace } from "@/types/flow";
 import {
@@ -110,6 +112,7 @@ export function WorkspaceMenu({
     };
   }, [onLogout, onSettings, phone]);
   const workspace = data.workspace;
+  const preloadMembers = () => { void preloadRoute(settingsPath(workspace.urlKey, 'members')).catch(() => undefined) };
   const choose = (run: () => void) => { setOpen(false); run() };
   if (phone) return <>
     <button className="workspace-menu-trigger" aria-label={`${workspace.name} ${t('Workspace Menu')}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onClick={() => { setSwitching(false); setOpen(true) }}>
@@ -175,7 +178,7 @@ export function WorkspaceMenu({
             </DropdownMenuItem>
             {/* Settings › Members is an administration page: the reference app only lists it for admins. */}
             {(data.viewerRole === "admin" || data.viewerRole === "owner") && (
-              <DropdownMenuItem onFocus={closeCascadeFromSibling} onSelect={() => onSettings("members")}>
+              <DropdownMenuItem onPointerEnter={preloadMembers} onFocus={event => { closeCascadeFromSibling(event); preloadMembers() }} onSelect={() => onSettings("members")}>
                 {t('Invite and manage members')}
               </DropdownMenuItem>
             )}

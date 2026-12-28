@@ -47561,6 +47561,13 @@
       },
       "IssueRecordPage": {
         "properties": {
+          "customerRequestCounts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "CustomerRequestCounts is keyed by issue ID, including zero counts.",
+            "type": "object"
+          },
           "descendants": {
             "description": "Descendants are the sub-issues (all levels) of the page's items that match the query, in the page's order; set only for nested queries. DescendantsTruncated reports that more than 1000 matched (only the first 1000 are returned).",
             "items": {

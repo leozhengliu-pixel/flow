@@ -199,7 +199,7 @@ func countedProgressState(stateType string) bool {
 // unestimatedPoints is what an unestimated issue counts as: 1 point unless the
 // team turned off "Count unestimated issues".
 func unestimatedPoints(teamSettings map[string]domain.TeamSettings, teamID string) float64 {
-	if settings, ok := teamSettings[teamID]; ok && settings.EstimateCountUnestimated != nil && !*settings.EstimateCountUnestimated {
+	if count := domain.EffectiveEstimates(teamSettings, teamID).EstimateCountUnestimated; count != nil && !*count {
 		return 0
 	}
 	return 1
@@ -234,13 +234,22 @@ func historicalIssueState(events []domain.ActivityEvent, current domain.Workflow
 	return state
 }
 
+func progressEstimateBefore(metadata domain.ActivityMetadata, unestimated float64) (float64, bool) {
+	text, present := metadata["estimateBefore"]
+	if text == "" {
+		return unestimated, present
+	}
+	before, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	return max(before, 0), err == nil
+}
+
 func historicalIssueEstimate(events []domain.ActivityEvent, current *float64, date time.Time, unestimated float64) float64 {
 	estimate := estimateValue(current, unestimated)
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
 		if utcDay(event.CreatedAt).After(date) && event.Type == "issue.updated" {
-			if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
-				estimate = max(before, 0)
+			if before, ok := progressEstimateBefore(event.Metadata, unestimated); ok {
+				estimate = before
 			}
 		}
 	}

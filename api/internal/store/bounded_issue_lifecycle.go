@@ -67,8 +67,10 @@ var (
 	errIssueDeleteInvalid = errors.New("invalid issue mutation scope")
 )
 
-func IssueDeleteLimit(err error) bool {
-	return errors.Is(err, errIssueDeleteScope) || errors.Is(err, errIssueDeleteFamily)
+// Both routes report the linked-record limit. A single deletion keeps its
+// existing batch-job response for a family that is too large on its own.
+func IssueDeleteLimit(err error, selection bool) bool {
+	return errors.Is(err, errIssueDeleteScope) || selection && errors.Is(err, errIssueDeleteFamily)
 }
 
 type issueDeleteImage struct {

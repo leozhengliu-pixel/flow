@@ -304,9 +304,9 @@ func generateRecurringOccurrence(data *domain.Bootstrap, sourceID string, now ti
 	touch()
 	updatedSource := *source
 	data.Issues = append(append([]domain.Issue{created}, children...), data.Issues...)
-	appendActivity(data, created.ID, "issue.created", created.Creator, map[string]string{"stateId": created.State.ID, "state": created.State.Name, "automation": "recurring", "recurringFrom": sourceIdentifier, "recurringFromId": sourceID})
+	appendActivity(data, created.ID, "issue.created", created.Creator, map[string]string{"stateId": created.State.ID, "state": created.State.Name, "stateType": created.State.Type, "automation": "recurring", "recurringFrom": sourceIdentifier, "recurringFromId": sourceID})
 	for _, child := range children {
-		appendActivity(data, child.ID, "issue.created", child.Creator, map[string]string{"stateId": child.State.ID, "state": child.State.Name, "automation": "recurring"})
+		appendActivity(data, child.ID, "issue.created", child.Creator, map[string]string{"stateId": child.State.ID, "state": child.State.Name, "stateType": child.State.Type, "automation": "recurring"})
 	}
 	appendActivity(data, sourceID, "issue.updated", created.Creator, map[string]string{"recurrence": "", "automation": "recurring", "recurringNext": created.Identifier, "recurringNextId": created.ID})
 	return &created, children, updatedSource, nil

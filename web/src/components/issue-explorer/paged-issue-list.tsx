@@ -4,7 +4,7 @@ import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
-import { memo, useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
 import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@/types/flow'
@@ -13,7 +13,7 @@ import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-colu
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
+import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
@@ -24,12 +24,13 @@ import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssu
 import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
 import styles from '@/components/my-issues/my-issues-list.module.css'
 import boardStyles from './issue-board.module.css'
-import { BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
+import { BoardPickerProvider, BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useBoardEstimateTotals } from './use-board-estimate-totals'
 import { openPagedIssueNavigation } from './paged-issue-navigation'
 import { issueNavigationPage, stepIssueNavigation, type IssueNavigationCursor } from '@/lib/paged-issue-navigation'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
 /** The server's customer group for requests whose customer no longer exists. */
@@ -179,16 +180,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // Cached pages that predate the latest refresh: shown as they are until their rows are on screen, then re-fetched in place.
   const staleKeys = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
-  const dependencies = explorerRowDependencies(data)
-  if (!data.issueCollectionPaged) dependencies.push(data.issues)
-  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
+  const dependencies = explorerRowDependencies(data, true)
+  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
+    issue = currentIssueDisplay(issue, data)
+    const index = explorerDataIndex(data), project = index.projectsById.get(issue.project?.id ?? ''), cycle = index.cyclesById.get(issue.cycleId ?? '')
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
-    if (cached && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
+    if (cached && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
       dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
-    rowModels.current.set(issue, { dependencies, hierarchy, row })
+    rowModels.current.set(issue, { dependencies, project, cycle, hierarchy, row })
     return row
   }
   const renderedSignature = useRef(signature)
@@ -328,7 +330,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     for (const id of selectedIds) if (!known.has(id)) pruneIssue(id)
   })
   const forcedEventId = useRef<string>(undefined), selectionVersions = useRef(new Map<string, number>())
-  const removedPreviews = useRef(new WeakSet<Issue>())
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
@@ -341,12 +342,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
-      if (detail.removedIssueIds?.length) for (const row of cache.records()) if (detail.removedIssueIds.includes(row.id)) removedPreviews.current.add(row)
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
         active.current?.removals.forEach(removed => removed.add(id))
         groupSelection.current.records.delete(id)
         invalidateSelection.current(id, true)
+      }
+      const wasCached = detail.issue && cache.contains(detail.issue.id)
+      const removed = detail.removedIssueIds && cache.remove(detail.removedIssueIds)
+      if (removed?.size) {
+        recordsRef.current?.(cache.records())
+        updateGroups(current => current.map(group => ({ ...group, loaded: Math.max(0, group.loaded - (removed.get(group.value) ?? 0)) })))
+        setRevision(value => value + 1)
       }
       if (detail.force) edits.current.cancel()
       else if (detail.issueIds) detail.issueIds.forEach(id => { if (!detail.removedIssueIds?.includes(id)) invalidateSelection.current(id) })
@@ -378,7 +385,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
       if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
-      else if (!detail.issue || cache.contains(detail.issue.id) || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
+      else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
         // This refresh covers all groups and marks every cached page in this list for revalidation.
         if (detail.issueId && edits.current.pending()) edits.current.cancel()
         requestRefresh()
@@ -640,7 +647,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (firstGroup && firstIssue) openIssue(firstIssue, firstGroup, previewGroups)
   })
   useEffect(() => {
-    if (!keyboardPreview || loading || !firstIssue || removedPreviews.current.has(firstIssue)) return
+    if (!keyboardPreview || loading || !firstIssue) return
     if (previewCursor.current?.signature !== signature || !rowProps.activeIssueId) initialPreview.current()
   }, [keyboardPreview, loading, signature, firstIssue, rowProps.activeIssueId, initialPreview])
   useEffect(() => {
@@ -794,13 +801,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         }
         move(input)
       }
-      return <div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
+      const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
+      return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
         {visibleBoardGroups.map(group => {
           const groupData = descriptor(group)
-          const renderCard = (issue: Issue, row: MyIssuesRowData, page: IssuePageBlock) => {
-            const open = (id: string) => openPageIssue(id, page, group, visibleBoardGroups.filter(item => item.count > 0))
-            return <IssueBoardCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/>
-          }
           const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label
           return <VisibleIssueColumn key={group.value} label={columnLabel}>
           <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
@@ -809,14 +813,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
               if (!issue) return missingPage(group.value, pageIndex)
               const row = rowFor(issue, issuePageHierarchy(page!))
-              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard issue={issue} row={row} page={page!} renderCard={renderCard}/></div>
+              const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
         </VisibleIssueColumn>
         })}
         <HiddenBoardColumns groups={boardGroups.filter(isHidden).map(descriptor)} onShowGroup={id => { setRevealed(current => ({ setting: showEmptyGroups, ids: [...current.ids, id] })); onShowGroup?.(id) }}/>
-      </div>
+      </div></BoardPickerProvider>
     }
     const renderRow = (index: number, groupIndex: number) => {
         const group = listGroups[groupIndex], localIndex = index - offsets[groupIndex]
@@ -842,16 +847,12 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   return <LastContent key={authority + (hideGroupHeaders ? 'flat' : 'grouped')} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
-// A viewport update revisits retained indices. A new column render supplies
-// fresh handlers, selection and drag state even when the issue is unchanged.
-const PagedCard = memo(function PagedCard({ issue, row, page, renderCard }: {
-  issue: Issue
-  row: MyIssuesRowData
-  page: IssuePageBlock
-  renderCard: (issue: Issue, row: MyIssuesRowData, page: IssuePageBlock) => ReactNode
-}) {
-  return renderCard(issue, row, page)
-})
+function PagedCard(props: React.ComponentProps<typeof IssueBoardCard>) {
+  const latest = useLatestRef(props)
+  return useDepsSnapshot([props.issue, props.selected, props.dragging, props.dropBefore, ...props.properties], () =>
+    <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
+      onDragStart={() => latest.current.onDragStart()} onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)
+}
 
 /** Keeps the previous list during a reload until the result or authority changes. */
 function LastContent({ content, loading, epoch }: { content: ReactNode; loading: boolean; epoch: number }) {

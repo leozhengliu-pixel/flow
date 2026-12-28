@@ -353,8 +353,10 @@ replacement, both of which also remove omitted hidden labels.
   `labelIds`, other changes, or per-issue lists. Clear excludes both arrays.
   Nulls, blank IDs, repeats across or within arrays, and two additions to
   one single-choice group return 400.
-- Every issue must be editable and unarchived. Named labels must exist and
-  belong to the workspace, the issue's team or an ancestor team. Archived
+- You need edit access to every issue. An archived issue accepts a valid
+  choice only if its labels stay unchanged. Restore it in a separate request
+  before changing labels. Named labels must exist and belong to the
+  workspace, the issue's team or an ancestor team. Archived
   labels and labels in archived groups can be removed and otherwise stay
   attached. They cannot be added.
 - Omit versions to apply choices in commit order. To check the `labelIds`
@@ -391,6 +393,7 @@ Use only subscriber choices and optional version checks. Clear excludes both
 arrays. IDs must be known, nonblank and distinct across both arrays. A former
 member may stay or be removed, but cannot be newly subscribed. The same
 permissions and notification rules apply as for a replacement.
+An archived issue accepts a valid choice only if its subscribers stay unchanged.
 
 Each change applies to the locked issue. Existing subscribers keep their
 order and new subscribers follow in request order. Opposite choices follow

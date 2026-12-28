@@ -75,6 +75,21 @@ func queryWindowRoutesFixture(t *testing.T, repo *store.SQLiteStore) policyDiffe
 	return policyDifferentialFixture{scalePlatformFixture: f, probe: probe, principals: principals, public: public, testingT: t}
 }
 
+// The delayed reconcile from fixture joins holds the queue through client index release.
+func (f policyDifferentialFixture) routeWork(t *testing.T, source *store.SQLiteStore, resume func()) int {
+	t.Helper()
+	used := source.MetadataWorkUsedForTesting()
+	if resume != nil {
+		resume()
+	}
+	if used == 0 || source != f.repository {
+		return used
+	}
+	scaleWait(t, applicationReconcileQueue.TryLock)
+	defer applicationReconcileQueue.Unlock()
+	return source.MetadataWorkUsedForTesting()
+}
+
 func TestRoutesDifferential(t *testing.T) {
 	scaleOptions(t)
 	for _, repo := range scaleServerTestStores(t) {
@@ -218,8 +233,8 @@ func TestRoutesDifferential(t *testing.T) {
 				t.Fatal("P19 output was released before response encoding completed")
 			}
 			closeOutput()
-			if services[i].store.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("P19 route retained metadata output after response close")
+			if used := f.routeWork(t, writer.store, nil); used != 0 {
+				t.Fatalf("service %d retained %d bytes of metadata work after close", i, used)
 			}
 			return writer
 		}

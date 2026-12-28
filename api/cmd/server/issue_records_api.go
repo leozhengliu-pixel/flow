@@ -1002,6 +1002,9 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
+	if err == nil && pendingEmail {
+		s.queueNotificationEmails(query.Workspace)
+	}
 	if errors.Is(err, store.ErrIssueWriteShape) {
 		return false
 	}
@@ -1010,9 +1013,18 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	// Project the resolved labels once, including choices committed since admission.
 	if input.EditsLabels() && (err == nil || errors.Is(err, store.ErrIssueVersion)) {
+		if err == nil {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+			defer cancel()
+			r = r.WithContext(readCtx)
+		}
 		var readErr error
 		if plan.references, readErr = s.loadIssueReferenceProjection(r.Context(), query, updated); readErr != nil {
-			issueRecordsErrorFor(w, r, readErr)
+			if err == nil {
+				writeUnconfirmed(w, readErr)
+			} else {
+				issueRecordsErrorFor(w, r, readErr)
+			}
 			return true
 		}
 	}
@@ -1043,9 +1055,6 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	plan.references.apply(&updated, query)
 	respondMutation(w, err, http.StatusOK, updated)
-	if err == nil && pendingEmail {
-		s.queueNotificationEmails(query.Workspace)
-	}
 	return true
 }
 

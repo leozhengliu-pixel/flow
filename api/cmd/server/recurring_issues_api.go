@@ -245,9 +245,9 @@ func (s *server) createTeamRecurringIssue(w http.ResponseWriter, r *http.Request
 		}
 		created = issue
 		data.Issues = append(append([]domain.Issue{created}, children...), data.Issues...)
-		appendActivity(data, created.ID, "issue.created", data.Viewer, map[string]string{"stateId": created.State.ID, "state": created.State.Name, "recurrence": created.Recurrence})
+		appendActivity(data, created.ID, "issue.created", data.Viewer, map[string]string{"stateId": created.State.ID, "state": created.State.Name, "stateType": created.State.Type, "recurrence": created.Recurrence})
 		for _, child := range children {
-			appendActivity(data, child.ID, "issue.created", data.Viewer, map[string]string{"stateId": child.State.ID, "state": child.State.Name})
+			appendActivity(data, child.ID, "issue.created", data.Viewer, map[string]string{"stateId": child.State.ID, "state": child.State.Name, "stateType": child.State.Type})
 		}
 		return created.ID, nil
 	})

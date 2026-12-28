@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { lazyPage } from '@/lib/lazy-page'
 import { registerPdfViewerOpener, type PdfViewerRequest } from './pdf-bridge'
 
 // The viewer (and PDF.js behind it) is a separate chunk, fetched the first time a PDF is opened.
-const PdfViewerDialog = lazy(() => import('./pdf-viewer-dialog').then(module => ({ default: module.PdfViewerDialog })))
+const PdfViewerDialog = lazyPage(() => import('./pdf-viewer-dialog'), 'PdfViewerDialog', { emptyWhileLoading: true, loadingEscape: ({ onClose }) => onClose })
 
 /** Owns the open PDF viewer. File cards in editors open it through the bridge; closing returns focus to what held it. */
 export function PdfViewerHost({ insets }: { insets?: { left: number; right: number } }) {

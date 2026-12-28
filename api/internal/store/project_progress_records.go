@@ -123,7 +123,8 @@ func progressActivities(ctx context.Context, reader progressReader, workspace st
 				rows.Close()
 				return nil, err
 			}
-			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && activity.Metadata["estimateBefore"] == "" {
+			_, estimate := activity.Metadata["estimateBefore"]
+			if activity.Type != "issue.updated" || activity.Metadata["stateBeforeId"] == "" && !estimate {
 				continue
 			}
 			metadata := map[string]string{}
@@ -271,14 +272,16 @@ func rebuildProjectProgress(ctx context.Context, reader progressReader, workspac
 }
 
 type progressContribution struct {
-	id       string
-	day      time.Time
-	state    string
-	estimate float64
+	id          string
+	day         time.Time
+	state       string
+	estimate    float64
+	unestimated float64
 }
 
 func issueProgressContribution(issue domain.Issue, teamSettings map[string]domain.TeamSettings) progressContribution {
-	return progressContribution{id: issue.ID, day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unestimatedPoints(teamSettings, issue.Team.ID))}
+	unset := unestimatedPoints(teamSettings, issue.Team.ID)
+	return progressContribution{id: issue.ID, day: utcDay(issue.CreatedAt), state: issue.State.Type, estimate: issueEstimate(issue, unset), unestimated: unset}
 }
 
 func issueProgressCandidates(before, after []domain.Issue) map[string]*issueProgressChange {
@@ -319,16 +322,22 @@ func (change *issueProgressChange) contributionsEqual(settings map[string]domain
 	return slices.Equal(contributions(change.before), contributions(change.after))
 }
 
-func progressMembershipChangedBefore(before, after []domain.Issue, today time.Time) bool {
-	previous := make(map[string]time.Time, len(before))
+// A team move also changes past samples if an unset estimate has a different weight.
+func progressMembershipChangedBefore(before, after []domain.Issue, today time.Time, settings map[string]domain.TeamSettings) bool {
+	type membership struct {
+		day  time.Time
+		team string
+	}
+	previous := make(map[string]membership, len(before))
 	for _, issue := range before {
 		if day := utcDay(issue.CreatedAt); day.Before(today) {
-			previous[issue.ID] = day
+			previous[issue.ID] = membership{day, issue.Team.ID}
 		}
 	}
 	for _, issue := range after {
 		if day := utcDay(issue.CreatedAt); day.Before(today) {
-			if !day.Equal(previous[issue.ID]) {
+			old := previous[issue.ID]
+			if !day.Equal(old.day) || old.team != issue.Team.ID && unestimatedPoints(settings, old.team) != unestimatedPoints(settings, issue.Team.ID) {
 				return true
 			}
 			delete(previous, issue.ID)
@@ -414,7 +423,7 @@ func updateProjectProgress(ctx context.Context, reader progressReader, workspace
 		}
 	}
 	today := utcDay(now)
-	if len(project.ProgressHistory) > 0 && project.ProgressHistory[0].Date.Before(today) && progressMembershipChangedBefore(before, after, today) {
+	if len(project.ProgressHistory) > 0 && project.ProgressHistory[0].Date.Before(today) && progressMembershipChangedBefore(before, after, today, data.TeamSettings) {
 		return rebuildProjectProgress(ctx, reader, workspace, data, project, states, now)
 	}
 	if project.ProgressHistoryCompact || progressCompactionEnabled(reader) {

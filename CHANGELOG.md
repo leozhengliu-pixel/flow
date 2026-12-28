@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
 - Issue lists keep subscriber changes from newer summaries. Flow checks the saved issue when a label or subscriber reply times out or arrives incomplete.
 - Issue menus and bulk edits can add or remove subscribers while keeping teammates’ concurrent choices.
@@ -16,19 +17,32 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Reordering cards within a board column updates only their order.
 - Issue label pickers show pending choices and apply a shared change to selected issues together.
 - Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.
-- Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
+- Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
+- Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
+- The issue title stays in the editor when a save fails, so Retry shows the text it will save.
+- Opening an issue from a paged list keeps the workspace directory ready for Projects.
+- Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
+- Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
+- Cleared project and initiative comments and updates stay empty after reload.
+- Cycle progress shows a notice when the chart covers only 10,000 issues.
+- Cycle charts filtered by release count only cycle members toward the issue limit.
+- Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
+- Project progress history distinguishes an unset estimate from zero and follows each team's inherited setting for counting unestimated issues.
+- Bulk actions, agent chat, the release editor and the PDF viewer appear as soon as their code loads.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Issue counts and their drill-down lists follow live changes to issues.
-- Printing uses Light colors and restores the selected theme afterward.
+- Insights combines edits during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
+- Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.
 - Replies in an existing Agent chat keep the unsent text of a new chat.
 - Commands opened from New issue return to the draft and its previous control when closed.
+- A new issue opened from a customer dialog takes focus above the customer draft.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Agent Undo and Restore report a conflict when team settings would change the requested estimate or cycle.
+- Issue boards, lists, and details show current label, project, status, and assignee names as they change.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.
@@ -36,6 +50,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.
 - Start dates in project update previews use the full space beside the label.
 - Printing an issue from its page or Inbox and printing a project overview or activity feed use the full page without the navigation sidebar.
+- Escape cancels the command menu while it loads.
 - The command menu focuses its search field when opened over another dialog and returns focus on dismissal.
 - The chat message field keeps focus and stays read-only while a reply is running.
 - Unsent chat text stays with the person and workspace that wrote it.

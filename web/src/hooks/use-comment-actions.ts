@@ -13,7 +13,7 @@ export function useCommentActions(issueId: string | undefined, commentKey: strin
   useEffect(() => {
     let active: AbortController | undefined
     const load = async () => {
-      if (!issueId) return
+      if (!issueId || !commentKey) return
       active?.abort()
       const controller = new AbortController()
       active = controller

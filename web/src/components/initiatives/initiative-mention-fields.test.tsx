@@ -5,7 +5,7 @@ import { beginSessionFlush } from '@/lib/session-cache-registry'
 import { announceSessionChange } from '@/lib/local-store-db'
 import { clearComposerDraft, writeComposerDraft } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
-import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves } from '@/lib/draft-autosave'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -64,6 +64,43 @@ describe('initiative activity composer', () => {
   const next = update('next', 'Elsewhere', '2026-10-01')
   const activity = (drafts: typeof first[], onCreateUpdate = vi.fn()) =>
     <MentionShell data={data}><InitiativeActivity {...activityProps({ data, drafts, onCreateUpdate })}/></MentionShell>
+
+  it.for(['comment', 'initiative_update'] as const)('clears the saved %s on pagehide and reopens empty', (type, { onTestFinished }) => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange() })
+    writeComposerDraft({ ...first, type, userId: viewer.id }, data.workspace.id)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update') as HTMLElement & { editor: Editor }
+    const page = render(activity([{ ...first, type }]))
+    expect(field()).toHaveTextContent(first.body)
+    act(() => { field().editor.commands.clearContent() })
+    expect(screen.getByRole('button', { name: type === 'comment' ? 'Comment' : 'Post update' })).toBeDisabled()
+    expect(api.deleteDraft).not.toHaveBeenCalled()
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    expect(api.deleteDraft).toHaveBeenCalledExactlyOnceWith(first.id, expect.any(String), first.updatedAt, true)
+    page.unmount()
+    resetDraftAutosaves()
+    render(activity([]))
+    if (type === 'comment') fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    expect(field()).toHaveTextContent(/^$/)
+  })
+
+  it.for(['comment', 'initiative_update'])('clears the %s after its first save answers', async (type, { onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    let finish!: () => void
+    api.createDraft.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...first, type }) }))
+    render(activity([]))
+    if (type === 'comment') fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    const field = screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update') as HTMLElement & { editor: Editor }
+    act(() => { field.editor.commands.setContent('<p>First</p>') })
+    await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY))
+    expect(api.createDraft).toHaveBeenCalledOnce()
+    act(() => { field.editor.commands.clearContent() })
+    await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY))
+    expect(api.deleteDraft).not.toHaveBeenCalled()
+    await act(async () => { finish() })
+    expect(api.deleteDraft).toHaveBeenCalledExactlyOnceWith(first.id, expect.any(String), first.updatedAt)
+  })
 
   it('keeps the composer intact while editing a published update', async () => {
     const props = activityProps({ drafts: [first], initiativeUpdates: [{ id: 'published', body: 'Old', health: 'onTrack', createdAt: '2026-10-01', user: viewer }] })

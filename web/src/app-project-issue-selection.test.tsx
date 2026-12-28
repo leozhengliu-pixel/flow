@@ -171,10 +171,13 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
       if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
       if (mode.startsWith('large')) return Response.json({ items: pages.map(row => ({ ...row, isSummary: true })), hasMore: false })
       if (mode === 'hundred') return Response.json({ items: pages, hasMore: false })
-      const index = Number(searchParams.get('cursor'))
+      // A cursor still points past the same issue after a preceding row is removed.
+      const cursor = Number(searchParams.get('cursor'))
+      const index = pages.findIndex(row => row.number > cursor)
+      if (index < 0) return Response.json({ items: [], hasMore: false })
       if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
       return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
-        hasMore: index < issues.length - 1, nextCursor: index < issues.length - 1 ? String(index + 1) : undefined })
+        hasMore: index < pages.length - 1, nextCursor: index < pages.length - 1 ? String(pages[index].number) : undefined })
     }
     const issue = issues.find(row => path === records + '/' + row.id)
     if (issue && init.method === 'PATCH') {
@@ -1137,6 +1140,36 @@ it.each([
 })
 
 const separate = () => Response.json({ error: 'Separate edits', code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 })
+it('checks the missing subscriber result while keeping queued label choices on both rows', async () => {
+  const gate = deferred()
+  const { issues, reply, batches, patches } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  reply.mockImplementationOnce(async () => {
+    await gate.promise
+    for (const row of issues.slice(0, 2)) {
+      row.subscriberIds = [viewer.id, teammate.id]
+      row.version++
+    }
+    return Response.json([issues[0]])
+  })
+  await selectRow(1)
+  await selectRow(2)
+  const requests = vi.spyOn(globalThis, 'fetch')
+  fireEvent.click(screen.getByText('Subscribe'))
+  await pick('A')
+  await pick('A')
+  expect(batches).toHaveLength(1)
+  gate.release()
+  await flush()
+  expect(reply.mock.calls.map(([, input]) => input)).toEqual([{ addedSubscriberIds: [teammate.id] }, add('A'), remove('A')])
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
+  const filters = requests.mock.calls.map(([url]) => new URL(String(url), location.origin).searchParams.get('filter'))
+  expect(filters.some(filter => filter && JSON.parse(filter).field === 'id' && JSON.parse(filter).values.join() === 'row-2')).toBe(true)
+  expect(screen.getByText('1 selected')).toBeVisible()
+  await pick('B')
+  expect(patches).toEqual([{ id: 'row-2', change: add('B') }])
+})
+
 it.each([['row-1', true], ['row-2', false]] as const)('keeps only %s selected after its first pick fails (failure first=%s)', async (failed, first) => {
   const gate = deferred()
   const { issues, reply, batches, patches } = await openProject()
