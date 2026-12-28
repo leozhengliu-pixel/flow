@@ -195,11 +195,18 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     Object.assign(disk.db, {
       pendingEdits: async () => [...edits],
       appendEdit: async (edit: OutboxEdit) => { edits.push(edit); return true },
-      markEditSent: async (id: string) => edits.find(edit => edit.id === id),
+      markEditSent: async (id: string) => {
+        const edit = edits.find(edit => edit.id === id)
+        if (!edit) return
+        const previous = { ...edit }
+        edit.sent = true
+        return previous
+      },
       settleEdit: async (edit: OutboxEdit, outcome: OutboxOutcome) => {
-        if (!edits.includes(edit)) return false
+        const index = edits.findIndex(item => item.id === edit.id)
+        if (index < 0) return false
         outcomes.set(edit.id, outcome)
-        edits.splice(edits.indexOf(edit), 1)
+        edits.splice(index, 1)
         return true
       },
       editOutcome: async (id: string) => outcomes.get(id),
@@ -1193,18 +1200,20 @@ it('keeps a late issue edit out of a paged list after switching workspaces', asy
   expect(stores.mock.lastCall?.[0]).toMatchObject({ workspace: { id: 'other-id' }, issueCollectionPaged: true, issues: [] })
 })
 
-async function labelList(mode: 'reload' | 'drag' | 'rollback' | 'close' | 'unsupported') {
+async function labelList(mode: 'limited' | 'lost' | 'replay' | 'reload' | 'drag' | 'rollback' | 'close' | 'unsupported') {
   const board = mode === 'drag' || mode === 'reload'
-  const durable = mode === 'reload' || mode === 'close' || mode === 'unsupported'
+  const durable = mode !== 'drag' && mode !== 'rollback'
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const pending: OutboxEdit[] = [], writes: { id: string; input: IssueUpdateInput; key: string | null }[] = []
   const rows: Issue[] = []
   let data!: BootstrapData, offline = false
-  await openPage({ page: board ? 'board' : 'list', local: true, inbox: 'none' }, {
+  const probe: Probe = {
     ...(durable && { pending, batches: [] }),
     setupLabels(issues, workspace) {
       data = workspace
+      if (mode === 'replay') pending.push({ id: 'sent', issueId: issues[0].id, input: { addedLabelIds: ['Apricot'] },
+        createdAt: Date.now() - 7200000, editor: 'previous', order: 1, bytes: 300, sent: true })
       if (mode === 'reload') pending.push({ id: 'retained', issueId: issues[0].id, input: { addedLabelIds: ['Berry'] },
         createdAt: Date.now() - 7200000, editor: 'previous', order: 1, bytes: 300 })
       rows.push(...issues)
@@ -1221,7 +1230,9 @@ async function labelList(mode: 'reload' | 'drag' | 'rollback' | 'close' | 'unsup
       writes.push({ id, input, key })
       if ((!durable || mode === 'reload') && writes.length === 1) await gate
       if (offline) throw new TypeError('Failed to fetch')
-      if (mode === 'unsupported' && input.addedLabelIds) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
+      if (mode === 'limited' && writes.length === 1) return Response.json({}, { status: 429 })
+      if (mode === 'lost' && writes.length === 1) throw new TypeError('Failed to fetch')
+      if (['lost', 'replay', 'unsupported', 'limited'].includes(mode) && input.addedLabelIds) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
       if (mode === 'rollback' && input.stateId) return Response.json({ error: 'Invalid' }, { status: 400 })
       const row = rows.find(item => item.id === id)!
       const ids = new Set(row.labels.map(item => item.id))
@@ -1236,8 +1247,9 @@ async function labelList(mode: 'reload' | 'drag' | 'rollback' | 'close' | 'unsup
       row.version++
       return Response.json(row)
     },
-  })
-  return { release, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
+  }
+  await openPage({ page: board ? 'board' : 'list', local: true, inbox: 'none' }, probe)
+  return { probe, release, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
 }
 
 it.each(['drag', 'reload'] as const)('removes the preceding queued label on a second board drop into No label (%s)', async mode => {
@@ -1304,10 +1316,24 @@ it('stores both offline label choices before tab close and replays in order', as
   } finally { tab.close() }
 })
 
-it('settles an unsupported durable choice and saves another issue status', async () => {
-  const { rows, pending, writes } = await labelList('unsupported')
+it.each(['lost', 'replay'] as const)('reads back an unsupported label choice after a lost reply (%s)', async mode => {
+  const error = vi.spyOn(toast, 'error')
+  const { writes, probe } = await labelList(mode)
+  if (mode === 'lost') await toggleApricot()
+  probe.refreshSignal = undefined
+  await advance(14000)
+  expect(writes.length).toBe(mode === 'lost' ? 5 : 4)
+  expect(writes[0].key).toBeTruthy()
+  expect(new Set(writes.map(w => w.key))).toEqual(new Set([mode === 'lost' ? writes[0].key : 'sent']))
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
+  expect(probe.refreshSignal).toBeDefined()
+})
+
+it.each(['unsupported', 'limited'] as const)('settles an unsupported durable choice and saves another issue status (%s)', async mode => {
+  const { rows, pending, writes } = await labelList(mode)
   const error = vi.spyOn(toast, 'error')
   await toggleApricot()
+  if (mode === 'limited') await advance(2000)
   fireEvent.click(issueRow(2).querySelector('[data-property="status"]')!)
   await pickOption('In progress')
   expect(rows[1].state.id).toBe(started.id)
@@ -1315,9 +1341,10 @@ it('settles an unsupported durable choice and saves another issue status', async
   await advance(12000)
   expect(pending).toEqual([])
   const attempts = writes.filter(w => w.id === rows[0].id)
-  expect(attempts).toHaveLength(4)
+  expect(attempts).toHaveLength(mode === 'limited' ? 5 : 4)
   expect(attempts[0].key).toBeTruthy()
   expect(new Set(attempts.map(w => w.key)).size).toBe(1)
   expect(error).toHaveBeenCalledOnce()
+  expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
 })

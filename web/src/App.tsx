@@ -2513,7 +2513,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
     onStoreOwner: localStoreShadow.owner,
-    onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
+    onReplayError: (error, id) => {
+      if (error.code === "write_unconfirmed" && localRealtimeScope) {
+        toast.error(translateTitle("The server could not confirm this change. It may have been saved."));
+        refreshAfterConfirmedWrite(() => refreshIssuesById(localRealtimeScope.workspaceKey, [id], currentReadSession()));
+      } else toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue'));
+    },
     onPendingEdits: setPendingEdits,
     issueId: selectedIssue?.id,
     route: location.pathname,

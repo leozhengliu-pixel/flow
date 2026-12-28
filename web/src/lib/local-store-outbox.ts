@@ -64,7 +64,7 @@ registerSessionFlusher(async (signal, editorsDone, deadline) => {
   }))
 }, 'outbox')
 
-export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError) => void, showPending: (view?: LocalOutboxView) => void) {
+export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError, issueId: string) => void, showPending: (view?: LocalOutboxView) => void) {
   const name = localStoreOwnerName(scope)
   const tab = createLocalOutbox(scope, { changed, rejected, showPending })
   tabs.set(name, tab)
@@ -79,7 +79,7 @@ export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, 
 
 function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   changed: () => void
-  rejected: (error: ApiError) => void
+  rejected: (error: ApiError, issueId: string) => void
   showPending: (view?: LocalOutboxView) => void
 }) {
   const { viewerId, workspaceId, workspaceKey } = scope
@@ -196,7 +196,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     return { issue, rebaseVersion }
   }
 
-  const retries = new Map<string, { count: number; after: number }>()
+  const retries = new Map<string, { count: number; after: number; uncertain: boolean }>()
   // signal stops the next send, sending also cancels the outstanding one.
   async function flush(signal: AbortSignal, sending = signal, checkViewer?: () => Promise<boolean>) {
     let db = await open()
@@ -228,14 +228,24 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
           outcome = { ok: true, rebaseVersion }
         } catch (error) {
           if (sending.aborted || !valid()) return
-          if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
+          // A replay may have reached a compatible server before this refusal.
+          const uncertain = retry?.uncertain ?? Boolean(edit.sent)
+          if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) {
+            const refused = error instanceof ApiError && (error.status === 429 || error.status === 503 &&
+              (error.code === 'access_changed' || error.code === 'authorization_busy'))
+            if (isLabelChoice(edit.input)) retries.set(id, { count: retry?.count ?? 0, after: 0, uncertain: uncertain || !refused })
+            throw error
+          }
           saved = false
-          if (unsupportedChoice(error, edit.input) && (retry?.count ?? 0) < 3) {
-            retries.set(id, { count: (retry?.count ?? 0) + 1, after: Date.now() + 1500 })
+          const unsupported = unsupportedChoice(error, edit.input)
+          if (unsupported && (retry?.count ?? 0) < 3) {
+            retries.set(id, { count: (retry?.count ?? 0) + 1, after: Date.now() + 1500, uncertain })
             deferred.add(issueId)
             continue
           }
-          outcome = { ok: false, status: error.status, code: error.code, message: error.message }
+          outcome = unsupported && uncertain
+            ? { ok: false, status: 503, code: 'write_unconfirmed', message: error.message }
+            : { ok: false, status: error.status, code: error.code, message: error.message }
         }
         if (sending.aborted || !valid()) return
         retries.delete(id)
@@ -250,7 +260,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         if (await db.settleEdit(edit, outcome) && listeners) {
           if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(listeners.changed)
           if (!outcome.ok && !waits.has(edit.id)) {
-            listeners.rejected(new ApiError(outcome.message, outcome.status, outcome.code))
+            listeners.rejected(new ApiError(outcome.message, outcome.status, outcome.code), issueId)
           }
           bus?.post({ type: 'settled', id: edit.id })
           void acknowledge(edit.id)
