@@ -1,5 +1,6 @@
 import type { ProjectMutationInput } from '@/components/projects-page/projects-page'
 import type { BootstrapData, Project } from '@/types/flow'
+import { isOlderTimestamp } from './updated-at'
 import { registerSessionCacheClearer } from './session-cache-registry'
 
 const header = 'X-Flow-Journal-Head'
@@ -179,6 +180,7 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
         const { [proofKey]: _, ...rest } = current as Stamped
         return { ...rest, summary: incoming.summary }
       }
+      if (isOlderTimestamp(incoming.updatedAt, current.updatedAt)) return current
       const latest = state.writes.get(id)
       if (typeof incoming.summary !== 'string' || !summaryOnly && (latest ? latest !== accepted && latest.delivered > started : state.retiredThrough > started)) {
         const next: Stamped = { ...incoming, summary: current.summary }

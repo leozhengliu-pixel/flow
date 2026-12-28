@@ -187,7 +187,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, updatedProject } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, updatedMilestone, updatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -5002,7 +5002,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 ? {
                     ...project,
                     milestones: (project.milestones ?? []).map((item) =>
-                      item.id === milestoneId ? milestone : item,
+                      item.id === milestoneId ? updatedMilestone(item, milestone) : item,
                     ),
                   }
                 : project,

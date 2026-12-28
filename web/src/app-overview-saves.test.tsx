@@ -38,7 +38,7 @@ async function openField(label: string) {
   const createdAt = '2026-11-01T10:00:00Z'
   data.projects[0] = { ...data.projects[0], createdAt, updatedAt: createdAt, comments: [], descriptionRevisions: [] }
   data.initiatives[0] = { ...data.initiatives[0], createdAt, updatedAt: createdAt, descriptionHistory: [],
-    notificationRules: { descriptionChanges: false, newUpdate: false, replies: false },
+    notificationRules: { descriptionChanges: false, newUpdate: false, allProjectUpdates: false },
     updateSchedule: { cadence: 'none', weekday: 1, timeRange: '' } }
   const project = data.projects[0]
   const parent = initiative ? data.initiatives[0] : project
@@ -90,7 +90,7 @@ async function openField(label: string) {
     const entity = milestone ? { ...project, milestones: [changed], updatedAt } : changed
     const event = { id: '10', type: initiative ? 'initiative.updated' : 'project.updated', actorId: teammate.id,
       aggregateId: parent.id, createdAt: updatedAt, payload: { entity } }
-    stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn())
+    stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>())
     await waitFor(() => expect(read()).toBe('Teammate'))
   }
   return { save, read, error, remote, saves }
