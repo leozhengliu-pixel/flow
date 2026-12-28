@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -26,6 +27,11 @@ type insightState struct {
 
 // QueryInsightCounts returns nil when the caller should use list pages.
 func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery, slice, segment string, hideRow, hideColumn bool) (json.RawMessage, error) {
+	owner := DeliveryWorkspaceID(ctx)
+	if owner == "" || q.Access != nil && q.Access.WorkspaceID != "" && q.Access.WorkspaceID != owner ||
+		issueRecordSQLSnapshot(ctx) && !s.pinnedIssueViewer(ctx, q.Workspace, owner) {
+		return nil, ErrAuthForbidden
+	}
 	// Use the page planner even on a declined read. A selective label
 	// can supply the row source before the predicate budget is applied.
 	fallback := func() (json.RawMessage, error) {
@@ -45,16 +51,7 @@ func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery
 	defer release()
 	// Share the same reader for the label probe, counts and state names.
 	// The request owns a pinned reader. Otherwise this call owns the snapshot.
-	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
-		id := binding.stamp.workspaceID
-		if q.Access != nil && q.Access.WorkspaceID != "" {
-			id = q.Access.WorkspaceID
-		}
-		if !s.pinnedIssueViewer(ctx, q.Workspace, id) {
-			_, _, err := issueRecordWhere(s.dialect, q)
-			return nil, err
-		}
-	} else if tx, held := heldWorkspaceReader(ctx, s, q.Workspace); held {
+	if tx, held := heldWorkspaceReader(ctx, s, q.Workspace); held {
 		if tx.dialect != "sqlite" && !tx.repeatableRead {
 			return fallback()
 		}
@@ -65,6 +62,9 @@ func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery
 		}
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
+	}
+	if id, err := s.WorkspaceIDForKey(ctx, q.Workspace); err != nil || id != owner {
+		return nil, cmp.Or(err, ErrAuthForbidden)
 	}
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, err

@@ -140,6 +140,68 @@ func TestInsightCountOrdinary(t *testing.T) {
 	}
 }
 
+func TestInsightCountWorkspaceRename(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		checkInsightDriver(t, driver, repo)
+		f := resourceAccessScaleFixture(t, repo)
+		key := normalizeWorkspaceKey(idgen.New("first-"))
+		create := func(name string) domain.Bootstrap {
+			data := authRequest[domain.Bootstrap](t, f.admin, "POST", f.host.URL+"/api/workspaces", map[string]any{"urlKey": key, "name": name, "tutorial": false}, "", 201)
+			f.resources.workspaces = append(f.resources.workspaces, data.Workspace.URLKey)
+			return data
+		}
+		index := len(f.resources.workspaces)
+		original := create("Original")
+		const path = insightGroups + "&slice=priority&segment=none"
+		dev := &server{store: repo, authDisabled: true}
+		admit := func(s *server) *http.Request {
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, f.data.Viewer)
+			r := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+			r.Header.Set("X-Workspace-Key", key)
+			data, q, err := s.issueRecordsQuery(r)
+			if err != nil || data.Workspace.ID != original.Workspace.ID || (q.Access == nil) != s.authDisabled {
+				t.Fatalf("original scope: %v, access %+v", err, q.Access)
+			}
+			return r
+		}
+		admin, development := admit(f.service), admit(dev)
+		moved := authRequest[domain.Bootstrap](t, f.admin, "PATCH", f.host.URL+"/api/workspaces/"+key, map[string]string{"urlKey": normalizeWorkspaceKey(idgen.New("next-")), "name": "Moved"}, key, 200)
+		f.resources.workspaces[index] = moved.Workspace.URLKey
+		check := func(s *server, r *http.Request) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			s.listIssueRecordGroups(w, r)
+			if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "insightCountsV1") {
+				t.Errorf("changed workspace: status %d", w.Code)
+			}
+		}
+		check(f.service, admin)
+		check(dev, development)
+		next := create("Replacement")
+		if next.Workspace.ID == original.Workspace.ID || next.Workspace.URLKey != key {
+			t.Fatal("expected a different workspace at the original address")
+		}
+		now := time.Now().UTC()
+		item := domain.Issue{ID: "replacement", Identifier: next.Teams[0].Key + "-1", Number: 1, Title: "Current", Team: next.Teams[0], Creator: f.data.Viewer, State: next.States[0], Priority: 2, CreatedAt: now, UpdatedAt: now, Version: 1}
+		if err := repo.ImportIssues(t.Context(), key, []domain.Issue{item}); err != nil {
+			t.Fatal(err)
+		}
+		got := decodeRecorder[insightReply](t, resourceAccessScaleRead(t, f, f.admin, "", "GET", path, key), 200)
+		if !got.Complete || got.IssueCount != 1 {
+			t.Fatalf("fresh read: %+v", got)
+		}
+		for s, r := range map[*server]*http.Request{f.service: admin, dev: development} {
+			check(s, r)
+			read, err := repo.BeginIssueReadSnapshot(r.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(s, r.WithContext(read.Context()))
+			read.Close()
+		}
+	}
+}
+
 func checkInsightDriver(t *testing.T, driver string, repo *store.SQLiteStore) {
 	t.Helper()
 	if driver == "postgresql" {
@@ -525,7 +587,7 @@ func TestInsightCountCost(t *testing.T) {
 				cancel()
 			}
 		})
-		if _, err := repo.QueryInsightCounts(ctx, store.IssueRecordQuery{Workspace: key}, "status", "priority", false, false); err == nil || ctx.Err() == nil || repo.MetadataWorkUsedForTesting() != before {
+		if _, err := repo.QueryInsightCounts(store.WithDeliveryWorkspace(ctx, f.data.Workspace.ID), store.IssueRecordQuery{Workspace: key}, "status", "priority", false, false); err == nil || ctx.Err() == nil || repo.MetadataWorkUsedForTesting() != before {
 			t.Fatalf("canceled read: %v, work=%d", err, repo.MetadataWorkUsedForTesting())
 		}
 	}

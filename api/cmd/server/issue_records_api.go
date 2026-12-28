@@ -532,7 +532,7 @@ func (s *server) listInsightCounts(w http.ResponseWriter, r *http.Request, q sto
 }
 
 func (s *server) listIssueRecordGroups(w http.ResponseWriter, r *http.Request) {
-	_, query, err := s.issueRecordsQuery(r)
+	data, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
@@ -540,7 +540,7 @@ func (s *server) listIssueRecordGroups(w http.ResponseWriter, r *http.Request) {
 	query.Nested = r.URL.Query().Get("nested") == "true"
 	aggregate := r.URL.Query().Get("aggregate")
 	if slices.Contains(r.URL.Query()["aggregate"], "insightCountsV1") {
-		s.listInsightCounts(w, r, query)
+		s.listInsightCounts(w, r.WithContext(store.WithDeliveryWorkspace(r.Context(), data.Workspace.ID)), query)
 		return
 	}
 	if aggregate != "" && aggregate != "estimatePoints" {

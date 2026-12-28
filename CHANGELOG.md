@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights checks the workspace identity before counting issues after a workspace address change.
 - Insights applies the same filter limit as the issue list when a label narrows the search.
 - Insights keeps table sorting while loading the issues behind a bar.
 - Insights combines edits, revisions and rolling filter updates into one refresh at a time.
