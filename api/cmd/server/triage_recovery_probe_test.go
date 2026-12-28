@@ -39,6 +39,72 @@ func TestTriageRecoveryProbe(t *testing.T) {
 	if err := json.Unmarshal(data, &job); err != nil || job.Subject != "recovery-20000" || job.RecoveryTeamID != f.teams[4].ID || !job.FirstOnly {
 		t.Fatalf("late job %q for %q: %v", job.Subject, job.RecoveryTeamID, err)
 	}
+	if f.db.driver == "mysql" {
+		checkMySQLRecoveryBoundaries(t, f)
+	}
+}
+
+func checkMySQLRecoveryBoundaries(t *testing.T, f recoveryFixture) {
+	t.Helper()
+	key := f.ws.URLKey
+	if _, err := f.db.Exec("DELETE FROM issue_attribute_records WHERE workspace_key=? AND issue_id='recovery-20000'", key); err != nil {
+		t.Fatal(err)
+	}
+	var other int
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM issue_attribute_records WHERE workspace_key=? AND field='dueDate'", key).Scan(&other); err != nil || other != 20_000 {
+		t.Fatalf("other attributes=%d: %v", other, err)
+	}
+	rec := recoveryRecorder(t)
+	for _, tc := range []struct{ pending, heuristic int }{
+		{0, 0}, {63, 0}, {64, 0}, {65, 0}, {0, 63}, {0, 64}, {0, 65}, {32, 33},
+	} {
+		t.Run(fmt.Sprintf("pending=%d/heuristic=%d", tc.pending, tc.heuristic), func(t *testing.T) {
+			if _, err := f.db.Exec("DELETE FROM issue_attribute_records WHERE workspace_key=? AND field LIKE 'triage%'", key); err != nil {
+				t.Fatal(err)
+			}
+			offset := 0
+			for prefix, n := range map[string]int{"triagePending:": tc.pending, "triageHeuristic:": tc.heuristic} {
+				if n == 0 {
+					continue
+				}
+				result, err := f.db.Exec(`INSERT INTO issue_attribute_records(workspace_key,issue_id,field,value)
+					SELECT workspace_key,issue_id,?,? FROM issue_attribute_records
+					WHERE workspace_key=? AND field='dueDate' ORDER BY issue_id LIMIT ? OFFSET ?`,
+					prefix+f.teams[0].ID, f.at.Format("2006-01-02T15:04:05.000000000Z"), key, n, offset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := result.RowsAffected(); err != nil || got != int64(n) {
+					t.Fatalf("%s rows=%d want %d: %v", prefix, got, n, err)
+				}
+				offset += n
+			}
+			m := f.sweep(t, rec, 5, false, true)
+			entries := tc.pending + tc.heuristic
+			pages, count := 0, 0
+			if entries >= 64 {
+				pages, count = 2, 64
+			}
+			if m.counts["probe"] != 1 || m.counts["page"] != pages || m.probeEntries != count {
+				t.Fatalf("statements=%v probe entries=%d", m.counts, m.probeEntries)
+			}
+			checkMySQLRecoveryVisits(t, f.db, m, min(entries, 64))
+		})
+	}
+}
+
+func checkMySQLRecoveryVisits(t *testing.T, db scaleDB, m recoverySample, want int) {
+	t.Helper()
+	var plan string
+	if err := db.QueryRow("EXPLAIN ANALYZE "+m.probeSQL, m.probeArgs...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	const index = "issue_attributes_value_idx"
+	_, scan, ok := strings.Cut(plan, index)
+	line, _, _ := strings.Cut(scan, "\n")
+	if !ok || strings.Contains(scan, index) || !strings.Contains(line, fmt.Sprintf(" rows=%d loops=1)", want)) {
+		t.Fatalf("expected one scan of %d index entries: %s", want, plan)
+	}
 }
 
 // Replay the captured probe outside measurement. Check the scan below the
@@ -68,16 +134,7 @@ func checkRecoveryVisits(t *testing.T, db scaleDB, m recoverySample) {
 			}
 		}
 	case "mysql":
-		var plan string
-		if err := db.QueryRow("EXPLAIN ANALYZE "+m.probeSQL, m.probeArgs...).Scan(&plan); err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(plan, "\n") {
-			if strings.Contains(line, "issue_attributes_value_idx") && strings.Contains(line, " rows=64 loops=1)") {
-				return
-			}
-		}
-		t.Fatalf("expected 64 index entries: %s", plan)
+		checkMySQLRecoveryVisits(t, db, m, 64)
 	case "postgres":
 		var raw []byte
 		if err := db.QueryRow("EXPLAIN (ANALYZE, FORMAT JSON) "+m.probeSQL, m.probeArgs...).Scan(&raw); err != nil {
