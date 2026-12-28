@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,7 +15,7 @@ const dialogs = vi.hoisted(() => ({ confirmAction: vi.fn() }))
 vi.mock('@/components/ui/action-dialog-service', async importOriginal => ({ ...(await importOriginal<typeof import('@/components/ui/action-dialog-service')>()), ...dialogs }))
 
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
-import { Shell } from './mention-field-shell'
+import { EditorShell as Shell } from './mention-field-shell'
 import { stubEditorDom } from './mention-field-test-kit'
 import { ProjectTemplateSettings } from './project-template-settings'
 
@@ -29,7 +30,7 @@ function fixture(templates: ProjectTemplate[] = []) {
 }
 
 function settings(data: BootstrapData, mode?: 'new' | 'edit', templateId?: string, onReload = async () => {}) {
-  return <Shell data={data}><ProjectTemplateSettings data={data} mode={mode} templateId={templateId} onCreate={noop} onOpen={noop} onDuplicate={noop} onNavigateList={noop} onReload={onReload}/></Shell>
+  return <Shell data={data}><Link to="/other">Leave editor</Link><ProjectTemplateSettings data={data} mode={mode} templateId={templateId} onCreate={noop} onOpen={noop} onDuplicate={noop} onNavigateList={noop} onReload={onReload}/></Shell>
 }
 
 beforeEach(() => {
@@ -45,6 +46,17 @@ beforeEach(() => {
 })
 
 describe('project template editor', () => {
+  it('keeps an edited template when route navigation is canceled', async () => {
+    const user = userEvent.setup()
+    dialogs.confirmAction.mockResolvedValue(false)
+    render(settings(fixture(), 'new'))
+    const name = screen.getByPlaceholderText('Add a descriptive name…')
+    await user.type(name, 'Example')
+    await user.click(screen.getByText('Leave editor'))
+    expect(dialogs.confirmAction).toHaveBeenCalledOnce()
+    expect(name).toHaveValue('Example')
+  })
+
   it('lays out the template like the reference editor: name, project card, property pills, milestones and footer', async () => {
     render(settings(fixture(), 'new'))
     expect(screen.getByRole('heading', { name: 'New project template' })).toBeInTheDocument()

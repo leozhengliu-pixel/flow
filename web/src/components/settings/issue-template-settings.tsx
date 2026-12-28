@@ -3,6 +3,7 @@
  * "Choose issue template type" dialog and the full-page template editor shared by workspace and
  * team templates (standard and form templates, default properties, sub-issues).
  */
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
@@ -486,9 +487,12 @@ export function IssueTemplateEditor({
   const isTeamTemplate = Boolean(scopeTeamId) || Boolean(template && template.scope !== "workspace");
   const ownerTeamId = scopeTeamId ?? (isTeamTemplate ? template?.teamId : undefined);
 
+  const confirmDiscard = () => confirmTemplateAction({ title: t("Discard changes?"), description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), cancelLabel: t("Cancel") });
+  const allowNavigation = useUnsavedNavigation(dirty, confirmDiscard);
+  const finish = () => { allowNavigation(); onClose(); };
   const close = async () => {
-    if (dirty && !(await confirmTemplateAction({ title: t("Discard changes?"), description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), cancelLabel: t("Cancel") }))) return;
-    onClose();
+    if (dirty && !(await confirmDiscard())) return;
+    finish();
   };
   const nameRef = useRef<HTMLInputElement>(null);
   const save = async () => {
@@ -523,7 +527,7 @@ export function IssueTemplateEditor({
       } else if (ownerTeamId) await createIssueTemplate(ownerTeamId, input);
       else await createWorkspaceIssueTemplate(input);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -536,7 +540,7 @@ export function IssueTemplateEditor({
       if (isTeamTemplate && ownerTeamId) await deleteIssueTemplate(ownerTeamId, template.id);
       else await deleteWorkspaceIssueTemplate(template.id);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -550,6 +554,7 @@ export function IssueTemplateEditor({
   useEffect(() => {
     if (state.type !== "standard") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="dialog"]'))) return;
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         setComposerOpen(true);
