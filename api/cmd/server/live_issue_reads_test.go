@@ -131,7 +131,29 @@ func liveIssueSQL(q string) string {
 	return "other"
 }
 
-func measureLiveIssuePage(t *testing.T, f scalePlatformFixture, db scaleDB, rec *telemetry.Recorder, page liveIssuePage, runs int) map[string]int {
+func serveLiveIssuePage(t *testing.T, f scalePlatformFixture, page liveIssuePage, ctx context.Context) time.Duration {
+	t.Helper()
+	size := len(page.change.Records)
+	r := scaleSmallReadRequest(f, "/api/sync/changes?surface=projects-page&limit=1&after="+page.after)
+	r = r.WithContext(ctx)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	wall := time.Since(start)
+	got := decodeRecorder[syncV2ChangesResponse](t, w, http.StatusOK)
+	if got.ResyncRequired || got.Next != page.change.Seq || len(got.Transactions) != 1 || got.Transactions[0].TxID != page.change.TxID || len(got.Transactions[0].Upserts) != size {
+		t.Fatalf("unexpected sync result for %d issues, teams=%d", size, page.teams)
+	}
+	for j, u := range got.Transactions[0].Upserts {
+		want := page.change.Records[j]
+		if u.Key.ID != want.Key.ID || u.Key.Kind != "issues" || u.Version != want.Version {
+			t.Fatalf("upsert %d differs from journal", j)
+		}
+	}
+	return wall
+}
+
+func traceLiveIssuePage(t *testing.T, f scalePlatformFixture, db scaleDB, rec *telemetry.Recorder, page liveIssuePage) map[string]int {
 	t.Helper()
 	type read struct {
 		query string
@@ -139,90 +161,60 @@ func measureLiveIssuePage(t *testing.T, f scalePlatformFixture, db scaleDB, rec 
 	}
 	var reads []read
 	counts := map[string]int{}
-	var walls, locks, sqlLocks []time.Duration
 	size := len(page.change.Records)
-	for i := 0; i <= runs; i++ {
-		r := scaleSmallReadRequest(f, "/api/sync/changes?surface=projects-page&limit=1&after="+page.after)
-		ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
-		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
-		elapsed := func(s telemetry.Stage) time.Duration {
-			return time.Duration(stages.Index(int(s)).FieldByName("total").Int())
-		}
-		ctx, _ = store.StartMutationTrace(ctx, time.Now())
-		trace := reflect.ValueOf(ctx).Elem().FieldByName("val").Elem().Elem()
-		var tx atomic.Int64
-		var mu sync.Mutex
-		sqlTimes := map[string]time.Duration{}
-		group := "other"
-		var last time.Duration
-		split := func() {
-			total := elapsed(telemetry.SQL)
-			sqlTimes[group] += total - last
-			last = total
-		}
-		if i == 0 {
-			ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-				mu.Lock()
-				defer mu.Unlock()
-				split()
-				group = liveIssueSQL(q)
-				counts[group]++
-				if group != "other" {
-					reads = append(reads, read{q, slices.Clone(args)})
-				}
-			})
-		}
-		w := httptest.NewRecorder()
-		start := time.Now()
-		f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
-		wall := time.Since(start)
-		split()
-		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
-		held := elapsed(telemetry.SQLWriteLockHold)
-		rec.EndRequest(ctx, w.Code, false, 0)
-		got := decodeRecorder[syncV2ChangesResponse](t, w, http.StatusOK)
-		if got.ResyncRequired || got.Next != page.change.Seq || len(got.Transactions) != 1 || got.Transactions[0].TxID != page.change.TxID || len(got.Transactions[0].Upserts) != size {
-			t.Fatalf("unexpected sync result for %d issues, teams=%d", size, page.teams)
-		}
-		for j, u := range got.Transactions[0].Upserts {
-			want := page.change.Records[j]
-			if u.Key.ID != want.Key.ID || u.Key.Kind != "issues" || u.Version != want.Version {
-				t.Fatalf("upsert %d differs from journal", j)
-			}
-		}
-		if i != 0 {
-			walls = append(walls, wall)
-			locks = append(locks, time.Duration(trace.FieldByName("lockHeld").Int()))
-			sqlLocks = append(sqlLocks, held)
-			continue
-		}
-		// Replay only these SELECTs on the unchanged fixture to count returned
-		// rows. Driver timings end before row iteration.
-		rows := map[string]int{}
-		for _, r := range reads {
-			result, err := db.Query(r.query, r.args...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for result.Next() {
-				rows[liveIssueSQL(r.query)]++
-			}
-			if err := result.Err(); err != nil {
-				t.Fatal(err)
-			}
-			result.Close()
-		}
-		t.Logf("%s issues=%d teams=%d transactions=%d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessDriverSQLAndWait=%s observedWall=%s", db.driver, size, page.teams, tx.Load(), counts, rows, sqlTimes, wait, wall-last-wait, wall)
-		if rows["bodies"] != size || rows["references"] < page.teams || size > 1 && rows["scopes"] != size {
-			t.Fatal("incomplete issue source reads")
-		}
+	ctx := rec.BeginRequest(t.Context(), "/api/sync/changes", http.MethodGet)
+	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+	elapsed := func(s telemetry.Stage) time.Duration {
+		return time.Duration(stages.Index(int(s)).FieldByName("total").Int())
 	}
-	if runs > 0 {
-		slices.Sort(walls)
-		slices.Sort(locks)
-		slices.Sort(sqlLocks)
-		t.Logf("issues=%d teams=%d n=%d request p50=%s workspace lock held p50=%s SQL lock held p50=%s", size, page.teams, runs, walls[runs/2], locks[runs/2], sqlLocks[runs/2])
+	ctx, _ = store.StartMutationTrace(ctx, time.Now())
+	trace := reflect.ValueOf(ctx).Elem().FieldByName("val").Elem().Elem()
+	var tx atomic.Int64
+	var mu sync.Mutex
+	sqlTimes := map[string]time.Duration{}
+	group := "other"
+	var last time.Duration
+	split := func() {
+		total := elapsed(telemetry.SQL)
+		sqlTimes[group] += total - last
+		last = total
+	}
+	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		mu.Lock()
+		defer mu.Unlock()
+		split()
+		group = liveIssueSQL(q)
+		counts[group]++
+		if group != "other" {
+			reads = append(reads, read{q, slices.Clone(args)})
+		}
+	})
+	wall := serveLiveIssuePage(t, f, page, ctx)
+	split()
+	wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
+	held := elapsed(telemetry.SQLWriteLockHold)
+	workspaceHeld := time.Duration(trace.FieldByName("lockHeld").Int())
+	rec.EndRequest(ctx, http.StatusOK, false, 0)
+	// Replay only these SELECTs on the unchanged fixture to count returned
+	// rows. Driver timings end before row iteration.
+	rows := map[string]int{}
+	for _, r := range reads {
+		result, err := db.Query(r.query, r.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for result.Next() {
+			rows[liveIssueSQL(r.query)]++
+		}
+		if err := result.Err(); err != nil {
+			t.Fatal(err)
+		}
+		result.Close()
+	}
+	t.Logf("%s issues=%d teams=%d transactions=%d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessDriverSQLAndWait=%s observedWall=%s workspaceLockHeld=%s sqlLockHeld=%s", db.driver, size, page.teams, tx.Load(), counts, rows, sqlTimes, wait, wall-last-wait, wall, workspaceHeld, held)
+	if rows["bodies"] != size || rows["references"] < page.teams || size > 1 && rows["scopes"] != size {
+		t.Fatal("incomplete issue source reads")
 	}
 	return counts
 }
@@ -245,10 +237,21 @@ func TestLiveIssueReadsCost(t *testing.T) {
 		issues, projects, members, runs = 20_000, 2_500, 800, 7
 	}
 	f, db, pages := seedLiveIssuePages(t, issues, projects, members)
-	rec := liveIssueRecorder(t)
 	t.Logf("%s issues=%d projects=%d members=%d", db.driver, issues, projects, members)
+	if runs > 0 {
+		for _, page := range pages {
+			walls := make([]time.Duration, runs)
+			for i := range walls {
+				walls[i] = serveLiveIssuePage(t, f, page, t.Context())
+			}
+			slices.Sort(walls)
+			t.Logf("issues=%d teams=%d n=%d request p50=%s", len(page.change.Records), page.teams, runs, walls[runs/2])
+		}
+	}
+	// Start the recorder only after all ordinary requests have finished.
+	rec := liveIssueRecorder(t)
 	for _, page := range pages {
-		measureLiveIssuePage(t, f, db, rec, page, runs)
+		traceLiveIssuePage(t, f, db, rec, page)
 	}
 }
 
@@ -257,7 +260,7 @@ func TestLiveIssueReadsStatements(t *testing.T) {
 	f, db, pages := seedLiveIssuePages(t, 101, 2, 3)
 	rec := liveIssueRecorder(t)
 	for _, page := range pages {
-		counts := measureLiveIssuePage(t, f, db, rec, page, 0)
+		counts := traceLiveIssuePage(t, f, db, rec, page)
 		checkLiveIssueEvent(t, f, page)
 		scopes := 1
 		if len(page.change.Records) == 1 {
