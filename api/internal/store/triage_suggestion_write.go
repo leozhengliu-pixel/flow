@@ -314,7 +314,7 @@ func (s *SQLiteStore) loadIssueSuggestionInputs(ctx context.Context, source *met
 		if err := read.selectIssueTeamMoveGroups(ctx, read.move); err != nil {
 			return nil, err
 		}
-		if err := read.selectIssueTeamMoveDocuments(ctx, read.move, scope, triageProjectFields); err != nil {
+		if err := read.selectIssueTeamMoveDocuments(ctx, read.move, scope, triageProjectFields, !legacyMetadataPointPlansOff.Load()); err != nil {
 			return nil, err
 		}
 		fields = append(fields, "labelGroups", "documents")
@@ -498,8 +498,20 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		delete(projects, RecordKey{"projects", ""})
 	}
+	excluded := ""
+	var pointDocs *legacyMetadataPointRequest
+	if renumber && !legacyMetadataPointPlansOff.Load() {
+		excluded = "documents"
+		pointDocs = newLegacyMetadataPointRequest([]string{"documents"})
+	}
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context) error {
+		if pointDocs != nil {
+			if src, err := s.issueInputSource(ctx, workspace, nil); err == nil {
+				src.prepareIssueRows(ctx, "documents")
+				src.Release()
+			}
+		}
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -535,7 +547,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			return err
 		}
 		defer metadataBefore.Release()
-		cloned, err := cloneMetadataLogicalSnapshot(ctx, metadataBefore)
+		cloned, err := cloneMetadataLogicalSnapshotExcept(ctx, metadataBefore, excluded)
 		if err != nil {
 			return err
 		}
@@ -948,6 +960,16 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			extraFields = append(extraFields, "documents")
 		}
 		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, extraFields)
+		field, _, _ := metadataLogicalField("documents")
+		var prior *documentPointIndex
+		if documents != nil && pointDocs != nil && !inlineDocuments && stored.Stamp() == baseStamp && !stored.behind.Load() &&
+			display.fields[field] == stored.fields[field] && len(documentEdits) <= legacyMetadataPointRowsMax {
+			prior = stored.fields[field].documentPointIndex()
+			// A duplicate ID can also belong to an unattached document.
+			if prior != nil && len(prior.byID) == len(prior.rows) {
+				persistCtx = withLegacyMetadataPointFields(persistCtx, pointDocs)
+			}
+		}
 		// Dismissed suggestions move behind the regenerated ones: the
 		// list is renumbered a chunk of rows at a time, not materialized.
 		persistCtx = withLegacyMetadataStreamedOrder(persistCtx, "issueSuggestions")
@@ -981,6 +1003,9 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
 		if err != nil {
 			return err
+		}
+		if prior != nil {
+			prior.keepMoveIndex(ctx, restored.fields[field], candidate.fields[field], documentEdits)
 		}
 		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, false)
 		if err != nil {
@@ -1021,6 +1046,28 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
 	return nil
+}
+
+// The move check preserves IDs and slugs. Edited rows must still be the
+// requested frames after rebase, and every other row must be its old frame
+// at the same ordinal. Otherwise publication reads the complete index.
+func (prior *documentPointIndex) keepMoveIndex(ctx context.Context, requested, candidate metadataLogicalNode, edits map[int]domain.Document) {
+	headers, ok := requested.source.childIndex(requested.offset, requested.size, requested.offset+metadataLogicalCollectionHeaderBytes, len(prior.rows))
+	rows, found := candidate.source.childIndex(candidate.offset, candidate.size, candidate.offset+metadataLogicalCollectionHeaderBytes, len(prior.rows))
+	if !ok || !found {
+		return
+	}
+	for i, row := range rows {
+		want := prior.rows[i].node
+		if _, edited := edits[i]; edited {
+			want = headers[i].node(requested.source, requested.typ.Elem())
+		}
+		node := row.node(candidate.source, candidate.typ.Elem())
+		if ctx.Err() != nil || metadataLogicalFrameOrigin(node) != metadataLogicalFrameOrigin(want) {
+			return
+		}
+	}
+	_, _ = buildDocumentPointIndex(ctx, candidate, prior, nil)
 }
 
 // Both reads check catalog coverage and membership together without locking the scan.

@@ -255,7 +255,7 @@ func (s *SQLiteStore) loadIssueBatchInputs(ctx context.Context, source *metadata
 				}
 			}
 		}
-		if err := read.selectIssueTeamMoveDocuments(ctx, read.move, moved, issueProjectFields); err != nil {
+		if err := read.selectIssueTeamMoveDocuments(ctx, read.move, moved, issueProjectFields, false); err != nil {
 			return nil, err
 		}
 	}

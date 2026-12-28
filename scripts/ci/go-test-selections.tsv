@@ -4988,6 +4988,7 @@ dialect	./internal/store	TestTransformTimestampInputsClearedRegistries
 dialect	./internal/store	TestTransformTimestampInputsNativeIdentity
 dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards
 dialect	./internal/store	TestTriageAttachmentStatementCount
+dialect	./internal/store	TestTriageMoveDocumentDifferential
 dialect	./internal/store	TestTriageMoveRechecksAttachedDocuments
 dialect	./internal/store	TestTriageMoveRechecksInlineStamp
 dialect	./internal/store	TestTriageMoveRefreshesDocumentsBeforePlanning
