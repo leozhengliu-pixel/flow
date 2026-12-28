@@ -47,8 +47,8 @@ describe('editing a saved view', () => {
     const display = { ordering, orderingDirection, properties: ['Priority', 'Target date'] }
     const { data, savedView } = setup({ resource: 'projects', display })
     const projects = [
-      { ...project, id: 'a', name: 'Alpha', priority: 1, startDate: '2026-02-02', targetDate: '2026-03-01', updatedAt: '2026-01-02' },
-      { ...project, id: 'b', name: 'Beta', priority: 3, startDate: '2026-02-01', targetDate: '2026-03-02', updatedAt: '2026-01-01' },
+      { ...project, id: 'a', name: 'Alpha', priority: 1, startDate: '2026-03-02', targetDate: '2026-05-01', updatedAt: '2026-01-02' },
+      { ...project, id: 'b', name: 'Beta', priority: 3, startDate: '2026-02-01', targetDate: '2026-10-02', updatedAt: '2026-01-01' },
     ]
     const css = readFileSync('src/components/projects-page/projects-page.css', 'utf8')
     render(<I18nProvider>
@@ -78,6 +78,24 @@ describe('editing a saved view', () => {
       expect(header).toHaveAccessibleName(zh ? '按优先级降序排列' : 'Z–A Priority')
       expect(arrow()).toBe('rotate(180deg)')
     })
+  })
+
+  it.each([['Start date', 'Target date'], ['Updated', 'Priority']])('clears the active project header for %s', async (ordering, column) => {
+    const user = userEvent.setup()
+    const order = projectList('Priority')
+    expect(order()).toEqual(['Alpha', 'Beta'])
+    await user.click(screen.getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getAllByRole('combobox').find(button => button.textContent === 'Priority')!)
+    await user.click(screen.getByRole('option', { name: ordering }))
+    await user.keyboard('{Escape}')
+    expect(order()).toEqual(['Beta', 'Alpha'])
+    const grid = screen.getByRole('grid')
+    expect.soft(grid.querySelector('.is-sorted')).toBeNull()
+    const header = within(grid).getByRole('columnheader', { name: new RegExp(column + '$') }).querySelector('button')!
+    expect.soft(header).toHaveAccessibleName('Order by ' + column)
+    await user.click(header)
+    expect(order()).toEqual(['Alpha', 'Beta'])
+    expect(header).toHaveAccessibleName('A–Z ' + column)
   })
 
   describe.each(['en-US', 'zh-CN'])('project filters in %s', locale => {
