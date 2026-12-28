@@ -1,10 +1,11 @@
+import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ProjectUpdateIndicators, useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Check, ChevronDown, ChevronRight, Copy, Edit3, Link2, MoreHorizontal, Paperclip, PanelRightClose, PanelRightOpen, Plus, Send, Star, Trash2 } from 'lucide-react'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTimelineViewport } from '@/hooks/use-timeline-viewport'
 import type { Editor } from '@tiptap/react'
 import { EntityInlineComments, EntityResolvedCommentsPanel, type InlineCommentEntity } from '@/components/detail/entity-inline-comments'
@@ -47,7 +48,7 @@ import { initiativeProjectIds } from './initiative-hierarchy'
 import { labelsForResource } from '@/lib/labels'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTime } from '@/hooks/use-current-time'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import { ProjectsPageEmptyIcon } from '@/components/projects-page/projects-page-empty-icon'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import './initiatives.css'
@@ -438,6 +439,33 @@ const ROADMAP_ROW_HEIGHT = 48
 const ROADMAP_PRIORITY_VALUES = ['none', 'urgent', 'high', 'medium', 'low']
 const ROADMAP_PRIORITIES: ProjectPropertyOption[] = ['No priority', 'Urgent', 'High', 'Medium', 'Low'].map((label, index) => ({ label, shortcut: String(index), value: ROADMAP_PRIORITY_VALUES[index] }))
 
+function ProjectRowHealth({ project, known, visible, onOpenUpdates }: {
+  project: Project; known?: boolean; visible?: boolean; onOpenUpdates?: (id: string) => void
+}) {
+  const check = useProjectHasUpdates()
+  const hasUpdates = known ?? check(project, undefined)
+  if (onOpenUpdates) return <button aria-label={hasUpdates ? `Open updates for ${project.name}` : 'There are no updates for this project'} className={`li-roadmap-property ${visible ? '' : 'is-hidden'}`} onClick={() => onOpenUpdates(project.id)} type="button"><i className={`li-update-health is-${hasUpdates ? project.health : 'noUpdate'}`}/></button>
+  return <span className={`li-health is-${project.health}`}><i/>{hasUpdates ? healthLabel(project.health) : 'No updates'}</span>
+}
+
+const RoadmapProjectCell = memo(function RoadmapProjectCell({ project, hasUpdates, properties, leadOptions, statusOptions, onOpenProject, onUpdateProject, onOpenUpdates, updateProperty }: Pick<Props, 'onOpenProject' | 'onUpdateProject'> & {
+  project: Project; hasUpdates?: boolean; properties: InitiativeStoredView['properties']
+  leadOptions: ProjectPropertyOption[]; statusOptions: ProjectPropertyOption[]
+  onOpenUpdates: (id: string) => void
+  updateProperty: (project: Project, property: 'status' | 'priority' | 'lead', value: string) => void
+}) {
+  return <div className="li-roadmap-project-cell">
+    <ViewIconPicker color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void onUpdateProject(project.id, visual)} triggerClassName="li-roadmap-project-icon"/>
+    <button aria-label={`Open ${project.name}`} className="li-roadmap-project-name" onClick={() => onOpenProject(project)} type="button"><strong data-i18n-ignore>{project.name}</strong></button>
+    <div className="li-roadmap-metadata">
+      <ProjectRowHealth project={project} known={hasUpdates} visible={properties.health} onOpenUpdates={onOpenUpdates}/>
+      <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.name}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.priority ? '' : 'is-hidden'}`} label={`${project.priorityLabel} Priority`} onChange={value => void updateProperty(project, 'priority', value)} options={ROADMAP_PRIORITIES} property="priority" value={ROADMAP_PRIORITY_VALUES[project.priority] ?? 'none'}><PriorityIcon priority={project.priority} size={15}/></ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
+    </div>
+  </div>
+}, sameProjectRow)
+
 function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
   const { locale, t } = useI18n()
   const root = useRef<HTMLDivElement>(null)
@@ -507,16 +535,18 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
   const rowIndicators = useProjectUpdateIndicators(data, !shared && data.issueCollectionPaged && properties.health
     ? linked.slice(Math.floor(first / 100) * 100, Math.ceil(end / 100) * 100).map(project => project.id) : [])
   const projectHasUpdates = useProjectHasUpdates(rowIndicators, !data.issueCollectionPaged)
-  const statusOptions = useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.name })), [projectStatuses])
-  const leadOptions = useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users])
+  const statusOptions = useRowInput(useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.name })), [projectStatuses]))
+  const leadOptions = useRowInput(useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users]))
   const todayOffset = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth() + (today.getDate() - 1) / 31
   const centerToday = useCallback(() => { const element = root.current; if (element) element.scrollTo({ left: Math.max(0, 315 + todayOffset * monthWidth - element.clientWidth / 2), behavior: 'smooth' }) }, [monthWidth, todayOffset])
   useEffect(() => { const frame = requestAnimationFrame(centerToday); return () => cancelAnimationFrame(frame) }, [centerToday])
-  const updateProperty = (project: Project, property: 'status' | 'priority' | 'lead', value: string) => {
+  const openProject = useStableCallback(onOpenProject)
+  const updateProject = useStableCallback(onUpdateProject)
+  const updateProperty = useStableCallback((project: Project, property: 'status' | 'priority' | 'lead', value: string) => {
     if (property === 'status') return onUpdateProject(project.id, { statusId: projectStatuses.find(status => status.name === value)?.id })
     if (property === 'priority') return onUpdateProject(project.id, { priority: ({ none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as Record<string, number>)[value] ?? 0 })
     return onUpdateProject(project.id, { leadId: value })
-  }
+  })
   const shiftDates = (id: string, dates: { start: Date; target: Date }, days: number) => {
     const nextStart = new Date(dates.start)
     const nextTarget = new Date(dates.target)
@@ -552,16 +582,8 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
             const hasUpdates = projectHasUpdates(project, projectUpdates)
             const pin = (event: React.SyntheticEvent) => { if (event.currentTarget.contains(event.target as Node)) setFocusedId(project.id) }
             return <div className="li-roadmap-row" key={project.id} onFocus={pin} onPointerDownCapture={pin} style={{ position: 'absolute', inset: `${12 + index * ROADMAP_ROW_HEIGHT}px 0 auto` }}>
-              <div className="li-roadmap-project-cell">
-                <ViewIconPicker color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void onUpdateProject(project.id, visual)} triggerClassName="li-roadmap-project-icon"/>
-                <button aria-label={`Open ${project.name}`} className="li-roadmap-project-name" onClick={() => onOpenProject(project)} type="button"><strong data-i18n-ignore>{project.name}</strong></button>
-                <div className="li-roadmap-metadata">
-                  <button aria-label={hasUpdates ? `Open updates for ${project.name}` : 'There are no updates for this project'} className={`li-roadmap-property ${properties.health ? '' : 'is-hidden'}`} onClick={() => setUpdatesProjectId(project.id)} type="button"><i className={`li-update-health is-${hasUpdates ? project.health : 'noUpdate'}`}/></button>
-                  <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.name}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
-                  <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.priority ? '' : 'is-hidden'}`} label={`${project.priorityLabel} Priority`} onChange={value => void updateProperty(project, 'priority', value)} options={ROADMAP_PRIORITIES} property="priority" value={ROADMAP_PRIORITY_VALUES[project.priority] ?? 'none'}><PriorityIcon priority={project.priority} size={15}/></ProjectPropertyPicker>
-                  <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
-                </div>
-              </div>
+              <RoadmapProjectCell project={project} hasUpdates={shared && !projectUpdates[project.id] ? undefined : hasUpdates} properties={properties} leadOptions={leadOptions} statusOptions={statusOptions}
+                onOpenProject={openProject} onUpdateProject={updateProject} onOpenUpdates={setUpdatesProjectId} updateProperty={updateProperty}/>
               <div aria-label={t('{name} timeline bar').replace('{name}', () => project.name)} className="li-roadmap-bar" data-dragging={draggedId === project.id || undefined}
                 onClick={() => { if (!roadmapDragged.current) onOpenProject(project); roadmapDragged.current = false }}
                 onKeyDown={event => {
