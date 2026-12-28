@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import type { Editor } from '@tiptap/react'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -56,4 +56,14 @@ it.for(['confirmed', 'idle', 'on blur', 'after undo'])('keeps title history loca
   expect(onChange).not.toHaveBeenCalled()
   act(() => { editor.chain().selectAll().insertContent('Next').run(); editor.commands.undo() })
   expect(box).toHaveTextContent('Foreign')
+})
+
+it('keeps Enter in the issue title during composition', async () => {
+  const onEnter = vi.fn()
+  render(<I18nProvider><IssueTitleEditor value="東京" onChange={vi.fn()} onEnter={onEnter}/></I18nProvider>)
+  const title = await screen.findByLabelText('Issue title')
+  fireEvent.keyDown(title, { key: 'Enter', keyCode: 229 })
+  expect(onEnter).not.toHaveBeenCalled()
+  fireEvent.keyDown(title, { key: 'Enter' })
+  expect(onEnter).toHaveBeenCalledOnce()
 })

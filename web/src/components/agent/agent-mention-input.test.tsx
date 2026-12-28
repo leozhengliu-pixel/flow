@@ -21,6 +21,18 @@ const data = {
 } as unknown as BootstrapData
 
 describe('AgentMentionInput', () => {
+  it('leaves chat submission and Tab to composition', () => {
+    const onSubmit = vi.fn(), onTab = vi.fn(() => true)
+    render(<I18nProvider><AgentMentionInput ariaLabel="Ask" data={data} onChange={vi.fn()} onSubmit={onSubmit} onTab={onTab} placeholder="Ask" value="안녕"/></I18nProvider>)
+    const input = screen.getByRole('textbox', { name: 'Ask' })
+    fireEvent.keyDown(input, { key: 'Tab', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onTab).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
   it('keeps a disabled message field focusable without submitting or pasting', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn()
