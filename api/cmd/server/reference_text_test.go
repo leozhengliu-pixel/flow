@@ -564,18 +564,49 @@ func TestLoopInstructionReferenceBudget(t *testing.T) {
 			want.WriteString(render(t.Context(), id))
 		}
 		var points []string
-		pages := 0
+		var pages []textLookupRead
 		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 			if len(args) == 2 && strings.Contains(q, " FROM issue_records WHERE workspace_key=? AND id=?") {
 				points = append(points, args[1].(string))
 			}
 			if len(points) == 0 && strings.Contains(q, " AS page_bytes") {
-				pages++
+				pages = append(pages, textLookupRead{"decoration", q, slices.Clone(args)})
 			}
 		})
 		got := render(ctx, keys...)
-		if got != want.String() || !slices.Equal(points, wantPoints) || pages == 0 {
-			t.Fatalf("pages=%d point order=%v want=%v text matches=%v", pages, points, wantPoints, got == want.String())
+		if got != want.String() || !slices.Equal(points, wantPoints) || len(pages) == 0 {
+			t.Fatalf("pages=%d point order=%v want=%v text matches=%v", len(pages), points, wantPoints, got == want.String())
+		}
+		// Replay every row, including those after the first omitted body.
+		const budget = 248 << 10
+		total, largestOmitted := 0, 0
+		for i, page := range pages {
+			rows, err := f.db.Query(page.query, page.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var field, key string
+				var size int
+				var body []byte
+				if err := rows.Scan(&field, &key, &size, &body); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				total += len(body)
+				if i == 1 && field == "labels" && body == nil {
+					largestOmitted = max(largestOmitted, size)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if total > budget {
+			t.Fatalf("grouped queries returned %d body bytes, budget %d", total, budget)
+		}
+		if len(keys) >= count && (len(pages) != 2 || largestOmitted <= budget-total) {
+			t.Fatalf("expected a NULL label body on page two, pages=%d largest omitted=%d remaining=%d", len(pages), largestOmitted, budget-total)
 		}
 		return got
 	}
