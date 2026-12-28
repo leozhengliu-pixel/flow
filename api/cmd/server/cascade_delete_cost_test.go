@@ -54,16 +54,25 @@ func newCascadeDeleteFixture(t *testing.T, issues, projects, members int) cascad
 		}
 		return nil
 	}))
+	fixture := cascadeDeleteFixture{f, db}
+	fixture.seedIssues(t, issues, nil)
+	return fixture
+}
+
+func (f cascadeDeleteFixture) seedIssues(t *testing.T, issues int, project *domain.ProjectSummary) {
+	t.Helper()
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	team := f.data.Teams[0]
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for start := 0; start < issues; start += 1000 {
 		batch := make([]domain.Issue, min(1000, issues-start))
 		for i := range batch {
 			n := start + i + 1
 			id := fmt.Sprintf("cascade-issue-%05d", n)
-			batch[i] = domain.Issue{ID: id, Number: n, Identifier: fmt.Sprintf("%s-%d", team.Key, n), Title: id, Team: team, State: f.data.States[0], Creator: f.data.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at}
+			batch[i] = domain.Issue{ID: id, Number: n, Identifier: fmt.Sprintf("%s-%d", team.Key, n), Title: id, Team: team, Project: project, State: f.data.States[0], Creator: f.data.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at}
 		}
-		personalCheck(t, repo.ImportIssues(ctx, ws.URLKey, batch))
+		personalCheck(t, f.repository.ImportIssues(ctx, f.data.Workspace.URLKey, batch))
 	}
-	return cascadeDeleteFixture{f, db}
 }
 
 // Recreate the same draft keys between samples and replace any deleted

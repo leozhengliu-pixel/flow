@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,6 +200,65 @@ func TestCascadeDeleteDifferential(t *testing.T) {
 					t.Fatal(policyFirstDifference(old, got))
 				}
 			})
+		}
+	}
+}
+
+func TestCascadeDeleteMixedProjectRollback(t *testing.T) {
+	useProductionAggregateLookups(t)
+	f := newCascadeDeleteFixture(t, 0, 5, 3)
+	const target = "cascade-project-0000"
+	f.seedIssues(t, 33, &domain.ProjectSummary{ID: target, Name: target})
+	f.seed(t, 67, target, nil)
+
+	// compareDelete covers canonical rows, trash, issue history, counts,
+	// versions and journal entries. Also compare the full catalog and
+	// pending work with the seed, including opaque revisions.
+	ws := f.data.Workspace
+	read := (&scaleTriageWriterFixture{reader: f.db}).rows
+	snapshot := func() map[string][][]any {
+		return map[string][][]any{
+			"dirty rows":     read(t, "SELECT tx_id,field,record_key,source FROM record_journal_dirty WHERE workspace_key=? ORDER BY tx_id,field,record_key", ws.URLKey),
+			"catalog":        read(t, "SELECT * FROM metadata_catalog WHERE workspace_key=? ORDER BY field,record_key", ws.URLKey),
+			"relations":      read(t, "SELECT * FROM metadata_catalog_relations WHERE workspace_key=? ORDER BY field,record_key,relation,value_hash", ws.URLKey),
+			"checkpoints":    read(t, "SELECT * FROM metadata_catalog_collections WHERE workspace_key=? ORDER BY field", ws.URLKey),
+			"events":         read(t, "SELECT id,event_type,aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? ORDER BY id", ws.ID),
+			"pending events": read(t, "SELECT tx_id,event_id FROM record_journal_event_pending WHERE workspace_id=? ORDER BY event_id", ws.ID),
+		}
+	}
+	before := snapshot()
+	for _, point := range []bool{true, false} {
+		ctx := t.Context()
+		wantDeletes := int32(2)
+		if point {
+			ctx = store.WithPointCascadeForTesting(ctx)
+			wantDeletes = 64
+		}
+		var deletes atomic.Int32
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "DELETE FROM workspace_metadata_records ") && len(args) >= 3 && args[1] == "drafts" {
+				deletes.Add(1)
+			}
+		})
+		var pages []string
+		ctx = store.WithProjectRecordPageObserver(ctx, func(field string, page int) error {
+			if field == "issues" || field == "drafts" {
+				pages = append(pages, fmt.Sprintf("%s/%d", field, page))
+			}
+			if field == "drafts" && page == 2 {
+				return errors.New("stop after second draft page")
+			}
+			return nil
+		})
+		r := draftRequest(ctx, f.scalePlatformFixture, f.admin, http.MethodDelete, "/api/projects/"+target, "")
+		f.compareDelete(t, r, http.StatusInternalServerError, 0)
+		if !reflect.DeepEqual(pages, []string{"issues/1", "issues/2", "drafts/1", "drafts/2"}) || deletes.Load() != wantDeletes {
+			t.Fatalf("point=%t pages=%v draft deletes=%d, want %d", point, pages, deletes.Load(), wantDeletes)
+		}
+		for name, rows := range snapshot() {
+			if !reflect.DeepEqual(before[name], rows) {
+				t.Fatalf("point=%t rollback changed %s", point, name)
+			}
 		}
 	}
 }

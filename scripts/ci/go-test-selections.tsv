@@ -362,6 +362,7 @@ dialect	./cmd/server	TestBulkLoopsSkipHistory
 dialect	./cmd/server	TestBulkLoopsTrashed
 dialect	./cmd/server	TestCascadeDeleteCost
 dialect	./cmd/server	TestCascadeDeleteDifferential
+dialect	./cmd/server	TestCascadeDeleteMixedProjectRollback
 dialect	./cmd/server	TestCascadeDeleteStatements
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
