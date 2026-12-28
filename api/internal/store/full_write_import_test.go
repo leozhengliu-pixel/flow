@@ -368,7 +368,7 @@ func TestFullWriteMySQLSearchPage(t *testing.T) {
 			pages, singles := 0, 0
 			work := WithSQLStatementObserver(ctx, func(q string) {
 				switch {
-				case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
+				case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(CONVERT(content USING utf8mb4),256))"):
 					pages++
 				case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
 					singles++
@@ -396,5 +396,41 @@ func TestFullWriteMySQLSearchPage(t *testing.T) {
 				t.Fatalf("last document=%q: %v", content, err)
 			}
 		})
+	}
+}
+
+// The same bytes are different text in another character set.
+func TestFullWriteMySQLSearchCharset(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL character set check")
+	}
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace := f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// A temporary table hides the real one on this connection only.
+	if _, err := tx.ExecContext(ctx, `CREATE TEMPORARY TABLE metadata_search_documents(
+		workspace_key VARCHAR(191), field VARCHAR(64), record_key VARCHAR(191), content TEXT,
+		PRIMARY KEY(workspace_key,field,record_key)) DEFAULT CHARACTER SET latin1 COLLATE latin1_bin`); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.ExecContext(context.Background(), "DROP TEMPORARY TABLE metadata_search_documents")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata_search_documents VALUES
+		(?,'projects','p',_latin1 X'C3A9'),(?,'projects',_latin1 X'C3A9','same')`, workspace, workspace); err != nil {
+		t.Fatal(err)
+	}
+	page := []any{workspace, "projects", "p", "\u00e9", workspace, "projects", "\u00e9", "same"}
+	if err := repairImportProjectSearchPage(ctx, tx, workspace, page); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(page); i += 4 {
+		var content string
+		if err := tx.QueryRowContext(ctx, "SELECT content FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key=?", workspace, page[i+2]).Scan(&content); err != nil || content != page[i+3] {
+			t.Errorf("document %q=%q: %v", page[i+2], content, err)
+		}
 	}
 }

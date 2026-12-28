@@ -83,7 +83,7 @@ func compareImportStatements(t *testing.T, n int) {
 			bodies += len(args) - 1
 		case q == "SELECT @@SESSION.max_allowed_packet":
 			packets++
-		case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
+		case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(CONVERT(content USING utf8mb4),256))"):
 			checks++
 		case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
 			t.Error("settled project required a single search read")

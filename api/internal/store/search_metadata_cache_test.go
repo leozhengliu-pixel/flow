@@ -99,7 +99,7 @@ func TestFullWriteSearchRepair(t *testing.T) {
 		t.Helper()
 		var batch, single, rows, probes, inserted int
 		work := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-			if strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))") {
+			if strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(CONVERT(content USING utf8mb4),256))") {
 				batch++
 				if len(args) != 4 || args[2] != "short" || args[3] != "other" {
 					t.Error("expected both short keys on the page")

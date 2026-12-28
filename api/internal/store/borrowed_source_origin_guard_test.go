@@ -289,7 +289,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"database.go":                                         "71f0484116bd7a5714465252553777b7e1d76da49c4da20383f4df7cc9f814e2",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
-		"metadata_delta.go":                                   "55536d7ed823d4d12d41154a666654fa4ee7d3ff66f9814e4cc539030c5cb02a",
+		"metadata_delta.go":                                   "57c454baa12a1beffb40a301fb12030b3647bdbca6fb2e97d1beb1af50230824",
 		"account_collection_read.go":                          "12cfbb5bcd76d3df10a53c938a0cd67931b82abbad2b788ea05e3620156a96b2",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "a936b263c72f18a9faa24640ba9689c4b251358d02b464a539d304727ffe71e1",

@@ -215,7 +215,7 @@ func compareFullWriteRows(t *testing.T, count, imported int, cases []string) {
 					mu.Lock()
 					defer mu.Unlock()
 					switch {
-					case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
+					case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(CONVERT(content USING utf8mb4),256))"):
 						searchPages++
 						if len(args) > 66 || !strings.HasSuffix(q, " ORDER BY record_key FOR UPDATE") {
 							t.Errorf("unexpected search page of %d keys", len(args)-2)

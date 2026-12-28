@@ -1247,6 +1247,7 @@ func (tx *sqlTx) readImportPacket(ctx context.Context) error {
 }
 
 // Only exact matches of the fixed-width digest and key can skip a repair.
+// The columns can use another character set, so both are compared as UTF-8.
 func repairImportProjectSearchPage(ctx context.Context, tx *sqlTx, workspace string, page []any) error {
 	if err := tx.readImportPacket(ctx); err != nil {
 		return err
@@ -1259,7 +1260,7 @@ func repairImportProjectSearchPage(ctx context.Context, tx *sqlTx, workspace str
 			keys[i] = page[4*i+2].(string)
 		}
 		where, args := bindList("record_key", keys)
-		query := `SELECT CONCAT(LOWER(SHA2(content,256)),CAST(record_key AS BINARY)) FROM metadata_search_documents FORCE INDEX(PRIMARY)
+		query := `SELECT CONCAT(LOWER(SHA2(CONVERT(content USING utf8mb4),256)),CAST(CONVERT(record_key USING utf8mb4) AS BINARY)) FROM metadata_search_documents FORCE INDEX(PRIMARY)
 			WHERE workspace_key=? AND field=? AND ` + where + " ORDER BY record_key FOR UPDATE"
 		hits, err = queryStrings(ctx, tx, query, append([]any{workspace, "projects"}, args...)...)
 		if err != nil {
