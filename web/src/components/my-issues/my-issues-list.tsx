@@ -438,6 +438,7 @@ function PhoneNoPriorityIcon() {
   </svg>
 }
 type RowProps = {
+  menuId?: string
   menuMoves?: RowMenuMoves
   milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
@@ -476,8 +477,8 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const index = useRowDirectory()
-  const { propertyOptions = EMPTY_OPTIONS, menuMoves, ...row } = props
-  const menu = useMemo(() => menuMoves && { id: row.issue.id, moves: menuMoves }, [menuMoves, row.issue.id])
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, menuId = props.issue.id, ...row } = props
+  const menu = useMemo(() => menuMoves && { id: menuId, moves: menuMoves }, [menuMoves, menuId])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
@@ -494,7 +495,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
   const menu = useContext(RowMenuContext)
-  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(issue.id)?.label === 'Labels')
+  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(menu.id)?.label === 'Labels')
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()

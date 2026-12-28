@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
 - Saving display changes in an issue view keeps your other personal display settings.
 - Saved issue and project views keep the label group you select for grouping or sub-grouping.
+- After a project directory reload, keyboard focus returns to the same group on lists, boards and timelines if the project still appears there.
+- When an issue appears under several labels, its picker and search return to the label where you opened it after a reload.
 - Editing a saved issue or project list updates only your changes. A teammate’s filter change leaves an empty description alone.
 - Saved views keep your chosen icon when a teammate changes the color, and vice versa.
 - If an overview save fails after you return, the untouched field offers your edit for retry.

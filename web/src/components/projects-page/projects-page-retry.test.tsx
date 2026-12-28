@@ -91,3 +91,42 @@ it.each(['list', 'board', 'timeline', 'blurred', 'moved', 'removed'] as const)('
   await act(async () => { await new Promise(requestAnimationFrame) })
   expect(mode === 'moved' ? screen.getByText('Elsewhere') : mode === 'removed' || mode === 'blurred' ? document.body : current).toHaveFocus()
 })
+
+it.each(['list', 'board', 'timeline'].flatMap(layout => [
+  { layout, grouping: 'Team', subGrouping: 'No grouping' },
+  { layout, grouping: 'Team', subGrouping: 'Status' },
+  { layout, grouping: 'Status', subGrouping: 'Team' },
+]))('restores project focus only in the original team after a forced reload ($layout, $grouping / $subGrouping)', async ({ layout, grouping, subGrouping }) => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  localStorage.clear()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  data.teams = [data.teams[0], { ...data.teams[0], id: 'team-2', key: 'ZZ', name: 'Z team' }]
+  const item = { ...project, teamIds: data.teams.map(team => team.id), startDate: '2026-12-01', targetDate: '2026-12-20' }
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.mocked(listProjectRecords).mockReset().mockResolvedValueOnce(result)
+  const label = layout === 'timeline' ? item.name + ' timeline bar' : item.name
+  render(<I18nProvider><ProjectsPage projects={data.projects} users={data.users} teams={data.teams}
+    workspaceKey={data.workspace.urlKey} customerData={data} projectDisplayDefault={{ layout, grouping, subGrouping, properties: [] }}/></I18nProvider>)
+  const links = await screen.findAllByLabelText(label)
+  expect(links).toHaveLength(2)
+  act(() => links[1].focus())
+  expect(links[1]).toHaveFocus()
+  const reload = async (teamIds: string[]) => {
+    vi.setSystemTime(Date.now() + 3000)
+    reads.mockResolvedValueOnce({ ...result, items: [{ ...item, teamIds }] })
+    act(() => { window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    expect(screen.queryAllByLabelText(label)).toHaveLength(0)
+    const current = await screen.findAllByLabelText(label)
+    await act(async () => { await new Promise(requestAnimationFrame) })
+    return current
+  }
+  const returned = await reload(item.teamIds)
+  expect(returned).toHaveLength(2)
+  expect(returned[0]).not.toHaveFocus()
+  expect(returned[1]).toHaveFocus()
+  const remaining = await reload([item.teamIds[0]])
+  expect(remaining).toHaveLength(1)
+  expect(document.body).toHaveFocus()
+  expect(reads).toHaveBeenCalledTimes(3)
+})

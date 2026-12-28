@@ -139,7 +139,7 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
   const todayLabel = useMemo(() => today.toLocaleDateString(locale, { month: 'short', day: 'numeric' }), [locale, today])
 
   const rows = useMemo(() => {
-    const flat = groups.flatMap(group => group.subgroups?.length ? group.subgroups.map(subgroup => ({ ...subgroup, name: `${group.name} / ${subgroup.name}` })) : [group])
+    const flat = groups.flatMap(group => group.subgroups?.length ? group.subgroups.map(subgroup => ({ ...subgroup, path: `${group.id}:${subgroup.id}`, name: `${group.name} / ${subgroup.name}` })) : [{ ...group, path: group.id }])
     const output: Row[] = []
     const byKey = new Map<string, number>()
     const projectRows: number[] = []
@@ -148,12 +148,12 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
     for (const group of flat) {
       // An explicit "No grouping" is a flat list; every other grouping keeps its header rows.
       if (grouping !== 'No grouping') {
-        output.push({ kind: 'group', key: `group:${group.id}`, y, group })
+        output.push({ kind: 'group', key: `group:${group.path}`, y, group })
         y += GROUP_ROW_HEIGHT
       }
       if (renderGroupHeader && collapsedGroups.has(group.id)) continue
       for (const project of group.projects) {
-        const key = `project:${group.id}:${project.id}`
+        const key = `project:${group.path}:${project.id}`
         byKey.set(key, output.length)
         projectOrder.set(key, projectRows.length)
         projectRows.push(output.length)
@@ -578,19 +578,19 @@ const TimelineProjectRow = memo(function TimelineProjectRow({ axis, project, row
     <div className="lp-project-timeline__label">
       <div className="lp-project-timeline__name">
         <ViewIconPicker color={project.color} icon={project.icon || 'Project'} onChange={visual => onProjectVisualChange?.(project, visual.icon, visual.color)} surface="page" triggerClassName="lp-project-timeline__icon"/>
-        <button data-project-focus={JSON.stringify([project.id, 'open'])} data-i18n-ignore aria-label={t('Open {name}').replace('{name}', () => project.name)} onClick={() => onOpen?.(project)} type="button"><span>{project.name}</span></button>
+        <button data-project-focus={JSON.stringify([rowKey, 'open'])} data-i18n-ignore aria-label={t('Open {name}').replace('{name}', () => project.name)} onClick={() => onOpen?.(project)} type="button"><span>{project.name}</span></button>
       </div>
       {renderCells && <div className="lp-project-timeline__cells">{renderCells(project)}</div>}
     </div>
     <div className="lp-project-timeline__track">
       {!span || !box
-        ? <button data-project-focus={JSON.stringify([project.id, 'dates'])} data-i18n-ignore aria-label={t('Add dates for {name}').replace('{name}', () => project.name)} className="lp-project-timeline__add-dates" onClick={open} onPointerDown={event => onStartCreate(event, project)} title={canEdit ? t('Drag to set start and target dates') : undefined} type="button">
+        ? <button data-project-focus={JSON.stringify([rowKey, 'dates'])} data-i18n-ignore aria-label={t('Add dates for {name}').replace('{name}', () => project.name)} className="lp-project-timeline__add-dates" onClick={open} onPointerDown={event => onStartCreate(event, project)} title={canEdit ? t('Drag to set start and target dates') : undefined} type="button">
           <em>{t('Add dates')}</em>
           {createGhost && <span aria-hidden="true" className="lp-project-timeline__ghost" style={{ left: createGhost.left, width: createGhost.width }}/>}
         </button>
         : <div className="lp-project-timeline__bar" data-dragging={dragging || undefined} data-open-start={!span.hasStart || undefined} data-open-end={!span.hasTarget || undefined} style={{ left: box.left, width: box.width, '--timeline-progress': `${Math.max(0, Math.min(100, project.progress))}%` } as CSSProperties}>
           <span aria-hidden="true" className="lp-project-timeline__bar-label" data-i18n-ignore><span>{project.name}</span></span>
-          <button data-project-focus={JSON.stringify([project.id, 'bar'])} data-i18n-ignore aria-label={t('{name} timeline bar').replace('{name}', () => project.name)} onClick={open} onKeyDown={event => { if (!canEdit || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); onNudge(project, span, event.key === 'ArrowLeft' ? -1 : 1) }} onPointerDown={event => onStartBarDrag(event, project, span, 'move')} type="button">
+          <button data-project-focus={JSON.stringify([rowKey, 'bar'])} data-i18n-ignore aria-label={t('{name} timeline bar').replace('{name}', () => project.name)} onClick={open} onKeyDown={event => { if (!canEdit || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); onNudge(project, span, event.key === 'ArrowLeft' ? -1 : 1) }} onPointerDown={event => onStartBarDrag(event, project, span, 'move')} type="button">
             <span>{project.name}</span>
           </button>
           {canEdit && <>
@@ -608,7 +608,7 @@ const TimelineProjectRow = memo(function TimelineProjectRow({ axis, project, row
         const date = moving ? addTimelineDays(marker.date, milestoneDelta) : marker.date
         return <Tooltip.Root key={marker.id}>
           <Tooltip.Trigger asChild>
-            <button data-project-focus={JSON.stringify([project.id, 'milestone', marker.id])} data-i18n-ignore aria-label={t('Milestone {name}').replace('{name}', () => marker.name)} className="lp-project-timeline__milestone" data-completed={marker.completed || undefined} data-dragging={moving || undefined} data-timeline-milestone={marker.id} onClick={() => { if (consumeSuppressedClick()) return; if (onOpenMilestone) onOpenMilestone(project, marker.id); else onOpen?.(project) }} onPointerDown={event => onStartMilestoneDrag(event, project, marker)} style={{ left: x }} type="button">
+            <button data-project-focus={JSON.stringify([rowKey, 'milestone', marker.id])} data-i18n-ignore aria-label={t('Milestone {name}').replace('{name}', () => marker.name)} className="lp-project-timeline__milestone" data-completed={marker.completed || undefined} data-dragging={moving || undefined} data-timeline-milestone={marker.id} onClick={() => { if (consumeSuppressedClick()) return; if (onOpenMilestone) onOpenMilestone(project, marker.id); else onOpen?.(project) }} onPointerDown={event => onStartMilestoneDrag(event, project, marker)} style={{ left: x }} type="button">
               <svg aria-hidden="true" viewBox="0 0 16 16"><path d={MILESTONE_SHAPE_PATH}/></svg>
             </button>
           </Tooltip.Trigger>

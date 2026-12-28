@@ -329,7 +329,8 @@ export function ProjectsDataView({
   if (layout === 'timeline') return <div className="lp-project-timeline-shell"><ProjectTimeline grouping={grouping} groupCount={projectCount} groups={groups} onCreateDependency={onCreateProjectDependency} onOpenMilestone={onOpenMilestone} onOpenProject={onOpenProject} onProjectVisualChange={onProjectVisualChange} onUpdateMilestone={onUpdateMilestone} onUpdateProject={onUpdateProject} onZoomChange={onTimelineZoomChange} renderCells={renderTimelineCells} renderGroupName={group => <ProjectGroupName name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/>} renderGroupIcon={group => <ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} compact name={group.name} propertyOptions={propertyOptions}/>} renderGroupHeader={grouping === 'No grouping' ? undefined : (group, { collapsed, onToggle }) => <ProjectGroupHeader collapsed={collapsed} color={group.color} bare={group.bare} count={projectCount(group)} labelColor={group.labelColor} labelPrefix={group.labelPrefix} name={group.name} onCreate={() => onCreateProject?.(projectCreateStatus(group.name, grouping === 'Status', propertyOptions))} onToggle={onToggle} propertyOptions={propertyOptions}/>} zoom={timelineZoom}/>{hasMore && <button className="lp-project-timeline__load-more" disabled={loadingMore} onClick={onLoadMore} type="button">{loadingMore ? 'Loading…' : 'Load more projects'}</button>}</div>
 
   const customerSettings = groups.flatMap(group => [...group.projects, ...(group.subgroups ?? []).flatMap(subgroup => subgroup.projects)]).find(project => project.customerSettings)?.customerSettings
-  const renderProject = (project: ProjectPageItem) => <ProjectListRow
+  const renderProject = (project: ProjectPageItem, focusKey: string) => <ProjectListRow
+    focusKey={focusKey}
     onOpen={onOpenProject}
     onOpenIssues={onOpenProjectIssues}
     onOpenUpdates={onOpenProjectUpdates}
@@ -354,7 +355,7 @@ export function ProjectsDataView({
       computeItemKey={(_index, entry) => entry.key}
       increaseViewportBy={{ top: 192, bottom: 480 }}
       itemContent={(index, entry) => {
-        if (entry.kind === 'project') return renderProject(entry.project)
+        if (entry.kind === 'project') return renderProject(entry.project, entry.key)
         if (entry.kind === 'subgroup') return <div className="lp-project-subgroup"><div className="lp-project-subgroup__header"><ProjectGroupStatus color={entry.group.color} labelColor={entry.group.labelColor} bare={entry.group.bare} compact name={entry.group.name} propertyOptions={propertyOptions}/><ProjectGroupName name={entry.group.name} prefix={entry.group.labelPrefix} propertyOptions={propertyOptions}/><small>{projectCount(entry.group)}</small></div></div>
         return <div className="lp-project-group__slot" data-first={index === 0 ? '' : undefined}><ProjectGroupHeader
           collapsed={entry.collapsed}
@@ -391,6 +392,7 @@ export function ProjectsDataView({
           propertyOptions={propertyOptions}
         />}
         {!isCollapsed && (group.subgroups?.length ? group.subgroups.map(subgroup => <ProjectSubgroup
+          parentId={group.id}
           group={subgroup}
           key={subgroup.id}
           onOpen={onOpenProject}
@@ -407,6 +409,7 @@ export function ProjectsDataView({
           selectedIds={selectedIds}
           visible={visible}
         />) : group.projects.map(project => <ProjectListRow
+          focusKey={`project:${group.id}:${project.id}`}
           key={project.id}
           onOpen={onOpenProject}
           onOpenIssues={onOpenProjectIssues}
@@ -428,7 +431,8 @@ export function ProjectsDataView({
   </div>
 }
 
-function ProjectSubgroup({ group, manualOrdering, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, onSelect, propertyOptions, projectMenu, labelGroupProperties, selectedIds, visible }: {
+function ProjectSubgroup({ parentId, group, manualOrdering, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, onSelect, propertyOptions, projectMenu, labelGroupProperties, selectedIds, visible }: {
+  parentId: string
   group: ProjectDataGroup
   onOpen?: (project: ProjectPageItem) => void
   onOpenIssues?: (project: ProjectPageItem) => void
@@ -447,6 +451,7 @@ function ProjectSubgroup({ group, manualOrdering, onOpen, onOpenIssues, onOpenUp
   return <div className="lp-project-subgroup">
     <div className="lp-project-subgroup__header"><ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} compact name={group.name} propertyOptions={propertyOptions}/><ProjectGroupName name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/><small>{projectCount(group)}</small></div>
     {group.projects.map(project => <ProjectListRow
+      focusKey={`project:${parentId}:${group.id}:${project.id}`}
       key={project.id}
       onOpen={onOpen}
       onOpenIssues={onOpenIssues}
@@ -516,6 +521,7 @@ function ProjectGroupHeader({ bare, collapsed, color = '#d6b326', count, labelCo
 }
 
 type ProjectItemActions = {
+  focusKey: string
   project: ProjectPageItem
   onOpen?: (project: ProjectPageItem) => void
   onOpenIssues?: (project: ProjectPageItem) => void
@@ -530,7 +536,7 @@ type ProjectItemActions = {
   visible: Set<string>
 }
 
-function ProjectListRow({ project, selected, manualOrdering, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, onSelect, propertyOptions, projectMenu, labelGroupProperties = [], visible }: ProjectItemActions & { selected: boolean; onSelect: (id: string, range?: boolean) => void }) {
+function ProjectListRow({ focusKey, project, selected, manualOrdering, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, onSelect, propertyOptions, projectMenu, labelGroupProperties = [], visible }: ProjectItemActions & { selected: boolean; onSelect: (id: string, range?: boolean) => void }) {
   const { t } = useI18n()
   const statusOption = (propertyOptions?.status ?? PROPERTY_OPTIONS.status).find(option => option.value === project.status)
   const rowKey = (event: KeyboardEvent<HTMLAnchorElement>) => {
@@ -547,7 +553,7 @@ function ProjectListRow({ project, selected, manualOrdering, onOpen, onOpenIssue
       aria-selected={selected}
       className={`lp-project-row ${selected ? 'is-selected' : ''}`}
       data-flow-menu-row=""
-      data-project-focus={JSON.stringify([project.id, 'row'])}
+      data-project-focus={JSON.stringify([focusKey, 'row'])}
       data-show-milestones={visible.has('Milestones')}
       data-show-summary={visible.has('Summary')}
       href={project.href}
@@ -603,7 +609,7 @@ function ProjectBoardColumn({ group, manualOrdering, onCreateProject, onDropProj
   visible: Set<string>
 }) {
   const [dragOver, setDragOver] = useState(false)
-  const card = (project: ProjectPageItem) => <ProjectBoardCard key={project.id} manualOrdering={manualOrdering} onKeyboardMove={direction => onKeyboardMove(project, direction)} onOpen={onOpenProject} onOpenIssues={onOpenProjectIssues} onOpenUpdates={onOpenProjectUpdates} onProjectAction={onProjectAction} onProjectVisualChange={onProjectVisualChange} onPropertyChange={onPropertyChange} project={project} projectMenu={projectMenu} propertyOptions={propertyOptions} labelGroupProperties={labelGroupProperties} selected={selectedIds.includes(project.id)} showStatus={showStatus} visible={visible} />
+  const card = (subgroupId?: string) => (project: ProjectPageItem) => <ProjectBoardCard focusKey={JSON.stringify([group.id, subgroupId, project.id])} key={project.id} manualOrdering={manualOrdering} onKeyboardMove={direction => onKeyboardMove(project, direction)} onOpen={onOpenProject} onOpenIssues={onOpenProjectIssues} onOpenUpdates={onOpenProjectUpdates} onProjectAction={onProjectAction} onProjectVisualChange={onProjectVisualChange} onPropertyChange={onPropertyChange} project={project} projectMenu={projectMenu} propertyOptions={propertyOptions} labelGroupProperties={labelGroupProperties} selected={selectedIds.includes(project.id)} showStatus={showStatus} visible={visible} />
   return <section aria-label={group.name} className="lp-project-board__column" data-drop-target={dragOver || undefined} onDragEnter={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) setDragOver(true) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false) }} onDragOver={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }} onDrop={event => { const projectId = event.dataTransfer.getData(PROJECT_DRAG_TYPE); if (projectId) { event.preventDefault(); onDropProject(projectId) } setDragOver(false) }}>
     <header data-label-color={group.labelColor ? true : undefined}>
       <span className="lp-project-board__heading"><ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} name={group.name} propertyOptions={propertyOptions}/><ProjectGroupName as="strong" name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/><span aria-label="Project count" className="lp-project-board__count">{projectCount(group)}</span></span>
@@ -613,14 +619,14 @@ function ProjectBoardColumn({ group, manualOrdering, onCreateProject, onDropProj
       </span>
     </header>
     <div className="lp-project-board__cards">
-      {group.subgroups?.map(subgroup => <section className="lp-project-board__subgroup" key={subgroup.id}><header><ProjectGroupStatus color={subgroup.color} labelColor={subgroup.labelColor} bare={subgroup.bare} compact name={subgroup.name} propertyOptions={propertyOptions}/><ProjectGroupName name={subgroup.name} prefix={subgroup.labelPrefix} propertyOptions={propertyOptions}/><small>{projectCount(subgroup)}</small></header>{subgroup.projects.map(card)}</section>)}
-      {!group.subgroups?.length && group.projects.map(card)}
+      {group.subgroups?.map(subgroup => <section className="lp-project-board__subgroup" key={subgroup.id}><header><ProjectGroupStatus color={subgroup.color} labelColor={subgroup.labelColor} bare={subgroup.bare} compact name={subgroup.name} propertyOptions={propertyOptions}/><ProjectGroupName name={subgroup.name} prefix={subgroup.labelPrefix} propertyOptions={propertyOptions}/><small>{projectCount(subgroup)}</small></header>{subgroup.projects.map(card(subgroup.id))}</section>)}
+      {!group.subgroups?.length && group.projects.map(card())}
       <button aria-label="Add new project" className="lp-project-board__add" onClick={() => onCreateProject?.(projectCreateStatus(group.name, !showStatus, propertyOptions))} type="button"><PlusIcon /></button>
     </div>
   </section>
 }
 
-function ProjectBoardCard({ project, manualOrdering, onKeyboardMove, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, projectMenu, propertyOptions, labelGroupProperties = [], selected = false, showStatus, visible }: ProjectItemActions & { onKeyboardMove: (direction: -1 | 1) => void; selected?: boolean; showStatus: boolean }) {
+function ProjectBoardCard({ focusKey, project, manualOrdering, onKeyboardMove, onOpen, onOpenIssues, onOpenUpdates, onProjectAction, onProjectVisualChange, onPropertyChange, projectMenu, propertyOptions, labelGroupProperties = [], selected = false, showStatus, visible }: ProjectItemActions & { onKeyboardMove: (direction: -1 | 1) => void; selected?: boolean; showStatus: boolean }) {
   const statusOption = (propertyOptions?.status ?? PROPERTY_OPTIONS.status).find(option => option.value === project.status)
   const overdue = isTargetDateOverdue(project.rawTargetDate ?? project.targetDate)
   const metaLabels = labelGroupProperties.filter(group => visible.has(projectLabelGroupProperty(group.id))).flatMap(group => project.labelsByGroup?.[group.id] ?? [])
@@ -633,7 +639,7 @@ function ProjectBoardCard({ project, manualOrdering, onKeyboardMove, onOpen, onO
       aria-label={project.name}
       className="lp-project-card"
       data-flow-menu-row=""
-      data-project-focus={JSON.stringify([project.id, 'card'])}
+      data-project-focus={JSON.stringify([focusKey, 'card'])}
       data-selected={selected || undefined}
       draggable={Boolean(onPropertyChange)}
       href={project.href}
