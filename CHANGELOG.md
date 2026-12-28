@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keyboard navigation in search redraws only the results gaining or losing selection.
 - Pulse skips unchanged posts while you scroll, receive updates or write a reply.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.

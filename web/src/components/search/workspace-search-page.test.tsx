@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceSearchPage } from './workspace-search-page'
+import * as issueIcons from '@/components/issue/issue-icons'
 import * as icons from '@/components/ui/view-action-icons'
 import { SearchMenus } from './search-menus'
 import { readSearchState, searchFilterAST, writeSearchState } from './search-state'
@@ -22,6 +23,47 @@ function setup(url='/test/search',onOpenResult=vi.fn()) {
 beforeEach(()=>{vi.clearAllMocks();localStorage.clear();vi.mocked(searchWorkspace).mockResolvedValue({results:[result],history:[],recent:[]});vi.mocked(semanticSearch).mockResolvedValue(semantic([result]))})
 
 describe('workspace search',()=>{
+  it('draws only the two changed results per arrow across 200 hits', async () => {
+    const draws = vi.spyOn(issueIcons, 'StatusIcon')
+    onTestFinished(() => { draws.mockRestore() })
+    vi.mocked(semanticSearch).mockResolvedValue(semantic(Array.from({ length: 200 }, (_, index) => ({
+      ...result, id: String(index), title: 'Hit ' + index,
+    }))))
+    const { container } = setup('/test/search?q=hit')
+    await screen.findByText('Hit 199')
+    expect(draws).toHaveBeenCalledTimes(200)
+    draws.mockClear()
+    const input = screen.getByRole('textbox')
+    for (let i = 1; i <= 20; i++) {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      expect(container.querySelector('[data-result-index].active')).toHaveAttribute('data-result-index', String(i))
+    }
+    expect(draws).toHaveBeenCalledTimes(40)
+  })
+
+  it('shows a teammate’s revised result on the first display change and opens the current link', async () => {
+    const open = vi.fn()
+    const page = (prefix: string, choose: typeof open) => <I18nProvider><MemoryRouter initialEntries={['/test/search?q=flow']}>
+      <WorkspaceSearchPage onOpenResult={choose} getResultHref={item => prefix + item.identifier}/>
+    </MemoryRouter></I18nProvider>
+    const { rerender } = render(page('/old/', open))
+    await screen.findByText('FLOW-1')
+    const edited = { ...result, title: 'Revised by teammate', state: { ...result.state!, color: '#22aa55' } }
+    vi.mocked(semanticSearch).mockResolvedValue(semantic([edited]))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Display options' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'ID' }))
+    const link = await screen.findByRole('link', { name: 'Revised by teammate' })
+    expect(link).not.toHaveTextContent('FLOW-1')
+    expect(link.querySelector('svg circle')).toHaveAttribute('stroke', '#22aa55')
+    rerender(page('/current/', open))
+    expect(link).toHaveAttribute('href', '/current/FLOW-1')
+    const latest = vi.fn()
+    rerender(page('/current/', latest))
+    fireEvent.click(link)
+    expect(latest).toHaveBeenCalledWith(expect.objectContaining(edited))
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('keeps the filter menu idle through ten draft letters and submits the current tab', async () => {
     const draws = vi.spyOn(icons, 'FilterIcon')
     onTestFinished(() => { draws.mockRestore() })
