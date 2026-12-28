@@ -35,12 +35,19 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
+	f, _ := seedReferenceWorkspace(t, issues, projects, people, nil)
+	return f
+}
+
+func seedReferenceWorkspace(t *testing.T, issues, projects, people int, configure func(*domain.Bootstrap)) (referenceFixture, *http.Client) {
+	t.Helper()
 	enableLocalStoreShadowTest(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
 	client, viewer := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team.ID)
+	owner := f.admin
 	f.admin = client
 	db := replayLimitDB(t, &scaleDatabase{config: cfg})
 	t.Cleanup(func() { db.Close() })
@@ -61,6 +68,9 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := repo.MutateWorkspace(ctx, ws.URLKey, "test.references", "", nil, func(d *domain.Bootstrap) error {
 		d.Users, d.Members = users, members
+		if configure != nil {
+			configure(d)
+		}
 		d.Projects = make([]domain.Project, projects)
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
@@ -93,7 +103,7 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 			t.Fatal(err)
 		}
 	}
-	return referenceFixture{f, db, viewer, ids}
+	return referenceFixture{f, db, viewer, ids}, owner
 }
 
 func (f referenceFixture) request(t *testing.T, method, path string, input any) *http.Request {

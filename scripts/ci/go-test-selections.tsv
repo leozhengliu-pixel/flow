@@ -647,6 +647,7 @@ dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
+dialect	./cmd/server	TestDirectoryMembersCost
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
