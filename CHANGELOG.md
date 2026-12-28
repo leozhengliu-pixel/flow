@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project summaries keep newer edits when a rename finishes before an earlier summary save.
 - View icons, colors, filters and display options stay locked during a save and reopen for editing if it fails.
 - Saved breakdown counts can refresh while estimates retry after repeated failures.
 - Saved breakdowns refresh after combined teammate edits and batch updates.

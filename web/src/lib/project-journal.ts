@@ -174,13 +174,13 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
     // PATCH returns the whole row. Preserve concurrent changes to fields
     // outside the summary edit, irrespective of which response arrived first.
     merge(current: Project, incoming: Project) {
+      if (isOlderTimestamp(incoming.updatedAt, current.updatedAt)) return current
       // The read and PATCH may be queued in the very same React batch.
       if (summaryOnly && covers(snapshot(state, current), receipt)) return current
       if (summaryOnly && (state.otherEdits.get(id) ?? state.otherThrough) > started) {
         const { [proofKey]: _, ...rest } = current as Stamped
         return { ...rest, summary: incoming.summary }
       }
-      if (isOlderTimestamp(incoming.updatedAt, current.updatedAt)) return current
       const latest = state.writes.get(id)
       if (typeof incoming.summary !== 'string' || !summaryOnly && (latest ? latest !== accepted && latest.delivered > started : state.retiredThrough > started)) {
         const next: Stamped = { ...incoming, summary: current.summary }

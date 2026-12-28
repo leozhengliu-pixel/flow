@@ -37,6 +37,20 @@ afterEach(() => {
 })
 
 describe('project write and bootstrap ordering', () => {
+  it('keeps the newer summary through a rename and a delayed summary receipt', () => {
+    const delayed = edit('mine')
+    const answer = { ...row('mine'), updatedAt: '2026-11-01T00:00:00.123001Z' }
+    const team = { ...row('team'), updatedAt: '2026-11-01T00:00:00.123002Z' }
+    const rename = beginProjectEdit(scope, project.id, { name: 'Renamed' })
+    const renamed = { ...team, name: 'Renamed', updatedAt: '2026-11-01T00:00:00.123003Z' }
+    rename.complete(renamed)
+    const visible = rename.merge(team, renamed)
+    delayed.observe(response(tag + '.7'))
+    delayed.complete(answer)
+    expect(delayed.current(scope)).toBe(true)
+    expect(delayed.merge(visible, answer)).toEqual(renamed)
+  })
+
   it('keeps the read generation and summary order when removing a linked document', () => {
     const document = { id: 'doc', projectIds: [project.id] } as FlowDocument
     const resource = { id: document.id, projectId: project.id, type: 'document' as const, title: '', url: '', pinnedTeamIds: [], createdAt: '' }
