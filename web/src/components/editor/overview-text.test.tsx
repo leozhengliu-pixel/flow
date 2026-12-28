@@ -31,6 +31,25 @@ function overview(label: string) {
   return { ...page, save, refresh: (text: string) => page.rerender(view(text)), patch: () => save.mock.calls[0]?.at(-1) }
 }
 
+it.each(['name', 'description'])('saves another milestone %s after a refused save', async field => {
+  const { save } = overview('Milestone ' + field)
+  save.mockRejectedValueOnce(new Error('Milestone refused'))
+  for (const text of ['First', 'Second']) {
+    if (field === 'name') {
+      if (text === 'Second') fireEvent.click(screen.getByLabelText('Rename Original'))
+      const name = screen.getByLabelText('Milestone name')
+      fireEvent.change(name, { target: { value: text } })
+      fireEvent.keyDown(name, { key: 'Enter' })
+    } else {
+      const box = await screen.findByLabelText('Milestone description') as HTMLElement & { editor: Editor }
+      act(() => { box.focus(); box.editor.commands.setContent(text) })
+      act(() => box.blur())
+    }
+    await act(async () => {})
+  }
+  expect(save.mock.calls.map(args => args.at(-1))).toEqual([{ [field]: 'First' }, { [field]: 'Second' }])
+})
+
 it.each(['Project name', 'Project summary', 'Milestone name', 'Initiative name', 'Initiative summary'])('keeps the selection and saves continued typing in %s', label => {
   const { refresh, patch, save } = overview(label)
   const input = screen.getByLabelText(label) as HTMLInputElement

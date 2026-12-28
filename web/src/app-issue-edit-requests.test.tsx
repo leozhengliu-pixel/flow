@@ -2032,6 +2032,26 @@ it.each(['drag', 'reload'] as const)('removes the preceding queued label on a se
   expect(card(1).closest('[data-board-column]')).toHaveAttribute('aria-label', expect.stringContaining('No label'))
 })
 
+it('retries a refused Cycle board label from the same picker', async () => {
+  let row!: Issue
+  const edit = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 403 }))
+  await openPage({ ...previewList, page: 'cycle' }, {
+    edit, setupLabels(issues, data) {
+      row = issues[0]
+      data.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      row.labels = data.labels
+    },
+  })
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(document.querySelector('[data-board-card] [data-property="labels"]')!)
+  await pickOption('Alpha')
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not update selected issue labels')
+  edit.mockResolvedValueOnce(Response.json({ ...row, labels: row.labels.slice(1), version: 2 }))
+  await pickOption('Alpha')
+  expect(edit.mock.calls.map(([, input]) => input)).toEqual(Array(2).fill({ removedLabelIds: ['Alpha'] }))
+  expect(screen.getByRole('option', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'false')
+})
+
 it('keeps a confirmed label visible after a status rollback', async () => {
   const { release, rows, writes } = await labelList('rollback')
   fireEvent.click(issueRow().querySelector('[role="checkbox"]')!)
