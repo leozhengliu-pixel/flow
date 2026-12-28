@@ -5,6 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
@@ -519,6 +520,47 @@ it('counts issue action reads when the writer replaces an optimistic comment', a
   expect(reads.splice(0)).toEqual([endpoint])
   await act(async () => view.rerender(timeline([{ ...temporary, id: 'comment-1', version: 1 }])))
   expect(reads).toEqual([endpoint])
+})
+
+it('combines live timeline graphs, catches up on return and keeps local deadlines', async () => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  let issues = [makeIssue()]
+  let version = 0
+  const read = vi.fn(async () => Response.json({ version }))
+  vi.stubGlobal('fetch', read)
+  const view = renderHook(({ rows, key }) => useCycleGraph('one', key, rows), { initialProps: { rows: issues, key: '0' } })
+  const edit = (remote = true) => {
+    const next = [{ ...issues[0], version: ++version }]
+    if (remote) linkRemoteIssues(issues, next)
+    issues = next
+    view.rerender({ rows: issues, key: String(version) })
+  }
+  await advance(250)
+  read.mockClear()
+  for (let i = 0; i < 20; i++) {
+    edit()
+    await advance(500)
+    if (i === 7) expect(read.mock.calls.length).toBeGreaterThan(1)
+  }
+  await advance(2500)
+  expect(read.mock.calls.length).toBeLessThanOrEqual(6)
+  expect(view.result.current.graph).toMatchObject({ version: 20 })
+  read.mockClear()
+  visibility.mockReturnValue('hidden')
+  edit()
+  await advance(3500)
+  expect(read).not.toHaveBeenCalled()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(250)
+  expect(view.result.current.graph).toMatchObject({ version: 21 })
+  edit()
+  edit(false)
+  await advance(250)
+  expect(view.result.current.graph).toMatchObject({ version: 23 })
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(2)
 })
 
 it('keeps the first graph deadline, reads the last change and drops pending reads on access or scope changes', async () => {
