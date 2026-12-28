@@ -21,4 +21,4 @@ export const ApplicationStoreContext = createContext<ApplicationStoreValue | nul
 
 /** @deprecated Alias kept for the reference app naming parity (LS-0063). Prefer EntityStoreContext. */
 export const WorkspaceStoreContext = EntityStoreContext
-export const WorkflowContext = createContext<WorkflowData | undefined>(undefined)
+export const WorkflowContext = createContext<(WorkflowData & { authority: string }) | undefined>(undefined)

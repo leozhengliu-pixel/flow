@@ -1,3 +1,4 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { useMemo, useState, type ReactNode } from 'react'
 import type { AccountBootstrap, AuthSession, BootstrapData } from '@/types/flow'
 import { ApplicationStoreContext, EntityStoreContext, WorkflowContext, type ApplicationStoreValue } from './application-store-contexts'
@@ -37,7 +38,9 @@ export function WorkspaceStoreProvider({
   )
 
   const states = data?.states, teamSettings = data?.teamSettings
-  const workflow = useMemo(() => states ? { states, teamSettings } : undefined, [states, teamSettings])
+  const [generation] = useIssueReadGeneration(data?.workspace.urlKey ?? '', false)
+  const authority = JSON.stringify([data?.viewer.id, data?.workspace.id, data?.workspace.urlKey, data?.sync?.authzEpoch, generation])
+  const workflow = useMemo(() => states ? { states, teamSettings, authority } : undefined, [states, teamSettings, authority])
 
   return (
     <ApplicationStoreContext.Provider value={applicationStore}>

@@ -52,7 +52,7 @@ import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-car
 import type { ActivityEvent, FeatureSettings, IssueListSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
-import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { ApplicationStoreContext, WorkflowContext } from '@/store/application-store-contexts'
 import { StatusHoverPreview } from '@/components/property/issue-property-hover'
 import { labelChips, type LabelChip } from '@/lib/labels'
 import { PersonHover } from '@/components/property/person-info'
@@ -601,7 +601,8 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
-  const revision = JSON.stringify([issue.id, issue.state.id, issue.version ?? issue.updatedAt])
+  const scope = JSON.stringify([useContext(WorkflowContext)?.authority, issue.teamId, issue.id, issue.state.id])
+  const revision = JSON.stringify([scope, issue.version ?? issue.updatedAt])
   // Opening the menu hides the preview. Escape can restore it on the same row.
   const pending = useRef<{ controller: AbortController; done: Promise<ActivityEvent[]> } | undefined>(undefined)
   const read = useCallback(() => {
@@ -620,7 +621,7 @@ function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect
   }, [])
   useEffect(() => release, [release, revision])
   return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
-    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={revision} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={scope} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
@@ -629,15 +630,16 @@ registerSessionCacheClearer(() => statusHistoryCache.expire())
 
 function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; revision: string; read: () => Promise<ActivityEvent[]> }) {
   const app = useContext(ApplicationStoreContext)
-  const [activities, setActivities] = useState(() => statusHistoryCache.get(revision))
+  const cached = useMemo(() => statusHistoryCache.get(revision), [revision])
+  const [activities, setActivities] = useState(cached)
   useEffect(() => {
-    if (activities) return
+    if (cached) return setActivities(cached)
     let closed = false
     void read().then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
     return () => { closed = true }
-  }, [activities, read])
+  }, [cached, read])
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
-  return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
+  return <StatusHoverPreview state={issue.state} activities={cached ?? activities ?? []} loading={!cached && !activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }

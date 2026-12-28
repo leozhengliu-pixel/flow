@@ -16,6 +16,8 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { clearPagedIssueListCache } from '@/components/issue-explorer/paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { MyIssuesList } from './my-issues-list'
 const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
@@ -187,6 +189,59 @@ describe('row context menu', () => {
     expect(read).toHaveBeenCalledTimes(1)
     expect(read.mock.calls[0][1]?.aborted).toBe(false)
     await act(async () => finish())
+  })
+
+  it('keeps status history during a revision read and replaces it on success or refusal', async () => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const data = makeBootstrap()
+    const page = (stateBefore: string) => ({ comments: [], activities: [{
+      id: 'change', type: 'state', actor: data.viewer, createdAt: '2026-08-02T00:00:00Z',
+      metadata: { stateBefore, state: started.name },
+    }] })
+    let answer!: (name: string) => void
+    let refuse!: () => void
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockImplementation(() => new Promise((resolve, reject) => {
+      answer = name => resolve(page(name))
+      refuse = () => reject(Object.assign(new Error('Forbidden'), { status: 403 }))
+    }))
+    const view = (version: number, state = started) => <I18nProvider>
+      <WorkspaceStoreProvider data={{ ...data }} session={null} account={null}>
+        <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [issueToExplorerRow(makeIssue({ id: 'status-refresh', version, state }), 'workspace')] }]}/>
+      </WorkspaceStoreProvider>
+    </I18nProvider>
+    const { rerender } = render(view(1))
+    const status = screen.getByLabelText(/Current status is/)
+    act(() => status.focus())
+    await act(async () => answer('First'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('First1d')
+    rerender(view(2))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(status).toHaveFocus()
+    expect(screen.getByRole('tooltip')).toHaveTextContent('First1d')
+    await act(async () => answer('Second'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Second1d')
+    expect(screen.queryByText('First')).toBeNull()
+    rerender(view(3))
+    await act(async () => refuse())
+    expect(screen.queryByText('Second')).toBeNull()
+    rerender(view(4))
+    for (const change of [
+      () => { data.viewer = { ...data.viewer, id: 'next' } },
+      () => { data.workspace = { ...data.workspace, id: 'next' } },
+      () => { data.sync = { schema: 2, head: '1', authzEpoch: '2', capabilities: [], collections: {}, revision: 1 } },
+      () => { act(() => clearSessionCaches(data.viewer.id, data.workspace.urlKey)) },
+    ]) {
+      await act(async () => answer('Prior'))
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Prior1d')
+      change()
+      rerender(view(4))
+      expect(screen.queryByText('Prior')).toBeNull()
+    }
+    await act(async () => answer('Prior'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Prior1d')
+    rerender(view(4, backlog))
+    expect(screen.queryByText('Prior')).toBeNull()
+    expect(read).toHaveBeenCalledTimes(9)
   })
 
   it('reloads status history for a new revision and ignores an aborted reply', async () => {
