@@ -1,6 +1,9 @@
 import * as tips from '@/components/ui/tooltip'
 import { addDays, format, startOfDay } from 'date-fns'
-import { render, screen, waitFor } from '@testing-library/react'
+import * as api from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -275,10 +278,11 @@ describe('project sidebar activity', () => {
 })
 
 describe('project sidebar parity', () => {
-  function renderSidebar(overrides: Partial<typeof project> = {}, options: { tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
+  function renderSidebar(overrides: Partial<typeof project> = {}, options: { data?: ReturnType<typeof makeBootstrap>; tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
     const data = makeBootstrap()
     const current = { ...project, id: 'project-parity', lead: undefined, memberIds: [], startDate: undefined, targetDate: undefined, slackChannelName: undefined, initiatives: [], milestones: [{ id: 'milestone-alpha', name: 'Alpha', sortOrder: 0 }], createdAt: '2026-09-27T00:00:00.000Z', updatedAt: '2026-09-27T00:00:00.000Z', ...overrides } as typeof project
     return render(<I18nProvider><ProjectDetailsSidebar
+      data={options.data}
       initiatives={options.initiatives ?? []}
       integrationConnections={[]}
       labelGroups={[]}
@@ -352,6 +356,51 @@ describe('project sidebar parity', () => {
     renderSidebar({ initiatives: ['initiative-1'] }, { initiatives: [initiative] })
     expect(screen.getByText('Initiatives')).toBeInTheDocument()
     expect(screen.getByText('Launch')).toBeInTheDocument()
+  })
+
+  it('keeps the chart for ordinary issue events and clears it on forced refresh or refusal', async () => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const date = format(addDays(new Date(), -7), 'yyyy-MM-dd')
+    const history = (value: number) => ({
+      scopeHistory: [{ date, value }], completedScopeHistory: [{ date, value: 0 }],
+      progressHistory: [], issueCountHistory: [], inProgressScopeHistory: [],
+    })
+    let answer!: (value: number) => void
+    let refuse!: () => void
+    const read = vi.spyOn(api, 'fetchProjectProgressHistory').mockImplementation(() => new Promise((resolve, reject) => {
+      answer = value => resolve(history(value))
+      refuse = () => reject(new ApiError('refused', 403))
+    }))
+    onTestFinished(() => read.mockRestore())
+    const { container } = renderSidebar({ ...project, startDate: date }, { data, projectIssues: [{ ...data.issues[0], project }] })
+    const chart = () => container.querySelector('.project-details-sidebar__chart')
+    const invalidate = (issueId: string, force = false) => act(() => {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, issueId, force } }))
+    })
+    await act(async () => answer(1))
+    const original = chart()
+    expect(original).toBeInTheDocument()
+    invalidate('outside')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(chart()).toBe(original)
+    await act(async () => answer(2))
+    invalidate(data.issues[0].id)
+    expect(chart()).toBe(original)
+    await act(async () => answer(0))
+    expect(chart()).toBeNull()
+    invalidate('outside')
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate('outside', true)
+    expect(chart()).toBeNull()
+    expect(screen.getByText(/Loading progress history/)).toBeVisible()
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate('outside')
+    await act(async () => refuse())
+    expect(chart()).toBeNull()
+    expect(screen.getByText('Could not load progress history')).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(6)
   })
 
   it('shows the initiatives without a menu when the viewer may not edit them', async () => {
