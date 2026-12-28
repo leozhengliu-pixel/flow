@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import * as tooltips from '@/components/ui/tooltip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap } from '@/test/fixtures'
@@ -38,6 +39,55 @@ describe('agent reply and message actions', () => {
     Object.values(toasts.toast).forEach(mock => mock.mockReset())
     api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'test' })
     api.getAgentSession.mockRejectedValue(new Error('not stubbed'))
+  })
+
+  it('mounts no tooltips for idle message actions', () => {
+    const hints = vi.spyOn(tooltips, 'ScopedFlowTooltip')
+    try {
+      render(<I18nProvider>
+        <AgentUserMessageActions content="Question" onEdit={vi.fn()}/>
+        <AgentReplyActions content="Answer" message={{ id: 'reply' }}/>
+      </I18nProvider>)
+      expect(screen.getAllByRole('button')).toHaveLength(5)
+      expect(hints).toHaveBeenCalledTimes(0)
+    } finally { hints.mockRestore() }
+  })
+
+  it.each(['mouse', 'keyboard'])('shows and activates current actions on first use by %s', async input => {
+    const user = userEvent.setup()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const edit = vi.fn()
+    const actions = (updated: boolean) => <I18nProvider>
+      <AgentUserMessageActions content={updated ? 'New prompt' : 'Prompt'} onEdit={updated ? edit : vi.fn()}/>
+      <AgentReplyActions content={updated ? 'New answer' : 'Answer'} message={{ id: 'reply',
+        feedback: updated ? { rating: 'positive', updatedAt: question.createdAt } : undefined }}/>
+    </I18nProvider>
+    const { rerender } = render(actions(false))
+    rerender(actions(true))
+    const [copyPrompt, editPrompt, remove, feedback, copyReply] = screen.getAllByRole('button')
+    const activate = async (button: HTMLElement, label: string) => {
+      if (input === 'mouse') await user.hover(button)
+      else await user.tab()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(label)
+      if (input === 'mouse') await user.click(button)
+      else {
+        expect(button).toHaveFocus()
+        await user.keyboard('{Enter}')
+      }
+    }
+    await activate(copyPrompt, 'Copy message')
+    expect(write).toHaveBeenCalledWith('New prompt')
+    await activate(editPrompt, 'Edit message')
+    expect(edit).toHaveBeenCalledTimes(1)
+    await activate(remove, 'Remove feedback')
+    expect(remove).toHaveAttribute('aria-pressed', 'false')
+    await activate(feedback, 'Leave feedback…')
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    if (input === 'keyboard') feedback.focus()
+    await activate(copyReply, 'Copy message')
+    expect(write).toHaveBeenLastCalledWith('New answer')
   })
 
   it('rates a reply: helpful toggles to a solid thumb labelled Remove feedback, and is saved', async () => {

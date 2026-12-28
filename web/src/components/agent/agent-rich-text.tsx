@@ -24,8 +24,8 @@ const UserMessageLink = Link.extend({
 export function AgentRichText({ ariaLabel = 'AI message', className = 'agent-rich-text', content: text, autoLinkEmails = true }: { ariaLabel?: string; className?: string; content: string | undefined; /** User prompts keep plain email addresses as text, like the reference app. */ autoLinkEmails?: boolean }) {
   // An activity can arrive without a body (an action or an empty reply): show nothing rather than fail.
   const content = text ?? ''
-  // A single paragraph of words has no Markdown, links or entity nodes.
-  if (/^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u.test(content)) {
+  // Allow sentence punctuation only at word ends. A leading number and period can start a list.
+  if (/^(?!\d+\.)[\p{L}\p{N}]+(?:[,.!?]? [\p{L}\p{N}]+)*[,.!?]?$/u.test(content)) {
     return <div><div contentEditable={false} role="document" aria-label={ariaLabel} translate="no" className={`tiptap ProseMirror ${className} ${styles.richText}`}><p>{content}</p></div></div>
   }
   return <MessageEditor ariaLabel={ariaLabel} className={className} content={content} autoLinkEmails={autoLinkEmails}/>

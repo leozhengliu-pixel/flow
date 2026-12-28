@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { createAgentSessionFeedback, updateAgentMessageFeedback } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { copyAgentMessage } from './agent-copy'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { ScopedFlowTooltip as FlowTooltip } from '@/components/ui/tooltip'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { AttachmentRemoveButton } from '@/components/ui/attachment-remove-button'
@@ -16,11 +17,11 @@ import styles from './agent-message-actions.module.css'
 type Rating = NonNullable<AgentFeedback['rating']>
 
 function ActionButton({ label, pressed, onClick, children }: { label: string; pressed?: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <FlowTooltip label={label} sideOffset={8}>
+  return <DeferredMenu trigger={
     <button aria-label={label} aria-pressed={pressed} className={styles.action} data-pressed={pressed || undefined} onClick={onClick} type="button">
       <span aria-hidden="true">{children}</span>
     </button>
-  </FlowTooltip>
+  }>{slot => <FlowTooltip label={label} sideOffset={8}>{slot}</FlowTooltip>}</DeferredMenu>
 }
 
 /**
