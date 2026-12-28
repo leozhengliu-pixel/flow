@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,10 @@ func checkJoinedViewer(t *testing.T, f scaleFixture, ctx context.Context, worksp
 		teams, wantErr = f.readIssueMemberships(ctx, workspaceID, id, role)
 	}
 	user, membership, err := f.issueQueryViewer(ctx, f.data.Workspace.URLKey, workspaceID, id)
+	// The separate team query has no ordering contract.
+	byTeam := func(a, b domain.TeamMember) int { return strings.Compare(a.TeamID, b.TeamID) }
+	slices.SortFunc(teams.Teams, byTeam)
+	slices.SortFunc(membership.Teams, byTeam)
 	if !errors.Is(err, wantErr) || !reflect.DeepEqual(user, want) || !reflect.DeepEqual(membership, teams) {
 		t.Fatalf("viewer role=%q status=%q: got %+v %v, want %+v %v", role, status, membership, err, teams, wantErr)
 	}
@@ -106,6 +111,11 @@ func TestJoinedAccessDifferential(t *testing.T) {
 	}
 	checkJoinedViewer(t, f, WithStreamWorkspace(t.Context(), ws.URLKey+"-other", ws.ID), ws.ID, member.ID)
 	now := time.Now().UTC()
+	exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, member.ID)
+	const addTeam = "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?)"
+	exec(addTeam, ws.ID, "joined-z", member.ID, "member", formatStoredTime(now))
+	exec(addTeam, ws.ID, "joined-a", member.ID, "admin", formatStoredTime(now))
+	checkJoinedViewer(t, f, t.Context(), ws.ID, member.ID)
 	for _, id := range []string{member.ID, app.UserID} {
 		for _, active := range []int{0, 1} {
 			var deleted any
@@ -116,7 +126,7 @@ func TestJoinedAccessDifferential(t *testing.T) {
 			for _, team := range []bool{false, true} {
 				exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, id)
 				if team {
-					exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,'member',?)", ws.ID, f.data.Teams[0].ID, id, formatStoredTime(now))
+					exec(addTeam, ws.ID, f.data.Teams[0].ID, id, "member", formatStoredTime(now))
 				}
 				for _, role := range []string{"removed", "suspended", "owner", "admin", "guest", "app", "member"} {
 					exec("DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, id)
