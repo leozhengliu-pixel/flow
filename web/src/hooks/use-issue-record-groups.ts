@@ -40,8 +40,8 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       if (detail.force && cleared) return
       const removal = Boolean(onRemoval && detail.removedIssueIds?.length)
       if (removal) onRemoval?.current?.()
-      // Cleared counts return at the first deadline, however many edits follow.
-      if (cleared) return
+      // Edits after a removal keep its deadline; only another removal restarts it.
+      if (cleared && !removal) return
       clearTimeout(timer)
       if (detail.force) return
       cleared = removal
