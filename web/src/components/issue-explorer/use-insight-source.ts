@@ -81,13 +81,14 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       if (!detail.force && detail.workspaceKey === data.workspace.urlKey) request.current?.(false)
     }, { signal: lifetime.signal })
     document.addEventListener('visibilitychange', run, { signal: lifetime.signal })
-    return stopWithReadSession(() => {
+    return stopWithReadSession((sessionEnded, reason) => {
+      if (sessionEnded) setState({ key, error: reason instanceof Error ? reason.message : String(reason) })
       request.current = undefined
       active = undefined
       clearTimeout(timer)
       lifetime.abort()
     })
-  }, [readController, key, queryRef, data.workspace.urlKey])
+  }, [readController, key, queryRef, data.workspace.urlKey, refresh])
   useEffect(() => request.current?.(false), [data.issues])
   useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
   const ready = state?.key === key
