@@ -2243,6 +2243,26 @@ describe('manual order across page boundaries', () => {
     expect(menu).toBeInTheDocument()
   })
 
+  it('publishes an unchanged page of IDs while the preceding page retries', async () => {
+    const { next, server, revise } = mount('list', 210)
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    expect(screen.getByText('Row 100')).toBeVisible()
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    vi.mocked(listIssueRecords).mockClear().mockImplementation(async (...args) => {
+      if (!args[0]?.cursor) throw new ApiError('Busy', 503)
+      return read(...args)
+    })
+    server.rows[100] = { ...server.rows[100], title: 'Updated row', version: 2 }
+    revise()
+    await tick(300000)
+    expect(cursors().filter(cursor => !cursor).length).toBeGreaterThan(1)
+    expect(cursors().filter(Boolean)).toEqual(['99'])
+    expect(screen.queryByText('Updated row')).toBeInTheDocument()
+  })
+
   it('prunes an explicit removal while the adjacent page is pending', async () => {
     const { next, move, prune } = mount('list', 110, false, new Set(['99']))
     await advance()

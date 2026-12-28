@@ -597,13 +597,19 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       const following = adjacent && [...mounted].some(row => adjacent.items.some(issue => issue.id === row.id)) ? await read(next) : undefined
       return { result, following, next }
     }).then(async ({ result, following, next }) => {
-      // Keep the old rows mounted until the preceding page confirms this cursor.
+      // Only a change in row membership or order needs to wait for the preceding page.
       const previousKey = cache.readKey(group, pageIndex - 1)
       const previous = publishing.get(previousKey)
-      if (previous) await previous
-      if (request.retryTimer && request.pageParts.has(previousKey)) {
-        request.pageParts.set(key, part)
-        return
+      if (previous || request.pageParts.has(previousKey)) {
+        const cached = cache.peek(group, pageIndex)?.items
+        const rows = result.page.items
+        if (cached?.length !== rows.length || rows.some((row, index) => row.id !== cached[index].id)) {
+          if (previous) await previous
+          if (request.retryTimer && request.pageParts.has(previousKey)) {
+            request.pageParts.set(key, part)
+            return
+          }
+        }
       }
       if (signal.aborted || key !== cache.readKey(group, pageIndex)) return
       request.pageParts.delete(key)
