@@ -1479,8 +1479,10 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	sanitizeBootstrap(&data)
 	s.applyCalendarAway(r.Context(), &data)
-	s.hideUnreadableLoops(r, &data)
-	s.applyLoopRunCounts(r.Context(), data.Workspace.URLKey, data.Loops)
+	if err := s.applyLoopRunCounts(r, &data); err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	if leanBootstrapRequested(r) {
 		// Everything before the streamed body; the body is a pure encode of data.
 		w.Header().Set("Server-Timing", fmt.Sprintf("lean;dur=%.2f", float64(time.Since(started).Microseconds())/1000))

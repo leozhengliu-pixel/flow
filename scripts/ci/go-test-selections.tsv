@@ -1189,6 +1189,7 @@ dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
 dialect	./cmd/server	TestLoopReadsDifferential
 dialect	./cmd/server	TestLoopReplyAndTimeoutDifferential
 dialect	./cmd/server	TestLoopRunColdToolWrite
+dialect	./cmd/server	TestLoopRunReadFailures
 dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunRestartAfterCommit

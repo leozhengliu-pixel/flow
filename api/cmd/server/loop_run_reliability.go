@@ -680,25 +680,32 @@ func (s *server) workspaceURLKey(r *http.Request) string {
 	return data.Workspace.URLKey
 }
 
-// loopRunCounts counts each loop's runs in the last 30 days.
+func (s *server) readLoopRunCounts(ctx context.Context, workspace string) (map[string]int, error) {
+	return s.store.LoopRunCounts(ctx, workspace, time.Now().Add(-30*24*time.Hour))
+}
+
+// A count error cannot change the outcome of a committed loop mutation.
 func (s *server) loopRunCounts(ctx context.Context, workspace string) map[string]int {
-	counts, err := s.store.LoopRunCounts(ctx, workspace, time.Now().Add(-30*24*time.Hour))
+	counts, err := s.readLoopRunCounts(ctx, workspace)
 	if err != nil {
 		log.Printf("Loop run counts workspace=%s: %v", workspace, err)
-		return nil
 	}
 	return counts
 }
 
-// applyLoopRunCounts fills the 30-day run count of loops in a response.
-func (s *server) applyLoopRunCounts(ctx context.Context, workspace string, loops []domain.Loop) {
-	if len(loops) == 0 {
-		return
+func (s *server) applyLoopRunCounts(r *http.Request, data *domain.Bootstrap) error {
+	s.hideUnreadableLoops(r, data)
+	if len(data.Loops) == 0 {
+		return nil
 	}
-	counts := s.loopRunCounts(ctx, workspace)
-	for index := range loops {
-		loops[index].RunCount30d = counts[loops[index].ID]
+	counts, err := s.readLoopRunCounts(r.Context(), data.Workspace.URLKey)
+	if err != nil {
+		return err
 	}
+	for index := range data.Loops {
+		data.Loops[index].RunCount30d = counts[data.Loops[index].ID]
+	}
+	return nil
 }
 
 // Final report and acceptance.

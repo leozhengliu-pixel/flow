@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -362,6 +364,50 @@ func TestLoopScheduleReadRecovery(t *testing.T) {
 			}
 			if err != nil || len(runs) != want || runs[0].Trigger != "schedule" || runs[0].Occurrence != due.Format("2006-01-02") {
 				t.Fatalf("recovered runs: %+v %v", runs, err)
+			}
+		})
+	}
+}
+
+func TestLoopRunReadFailures(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	_, key, loop := workerToolLoopFixture(t, repo)
+	ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, key)
+	ctx = context.WithValue(ctx, authUserContextKey{}, domain.User{ID: loop.OwnerID})
+	run := domain.LoopRun{ID: idgen.New("run-"), LoopID: loop.ID, Status: "completed", StartedAt: time.Now().UTC()}
+	personalCheck(t, repo.CreateLoopRun(ctx, key, run, store.LoopRunLease{}))
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, key)
+	personalCheck(t, err)
+	s := &server{store: view, authDisabled: true}
+	for _, test := range []struct {
+		name, method, path string
+		handler            http.HandlerFunc
+	}{
+		{"viewer", "WorkspaceMetadataFieldsScoped", "/api/loops/" + loop.ID + "/runs/" + run.ID, s.getLoopRun},
+		{"run", "LoopRun", "/api/loops/" + loop.ID + "/runs/" + run.ID, s.getLoopRun},
+		{"list", "LoopRunCounts", "/api/loops", s.listLoops},
+		{"loop", "LoopRunCounts", "/api/loops/" + loop.ID, s.getLoop},
+		{"bootstrap", "LoopRunCounts", "/api/bootstrap", s.bootstrap},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			get := func(ctx context.Context) *httptest.ResponseRecorder {
+				r := httptest.NewRequestWithContext(ctx, "GET", test.path, nil)
+				r.SetPathValue("id", loop.ID)
+				r.SetPathValue("runId", run.ID)
+				w := httptest.NewRecorder()
+				test.handler(w, r)
+				return w
+			}
+			fault := failRoleRead(ctx, test.method)
+			if w := get(fault); !fault.fired.Load() || w.Code != 503 || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("read failed=%v HTTP %d retry=%q", fault.fired.Load(), w.Code, w.Header().Get("Retry-After"))
+			}
+			want := run.ID
+			if test.method == "LoopRunCounts" {
+				want = `"runCount30d":1`
+			}
+			if w := get(ctx); w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("retry HTTP %d, expected %q", w.Code, want)
 			}
 		})
 	}

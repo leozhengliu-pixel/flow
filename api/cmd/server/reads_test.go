@@ -126,7 +126,7 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 					}
 				} else {
 					(&server{store: source}).getLoopRun(w, r)
-					if w.Code != http.StatusNotFound {
+					if w.Code != http.StatusRequestTimeout || !strings.Contains(w.Body.String(), "Request canceled") {
 						t.Fatalf("cancelled get status=%d", w.Code)
 					}
 				}
