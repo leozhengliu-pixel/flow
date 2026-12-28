@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Live updates for multiple issues fetch issue details and shared references together.
 - Directory sync saves group additions and removals in batches when both change together.
 - Invitations check shared parent memberships once, and application installations check selected teams together.
 - Moving a document to trash checks people’s roles and team access in groups and checks each subscribed application individually.
