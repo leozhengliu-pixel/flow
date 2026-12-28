@@ -416,3 +416,31 @@ it('discards the retained table and the pending page immediately on an access re
   expect(screen.getByRole('alert')).toBeVisible()
   expect(drill.mock.lastCall?.[0]).toEqual([])
 })
+
+it('allows CSV and Markdown between long rolling walks and checks once at the next minute', async () => {
+  vi.setSystemTime(new Date(2026, 0, 2, 12))
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const rolling = (now: number) => ({ filter: { field: 'createdAt', operator: 'after', values: [new Date(now - 86400000).toISOString()] } })
+  pages.mockImplementation(async ({ cursor = '0' }) => {
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    return { items: [{ ...item, id: cursor }], hasMore: Number(cursor) < 39, nextCursor: String(Number(cursor) + 1) }
+  })
+  render(panel(data, rolling))
+  for (let walk = 1; walk <= 3; walk++) {
+    await advance(65000)
+    expect(cells()).toEqual([state.name, '40', '40'])
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Open menu' }), { key: 'Enter' })
+    await advance()
+    const csv = screen.getByRole('menuitem', { name: 'Export insights as CSV…' })
+    expect(csv).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Copy insights as Markdown' })).not.toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(csv)
+    await advance()
+    expect(click).toHaveBeenCalledTimes(walk)
+    await advance(54999)
+    expect(pages).toHaveBeenCalledTimes(walk * 40)
+    await advance(1)
+    expect(pages).toHaveBeenCalledTimes(walk * 40 + 1)
+    expect(pages.mock.lastCall?.[0].filter).toEqual(rolling(Date.now()).filter)
+  }
+})

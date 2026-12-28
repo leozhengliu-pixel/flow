@@ -1,6 +1,7 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { useLatestRef } from '@/hooks/use-latest-ref'
+import { localDay } from '@/lib/calendar-day'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { readParts, retryRead, stopWithReadSession } from '@/lib/read-retry'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -90,7 +91,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const query = queryRef.current.query!
       return typeof query === 'function' ? query(Date.now()) : query
     }
-    let lastQuery: string | undefined
+    let lastQuery: string | undefined, readDay: string | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let active: AbortController | undefined
     let earliest = 0, finished = -Infinity
@@ -112,7 +113,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const abort = () => controller.abort()
       lifetime.signal.addEventListener('abort', abort)
       const query = resolve()
-      lastQuery = JSON.stringify(query)
+      if (moving) { lastQuery = JSON.stringify(query); readDay = localDay() }
       const { data: snapshot, config, drilled } = queryRef.current
       const count = config && !drilled && !moving ? readCounts.bind(null, query, config, snapshot, controller.signal) : undefined
       void retryRead<InsightRead>(controller.signal, async part => {
@@ -166,7 +167,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       request.current?.('edit')
     }, { signal: lifetime.signal })
     const tick = () => {
-      if (document.visibilityState === 'hidden' || lastQuery === JSON.stringify(resolve())) return
+      // The next minute after completion covers elapsed ticks. Midnight changes the calendar scope.
+      if (document.visibilityState === 'hidden' || active && readDay === localDay() || lastQuery === JSON.stringify(resolve())) return
       request.current?.('clock')
     }
     let clock: ReturnType<typeof setTimeout>
