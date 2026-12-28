@@ -941,6 +941,7 @@ dialect	./cmd/server	TestImportSizeUncertainRows
 dialect	./cmd/server	TestImportSizeUploadLimit
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestImportedUpdateHealth
 dialect	./cmd/server	TestInboxContinuationSkipUnreadCount
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
@@ -2484,6 +2485,7 @@ dialect	./cmd/server	TestUnreadWorkspaceKeepsTriageJob
 dialect	./cmd/server	TestUnreadableWriteBodyOrder
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
+dialect	./cmd/server	TestUnsortedUpdateHealth
 dialect	./cmd/server	TestUnstoredAccountSettingsDuringPeerLag
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
 dialect	./cmd/server	TestUploadStartRetryAfter

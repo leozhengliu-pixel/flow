@@ -166,6 +166,14 @@ func pulseRefChange(previous, next []domain.PulseRef) *domain.PulseProjectsChang
 	return &change
 }
 
+func sortProjectUpdates(updates []domain.ProjectUpdate) {
+	slices.SortStableFunc(updates, func(a, b domain.ProjectUpdate) int { return b.CreatedAt.Compare(a.CreatedAt) })
+}
+
+func sortInitiativeUpdates(updates []domain.InitiativeUpdate) {
+	slices.SortStableFunc(updates, func(a, b domain.InitiativeUpdate) int { return b.CreatedAt.Compare(a.CreatedAt) })
+}
+
 // latestProjectSnapshot is the snapshot of the newest update that has one.
 func latestProjectSnapshot(updates []domain.ProjectUpdate) *domain.PulseSnapshot {
 	for _, update := range updates {

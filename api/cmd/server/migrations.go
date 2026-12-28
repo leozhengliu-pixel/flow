@@ -593,6 +593,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			}
 		}
 		data.ProjectUpdates[targetID] = append(data.ProjectUpdates[targetID], updates...)
+		sortProjectUpdates(data.ProjectUpdates[targetID])
 	}
 	for _, source := range bundle.Cycles {
 		oldID := source.ID
@@ -646,6 +647,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			}
 		}
 		data.InitiativeUpdates[targetID] = append(data.InitiativeUpdates[targetID], updates...)
+		sortInitiativeUpdates(data.InitiativeUpdates[targetID])
 	}
 	for _, source := range bundle.Projects {
 		if targetID := projectMap[source.ID]; targetID != "" {

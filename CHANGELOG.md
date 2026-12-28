@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Issue status changes save existing Inbox notifications and their deliveries in batches.
+- Project and initiative updates import newest first. Deleting the latest update restores health from the most recent remaining update, and deleting an older one keeps the current health.
 - Loading more Inbox notifications skips the unread count. Refreshing still updates the badge.
 - MySQL can use the label index for the first page of an ungrouped workspace list filtered by one label.
 - Imports and workspace migrations explain transaction size limits. Settings shows the saved row count on retry and flags skipped rows when an import exceeds the limit.
