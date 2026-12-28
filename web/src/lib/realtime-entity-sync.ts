@@ -183,10 +183,12 @@ export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   return undefined
 }
 
-/** An incoming copy older than the held one: an earlier updatedAt or a lower version. */
+/** Versions take precedence because timestamps can differ in precision. */
 function older(incoming: { version?: number; updatedAt?: string }, held: { version?: number; updatedAt?: string }): boolean {
-  return isOlderTimestamp(incoming.updatedAt, held.updatedAt) ||
-    (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version < held.version)
+  if (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version !== held.version) {
+    return incoming.version < held.version
+  }
+  return isOlderTimestamp(incoming.updatedAt, held.updatedAt)
 }
 
 const list = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : []

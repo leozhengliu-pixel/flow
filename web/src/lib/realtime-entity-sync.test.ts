@@ -125,6 +125,15 @@ describe('entity patches', () => {
     expect(stale).toBe(edited)
   })
 
+  it('accepts a higher document version when its timestamp drops sub-millisecond precision', () => {
+    const before = doc({ version: 2, content: 'before', updatedAt: '2026-11-01T00:00:00.123456Z' })
+    const after = doc({ version: 3, content: 'after', updatedAt: '2026-11-01T00:00:00.123Z' })
+    const current = snapshot({ documents: [before] })
+    const next = apply(current, event('document.updated', before.id, { entity: after }))
+    expect(next.documents[0]).toMatchObject({ version: 3, content: 'after' })
+    expect(apply(next, event('document.updated', before.id, { entity: before }))).toBe(next)
+  })
+
   it('adds a document the tab never loaded, with its favorite from the viewer\'s favorites', () => {
     const current = snapshot({ favorites: [{ id: 'f', userId: viewer.id, resourceType: 'document', resourceId: 'doc-2', position: 0 }] as BootstrapData['favorites'] })
     const next = apply(current, event('document.created', 'doc-2', { entity: doc({ id: 'doc-2', slugId: 'doc-two', projectIds: null as unknown as string[] }) }))
