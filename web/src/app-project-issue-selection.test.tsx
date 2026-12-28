@@ -1140,6 +1140,52 @@ it.each([
 })
 
 const separate = () => Response.json({ error: 'Separate edits', code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 })
+it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'].map(reply => [action, reply])))(
+  'reconciles %s on both rows after reconnect with a %s batch reply', async (action, reply) => {
+    const { cache, batches, issues, patches } = await openProject(false, undefined, undefined, 'loaded')
+    await selectRow(1)
+    await selectRow(2)
+    const serve = globalThis.fetch
+    let online = true, blocked = 0
+    Object.defineProperty(navigator, 'onLine', { get: () => online })
+    const writes: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const batch = url === '/api/issue-records/batch'
+      if (batch || init.method === 'PATCH') writes.push(url)
+      if (!online) {
+        if (new URL(url, location.origin).searchParams.has('filter')) blocked++
+        throw new TypeError('Failed to fetch')
+      }
+      const result = await serve(url, init)
+      if (!batch) return result
+      online = false
+      window.dispatchEvent(new Event('offline'))
+      if (reply === 'lost') throw new TypeError('Failed to fetch')
+      if (reply === 'truncated') return new Response((await result.text()).slice(0, -1), { status: 200 })
+      return Response.json((await result.json()).slice(0, 1))
+    })
+    fireEvent.click(screen.getByText(action))
+    await flush()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(blocked).toBeGreaterThan(0)
+    online = true
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    const update = action === 'Label' ? add('extra') : { addedSubscriberIds: [teammate.id] }
+    expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], update }])
+    expect(writes).toEqual(['/api/issue-records/batch'])
+    expect(patches).toEqual([])
+    for (const issue of issues.slice(0, 2)) {
+      const row = cache.records().find(item => item.id === issue.id)
+      expect(row?.version).toBe(issue.version)
+      if (action === 'Label') expect(row?.labels.map(item => item.id)).toEqual([label.id, 'extra'])
+      else expect(row?.subscriberIds).toEqual([viewer.id, teammate.id])
+    }
+    expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
+  })
+
 it('checks the missing subscriber result while keeping queued label choices on both rows', async () => {
   const gate = deferred()
   const { issues, reply, batches, patches } = await openProject()
