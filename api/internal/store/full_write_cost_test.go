@@ -210,11 +210,16 @@ func compareFullWriteRows(t *testing.T, count, imported int, cases []string) {
 				var mu sync.Mutex
 				statements := map[string]int{}
 				writes, identical, bodyKeys := 0, 0, 0
-				var probes, activities, dirty, variableBytes, searchReads, searchWrites int
+				var probes, activities, dirty, variableBytes, searchPages, searchReads, searchWrites int
 				work = WithSQLStatementArgsObserverForTesting(work, func(q string, args []any) {
 					mu.Lock()
 					defer mu.Unlock()
 					switch {
+					case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
+						searchPages++
+						if len(args) > 66 || !strings.HasSuffix(q, " ORDER BY record_key FOR UPDATE") {
+							t.Errorf("unexpected search page of %d keys", len(args)-2)
+						}
 					case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
 						searchReads++
 					case strings.HasPrefix(q, "INSERT INTO metadata_search_documents(") && len(args) > 1 && args[1] == "projects":
@@ -377,14 +382,16 @@ func compareFullWriteRows(t *testing.T, count, imported int, cases []string) {
 					for _, op := range sortedKeys(statements) {
 						t.Logf("%s %d", op, statements[op])
 					}
-					wantReads, wantWrites := 0, 4
+					wantPages, wantReads, wantWrites := 0, 0, 4
 					if control {
 						wantWrites = count
 					} else if f.dialect == "mysql" {
-						wantReads, wantWrites = count, 1
+						// Four 64-key pages. Missing key 3 requires a single repair
+						// and fresh reads of the remaining keys on its page.
+						wantPages, wantReads, wantWrites = 4, 64-3, 1
 					}
-					if searchReads != wantReads || searchWrites != wantWrites {
-						t.Errorf("project search reads/writes=%d/%d want %d/%d", searchReads, searchWrites, wantReads, wantWrites)
+					if searchPages != wantPages || searchReads != wantReads || searchWrites != wantWrites {
+						t.Errorf("project search pages/reads/writes=%d/%d/%d want %d/%d/%d", searchPages, searchReads, searchWrites, wantPages, wantReads, wantWrites)
 					}
 					if control && (writes != count || identical != count) {
 						t.Errorf("expected %d identical project writes", count)

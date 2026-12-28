@@ -231,6 +231,7 @@ type sqlTx struct {
 	journalToken           string
 	batchIssueJournal      bool
 	batchImportJournal     bool
+	importPacket           int
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
 	journalFinal           bool

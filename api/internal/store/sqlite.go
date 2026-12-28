@@ -2740,13 +2740,10 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if event != nil && event.Type == "import.committed" && base.issueRecords() != nil &&
 		len(issues) > len(base.issues)+1 {
 		// Leave headroom above the 1 MiB page for bindings and escaping.
-		packet := 4 << 20
-		if tx.dialect == "mysql" {
-			if err := tx.QueryRowContext(ctx, "SELECT @@SESSION.max_allowed_packet").Scan(&packet); err != nil {
-				return err
-			}
+		if err := tx.readImportPacket(ctx); err != nil {
+			return err
 		}
-		if packet >= 4<<20 {
+		if tx.dialect != "mysql" || tx.importPacket >= 4<<20 {
 			contentCtx = context.WithValue(ctx, importContentKey{}, repository)
 		}
 	}

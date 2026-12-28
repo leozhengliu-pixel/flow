@@ -995,17 +995,20 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 		if len(search) == 0 {
 			return nil
 		}
+		page := search
+		search = nil
+		if tx.dialect == "mysql" {
+			return repairImportProjectSearchPage(ctx, tx, workspace, page)
+		}
 		one := metadataSQLStageLegacySearchSQL(tx.dialect)
 		const tuple = "(?,?,?,?)"
-		n := len(search) / 4
+		n := len(page) / 4
 		q := strings.Replace(one, tuple, strings.TrimSuffix(strings.Repeat(tuple+",", n), ","), 1)
 		// Keep the single-row bill, including the journal repair threshold.
 		if err := tx.admitStatementWriteBytes(n*len(one) - len(q)); err != nil {
 			return err
 		}
-		err := writeSearchIndexRepair(ctx, tx, workspace, q, search...)
-		search = nil
-		return err
+		return writeSearchIndexRepair(ctx, tx, workspace, q, page...)
 	}
 	owner := legacyMetadataDeltaOwner(ctx)
 	write := func(i, order int, previous []byte) error {
@@ -1042,12 +1045,12 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 				}
 				text := metadataSearchText(data)
 				content := capSearchText(text, tx.database.searchMaxChars)
-				if tx.dialect == "mysql" {
-					return repairImportProjectSearch(ctx, tx, workspace, key.key, content)
-				}
 				if len(content) > 2048 {
 					if err := flush(); err != nil {
 						return err
+					}
+					if tx.dialect == "mysql" {
+						return repairImportProjectSearch(ctx, tx, workspace, key.key, content)
 					}
 					return writeSearchIndexRepair(ctx, tx, workspace, metadataSQLStageLegacySearchSQL(tx.dialect), workspace, field.name, key.key, content)
 				}
@@ -1234,6 +1237,50 @@ func writeUpdatesFieldDelta(ctx context.Context, tx *sqlTx, workspace string, re
 		}
 	}
 	return true, applyMetadataRecords(ctx, tx, workspace, refs, map[string]string{field.name: "updates"}, wanted, previous, nil)
+}
+
+func (tx *sqlTx) readImportPacket(ctx context.Context) error {
+	if tx.dialect == "mysql" && tx.importPacket == 0 {
+		return tx.QueryRowContext(ctx, "SELECT @@SESSION.max_allowed_packet").Scan(&tx.importPacket)
+	}
+	return nil
+}
+
+// Only exact matches of the fixed-width digest and key can skip a repair.
+func repairImportProjectSearchPage(ctx context.Context, tx *sqlTx, workspace string, page []any) error {
+	if err := tx.readImportPacket(ctx); err != nil {
+		return err
+	}
+	var hits []string
+	var err error
+	if tx.importPacket >= 64<<10 {
+		keys := make([]string, len(page)/4)
+		for i := range keys {
+			keys[i] = page[4*i+2].(string)
+		}
+		where, args := bindList("record_key", keys)
+		query := `SELECT CONCAT(LOWER(SHA2(content,256)),CAST(record_key AS BINARY)) FROM metadata_search_documents FORCE INDEX(PRIMARY)
+			WHERE workspace_key=? AND field=? AND ` + where + " ORDER BY record_key FOR UPDATE"
+		hits, err = queryStrings(ctx, tx, query, append([]any{workspace, "projects"}, args...)...)
+		if err != nil {
+			return err
+		}
+	}
+	for row := range slices.Chunk(page, 4) {
+		key, content := row[2].(string), row[3].(string)
+		if len(hits) > 0 && slices.Contains(hits, metadataFingerprint([]byte(content))+key) {
+			bill := len(metadataSQLStageLegacySearchSQL("mysql")) + len(workspace) + len("projects")
+			err = tx.admitStatementWriteBytes(bill + len(key) + len(content))
+		} else {
+			// A repair can change a later key under the search column's collation.
+			hits = nil
+			err = repairImportProjectSearch(ctx, tx, workspace, key, content)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Use the column's comparison and a single binding of the text per statement.

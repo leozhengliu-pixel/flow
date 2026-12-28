@@ -73,7 +73,7 @@ func compareImportStatements(t *testing.T, n int) {
 	if err := repo.ReloadWorkspace(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	var upserts, search, checks, bodies, activities, actors, cycles, probes, dirty int
+	var upserts, search, checks, packets, bodies, activities, actors, cycles, probes, dirty int
 	var mu sync.Mutex
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		mu.Lock()
@@ -81,8 +81,12 @@ func compareImportStatements(t *testing.T, n int) {
 		switch {
 		case strings.HasPrefix(q, "SELECT id,data FROM issue_records WHERE workspace_key=? AND "):
 			bodies += len(args) - 1
-		case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
+		case q == "SELECT @@SESSION.max_allowed_packet":
+			packets++
+		case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
 			checks++
+		case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
+			t.Error("settled project required a single search read")
 		case strings.HasPrefix(q, "UPDATE metadata_search_documents SET content=?") && len(args) > 2 && args[2] == "projects":
 			search++
 		case strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && len(args) > 1 && args[1] == "activity":
@@ -118,12 +122,14 @@ func compareImportStatements(t *testing.T, n int) {
 	if cfg.Driver == "sqlite" {
 		pages = (n + 89) / 90
 	}
-	wantSearch, wantChecks := 4, 0
+	wantSearch, wantChecks, wantPackets := 4, 0, 0
 	if cfg.Driver == "mysql" {
-		wantSearch, wantChecks = 0, len(projects)
+		// All 200 keys match on four locked pages. Content and search
+		// share one session packet check.
+		wantSearch, wantChecks, wantPackets = 0, 4, 1
 	}
-	if upserts != 0 || search != wantSearch || checks != wantChecks || bodies != n {
-		t.Errorf("project writes=%d search writes=%d checks=%d body keys=%d", upserts, search, checks, bodies)
+	if upserts != 0 || search != wantSearch || checks != wantChecks || packets != wantPackets || bodies != n {
+		t.Errorf("project writes=%d search writes=%d checks=%d packets=%d body keys=%d", upserts, search, checks, packets, bodies)
 	}
 	if activities != pages || actors != pages || cycles != pages || probes != 0 {
 		t.Errorf("activities=%d actors=%d cycles=%d probes=%d want %d pages and no probes", activities, actors, cycles, probes, pages)

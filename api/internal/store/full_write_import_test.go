@@ -335,3 +335,66 @@ func TestFullWriteMySQLSearchPrune(t *testing.T) {
 		})
 	}
 }
+
+func TestFullWriteMySQLSearchPage(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL search packet and collation checks")
+	}
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		name                   string
+		packet, pages, singles int
+		first, body            string
+	}{
+		{"settled", 64 << 10, 1, 0, "first", "one"},
+		{"small-packet", (64 << 10) - 1, 0, 2, "first", "one"},
+		{"alias", 64 << 10, 1, 2, "LAST", "changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content)
+				VALUES(?,'projects','first','one'),(?,'projects','last','two')`, workspace, workspace); err != nil {
+				t.Fatal(err)
+			}
+			// Exercise both sides of the cached session limit without changing the server.
+			tx.importPacket = tc.packet
+			before := tx.writtenBytes
+			pages, singles := 0, 0
+			work := WithSQLStatementObserver(ctx, func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))"):
+					pages++
+				case strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents"):
+					singles++
+				default:
+					return
+				}
+				if !strings.HasSuffix(q, " FOR UPDATE") {
+					t.Error("unlocked search read")
+				}
+			})
+			page := []any{workspace, "projects", tc.first, tc.body, workspace, "projects", "last", "two"}
+			if err := repairImportProjectSearchPage(work, tx, workspace, page); err != nil {
+				t.Fatal(err)
+			}
+			bill := 2 * len(metadataSQLStageLegacySearchSQL("mysql"))
+			for _, arg := range page {
+				bill += len(arg.(string))
+			}
+			if pages != tc.pages || singles != tc.singles || tx.writtenBytes-before != bill {
+				t.Fatalf("pages=%d singles=%d charge=%d want %d/%d/%d", pages, singles, tx.writtenBytes-before, tc.pages, tc.singles, bill)
+			}
+			// If LAST and last match, the second repair must restore the original text.
+			var content string
+			if err := tx.QueryRowContext(ctx, "SELECT content FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key='last'", workspace).Scan(&content); err != nil || content != "two" {
+				t.Fatalf("last document=%q: %v", content, err)
+			}
+		})
+	}
+}

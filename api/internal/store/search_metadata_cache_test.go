@@ -99,6 +99,12 @@ func TestFullWriteSearchRepair(t *testing.T) {
 		t.Helper()
 		var batch, single, rows, probes, inserted int
 		work := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT CONCAT(LOWER(SHA2(content,256))") {
+				batch++
+				if len(args) != 4 || args[2] != "short" || args[3] != "other" {
+					t.Error("expected both short keys on the page")
+				}
+			}
 			if strings.HasPrefix(q, "SELECT content<>? FROM metadata_search_documents") {
 				probes++
 			}
@@ -131,8 +137,14 @@ func TestFullWriteSearchRepair(t *testing.T) {
 			if id == "cost-result" {
 				want = 0
 			}
-			if rows != 0 || probes != len(projects) || inserted != want {
-				t.Fatalf("project rows=%d probes=%d inserted=%d", rows, probes, inserted)
+			// One short page and a separate long read. A missing first key
+			// makes both short keys use the single-row comparison too.
+			wantProbes := 1
+			if id == "short" {
+				wantProbes += 2
+			}
+			if rows != 0 || batch != 1 || probes != wantProbes || inserted != want {
+				t.Fatalf("project rows=%d pages=%d probes=%d inserted=%d", rows, batch, probes, inserted)
 			}
 		} else if rows != 0 || batch != 1 || single != 1 {
 			t.Fatalf("project rows=%d batch=%d single=%d", rows, batch, single)
