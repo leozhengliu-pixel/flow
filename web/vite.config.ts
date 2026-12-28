@@ -129,6 +129,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => ({
         // Group startup dependencies to avoid a long chain of app-shell cache lookups.
         codeSplitting: {
           groups: [
+            { name: 'app-locale', test: /[\\/]src[\\/]i18n[\\/](?:i18n\.(?:tsx|css)|(?:composition-keys|locale|translate)\.ts)$/, priority: 2, includeDependenciesRecursively: false },
             { name: 'startup', tags: ['$initial'], priority: 1, maxSize: 420_000 },
             { name: 'app-runtime', test: /[\\/]src[\\/](?:app-entry\.tsx|components[\\/](?:issue-explorer[\\/]issue-explorer-page|my-issues[\\/]my-issues-page)\.tsx)$/, maxSize: 900_000 },
           ],
