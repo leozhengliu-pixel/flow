@@ -351,7 +351,7 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			return nil
 		}
 		expected := make(map[string][]byte, len(raw))
-		size, keyBytes := 0, 0
+		keyBytes := 0
 		for i, body := range raw {
 			id := idAt(i)
 			if prior, duplicate := expected[id]; duplicate {
@@ -361,7 +361,6 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 				continue
 			}
 			expected[id] = body
-			size += len(body) + 2*len(id)
 			keyBytes += len(id) + 8
 		}
 		ids := sortedKeys(expected)
@@ -369,31 +368,48 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 		scope := []any{r.small.workspace, kind, resource}
 		// A MySQL page boundary must follow the column collation too.
 		// Discover order without locks. Every page still checks all keys and bytes.
-		batch := recordFenceBatch
-		if tx.dialect == "mysql" && (keyBytes > 1<<20 || len(ids)+len(scope) > 65535 || len(ids) <= 2 && size > issueMutationRowsBatchBytes) {
-			// Keep point order when the key list itself exceeds one packet
-			// or a pair cannot share a statement.
-			batch = 1
-		} else if tx.dialect == "mysql" && (len(ids) > batch || size > issueMutationRowsBatchBytes) {
-			where, args := bindList("id", ids)
-			ordered, err := queryStrings(ctx, tx, prefix+where+" ORDER BY id", append(scope, args...)...)
-			if err != nil {
-				return err
+		if tx.dialect == "mysql" && len(ids) > 1 {
+			var ordered []string
+			if keyBytes > 1<<20 || len(ids)+len(scope) > 65535 {
+				// Page the fixed scope when even the key list needs splitting.
+				where, args := "1=1", scope
+				for len(ordered) < len(ids) {
+					page, err := queryStrings(ctx, tx, prefix+where+" ORDER BY id LIMIT 500", args...)
+					if err != nil {
+						return err
+					}
+					for _, id := range page {
+						if _, ok := expected[id]; ok {
+							ordered = append(ordered, id)
+						}
+					}
+					if len(page) < 500 {
+						break
+					}
+					where, args = "id>?", append(scope, page[len(page)-1])
+				}
+			} else {
+				where, args := bindList("id", ids)
+				var err error
+				ordered, err = queryStrings(ctx, tx, prefix+where+" ORDER BY id", append(scope, args...)...)
+				if err != nil {
+					return err
+				}
+				for _, id := range ordered {
+					if _, ok := expected[id]; !ok {
+						return ErrConcurrentWrite
+					}
+				}
 			}
 			if len(ordered) != len(ids) {
 				return ErrConcurrentWrite
-			}
-			for _, id := range ordered {
-				if _, ok := expected[id]; !ok {
-					return ErrConcurrentWrite
-				}
 			}
 			ids = ordered
 		}
 		rowBytes := func(id string) int { return len(expected[id]) + 2*len(id) }
 		for len(ids) > 0 {
 			end, bytes := 1, rowBytes(ids[0])
-			for end < min(len(ids), batch) && bytes+rowBytes(ids[end]) <= issueMutationRowsBatchBytes {
+			for end < min(len(ids), recordFenceBatch) && bytes+rowBytes(ids[end]) <= issueMutationRowsBatchBytes {
 				bytes += rowBytes(ids[end])
 				end++
 			}

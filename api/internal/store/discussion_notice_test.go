@@ -383,3 +383,88 @@ func TestDiscussionNoticeDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscussionNoticeMySQLPrimaryOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "mysql" {
+		t.Skip("MySQL PRIMARY collation lock order")
+	}
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	for _, extra := range []int{0, 5300} {
+		issue := fmt.Sprintf("mixed_order_%d", extra)
+		t.Run(issue, func(t *testing.T) {
+			data := &domain.Bootstrap{}
+			var raw [][]byte
+			ids := []string{"notif_a", "notif_B"}
+			for i := range extra {
+				ids = append(ids, fmt.Sprintf("z%0189d", i))
+			}
+			// Include a matching-scope neighbor outside the expected key set.
+			all := append(slices.Clone(ids), "notif_aa")
+			for batch := range slices.Chunk(all, 100) {
+				var args []any
+				for _, id := range batch {
+					n := domain.Notification{ID: id, IssueID: issue, RecipientID: "u"}
+					if extra == 0 {
+						n.Text = strings.Repeat("a", 140<<10)
+					}
+					body, err := json.Marshal(n)
+					if err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, ws, issue, id, body)
+					if id != "notif_aa" {
+						data.Notifications = append(data.Notifications, n)
+						raw = append(raw, body)
+					}
+				}
+				const tuple = "(?,'notification',?,?,'','u','unread',?)"
+				if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,owner_id,status,data) VALUES "+strings.Repeat(tuple+",", len(batch)-1)+tuple, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wait := fixtureLockWait(t, ctx, f.SQLiteStore)
+			holder := holdFirstDiscussionNotice(t, f, issue)
+			defer holder.Rollback()
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			owner := &ResourceRead{store: f.SQLiteStore}
+			defer owner.Close()
+			r := discussionWriteInputs{boundedDiscussionAttempt: &boundedDiscussionAttempt{owner: owner, data: data},
+				small: newSmallRecordAttempt(f.SQLiteStore, tx, owner, ws, copyStamp{}, nil), write: &DiscussionWrite{IssueID: issue},
+				notificationRows: raw, notifications: len(raw)}
+			var locked []string
+			var scans int
+			probe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, a []any) {
+				if strings.Contains(q, "CASE id WHEN") {
+					for _, id := range a[3 : 3+(len(a)-3)/3] {
+						locked = append(locked, id.(string))
+					}
+				} else if strings.Contains(q, "ORDER BY id LIMIT") && !strings.Contains(q, "FOR UPDATE") {
+					scans++
+				}
+			})
+			done := make(chan struct{})
+			var writeErr error
+			go func() {
+				defer close(done)
+				writeErr = r.lockNotifications(probe)
+			}()
+			defer func() { holder.Rollback(); <-done }()
+			waiting := wait(done)
+			var held string
+			holderErr := holder.QueryRowContext(ctx, discussionNoticePointLock+" NOWAIT", ws, issue, "notif_B").Scan(&held)
+			holder.Rollback()
+			<-done
+			if err := f.db.QueryRowContext(ctx, discussionNoticePointLock+" NOWAIT", ws, issue, "notif_aa").Scan(&held); err != nil {
+				t.Fatalf("unselected neighbor: %v", err)
+			}
+			if !waiting || holderErr != nil || writeErr != nil || !slices.Equal(locked, ids) || extra > 0 && scans < 2 {
+				t.Fatalf("waiting=%v holder=%v writer=%v locked=%d first=%v scans=%d", waiting, holderErr, writeErr, len(locked), locked[:min(2, len(locked))], scans)
+			}
+		})
+	}
+}
