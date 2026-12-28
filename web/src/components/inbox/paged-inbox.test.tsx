@@ -26,7 +26,7 @@ vi.mock('@/lib/api', async original => ({
   updateUserSettings: vi.fn(),
 }))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/components/detail/detail-pane', () => ({ DetailPane: ({ issue }: { issue: { title: string; isSummary?: boolean } }) => <div data-testid="issue-detail">{issue.isSummary ? 'Loading issue' : issue.title}</div> }))
+vi.mock('@/components/detail/detail-pane', () => ({ DetailPane: ({ issue, descriptionFallback }: { issue: { title: string; isSummary?: boolean }; descriptionFallback?: React.ReactNode }) => <div data-testid="issue-detail">{issue.isSummary ? descriptionFallback ?? 'Loading issue' : issue.title}</div> }))
 
 const flowActor = { id: 'flow', name: 'Flow', displayName: 'Flow', email: '', active: true } as unknown as Notification['actor']
 
@@ -130,6 +130,18 @@ describe('paged inbox', () => {
     await screen.findByText('Paged issue')
     await userEvent.setup().click(row('Paged issue'))
     await waitFor(() => expect(onLoadIssueContext).toHaveBeenCalledWith('issue-9'))
+  })
+
+  it('offers a retry in the open issue when its context request fails', async () => {
+    const load = vi.fn(async () => undefined).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { rerenderInbox } = renderInbox(pagedData({ issues: [pagedIssue] }), load)
+    await userEvent.click(await screen.findByText('Paged issue'))
+    const retry = await within(screen.getByTestId('issue-detail')).findByRole('button', { name: 'Retry' })
+    expect(load).toHaveBeenCalledTimes(1)
+    await userEvent.click(retry)
+    expect(load).toHaveBeenCalledTimes(2)
+    rerenderInbox(pagedData({ issues: [{ ...pagedIssue, isSummary: false }] }))
+    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Paged issue')
   })
 
   it.each([1, 2])('shows the full issue when a newer summary arrives before context version %i', async firstVersion => {

@@ -54,8 +54,8 @@ export function canReuseWorkspaceBootstrap({
 }): boolean {
   if (projection !== 'issue-detail' && projection !== 'project-list' || !current || !requestedWorkspaceKey || !viewerId || current.resourceDetailsOmitted ||
       current.workspace.urlKey !== requestedWorkspaceKey || current.viewer.id !== viewerId) return false
-  if (projection === 'project-list') return fullServerSnapshot(current, viewerId, requestedWorkspaceKey, loadedRequestKey)
-  return loadedRequestKey === bootstrapRequestKey(viewerId, requestedWorkspaceKey)
+  if (projection === 'issue-detail' && loadedRequestKey === bootstrapRequestKey(viewerId, requestedWorkspaceKey)) return true
+  return fullServerSnapshot(current, viewerId, requestedWorkspaceKey, loadedRequestKey)
 }
 
 /**
@@ -102,7 +102,6 @@ export function bootstrapRefreshProjection({
   workspaceKey: string
 }): BootstrapProjection | undefined {
   const full = bootstrapRequestKey(viewerId, workspaceKey)
-  if (routeProjection === 'issue-detail' && loadedRequestKey === full) return undefined
-  if (routeProjection === 'project-list' && (loadedRequestKey === full || loadedRequestKey === `${full}:local-store`)) return undefined
+  if ((routeProjection === 'issue-detail' || routeProjection === 'project-list') && (loadedRequestKey === full || loadedRequestKey === `${full}:local-store`)) return undefined
   return routeProjection
 }

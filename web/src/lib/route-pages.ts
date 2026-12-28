@@ -162,6 +162,7 @@ export const CodingSessionPage = lazyPage(
 export const AgentChatPanel = lazyPage(
   () => import("@/components/agent/agent-chat-panel"),
   "AgentChatPanel",
+  { emptyWhileLoading: true, loadingEscape: ({ open, onHide, onClose }) => open ? onHide ?? onClose : undefined },
 );
 export const LoopsPage = lazyPage(
   () => import("@/components/loops/loops-page"),
@@ -180,14 +181,15 @@ export const DetailPane = lazyPage(
 export const CommandMenu = lazyPage(
   () => import("@/components/command/command-menu"),
   "CommandMenu",
-  { emptyWhileLoading: true },
+  { emptyWhileLoading: true, loadingEscape: ({ open, onOpenChange }) => open ? () => onOpenChange(false) : undefined },
 );
 export const BulkActionBar = lazyPage(
   () => import("@/components/issue/bulk-action-bar"),
   "BulkActionBar",
+  { emptyWhileLoading: true },
 );
 export const CreateIssueDialog = lazyPage(
   () => import("@/components/create-issue/create-issue-dialog"),
   "CreateIssueDialog",
-  { mountPreloaded: true },
+  { emptyWhileLoading: true, loadingEscape: ({ open, onOpenChange }) => open ? () => onOpenChange(false) : undefined },
 );

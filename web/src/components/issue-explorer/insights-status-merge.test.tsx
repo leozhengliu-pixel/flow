@@ -53,8 +53,11 @@ describe('insights over a team and its sub-teams', () => {
     const onDrillChange = vi.fn()
     const view = { id: 'status-merge', name: 'Parent issues', insights: { slice: 'status', segment: 'none' } } as unknown as SavedView
     const panel = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><SavedViewInsightsPanel data={snapshot} allRows={[]} rows={[]} query={{}} view={view} onSave={vi.fn()} onClose={vi.fn()} onDrillChange={onDrillChange}/></I18nProvider></MemoryRouter>
+    // The first read's duration sets the next refresh deadline.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     const { rerender } = render(panel(data))
     const done = await screen.findByRole('button', { name: 'Done, Issue count: 3' })
+    clock.mockRestore()
     expect(tableLines()).toEqual([['Todo', '2'], ['Done', '3']])
     expect(readLinks).not.toHaveBeenCalled()
     fireEvent.click(done)

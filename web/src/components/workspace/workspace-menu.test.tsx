@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeBootstrap, viewer } from "@/test/fixtures";
 import type { AccountBootstrap, BootstrapData } from "@/types/flow";
+import { preloadRoute } from '@/lib/route-preload';
 import { WorkspaceMenu } from "./workspace-menu";
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
 
+vi.mock('@/lib/route-preload', () => ({ preloadRoute: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: vi.fn(() => false) }));
 beforeEach(() => { vi.mocked(usePhoneLayout).mockReturnValue(false) });
 afterEach(() => { vi.unstubAllGlobals() });
@@ -49,8 +51,12 @@ describe("workspace menu", () => {
     expect(items).not.toContain("Invite and manage members");
   });
 
-  it("lets admins invite and manage members", async () => {
+  it.each(['pointerEnter', 'focus'] as const)('lets admins invite and manage members and preloads on %s', async intent => {
+    vi.mocked(preloadRoute).mockClear()
     expect(await openMenu("admin")).toContain("Invite and manage members");
+    expect(preloadRoute).not.toHaveBeenCalled()
+    fireEvent[intent](screen.getByRole('menuitem', { name: 'Invite and manage members' }))
+    expect(preloadRoute).toHaveBeenCalledWith('/workspace/settings/members')
   });
 
   it("opens the switcher with O then W and logs out with ⌥⇧Q", async () => {

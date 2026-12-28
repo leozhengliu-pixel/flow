@@ -3165,6 +3165,7 @@ export type CycleGraphTotals = {
 export type CycleGraphDay = CycleGraphTotals & { date: string; future?: boolean };
 export type CycleGraphBreakdownRow = CycleGraphTotals & { id: string };
 export type CycleGraphData = {
+  truncated?: boolean;
   cycleId: string;
   timezone: string;
   startDate: string;

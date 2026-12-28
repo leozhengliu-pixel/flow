@@ -574,6 +574,7 @@ dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
 dialect	./cmd/server	TestCycleGraphFormerIssueLimit
+dialect	./cmd/server	TestCycleGraphStatusEntryType
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape

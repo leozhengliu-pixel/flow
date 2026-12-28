@@ -1404,6 +1404,7 @@ export const zhCN: Record<string, string> = {
   "Issues grouped by workflow status": "按工作流状态对事项分组",
   "Issue workload by assignee": "按负责人查看事项工作量",
   "Cycle progress": "周期进度",
+  "Progress is limited to 10,000 issues": "进度统计仅包含 10,000 个事项",
   "Completed and total issues by cycle": "按周期查看已完成和总事项数",
   "Project progress": "项目进度",
   "Progress across active projects": "活跃项目进度",
