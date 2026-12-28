@@ -30,6 +30,7 @@ import * as resume from '@/lib/local-store-resume'
 import type { OutboxEdit, OutboxOutcome } from '@/lib/local-store-outbox-model'
 import type { IssueUpdateInput } from '@/types/flow'
 import { connectLocalOutbox, queueDurableIssueEdit } from '@/lib/local-store-outbox'
+import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -2412,6 +2413,37 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(error).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
+})
+
+const firstTitleKey = titleRecoveryKey(viewer.id, 'workspace-1', 'issue-1')
+const titleField = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+const typeTitle = (title: string) => act(() => { titleField().focus(); titleField().editor.commands.setContent(title) })
+
+it.each([409, 500])('keeps a queued title after an earlier recovery clears (%i)', async status => {
+  keepTitleRecovery(firstTitleKey, 'Earlier')
+  const one = pending<Response>(), third = pending<Response>()
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>().mockReturnValueOnce(one.promise).mockReturnValueOnce(third.promise)
+  let first!: Issue
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  await openPreview(1)
+  typeTitle('One')
+  await advance(700)
+  await openPreview(2)
+  await openPreview(1)
+  typeTitle('Third')
+  act(() => titleField().blur())
+  await advance(1)
+  one.resolve(Response.json({ ...first, version: 2, title: 'One' }))
+  await advance(1)
+  expect(titleSave.mock.calls.map(([body]) => [body.title, body.expectedVersion])).toEqual([['One', 1], ['Third', 2]])
+  if (status === 500) await openPreview(2)
+  third.resolve(Response.json(status === 409 ? { code: 'VERSION_CONFLICT', current: { ...first, title: 'Other', version: 3 } } : {}, { status }))
+  await advance(1000)
+  if (status === 500) await openPreview(1)
+  else expect(titleField()).toHaveTextContent('Other')
+  expect(readTitleRecovery(firstTitleKey)).toBe('Third')
+  expect(document.querySelector('a[download="issue-title.txt"]')?.getAttribute('href')).toContain('Third')
+  expect(titleSave).toHaveBeenCalledTimes(2)
 })
 
 it.each(['Third', 'Two', 'draft'])('keeps the newest preview title through an earlier queue (%s)', async newest => {

@@ -73,7 +73,8 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
             pendingRef.current = null
             if (key) drafts?.delete(key)
             const saved = conflict ? (error.current as { title?: string })?.title : undefined
-            if (key && latest !== saved && readTitleRecovery(key) === previous) keepTitleRecovery(key, latest)
+            const current = key && readTitleRecovery(key)
+            if (key && latest !== saved && (!current || current === previous)) keepTitleRecovery(key, latest)
             if (mountedRef.current) setState('idle')
             return false
           }
