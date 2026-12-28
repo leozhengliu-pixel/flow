@@ -8,7 +8,7 @@ import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInp
 import type { BootstrapData } from '@/types/flow'
 
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, onRemoval?: React.RefObject<(() => void) | undefined>) {
   const [refresh, setRefresh] = useState(0)
   const queueCounts = useRef<() => void>(undefined)
   // A full issue patch changes the list without a separate invalidation event.
@@ -18,6 +18,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let cleared = false
     if (countScope) queueCounts.current = () => {
       if (timer !== undefined) return
       timer = setTimeout(() => {
@@ -35,9 +36,12 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (ids.length) return patch.current(ids)
       }
       if (queueCounts.current) return detail.force ? undefined : queueCounts.current()
+      // A repeated force starts no read, so cleared counts keep waiting for theirs.
+      if (detail.force && cleared) return
       clearTimeout(timer)
-      timer = undefined
-      if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
+      if (detail.force) return
+      if (onRemoval && detail.removedIssueIds?.length) { cleared = true; onRemoval.current?.() }
+      timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
@@ -45,7 +49,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey, patch, countScope, reading])
+  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval])
   return refresh
 }
 

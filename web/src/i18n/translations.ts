@@ -1029,6 +1029,7 @@ export const zhCN: Record<string, string> = {
   "View sidebar": "视图详情",
   "View summary": "视图汇总",
   "Could not load view summary": "无法加载视图汇总",
+  "Could not load estimates": "无法加载估算值",
   "No issues matching the filters": "没有符合筛选条件的事项",
   "Dismiss insights introduction": "关闭洞察介绍",
   "View link copied": "视图链接已复制",

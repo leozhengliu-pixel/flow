@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ApiError } from '@/lib/api-client'
 import { listIssueRecords } from '@/lib/api'
 import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
@@ -20,6 +22,135 @@ function page(data: BootstrapData) {
 }
 
 beforeEach(() => localStorage.setItem('flow:locale', 'en'))
+
+it('keeps the open issue picker on release additions and reordering and drops removed rows immediately', async () => {
+  const data = makeBootstrap({ favorites: [], issues: [], releasePipelines: [pipeline], releases: [release] })
+  const rows = [1, 2, 3].map(number => makeIssue({ id: 'i' + number, identifier: 'TST-' + number, title: 'Row ' + number, number }))
+  const view = (issueIds: string[], next = data, id = release.id) => <MemoryRouter><I18nProvider>
+    <ReleaseDetailPage data={next} pipeline={pipeline} release={{ ...release, id, issueIds }} tab="issues" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </I18nProvider></MemoryRouter>
+  const reply = (items: typeof rows) => ({ items, hasMore: false, total: items.length })
+  const read = vi.mocked(listIssueRecords).mockClear().mockResolvedValueOnce(reply(rows.slice(0, 2)))
+  const { rerender } = render(view(['i1', 'i2']))
+  await screen.findByText('Row 1')
+  fireEvent.click(screen.getAllByLabelText(/Change labels/)[0])
+  const input = await screen.findByRole('textbox')
+  fireEvent.change(input, { target: { value: 'bug' } })
+  expect(input).toHaveFocus()
+  rerender(view(['i2', 'i1']))
+  expect.soft(input).toHaveFocus()
+  expect.soft(read).toHaveBeenCalledOnce()
+  let finish!: (result: ReturnType<typeof reply>) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  rerender(view(['i1', 'i2', 'i3']))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('bug')
+  finish(reply(rows))
+  await screen.findByText('Row 3')
+  expect(input).toHaveFocus()
+  fireEvent.keyDown(input, { key: 'Escape' })
+  read.mockResolvedValueOnce(reply([{ ...rows[0], title: 'New title' }, rows[2]]))
+  rerender(view(['i1', 'i3']))
+  expect(screen.queryByText('Row 2')).toBeNull()
+  expect(screen.getByText('Row 1')).toBeVisible()
+  await screen.findByText('New title')
+  read.mockResolvedValueOnce(reply([rows[0]]))
+  rerender(view(['i1'], data, 'another'))
+  expect(screen.queryByText('New title')).toBeNull()
+  await screen.findByText('Row 1')
+  const changed = { ...data, sync: { ...data.sync, authzEpoch: 'next' } } as BootstrapData
+  read.mockResolvedValueOnce(reply([rows[0]]))
+  rerender(view(['i1'], changed, 'another'))
+  expect(screen.queryByText('Row 1')).toBeNull()
+  await screen.findByText('Row 1')
+  read.mockRejectedValueOnce(new ApiError('Forbidden', 403))
+  rerender(view(['i1', 'i2'], changed, 'another'))
+  expect(screen.getByText('Row 1')).toBeVisible()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Forbidden')
+  expect(screen.queryByText('Row 1')).toBeNull()
+  expect(read).toHaveBeenCalledTimes(6)
+})
+
+it.each(['before', 'after', 'stale recheck', 'access reset'])('reconciles a release team move with the page (%s)', async order => {
+  const first = makeIssue({ id: 'a', title: 'Earlier team', version: 1 })
+  const second = makeIssue({ id: 'b', identifier: 'TST-2', title: 'Earlier scope', version: 1 })
+  const moved = { ...first, team: { ...first.team, id: 'other', key: 'NEW' }, title: 'New team', version: 2 }
+  const data = makeBootstrap({ favorites: [], issues: [], releasePipelines: [pipeline], releases: [release] })
+  const view = (issues: typeof data.issues, authzEpoch = '1') => <MemoryRouter><I18nProvider>
+    <ReleaseDetailPage data={{ ...data, issues, sync: { ...data.sync, authzEpoch } } as BootstrapData} pipeline={pipeline}
+      release={{ ...release, issueIds: ['a', 'b'] }} tab="issues" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </I18nProvider></MemoryRouter>
+  const reply = (items: typeof data.issues) => ({ items, hasMore: false, total: items.length })
+  let initial!: (page: ReturnType<typeof reply>) => void, check!: typeof initial
+  const read = vi.mocked(listIssueRecords).mockReset().mockReturnValueOnce(new Promise(resolve => { initial = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { check = resolve }))
+    .mockImplementation(() => new Promise(() => {}))
+  const { rerender } = render(view([]))
+  const reset = order === 'access reset'
+  if (order === 'after' || reset) {
+    await act(async () => initial(reply([first, second])))
+    expect(screen.getByText(first.title)).toBeVisible()
+    rerender(view([moved], reset ? '2' : '1'))
+  } else {
+    rerender(view([moved]))
+    await act(async () => initial(reply([first, second])))
+  }
+  expect(screen.queryByText(first.title)).toBeNull()
+  if (reset) expect(screen.queryByText(second.title)).toBeNull()
+  expect(read).toHaveBeenCalledTimes(2)
+  await act(async () => check(reply([order === 'stale recheck' ? first : moved])))
+  rerender(view([], reset ? '2' : '1'))
+  expect(screen.queryByText(first.title)).toBeNull()
+  if (order !== 'stale recheck') expect(screen.getByText(moved.title)).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it.each(['removed', 'reset', 'force', 'moved', 'archived', 'failed'])('rechecks release rows on %s and ignores an older walk', async reason => {
+  const first = makeIssue({ id: 'a', title: 'First issue', version: 1 })
+  const second = makeIssue({ id: 'b', title: 'Second issue', identifier: 'TST-2', version: 1 })
+  const data = makeBootstrap({ favorites: [], issues: [], releasePipelines: [pipeline], releases: [release] })
+  const view = (ids: string[], issues: typeof data.issues = []) => <MemoryRouter><I18nProvider>
+    <ReleaseDetailPage data={{ ...data, issues }} pipeline={pipeline} release={{ ...release, issueIds: ids }} tab="issues"
+      onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </I18nProvider></MemoryRouter>
+  const reply = (items: typeof data.issues) => ({ items, hasMore: false, total: items.length })
+  const read = vi.mocked(listIssueRecords).mockReset().mockResolvedValueOnce(reply([first, second]))
+  const { rerender } = render(view(['a', 'b']))
+  await screen.findByText(first.title)
+  let finish!: (value: ReturnType<typeof reply>) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const ids = ['a', 'b', 'c']
+  rerender(view(ids))
+  expect(screen.getByText(first.title)).toBeVisible()
+  const old = read.mock.calls[1][1]!
+  const updated = { ...second, title: 'Confirmed issue' }
+  if (reason === 'failed') read.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+  read.mockResolvedValueOnce(reply([updated]))
+  if (reason === 'failed') {
+    rerender(view([...ids, 'd']))
+    await act(async () => {})
+    expect(screen.queryByText(first.title)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  } else if (reason === 'moved' || reason === 'archived') {
+    const change = reason === 'moved' ? { team: { ...first.team, id: 'another' } } : { archivedAt: '2026-12-01T00:00:00Z' }
+    rerender(view(ids, [{ ...first, ...change, version: 2 }]))
+  } else if (reason === 'reset') {
+    act(() => clearSessionCaches(data.viewer.id, data.workspace.urlKey))
+  } else {
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: {
+      workspaceKey: data.workspace.urlKey, removedIssueIds: ['a'], force: reason === 'force',
+    } })) })
+  }
+  expect(screen.queryByText(first.title)).toBeNull()
+  if (reason === 'reset' || reason === 'force') expect(screen.queryByText(second.title)).toBeNull()
+  if (reason === 'removed') expect(screen.getByText(second.title)).toBeVisible()
+  expect(old.aborted).toBe(true)
+  await screen.findByText(updated.title)
+  await act(async () => finish(reply([first, second])))
+  expect(screen.queryByText(first.title)).toBeNull()
+  expect(screen.getByText(updated.title)).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(reason === 'failed' ? 4 : 3)
+})
 
 it('removes a confirmed release label without another issue page', async () => {
   const alpha = { ...label, id: 'alpha', name: 'Alpha', groupId: undefined }

@@ -12,7 +12,7 @@ import { ReviewThread } from "./review-thread";
 import { targetCommentHash } from "@/lib/review-comment-navigation"
 import { parseAppRoute, reviewPath } from "@/lib/app-routes"
 import { act, fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
-import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import userEvent from "@testing-library/user-event";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -745,6 +745,41 @@ it.each(['header', 'comment'])('copies the embedded review from its %s', async s
     expect(parseAppRoute(link.pathname)).toMatchObject({ kind: 'review', workspaceSlug: 'workspace', reviewSlug: review.slugId, tab: 'overview' })
     expect(link.hash).toBe(source === 'comment' ? '#comment-note' : '')
   } finally { history.replaceState(null, '', before) }
+})
+
+it('jumps to the overview comment once per navigation after it arrives', async () => {
+  const before = location.href
+  const path = reviewPath('workspace', review) + '#comment-note'
+  const note = { id: 'note', type: 'commented' as const, body: 'A note', actor: teammate, createdAt: review.createdAt }
+  const item = { ...review, events: [note] }
+  const data = makeBootstrap({ reviews: [item], users: [viewer, teammate], userSettings: {}, integrationConnections: [] })
+  const navigate = vi.fn()
+  const page = (current: CodeReview) => <BrowserRouter><I18nProvider>
+    <Link to={path}>Go to note</Link>
+    <ReviewsPage data={data} view="for-you" review={current} tab="overview" onNavigate={navigate} onReload={vi.fn()}/>
+  </I18nProvider></BrowserRouter>
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  const jumps = () => scroll.mock.contexts.filter(node => node instanceof Element && node.id === 'comment-note').length
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    history.replaceState(null, '', path)
+    const { rerender } = renderUI(page({ ...item, events: [] }))
+    await act(() => vi.advanceTimersByTimeAsync(60))
+    expect(jumps()).toBe(0)
+    rerender(page(item))
+    await act(() => vi.advanceTimersByTimeAsync(60))
+    expect(jumps()).toBe(1)
+    rerender(page({ ...item, description: 'Updated elsewhere' }))
+    await act(() => vi.advanceTimersByTimeAsync(60))
+    expect(jumps()).toBe(1)
+    fireEvent.click(screen.getByText('Go to note'))
+    await act(() => vi.advanceTimersByTimeAsync(60))
+    expect(jumps()).toBe(2)
+  } finally {
+    vi.useRealTimers()
+    scroll.mockRestore()
+    history.replaceState(null, '', before)
+  }
 })
 
 it('returns to the previous page with Back after opening a conversation comment from Changes', async () => {

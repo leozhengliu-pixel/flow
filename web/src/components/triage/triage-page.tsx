@@ -1,6 +1,6 @@
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useBylineUsers } from '@/hooks/use-byline-users'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { DeferredMenu } from '@/components/ui/deferred-menu'
@@ -87,12 +87,17 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   const predicate = useCallback((issue: Issue) => isTriageCandidate(issue, team.id), [team.id])
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
-  const { issues, loading, error, retry } = useScopedIssueRecords(data, query, predicate, enabled)
+  const { issues, loading, error, refused, retry } = useScopedIssueRecords(data, query, predicate, enabled)
   const creator = useBylineUsers(issues, data.users, issue => issue.creator)
   const options = useMemo(() => explorerPropertyOptions(data, issues), [data, issues])
   const { active } = useTriageSummary(issues, data.teamSettings, team.id, Boolean(data.issueCollectionPaged), true)
   const visible = useMemo(() => sortTriageIssues(applyExplorerFilters(display.showSnoozed ? issues : active, filters, data), display), [active, data, display, filters, issues])
   const selected = selectedKey ? visible.find(issue => issue.identifier.toUpperCase() === selectedKey) : undefined
+  const pending = loading || Boolean(error && !refused)
+  const scope = JSON.stringify([displayKey, data.viewerRole, data.sync?.authzEpoch, selectedKey])
+  const [confirmed, setConfirmed] = useState<{ scope: string; issue: Issue }>()
+  const shown = selected ?? (pending && confirmed?.scope === scope ? confirmed.issue : undefined)
+  if (confirmed?.issue !== shown || (shown && confirmed?.scope !== scope)) setConfirmed(shown ? { scope, issue: shown } : undefined)
   const showId = display.properties.includes('id')
   const showDue = display.properties.includes('dueDate')
   const favorited = Boolean(findFavorite(data.favorites, data.viewer.id, 'triage', team.id))
@@ -105,13 +110,17 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   // The reference app moves on to the next issue once the selected one leaves triage (accepted, declined, snoozed…).
   const focusedRow = useRef<string | undefined>(undefined)
-  const previous = useRef<Issue[]>(visible)
+  const previous = useRef({ displayKey, visible })
+  const replaced = useRef<string>(undefined)
   useEffect(() => {
-    const before = previous.current
-    previous.current = visible
-    if (!selectedKey || visible.some(issue => issue.identifier.toUpperCase() === selectedKey)) return
+    if (pending) return
+    const before = previous.current.displayKey === displayKey ? previous.current.visible : []
+    previous.current = { displayKey, visible }
+    if (!selectedKey || selected) { replaced.current = undefined; return }
+    if (replaced.current === scope) return
+    replaced.current = scope
     const index = before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey)
-    if (index < 0) return
+    if (index < 0) return select(null, true)
     const remaining = new Map(visible.map(issue => [issue.id, issue]))
     const neighbor = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
     const next = neighbor && remaining.get(neighbor.id)
@@ -120,7 +129,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
     select(next ?? null, true)
-  }, [select, selectedKey, visible])
+  }, [select, selectedKey, selected, visible, pending, scope, displayKey])
 
   // Document title carries the count "Team › Triage (3)".
   useEffect(() => {
@@ -159,9 +168,9 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   }, [data, favorited, select, selected, selectedKey, team.id, visible])
 
   useEffect(() => {
-    if (!selected) return
-    document.querySelector(`[data-triage-row="${selected.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
-  }, [selected])
+    if (!shown?.id) return
+    document.querySelector(`[data-triage-row="${shown.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [shown?.id])
 
   const settle = useStableCallback((updated: Issue) => {
     setMenuAction(undefined)
@@ -240,12 +249,17 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       onBlurCapture={() => { focusedRow.current = undefined }}>{rows}</div>
   </div>
 
-  const selection = controlled ? (selectedKey ? detail : undefined) : (selected ? renderIssue?.(selected) : undefined)
+  const selection = shown && <Fragment key={JSON.stringify([scope, shown.id])}>{controlled ? detail : renderIssue?.(shown)}</Fragment>
   const rightPane = selection ?? ((loading || error) && !issues.length
     ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
 
-  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(selectedKey)}>
+  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(shown)}>
+    {/* Only narrow windows show this: they hide the list with its own loading and error states. */}
+    {shown && <div className="flow-triage-refresh">
+      <div className="sr-only" role="status">{loading && t('Loading triage')}</div>
+      {error && <div role="alert">{t(error)} <button type="button" onClick={retry}>{t('Try again')}</button></div>}
+    </div>}
     <IssuesSplitViewPage surface="triage" list={list} detail={rightPane} aria-label={t('Triage split view')}/>
     {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={settle}/> : null}
     {responsibilityOpen ? <TriageResponsibilityDialog data={data} team={team} open onOpenChange={setResponsibilityOpen} onSaved={() => onReload?.()}/> : null}

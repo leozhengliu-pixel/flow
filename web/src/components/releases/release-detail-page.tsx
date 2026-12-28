@@ -1,4 +1,6 @@
 import { ApiError, currentWriteSession, isConnectivityError, sessionWrite } from '@/lib/api-client'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -6,7 +8,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Star, X } from 'lucide-react'
 import { IssueChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
-import { Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useContext, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
 
 import { DocumentGlyph } from '@/components/documents/document-icon'
@@ -17,7 +19,7 @@ import { MyIssuesDisplayMenu } from '@/components/my-issues/my-issues-display-me
 import { defaultMyIssuesDisplayOptions, issueDisplayEqual } from '@/components/my-issues/my-issues-display-defaults'
 import { MyIssuesFilterBar, type MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-bar'
 import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu'
-import { MyIssuesList, type MyIssuesEditableProperty } from '@/components/my-issues/my-issues-list'
+import { MyIssuesList, MyIssuesListError, type MyIssuesEditableProperty } from '@/components/my-issues/my-issues-list'
 import type { MyIssuesDisplayOptions, MyIssuesFilterKey, MyIssuesFilterOption } from '@/components/my-issues/my-issues-surface'
 import { toggleFilterOption, updateFilterOperator, updateFilterValues } from '@/components/my-issues/my-issues-filter-types'
 import { ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, explorerFilterOptions, explorerPropertyOptions, explorerUpdateForProperty, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
@@ -112,22 +114,48 @@ export function ReleaseDetailPage({ data, pipeline, release, tab, onNavigate, on
   </main>
 }
 
-type IssuesState = { issues: Issue[]; loading: boolean }
+type IssuesState = { issues: Issue[]; loading: boolean; error?: string; retry: () => void }
 
 function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
   const { t } = useI18n()
   const [loaded, setLoaded] = useState<Issue[]>([])
   const [loading, setLoading] = useState(() => release.issueIds.length > 0)
-  const key = release.issueIds.join(',')
-  // Another release (or issue set) clears the list at once; any change restarts the load.
-  useResetOnChange([release.id, key], () => setLoaded([]))
-  useResetOnChange([key, data.issueCollectionRevision, release.id, t], () => {
-    if (!key) { setLoaded([]); setLoading(false) } else setLoading(true)
+  const [generation] = useIssueReadGeneration(data.workspace.urlKey)
+  const [error, setError] = useState<string>()
+  const [attempt, retry] = useReducer((value: number) => value + 1, 0)
+  const affectsRelease = useEffectEvent((removed: Set<string>) => loaded.some(row => removed.has(row.id)) || release.issueIds.some(id => removed.has(id)))
+  const key = [...release.issueIds].sort().join(',')
+  const scope = JSON.stringify([generation, release.id, data.workspace.id, data.workspace.urlKey, data.viewer.id, data.viewerRole, data.sync?.authzEpoch])
+  const reconcile = useMemo(() => {
+    const current = new Map(data.issues.map(issue => [issue.id, issue]))
+    return (rows: Issue[]) => rows.map(row => {
+      const saved = current.get(row.id)
+      return saved && saved.version > (row.version ?? 0) ? saved : row
+    }).filter((row, index) => !row.archivedAt && row.team.id === rows[index].team.id)
+  }, [data.issues])
+  const atStart = useEffectEvent(() => reconcile)
+  const issues = useMemo(() => reconcile(loaded), [reconcile, loaded])
+  if (issues.length !== loaded.length) { setLoaded(issues); retry() }
+  useResetOnChange([scope], () => setLoaded([]))
+  useResetOnChange([key, data.issueCollectionRevision, scope, t, attempt], () => {
+    setError(undefined)
+    const ids = new Set(release.issueIds)
+    setLoaded(rows => rows.filter(row => ids.has(row.id)))
+    setLoading(ids.size > 0)
   })
   useEffect(() => {
     if (!key) return
+    // This walk already checks moves known at its start. Only newer moves need a recheck.
+    const checked = atStart()
     const controller = new AbortController()
-    let cancelled = false
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== data.workspace.urlKey || detail.force || !detail.removedIssueIds?.length) return
+      const removed = new Set(detail.removedIssueIds)
+      if (!affectsRelease(removed)) return
+      setLoaded(rows => rows.filter(row => !removed.has(row.id)))
+      retry()
+    }, { signal: controller.signal })
     void (async () => {
       const collected: Issue[] = []
       let cursor: string | undefined
@@ -136,23 +164,17 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
           const page = await listIssueRecords(releaseIssueQuery(release.id, cursor), controller.signal)
           collected.push(...page.items)
           cursor = page.hasMore ? page.nextCursor : undefined
-        } while (cursor && !cancelled)
-        if (!cancelled) setLoaded(collected)
+        } while (cursor && !controller.signal.aborted)
+        if (!controller.signal.aborted) setLoaded(checked(collected))
       } catch (error) {
-        if (!cancelled && !(error instanceof DOMException && error.name === 'AbortError')) toast.error(error instanceof Error ? error.message : t('Could not load issues'))
-      } finally { if (!cancelled) setLoading(false) }
+        if (controller.signal.aborted) return
+        setLoaded([])
+        setError(error instanceof Error ? error.message : t('Could not load issues'))
+      } finally { if (!controller.signal.aborted) setLoading(false) }
     })()
-    return () => { cancelled = true; controller.abort() }
-  }, [key, data.issueCollectionRevision, release.id, t])
-  const issues = useMemo(() => {
-    if (!loaded.length) return loaded
-    const current = new Map(data.issues.map(issue => [issue.id, issue]))
-    return loaded.map(row => {
-      const saved = current.get(row.id)
-      return saved && saved.version > (row.version ?? 0) ? saved : row
-    })
-  }, [loaded, data.issues])
-  return { issues, loading }
+    return () => controller.abort()
+  }, [key, data.issueCollectionRevision, release.id, scope, t, attempt, data.workspace.urlKey])
+  return { issues, loading, error, retry }
 }
 
 function ReleaseIssuesTab({ data, release, pipeline, state, filters, setFilters, issueOptions, display, onAddIssues, onAddFilter, onNavigate, onReload }: { data: BootstrapData; release: Release; pipeline: ReleasePipeline; state: IssuesState; filters: MyIssuesAppliedFilter[]; setFilters: (update: (current: MyIssuesAppliedFilter[]) => MyIssuesAppliedFilter[]) => void; issueOptions: ReturnType<typeof explorerPropertyOptions>; display: MyIssuesDisplayOptions; onAddIssues: () => void; onAddFilter: () => void; onNavigate: (path: string) => void; onReload: () => Promise<void> }) {
@@ -171,7 +193,7 @@ function ReleaseIssuesTab({ data, release, pipeline, state, filters, setFilters,
   const scheduled = pipeline.type === 'scheduled'
   return <div className="flow-release-issues">
     {filters.length > 0 && <MyIssuesFilterBar filters={filters} filterOptions={filter => explorerFilterOptions(filter.field, issueOptions)} onAdd={onAddFilter} onClear={() => setFilters(() => [])} onOperatorChange={(id, operator) => setFilters(current => updateFilterOperator(current, id, operator))} onRemove={id => setFilters(current => current.filter(filter => filter.id !== id))} onValuesChange={(id, options) => setFilters(current => updateFilterValues(current, id, options))}/>}
-    {state.loading && !state.issues.length
+    {state.error ? <MyIssuesListError message={state.error} onRetry={state.retry}/> : state.loading && !state.issues.length
       ? <div className="flow-releases-loading" role="status">{t('Loading issues')}</div>
       : state.issues.length
         ? <MyIssuesList groups={groups} collapsedGroupIds={collapsed} displayProperties={display.properties} nestedSubIssues={display.nestedSubIssues} propertyOptions={issueOptions} onGroupCollapsedChange={(id, isCollapsed) => setCollapsed(current => { const next = new Set(current); if (isCollapsed) next.add(id); else next.delete(id); return next })} onOpenIssue={row => onNavigate(row.href ?? `/${data.workspace.urlKey}/issue/${row.identifier}`)} onPropertyChange={change}/>

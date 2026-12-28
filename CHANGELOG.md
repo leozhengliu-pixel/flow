@@ -2437,6 +2437,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Team issue statuses keep the loaded counts and focused links while the same team’s workflow refreshes.
 - Identity provider group mappings keep unsaved names when a different mapping changes.
 - Welcome message and Coding tools keep your typing when an earlier save finishes or a teammate edits another field.
+- Saved view summaries show the current issue count while estimates load and let you retry estimates separately.
+- Saved view summaries clear counts and estimates when access changes or issues are removed, then refresh once after a burst of removals.
+- On phones, Triage shows Try again when the queue fails to load and returns to the list when a linked issue is unavailable.
+- Saved view summaries hide counts while reconnecting and offer Retry if the read keeps failing.
+- Insights keeps the panel open and waits for updated data before allowing drill-down or export after reconnecting.
+- Customer requests you collapse after following a link stay closed when another request arrives.
+- The Customers section and its rows stay closed after you collapse them, even when a linked request disappears and returns.
+- Release Issues keeps your picker open on additions or reordering, removes unavailable rows and lets you retry a failed refresh.
+- Review Overview keeps your reading position after you follow a comment link. Opening the link again returns to the comment.
+- Editing the selected issue in Triage no longer scrolls the list back to it.
+- Triage keeps your comment edits, typing position, dialogs and menus usable while the queue refreshes.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.

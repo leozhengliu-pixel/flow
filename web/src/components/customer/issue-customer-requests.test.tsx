@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { BrowserRouter, Link, MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -46,6 +46,46 @@ describe('IssueCustomerRequests', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+  })
+
+  it('reveals a linked customer request once per navigation and respects a closed section', async () => {
+    const before = location.href
+    const target = request('target', 'c1', '2026-10-01T00:00:00Z')
+    const other = request('other', 'c2', '2026-10-02T00:00:00Z')
+    const path = '/workspace/issue/TST-1#customerRequest-target'
+    const page = (requests: CustomerRequest[]) => <BrowserRouter><I18nProvider><TooltipProvider>
+      <Link to={path}>Go to request</Link>
+      <IssueCustomerRequests data={makeBootstrap({ customers, customerRequests: requests })} issueId="issue-1" requests={requests}/>
+    </TooltipProvider></I18nProvider></BrowserRouter>
+    const row = () => screen.getByRole('group', { name: 'Acme' })
+    const follow = () => fireEvent.click(screen.getByText('Go to request'))
+    try {
+      history.replaceState(null, '', path)
+      localStorage.setItem('flow:issue-customer-requests-open', 'closed')
+      const { rerender } = render(page([target]))
+      expect(row()).toHaveClass('is-expanded')
+      fireEvent.click(screen.getByLabelText('Collapse customers section'))
+      rerender(page([target, other]))
+      expect(screen.getByLabelText('Expand customers section')).toHaveAttribute('aria-expanded', 'false')
+      follow()
+      await waitFor(() => expect(row()).toHaveClass('is-expanded'))
+      fireEvent.click(row())
+      rerender(page([{ ...target, id: 'replacement' }, other]))
+      expect(row()).not.toHaveClass('is-expanded')
+      rerender(page([target, other]))
+      expect(row()).not.toHaveClass('is-expanded')
+      rerender(page([other]))
+      rerender(page([target, other]))
+      expect(row()).not.toHaveClass('is-expanded')
+      rerender(page([{ ...target, id: 'replacement' }, other]))
+      follow()
+      expect(row()).not.toHaveClass('is-expanded')
+      rerender(page([target, other]))
+      expect(row()).toHaveClass('is-expanded')
+      fireEvent.click(row())
+      follow()
+      await waitFor(() => expect(row()).toHaveClass('is-expanded'))
+    } finally { history.replaceState(null, '', before) }
   })
 
   it('stays hidden until the issue has a request', () => {
