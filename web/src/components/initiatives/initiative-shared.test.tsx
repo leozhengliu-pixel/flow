@@ -176,3 +176,10 @@ it('keeps suspended people out of new initiative owner selections', async () => 
   await userEvent.keyboard('{ArrowDown}{Enter}')
   expect(onUpdate).not.toHaveBeenCalledWith({ ownerId: viewer.id })
 })
+
+it('names the draft initiative owner picker in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><InitiativeProperties only="owner" users={[viewer]} initiative={{ ...initiative, id: 'draft', status: 'active' }} onUpdate={vi.fn()}/></I18nProvider>)
+  expect(screen.getByRole('combobox', { name: '更改目标所有者' })).toBeVisible()
+})

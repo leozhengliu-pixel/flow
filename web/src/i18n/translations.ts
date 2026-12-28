@@ -3545,6 +3545,8 @@ export const zhCN: Record<string, string> = {
   "The backlog is a place for new issues and ideas that haven’t been prioritized yet.": "待办列表用于存放尚未确定优先级的新事项和想法。",
   "When your team is ready to work on these issues, you can move them out of the backlog by updating their status or adding them to a Cycle.": "当团队准备处理这些事项时，可以更新事项状态或将其加入周期，将它们移出待办列表。",
   "Create new label…": "创建新标签…",
+  "Change initiative owner": "更改目标所有者",
+  "N then P": "N 然后 P",
   "Create new project…": "创建新项目…",
   "Create new label": "创建新标签",
   "Create new workspace label": "创建工作区标签",
