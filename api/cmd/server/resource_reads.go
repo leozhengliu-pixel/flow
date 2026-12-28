@@ -229,6 +229,9 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 		writeSyncError(w, err)
 		return
 	}
+	if kind == "users" {
+		store.MarkSuspendedMembersInactive(&data)
+	}
 	nodes, err := scaleNodes(data, kind)
 	if err != nil || start > len(nodes) {
 		writeSyncError(w, store.ErrMetadataCursor)

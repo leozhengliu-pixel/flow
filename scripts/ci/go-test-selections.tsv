@@ -1862,6 +1862,7 @@ dialect	./cmd/server	TestScaleLegacyCollaborativeDocumentSaveBudget
 dialect	./cmd/server	TestScaleLegacyFreshnessChecksSQLBeforeReload
 dialect	./cmd/server	TestScaleLegacyIssueWritesReachRecordRoutes
 dialect	./cmd/server	TestScaleLegacyRedisReloadsResidentWorkspace
+dialect	./cmd/server	TestScaleListMemberActivity
 dialect	./cmd/server	TestScaleLiveFanoutMeasurements
 dialect	./cmd/server	TestScaleLoopContractStoreWaitsOutBusyColdSlot
 dialect	./cmd/server	TestScaleLoopFeedbackDifferential
