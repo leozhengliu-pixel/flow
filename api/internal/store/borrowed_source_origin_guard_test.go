@@ -569,7 +569,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_route_authority.go:projectUpdateReference:sql":             1,
 		"snapshot_read.go:snapshotAt:metadata":                              1,
 		"read_leaf_rows.go:readLeafBegin:clear":                             1,
-		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,
+		"resource_authorization_read.go:beginResourceAuthorizationRead:sql": 1,
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
