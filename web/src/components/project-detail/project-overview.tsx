@@ -281,9 +281,9 @@ function DateProperty({ label, max, min, onChange, onOpenChange, open, placehold
   return <ProjectDatePicker buttonClassName="project-overview__date" label={label} max={max} min={min} onChange={onChange} onOpenChange={onOpenChange} open={open} resolution={resolution} tooltip={tooltip} tooltipShortcut={tooltipShortcut} value={value}><CalendarIcon size={16} variant={label === 'Start date' ? 'start' : 'target'}/><span>{display}</span></ProjectDatePicker>
 }
 
-function MilestoneDescription({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (value: string) => unknown }) {
+function MilestoneDescription({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (value: string) => Promise<unknown> }) {
   const draft = useBlurDraft(value, onCommit)
-  return <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description" {...draft} placeholder={placeholder} value={value}/>
+  return <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description" {...draft} placeholder={placeholder}/>
 }
 
 function ProjectEditableText({ allowEmpty, ariaLabel, autoFocus, className, onCommit, onDone, placeholder, value, wrap }: { allowEmpty?: boolean; ariaLabel: string; autoFocus?: boolean; className: string; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
@@ -299,7 +299,7 @@ const ProjectDescriptionEditor = memo(function ProjectDescriptionEditor({ users,
   // Selecting text offers "Create issue from selection", "Ask agent" and "Comment", as in an issue description.
   const { actions, panels } = useEntityDescriptionSelectionActions(selection)
   return <>
-    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} {...draft} onChange={snapshot => draft.onChange(snapshot.markdown)}/>
+    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" selectionActions={actions} editorRef={editorRef} {...draft} onChange={snapshot => draft.onChange(snapshot.markdown)}/>
     {panels}
   </>
 })

@@ -1,50 +1,57 @@
-import { useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
 type Field = HTMLInputElement | HTMLTextAreaElement
 type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
 
-/** Only a matching saved value acknowledges a submission. A newer edit may already be in the field. */
-export function useBlurDraft(value: string, commit: (next: string) => unknown, trim = true, setEdit?: (text: string | undefined) => void) {
-  const blurDraft = useRef<string | undefined>(undefined)
-  const submitted = useRef<{ text: string } | undefined>(undefined)
-  useLayoutEffect(() => {
-    if (submitted.current?.text !== value) return
-    submitted.current = undefined
-    if (blurDraft.current === value) {
-      blurDraft.current = undefined
-      setEdit?.(undefined)
-    }
-  }, [value, setEdit])
-  return {
-    blurDraft,
-    onChange: (text?: string) => {
-      blurDraft.current = trim ? text?.trim() : text
-      setEdit?.(text)
-    },
-    onBlur: () => {
-      const text = blurDraft.current
-      if (text === undefined || text === submitted.current?.text) return
-      if (!submitted.current && text === value) { blurDraft.current = undefined; return }
-      const request = { text }
-      submitted.current = request
-      void Promise.resolve(commit(text)).catch(() => {
-        if (submitted.current === request) submitted.current = undefined
-      })
-    },
+/** A completed save can precede the record refresh. Show its text until the next server value. */
+export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void) {
+  const raw = useRef<string | undefined>(undefined)
+  const revision = useRef(0)
+  const refused = useRef<number | undefined>(undefined)
+  const pending = useRef<{ text: string; revision: number } | undefined>(undefined)
+  const [accepted, setAccepted] = useState<{ source: string; text: string }>()
+  if (accepted && accepted.source !== value) setAccepted(undefined)
+  const saved = accepted?.source === value ? accepted.text : value
+
+  const onChange = (text?: string) => {
+    revision.current++
+    raw.current = text
+    setEdit?.(text)
   }
+  const onBlur = () => {
+    if (raw.current === undefined) return
+    const text = format(raw.current)
+    if (pending.current?.text === text) return
+    if (!pending.current && refused.current !== revision.current && text === saved) return onChange(undefined)
+    const request = { text, revision: revision.current }
+    pending.current = request
+    void Promise.resolve(commit(text)).then(result => {
+      if (pending.current !== request) return
+      pending.current = undefined
+      // Team writes return the accepted field before the directory refresh.
+      setAccepted({ source: value, text: typeof result === 'string' ? result : text })
+      if (revision.current === request.revision) raw.current = undefined
+      setEdit?.(raw.current)
+    }, () => {
+      if (pending.current !== request) return
+      pending.current = undefined
+      refused.current = request.revision
+      setEdit?.(raw.current)
+    })
+  }
+  return { value: saved, blurDraft: () => raw.current, onChange, onBlur }
 }
 
-export function useBlurText(value: string, commit: (next: string) => unknown, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
+export function useBlurText(value: string, commit: (next: string) => Promise<unknown>, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
   const [edit, setEdit] = useState<string>()
-  const draft = useBlurDraft(value, commit, true, setEdit)
+  const draft = useBlurDraft(value, commit, text => text.replace(/\n/g, ' ').trim(), setEdit)
   const cancelled = useRef(false)
   return {
-    value: edit ?? value,
-    onChange: (event: ChangeEvent<Field>) => draft.onChange(event.currentTarget.value.replace(/\n/g, ' ')),
+    value: edit ?? draft.value,
+    onChange: (event: ChangeEvent<Field>) => draft.onChange(event.currentTarget.value),
     onBlur: () => {
-      if (cancelled.current || (!allowEmpty && draft.blurDraft.current === '')) draft.onChange(undefined)
+      if (cancelled.current || (!allowEmpty && draft.blurDraft()?.trim() === '')) draft.onChange(undefined)
       draft.onBlur()
-      if (edit !== draft.blurDraft.current) setEdit(draft.blurDraft.current)
       cancelled.current = false
       done?.()
     },
