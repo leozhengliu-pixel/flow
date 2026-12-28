@@ -312,8 +312,8 @@ function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange
   const [open, setOpen] = useState(false)
   const selected = options.find(option => option.value === value)
   const optionText = (option: SelectOption<T>) => option.heading === undefined ? t(option.label) : <span data-i18n-ignore>{option.label}</span>
-  const trigger = <button type="button" role="combobox" aria-expanded={open} disabled={disabled} className={styles.selectTrigger} aria-label={t(ariaLabel)}>
-    <span>{selected && optionText(selected)}</span>
+  const trigger = <button type="button" role="combobox" dir="ltr" aria-autocomplete="none" aria-expanded={open} disabled={disabled} data-disabled={disabled ? '' : undefined} className={styles.selectTrigger} aria-label={t(ariaLabel)}>
+    <span style={{ pointerEvents: 'none' }}>{selected && optionText(selected)}</span>
     <span aria-hidden="true"><span className={styles.desktopSelectChevron}><CompactSelectChevron /></span><span className={styles.phoneSelectChevron}><ChevronDown size={12} aria-hidden="true" /></span></span>
   </button>
   return <DeferredMenu trigger={trigger}>{slot => <Select.Root disabled={disabled} value={value} onValueChange={onChange} open={open} onOpenChange={setOpen}>
