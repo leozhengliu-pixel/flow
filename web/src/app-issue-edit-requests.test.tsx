@@ -2419,6 +2419,35 @@ const firstTitleKey = titleRecoveryKey(viewer.id, 'workspace-1', 'issue-1')
 const titleField = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
 const typeTitle = (title: string) => act(() => { titleField().focus(); titleField().editor.commands.setContent(title) })
 
+it.each([false, true])('refreshes the group once after trash restore (saving=%s)', async saving => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn(() => reply.promise)
+  let first!: Issue
+  const { send, probe, groups, reads } = await openPage(previewList, {
+    preview: true, titleSave, setupLabels(rows) { first = rows[0] },
+  })
+  if (saving) {
+    await openPreview(1)
+    typeTitle('One')
+    await advance(700)
+    expect(titleSave).toHaveBeenCalledOnce()
+  }
+  probe.deletedId = first.id
+  send('issue.deleted', { deleted: true }, first.id)
+  await advance(2000)
+  expect(issueRow()).toBeNull()
+  const before = reads(groups)
+  probe.deletedId = undefined
+  Object.assign(first, { title: 'Restored', version: 4 })
+  send('trash.restored', {}, 'trash-entry')
+  await advance(1)
+  reply.resolve(Response.json({ ...first, title: 'One', version: 2 }))
+  await advance(123_000)
+  expect(reads(groups) - before).toBe(1)
+  expect(issueRow()).toHaveTextContent('Restored')
+  expect(reads('/api/issue-records/trash-entry')).toBe(0)
+})
+
 it.each(['deleted', 'batch', 'summary'])('keeps a paused title local on removal (%s)', async mode => {
   const titleSave = vi.fn(async () => Response.json({}, { status: 404 }))
   let first!: Issue

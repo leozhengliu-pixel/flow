@@ -2685,7 +2685,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (data.issueCollectionPaged || event.payload?.removedIssueIds?.length) {
         const changed = action.kind === 'refetch' ? action.issueIds : action.kind === 'resync' && event.type === 'issue.updated' && event.aggregateId ? [event.aggregateId] : [];
         const issueIds = Array.isArray(event.payload?.removedIssueIds) ? changed.concat(event.payload.removedIssueIds) : changed;
-        if (issueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds, removedIssueIds: event.payload?.removedIssueIds } satisfies IssueQueryInvalidation }));
+        if (issueIds.length || event.type === 'trash.restored') window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds, removedIssueIds: event.payload?.removedIssueIds } satisfies IssueQueryInvalidation }));
       }
       if (action.kind === 'entity') {
         // Documents, projects, initiatives and team renames apply from the viewer's projected payload (realtime-entity-sync).
