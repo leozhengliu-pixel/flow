@@ -237,12 +237,17 @@ func TestDocumentTrashDifferential(t *testing.T) {
 	if after, deleted, err := repo.RecordVersion(ctx, ws.URLKey, key); err != nil || !deleted || after == version {
 		t.Fatalf("tombstone %s: %v", after, err)
 	}
-	var raw []byte
-	if err := f.db.QueryRow("SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='trash'", ws.URLKey).Scan(&raw); err != nil {
+	var id string
+	if err := f.db.QueryRow("SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='trash'", ws.URLKey).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	var entry domain.TrashEntry
-	if json.Unmarshal(raw, &entry) != nil || entry.ResourceID != doc || !reflect.DeepEqual(entry.Payload, payload) {
+	// A revision with the current body stores a reference to it. Read the
+	// committed row with that reference expanded, as in the delete callback.
+	saved, err := repo.HydrateWorkspaceMetadata(ctx, ws.URLKey, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "trash", ID: id}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Data.Trash) != 1 || saved.Data.Trash[0].ID != id || saved.Data.Trash[0].ResourceID != doc || !reflect.DeepEqual(saved.Data.Trash[0].Payload, payload) {
 		t.Fatal("trash payload or revision history changed")
 	}
 	checkTrashCommit(t, f, doc, recipients)
