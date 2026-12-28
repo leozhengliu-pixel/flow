@@ -1,7 +1,7 @@
 import type { BootstrapData, IssueUpdateInput, LabelGroup, LabelResourceType, ProjectMilestone } from '@/types/flow'
 import type { MyIssuesGroupData, MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping, MyIssuesOrdering } from '@/components/my-issues/my-issues-surface'
-import { teamEquivalentState } from '@/lib/team-workflow'
+import { teamEquivalentState, workflowStateName } from '@/lib/team-workflow'
 import { statusGroupIndex } from '@/lib/status-groups'
 
 /**
@@ -17,6 +17,11 @@ const STATE_TYPE_RANK: Record<string, number> = { triage: 0, backlog: 1, unstart
 const DEFAULT_STATE_TYPE_RANK: Record<string, number> = { started: 0, unstarted: 1, backlog: 2, triage: 3, completed: 4, canceled: 5 }
 const COMPLETED_TYPES = new Set(['completed', 'canceled'])
 const DAY = 86_400_000
+
+export function issueGroupLabel(group: MyIssuesGroupData, t: (source: string) => string) {
+  if (group.translatableLabel) return t(group.label)
+  return group.state ? workflowStateName(group.state, t) : group.label
+}
 
 export interface IssueGroupingContext {
   /** Workspace data when available; grouping degrades to row-only information without it. */

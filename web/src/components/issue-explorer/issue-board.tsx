@@ -1,4 +1,4 @@
-import { workflowStateName } from '@/lib/team-workflow'
+import { issueGroupLabel } from './issue-grouping'
 import { RowMenuContext } from '@/components/property/use-property-command'
 import { useLabelPreview } from '@/lib/issue-label-choices'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
@@ -151,7 +151,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
               {lane.group.color && <span className={styles.rowDot} aria-hidden="true"/>}
               <span className={styles.rowName}>
                 {lane.group.labelPrefix && <><span data-i18n-ignore className={styles.rowPrefix}>{lane.group.labelPrefix}</span><GroupPathChevron className={styles.rowPathChevron}/></>}
-                <span id={rowTitleId} data-i18n-ignore>{boardGroupLabel(lane.group, t)}</span>
+                <span id={rowTitleId} data-i18n-ignore>{issueGroupLabel(lane.group, t)}</span>
               </span>
               <span className={styles.rowCount}>{estimate && <EstimateIcon className={styles.rowEstimate} size={14}/>}{issues.size}</span>
             </div>
@@ -315,7 +315,7 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
           <strong>{t('Hidden columns')}</strong>
         </button>
       </div>
-      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.state?.name??group.label,type:group.stateType??group.state?.type??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{boardGroupLabel(group, t)}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
+      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.state?.name??group.label,type:group.stateType??group.state?.type??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{issueGroupLabel(group, t)}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
     </section>
 }
 
@@ -399,11 +399,6 @@ export function BoardPlusIcon({ size = 14 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.75 4C8.75 3.58579 8.41421 3.25 8 3.25C7.58579 3.25 7.25 3.58579 7.25 4V7.25H4C3.58579 7.25 3.25 7.58579 3.25 8C3.25 8.41421 3.58579 8.75 4 8.75H7.25V12C7.25 12.4142 7.58579 12.75 8 12.75C8.41421 12.75 8.75 12.4142 8.75 12V8.75H12C12.4142 8.75 12.75 8.41421 12.75 8C12.75 7.58579 12.4142 7.25 12 7.25H8.75V4Z"/></svg>
 }
 
-export function boardGroupLabel(group: MyIssuesGroupData, t: (source: string) => string) {
-  if (group.translatableLabel) return t(group.label)
-  return group.state ? workflowStateName(group.state, t) : group.label
-}
-
 export function IssueBoardGroupHeader({group,titleId,estimateSum,createIssueLabel='Add new issue',onCreateIssue,onHideGroup,onSelectIssue,onSelectAll}:{group:MyIssuesGroupData;titleId?:string;estimateSum?:number;createIssueLabel?:string;onCreateIssue?:(group:MyIssuesGroupData)=>void;onHideGroup?:(id:string)=>void;onSelectIssue?:(id:string,selected:boolean,range:boolean)=>void;onSelectAll?:()=>void}){
   const {t}=useI18n()
   const labelColors=useLabelColors()
@@ -417,7 +412,7 @@ export function IssueBoardGroupHeader({group,titleId,estimateSum,createIssueLabe
         />}
         {group.color && <span className={styles.columnDot} style={{ '--group-label-color': labelColors.dot(group.color) } as CSSProperties} aria-hidden="true"/>}
         {group.labelPrefix && <><span data-i18n-ignore className={styles.columnPrefix}>{group.labelPrefix}</span><GroupPathChevron className={styles.columnPathChevron}/></>}
-        <strong id={titleId} data-board-column-title data-i18n-ignore>{boardGroupLabel(group, t)}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(`${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
+        <strong id={titleId} data-board-column-title data-i18n-ignore>{issueGroupLabel(group, t)}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(`${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
         <div className={styles.columnActions}>
         <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={styles.headerButton} type="button" aria-label={t('Open menu')}><BoardEllipsisIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><FlowDropdownMenuContent label={t('Open menu')} align="start" sideOffset={4}><FlowMenuItem label={!onSelectAll && count>group.issues.length?'Select loaded issues':'Select all in column'} onSelect={onSelectAll ?? (()=>group.issues.forEach(issue=>onSelectIssue?.(issue.id,true,false)))}/><FlowMenuItem label="Hide column" onSelect={()=>onHideGroup?.(group.id)}/></FlowDropdownMenuContent></DropdownMenu.Portal></DropdownMenu.Root>
         <button className={styles.headerButton} type="button" aria-label={t(createIssueLabel)} onClick={() => onCreateIssue?.(group)}><BoardPlusIcon/></button>
