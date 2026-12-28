@@ -589,14 +589,14 @@ func (r *issueRowInputs) recipientsConfigured(ctx context.Context) (bool, error)
 	needed := false
 	for rows.Next() && !needed {
 		var field string
-		var enabled, url, status, trigger, provider sql.NullString
-		if err := rows.Scan(&field, &enabled, &url, &status, &trigger, &provider); err != nil {
+		var enabled, webhookURL, status, trigger, provider sql.NullString
+		if err := rows.Scan(&field, &enabled, &webhookURL, &status, &trigger, &provider); err != nil {
 			return false, err
 		}
 		on := enabled.String == "true" || enabled.String == "1"
 		switch field {
 		case "webhooks":
-			needed = on && strings.TrimSpace(url.String) != ""
+			needed = on && strings.TrimSpace(webhookURL.String) != ""
 		case "loops":
 			needed = on && status.String != "draft" && trigger.String != "" && trigger.String != "schedule"
 		case "integrationConnections":
