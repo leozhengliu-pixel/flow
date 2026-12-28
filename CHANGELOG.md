@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A queued priority edit still checks the displayed priority after you select the current assignee again.
 - Selected issues stay selected for retry when a second quick bulk edit fails.
 - Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
 - Milestone names and descriptions keep pending and refused edits when you reopen them.
