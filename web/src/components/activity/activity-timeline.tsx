@@ -629,7 +629,9 @@ export function CommentMenu({
   return <DeferredMenu trigger={trigger}>{slot => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{slot}</DropdownMenuTrigger>
-      <DropdownMenuContent className="comment-options" align="end">
+      <DropdownMenuContent className="comment-options" align="end" onCloseAutoFocus={event => {
+        if (document.activeElement?.closest('.emoji-picker[data-state="open"]')) event.preventDefault()
+      }}>
         <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(new URL(`${page}#comment-${id}`, location.href).href)}>
           <Copy size={14} />
           Copy link to comment
