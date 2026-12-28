@@ -148,7 +148,6 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
     // This walk already checks moves known at its start. Only newer moves need a recheck.
     const checked = atStart()
     const controller = new AbortController()
-    let cancelled = false
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== data.workspace.urlKey || detail.force || !detail.removedIssueIds?.length) return
@@ -165,15 +164,15 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
           const page = await listIssueRecords(releaseIssueQuery(release.id, cursor), controller.signal)
           collected.push(...page.items)
           cursor = page.hasMore ? page.nextCursor : undefined
-        } while (cursor && !cancelled)
-        if (!cancelled) setLoaded(checked(collected))
+        } while (cursor && !controller.signal.aborted)
+        if (!controller.signal.aborted) setLoaded(checked(collected))
       } catch (error) {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setLoaded([])
         setError(error instanceof Error ? error.message : t('Could not load issues'))
-      } finally { if (!cancelled) setLoading(false) }
+      } finally { if (!controller.signal.aborted) setLoading(false) }
     })()
-    return () => { cancelled = true; controller.abort() }
+    return () => controller.abort()
   }, [key, data.issueCollectionRevision, release.id, scope, t, attempt, data.workspace.urlKey])
   return { issues, loading, error, retry }
 }
