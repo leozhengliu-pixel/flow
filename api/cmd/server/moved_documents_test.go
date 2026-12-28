@@ -254,3 +254,137 @@ func TestMovedDocumentsStatements(t *testing.T) {
 		t.Fatalf("stale move: HTTP %d writes=%d", w.Code, writes.Load())
 	}
 }
+
+// SQLite serializes writers before the move can read the attachments. Let
+// the save commit when the issue writer reaches its transaction boundary.
+type movedDocumentWriterContext struct {
+	context.Context
+	commit func()
+}
+
+func (c movedDocumentWriterContext) Value(key any) any {
+	if calledFrom(".beginTxOn") && calledFrom("(*issueRowWrite).apply") {
+		c.commit()
+	}
+	return c.Context.Value(key)
+}
+
+func TestMovedDocumentsEditorSave(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	target := createReferenceTeam(t, f.scalePlatformFixture, "DST", true)
+	join := func(name, team string) *http.Client {
+		client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, name, name+"-"+f.key+"@example.test", "member", f.public, team)
+		return client
+	}
+	editor, reader := join("Source", f.private), join("Destination", target.ID)
+	for _, order := range []string{"move first", "save first"} {
+		t.Run(order, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+				map[string]string{"teamId": f.private, "title": "Move with attachments"}, f.key, http.StatusCreated)
+			create := func(title, content string) domain.Document {
+				t.Helper()
+				return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+					map[string]string{"issueId": issue.ID, "title": title, "content": content}, f.key, http.StatusCreated)
+			}
+			doc, sibling := create("Draft", "Original text"), create("Notes", "Other text")
+			if err := f.peers.stores[1].ReloadWorkspace(t.Context(), f.key); err != nil {
+				t.Fatal(err)
+			}
+			check := func(w *httptest.ResponseRecorder, want domain.Document, team string) {
+				t.Helper()
+				var got domain.Document
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+					got.ID != want.ID || got.Title != want.Title || got.Content != want.Content || got.Version != want.Version ||
+					got.IssueID != issue.ID || got.IssueTeamID != team || !slices.Equal(got.InheritedTeamIDs, []string{team}) || len(got.TeamIDs) != 0 {
+					t.Fatalf("want %s on %s with %q at version %d, HTTP %d %s", want.ID, team, want.Content, want.Version, w.Code, w.Body)
+				}
+			}
+			access := func(want domain.Document, team string, allowed, denied *http.Client) {
+				t.Helper()
+				path := "/api/documents/" + want.ID
+				check(resourceAccessScaleRead(t, f.scalePlatformFixture, allowed, "", http.MethodGet, path, f.key), want, team)
+				w := resourceAccessScaleRead(t, f.scalePlatformFixture, denied, "", http.MethodGet, path, f.key)
+				if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), want.Content) {
+					t.Fatalf("outside %s, GET %s HTTP %d %s", team, path, w.Code, w.Body)
+				}
+			}
+			access(doc, f.private, editor, reader)
+			access(sibling, f.private, editor, reader)
+
+			d := documentSaves{f.admin, f.host, f.key, "/api/documents/" + doc.ID}
+			sign, _ := d.session(editor)
+			admin, _ := d.session(f.admin)
+			path := "/api/issue-records/" + issue.ID
+			request := outageRequest{http.MethodPatch, path, string(mustJSON(t, map[string]any{"teamId": target.ID, "expectedVersion": issue.Version})), func(r *http.Request) {
+				r.Header.Set("X-Workspace-Key", f.key)
+				admin(r)
+			}}
+			body := string(mustJSON(t, map[string]any{"content": "Saved text", "expectedVersion": doc.Version}))
+			var saved, moved *httptest.ResponseRecorder
+			save := func(ctx context.Context) {
+				saved = d.saveThrough(f.peers.second.Config.Handler, ctx, sign, body)
+				t.Logf("save HTTP %d %s", saved.Code, saved.Body)
+			}
+			move := func(ctx context.Context) {
+				moved = request.serve(ctx, f.host.Config.Handler)
+				t.Logf("move HTTP %d %s", moved.Code, moved.Body)
+			}
+			if order == "move first" {
+				// The callback has prepared a real edit, but has no SQL locks yet.
+				restore := store.SetResidentWriteBeforeCommitForTesting(func() {
+					if moved == nil && calledFrom(".writeResidentDocumentOnce") {
+						move(t.Context())
+					}
+				})
+				defer restore()
+				save(t.Context())
+				if moved == nil || saved.Code != http.StatusForbidden || strings.Contains(saved.Body.String(), doc.Content) {
+					t.Fatalf("move after preparation=%t, save HTTP %d %s", moved != nil, saved.Code, saved.Body)
+				}
+			} else {
+				if config.Driver == "sqlite" {
+					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+					defer cancel()
+					commit, finish := stageSavePeer(t, ctx, f.peers.stores[1], "commitRows", func() { save(ctx) })
+					var reached atomic.Bool
+					move(movedDocumentWriterContext{ctx, sync.OnceFunc(func() {
+						reached.Store(true)
+						commit()
+					})})
+					finish()
+					if !reached.Load() {
+						t.Fatal("move did not wait for the save")
+					}
+				} else {
+					db := &scaleDatabase{config: config}
+					defer db.sqlDB(t).Close()
+					var locked atomic.Bool
+					holdIssueReferenceWrite(t, db, save, move, func(q string) bool {
+						return strings.HasPrefix(q, "INSERT INTO domain_events(")
+					}, func(q string, args []any) {
+						if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE") &&
+							len(args) == 4 && args[1] == "documents" && slices.Contains(args, any(doc.ID)) && slices.Contains(args, any(sibling.ID)) {
+							locked.Store(true)
+						}
+					}, nil)
+					if !locked.Load() {
+						t.Fatal("move did not lock both attachments")
+					}
+				}
+				doc.Content = "Saved text"
+				doc.Version++
+				check(saved, doc, f.private)
+			}
+			for _, w := range []*httptest.ResponseRecorder{moved, resourceAccessScaleRead(t, f.scalePlatformFixture, f.admin, "", http.MethodGet, path, f.key)} {
+				var got domain.Issue
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != issue.ID ||
+					got.Team.ID != target.ID || got.Title != issue.Title || got.Version != issue.Version+1 {
+					t.Fatalf("move %s to %s, HTTP %d %s", issue.ID, target.ID, w.Code, w.Body)
+				}
+			}
+			access(doc, target.ID, reader, editor)
+			access(sibling, target.ID, reader, editor)
+		})
+	}
+}
