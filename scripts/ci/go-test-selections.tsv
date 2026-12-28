@@ -2739,6 +2739,7 @@ dialect	./internal/store	TestCanonicalRecordWriterCoverage
 dialect	./internal/store	TestCapturedLogicalSourceLargeAndCancelled
 dialect	./internal/store	TestCapturedLogicalSourceRetainedGeneration
 dialect	./internal/store	TestCapturedLogicalSourceWarmAndReloaded
+dialect	./internal/store	TestCascadeDeleteCheckpoint
 dialect	./internal/store	TestCatalogNumberGrammar
 dialect	./internal/store	TestCatalogRemovalLocksMembershipBeforeRoot
 dialect	./internal/store	TestCatalogRemovalRetriesOutsideWorkspaceLocks

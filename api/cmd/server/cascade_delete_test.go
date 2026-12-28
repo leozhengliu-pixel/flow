@@ -239,6 +239,14 @@ func (f cascadeDeleteFixture) compareDelete(t *testing.T, r *http.Request, statu
 	events := func() [][]any {
 		return read(t, `SELECT id,event_type,aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? AND event_type IN ('drafts.deleted','project.deleted','initiative.deleted') ORDER BY created_at,id`, ws.ID)
 	}
+	q := store.PageRequest{Kind: "drafts", Limit: 1}
+	first, err := repo.ReadMetadataCatalogPage(ctx, ws.URLKey, q)
+	if err != nil || first.Revision == "" || first.Next == "" {
+		t.Fatalf("missing initial draft revision or cursor: %v", err)
+	}
+	q.Cursor = first.Next
+	second, err := repo.ReadMetadataCatalogPage(ctx, ws.URLKey, q)
+	personalCheck(t, err)
 	before, initial, history, count := versions(), state(), issues(), len(events())
 	head := journalHead(t, repo, ws.ID)
 	r.Header.Set("X-Request-ID", "cascade-delete-comparison")
@@ -247,6 +255,19 @@ func (f cascadeDeleteFixture) compareDelete(t *testing.T, r *http.Request, statu
 	f.host.Config.Handler.ServeHTTP(w, r)
 	if w.Code != status {
 		t.Fatalf("DELETE %s: HTTP %d, want %d", r.URL.Path, w.Code, status)
+	}
+	next, err := repo.ReadMetadataCatalogPage(ctx, ws.URLKey, q)
+	if deleted > 0 {
+		if !errors.Is(err, store.ErrMetadataCursor) {
+			t.Fatalf("expected a stale draft cursor: %v", err)
+		}
+		q.Cursor = ""
+		current, err := repo.ReadMetadataCatalogPage(ctx, ws.URLKey, q)
+		if err != nil || current.Revision == "" || current.Revision == first.Revision {
+			t.Fatalf("expected a new draft revision: %v", err)
+		}
+	} else if err != nil || next.Revision != first.Revision || !reflect.DeepEqual(next, second) {
+		t.Fatalf("draft revision or continuation changed: %v", err)
 	}
 	page, err := repo.ReadCommittedChanges(ctx, ws.ID, head, 100, 0)
 	personalCheck(t, err)
