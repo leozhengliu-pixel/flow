@@ -111,6 +111,16 @@ const objectBody = properties => ({ content: jsonBody({ type: 'object', properti
   groups.responses['2XX'] = { description: 'Issue groups or a complete count chart or page fallback for insightCountsV1.',
     content: jsonBody({ oneOf: [object({ groups: array({ type: 'object' }) }), { $ref: '#/components/schemas/InsightCountsV1' }] }) }
 }
+contract.schemas.ImportJobStatus = { type: 'object', required: ['id', 'status'], properties: {
+  id: { type: 'string' }, status: { type: 'string' }, error: { type: 'string' },
+  suggestedRows: { type: 'integer', minimum: 1, description: 'Estimated rows per smaller file after an atomic import exceeds the transaction limit.' },
+} }
+const importJob = { $ref: '#/components/schemas/ImportJobStatus' }
+paths['/api/imports'].get.responses['2XX'] = { description: 'Import jobs.', content: jsonBody({ type: 'array', items: importJob }) }
+paths['/api/imports/{id}'].get.responses['2XX'] = { description: 'Import job.', content: jsonBody(importJob) }
+for (const path of ['/api/imports/preview', '/api/imports/{id}/commit', '/api/migrations/preview', '/api/migrations/{id}/execute']) {
+  paths[path].post.responses[413] = { $ref: '#/components/responses/InvalidInput' }
+}
 const retryHeaders = { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }
 const unavailable = { $ref: '#/components/responses/Unavailable' }
 const restError = description => ({ description, content: jsonBody({ $ref: '#/components/schemas/Error' }) })

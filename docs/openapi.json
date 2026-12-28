@@ -11614,10 +11614,15 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import jobs.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportJobStatus"
+                  }
+                }
               }
             }
           },
@@ -11649,10 +11654,12 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import job.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobStatus"
+                }
               }
             }
           },
@@ -11718,6 +11725,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -11813,6 +11823,9 @@
         "summary": "POST /api/imports/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -21684,6 +21697,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -21909,6 +21925,9 @@
         "summary": "POST /api/migrations/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -54675,6 +54694,29 @@
             }
           }
         ]
+      },
+      "ImportJobStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "suggestedRows": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Estimated rows per smaller file after an atomic import exceeds the transaction limit."
+          }
+        }
       }
     },
     "parameters": {

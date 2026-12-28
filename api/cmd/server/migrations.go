@@ -75,6 +75,8 @@ func (s *server) downloadMigrationManifest(w http.ResponseWriter, r *http.Reques
 	_ = json.NewEncoder(w).Encode(map[string]any{"version": 1, "migration": publicMigration(*job), "limitations": map[string]string{"identifier": "Target workspaces assign their own human-readable issue identifiers; sourceId is retained in mappings and metadata comments.", "updatedAt": "Linear public API does not accept updatedAt; the original value is retained in the metadata comment.", "startedAt": "Linear public API does not accept startedAt; the original value is retained in the metadata comment.", "sla": "Linear internal SLA timestamps are retained as import metadata when the target API rejects them."}})
 }
 
+const migrationSizeAdvice = "Export a smaller, self-contained bundle and upload it again."
+
 func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(128 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid migration bundle")
@@ -86,6 +88,10 @@ func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if header.Size > 128<<20 {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "Upload a self-contained bundle of 128 MiB or less.")
+		return
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, 128<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "could not read migration bundle")
@@ -118,7 +124,7 @@ func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 		appendAudit(next, "previewed", "migration", job.ID, migrationCountsMetadata(job.Counts))
 		return job.ID, nil
 	})
-	respondMutation(w, err, http.StatusCreated, publicMigration(job))
+	respondBudgetedMutation(w, err, http.StatusCreated, publicMigration(job), migrationSizeAdvice)
 }
 
 func migrationCounts(bundle domain.MigrationBundle) map[string]int {
@@ -386,7 +392,7 @@ func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
 		appendAudit(next, "completed", "migration", id, migrationCountsMetadata(current.Counts))
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, publicMigration(updated))
+	respondBudgetedMutation(w, err, http.StatusOK, publicMigration(updated), migrationSizeAdvice)
 }
 
 func migrationCountsMetadata(counts map[string]int) map[string]any {

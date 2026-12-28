@@ -2793,6 +2793,8 @@ type ImportJob struct {
 	RowsTotal  int                 `json:"rowsTotal,omitempty"`
 	Checkpoint int                 `json:"checkpoint,omitempty"`
 	RowErrors  []ImportRowError    `json:"rowErrors,omitempty"`
+
+	SuggestedRows int `json:"suggestedRows,omitempty"`
 }
 
 type ImportRowError struct {

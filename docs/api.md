@@ -519,6 +519,21 @@ including those using shared links or API clients, can still read those names
 until someone edits them out. Names can remain in saved history, copies and
 downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
+## Import size
+
+A file can fit the upload limit and still exceed the transaction limit when saved.
+The import and migration preview routes, `POST /api/imports/{id}/commit` and local
+migration execution return `413 INVALID_INPUT` for a confirmed size refusal. That
+request saved no changes. A refused preview releases its create key. A refused
+commit leaves the previous job intact. Try a smaller file or change the mapping.
+Keep linked records together in a smaller, self-contained migration bundle.
+
+A `202` queues the import. Check `GET /api/imports/{id}` or `GET /api/imports` for
+the result. If saving exceeds the limit, the job reports `status: failed` and
+an `error` with no issues imported. Optional `suggestedRows` estimates how many
+independent rows to try per file. Repeat the CSV header in each file. Each file
+commits separately. Shorten a single oversized row before retrying.
+
 ## Workspace migrations
 
 When you POST to `/api/migrations/{id}/invite-users`, `…/execute` or `…/rollback`,
