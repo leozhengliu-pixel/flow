@@ -70,7 +70,7 @@ func (c *sessionTouchScaleConn) QueryContext(ctx context.Context, query string, 
 	if strings.HasPrefix(query, "SELECT ") {
 		c.stats.selects.Add(1)
 	}
-	if c.stats.failSessionRead.Load() && strings.Contains(query, "FROM auth_sessions") || c.stats.failUserRead.Load() && strings.Contains(query, "FROM auth_users") {
+	if c.stats.failSessionRead.Load() && strings.Contains(query, "FROM auth_sessions") || c.stats.failUserRead.Load() && (strings.Contains(query, "FROM auth_users") || strings.Contains(query, "JOIN auth_users")) {
 		return nil, errScaleAuthRead
 	}
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
@@ -236,8 +236,12 @@ func TestScaleSessionTouchMeasurement(t *testing.T) {
 		}
 	}
 	t.Logf("requests=%d SELECT=%d touch_UPDATE=%d affected=%d SELECT/request=%.3f UPDATE/request=%.3f elapsed=%s", requests, stats.selects.Load(), stats.updates.Load(), stats.affected.Load(), float64(stats.selects.Load())/requests, float64(stats.updates.Load())/requests, time.Since(started))
-	if got := stats.selects.Load(); got != 2*requests {
-		t.Fatalf("SELECT count=%d, want %d", got, 2*requests)
+	want := int64(requests)
+	if repo.dialect == "sqlite" {
+		want *= 2
+	}
+	if got := stats.selects.Load(); got != want {
+		t.Fatalf("SELECT count=%d, want %d", got, want)
 	}
 	if got := stats.updates.Load(); got != 0 {
 		t.Fatalf("fresh session issued %d UPDATEs, want 0", got)

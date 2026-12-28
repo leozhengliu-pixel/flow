@@ -112,7 +112,7 @@ func TestSettingsReadsSQLBudget(t *testing.T) {
 					handler := newHandler(service)
 					read := func(token, path string, status int, extra settingsReadQueries) *httptest.ResponseRecorder {
 						t.Helper()
-						return observeSettingsRead(t, handler, mode.repo, db.key, token, path, status, extra)
+						return observeSettingsRead(t, handler, mode.repo, db.config.Driver, db.key, token, path, status, extra)
 					}
 					noExtra := settingsReadQueries{}
 					teamPolicy := settingsReadQueries{teams: 1}
@@ -183,7 +183,7 @@ type settingsReadQueries struct {
 	applicationWebhook bool
 }
 
-func observeSettingsRead(t *testing.T, handler http.Handler, repo *store.SQLiteStore, workspace, session, path string, status int, extra settingsReadQueries) *httptest.ResponseRecorder {
+func observeSettingsRead(t *testing.T, handler http.Handler, repo *store.SQLiteStore, dialect, workspace, session, path string, status int, extra settingsReadQueries) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 	r.Header.Set("X-Workspace-Key", workspace)
@@ -203,7 +203,7 @@ func observeSettingsRead(t *testing.T, handler http.Handler, repo *store.SQLiteS
 			signing++
 		case strings.Contains(query, "COUNT(DISTINCT r.workspace_key)") && strings.Contains(query, "r.field='webhooks'"):
 			installations++
-		case strings.Contains(query, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(query, "FROM auth_users WHERE id=?"),
+		case strings.Contains(query, "FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"), strings.Contains(query, "FROM auth_sessions WHERE token_hash=?"), strings.Contains(query, "FROM auth_users WHERE id=?"),
 			strings.Contains(query, "FROM auth_session_security WHERE token_hash=?"), strings.Contains(query, "r.field='identityProviders'"):
 		default:
 			t.Errorf("%s read unrelated SQL: %s", path, query)
@@ -215,7 +215,10 @@ func observeSettingsRead(t *testing.T, handler http.Handler, repo *store.SQLiteS
 	if w.Code != status {
 		t.Fatalf("%s: got status %d, want %d", path, w.Code, status)
 	}
-	budget := 5 + extra.teams + extra.deliveries // Session, user, duration, role, sign-in policy.
+	budget := 4 + extra.teams + extra.deliveries // Session and user, duration, role, sign-in policy.
+	if dialect == "sqlite" {
+		budget++ // Separate session and profile.
+	}
 	wantSigning, wantInstallations := 0, 0
 	if extra.applicationWebhook {
 		wantSigning = 1
