@@ -2732,13 +2732,31 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 	}
+	repository := s
+	if s.coldParent != nil {
+		repository = s.coldParent
+	}
+	contentCtx := ctx
+	if event != nil && event.Type == "import.committed" && base.issueRecords() != nil &&
+		len(issues) > len(base.issues)+1 {
+		// Leave headroom above the 1 MiB page for bindings and escaping.
+		packet := 4 << 20
+		if tx.dialect == "mysql" {
+			if err := tx.QueryRowContext(ctx, "SELECT @@SESSION.max_allowed_packet").Scan(&packet); err != nil {
+				return err
+			}
+		}
+		if packet >= 4<<20 {
+			contentCtx = context.WithValue(ctx, importContentKey{}, repository)
+		}
+	}
 	if activities != nil {
-		if err := syncContentRecordsFrom(ctx, tx, workspaceKey, "activity", activities, data, base.contentKind("activity")); err != nil {
+		if err := syncContentRecordsFrom(contentCtx, tx, workspaceKey, "activity", activities, data, base.contentKind("activity")); err != nil {
 			return err
 		}
 	}
 	if comments != nil {
-		if err := syncContentRecordsFrom(ctx, tx, workspaceKey, "comment", comments, data, base.contentKind("comment")); err != nil {
+		if err := syncContentRecordsFrom(contentCtx, tx, workspaceKey, "comment", comments, data, base.contentKind("comment")); err != nil {
 			return err
 		}
 	}

@@ -399,17 +399,23 @@ func buildContentRecordRow(workspace, kind, resource string, raw []byte) (conten
 	return row, nil
 }
 
+type importContentKey struct{}
+
+const activityCycleDelete = `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id`
+const activityCycleInsert = `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES`
+const activityCycleConflict = ` ON CONFLICT DO NOTHING`
+
 // syncActivityCycleRefs keeps issue_activity_cycles equal to the cycle
 // references of one activity row. An edit that drops a reference removes it.
 func syncActivityCycleRefs(ctx context.Context, tx *sqlTx, row contentRecordRow) error {
 	if row.kind != "activity" {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id=?`, row.workspace, row.id); err != nil {
+	if _, err := tx.ExecContext(ctx, activityCycleDelete+"=?", row.workspace, row.id); err != nil {
 		return err
 	}
 	for _, cycle := range row.cycleRefs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, row.workspace, row.id, cycle, row.resource); err != nil {
+		if _, err := tx.ExecContext(ctx, activityCycleInsert+"(?,?,?,?)"+activityCycleConflict, row.workspace, row.id, cycle, row.resource); err != nil {
 			return err
 		}
 	}
@@ -443,8 +449,8 @@ func syncActivityCycleRefRows(ctx context.Context, tx *sqlTx, rows []contentReco
 		marks[i] = "?"
 		args = append(args, id)
 	}
-	if !activities[0].insertOnly {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+	if !activities[0].insertOnly || ctx.Value(importContentKey{}) != nil {
+		if _, err := tx.ExecContext(ctx, activityCycleDelete+" IN ("+strings.Join(marks, ",")+`)`, args...); err != nil {
 			return err
 		}
 	}
@@ -459,7 +465,7 @@ func syncActivityCycleRefRows(ctx context.Context, tx *sqlTx, rows []contentReco
 	if len(tuples) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES `+strings.Join(tuples, ",")+` ON CONFLICT DO NOTHING`, insertArgs...)
+	_, err := tx.ExecContext(ctx, activityCycleInsert+" "+strings.Join(tuples, ",")+activityCycleConflict, insertArgs...)
 	return err
 }
 
@@ -476,6 +482,7 @@ func contentRecordRowFor[T any](workspace, kind, resource string, item T) (conte
 }
 
 const contentRecordWriteBatchSize = 200
+const issueContentPageBytes = 5<<20 + 2048*contentRecordWriteBatchSize
 
 func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecordRow) error {
 	const chunk = contentRecordWriteBatchSize
@@ -686,7 +693,7 @@ func issueContentPage(ctx context.Context, tx *sqlTx, enabled bool) (*issueConte
 	if !enabled || !tx.batchIssueJournal || store == nil {
 		return nil, func() {}
 	}
-	_, release, err := store.tryMetadataWork(ctx, 5<<20+2048*contentRecordWriteBatchSize, true)
+	_, release, err := store.tryMetadataWork(ctx, issueContentPageBytes, true)
 	if err != nil {
 		return &issueContentBatch{limit: 1}, func() {}
 	}
@@ -711,6 +718,29 @@ func (b *issueContentBatch) writeRow(ctx context.Context, tx *sqlTx, release fun
 func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
+	}
+	if ctx.Value(importContentKey{}) != nil {
+		// Each resource appears once. Charge the single-row upserts and
+		// cycle statements, less the text and bindings sent by this page.
+		n, actors := len(b.rows), 0
+		extra := (n-1)*(len(contentRecordUpsertPrefix)-1) + n*len(contentRecordUpsertSuffix)
+		if b.rows[0].kind == "activity" {
+			for _, row := range b.rows {
+				if row.actorID != "" {
+					actors++
+				}
+			}
+			if actors > 1 {
+				extra += (actors - 1) * (len(issueActorUpsertPrefix) + len(issueActorUpsertSuffix) - 1)
+			}
+			extra += (n-1)*(len(activityCycleDelete)+len(b.rows[0].workspace)) - len(" IN (")
+			if b.links > 0 {
+				extra += (b.links-1)*(len(activityCycleInsert)+len(activityCycleConflict)-1) - 1
+			}
+		}
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return err
+		}
 	}
 	err := writeContentRecordRows(ctx, tx, b.rows)
 	*b = issueContentBatch{limit: b.limit}
@@ -744,6 +774,61 @@ func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind s
 	return syncContentRecordsFrom(ctx, tx, workspace, kind, items, metadata, nil, scopes...)
 }
 
+// Check the whole kind before queuing any rows. Cycle links use the activity
+// ID alone. PostgreSQL strips NUL and MySQL can fold distinct spellings.
+func distinctImportContent[T any](dialect string, items map[string][]T, previous map[contentRecordKey][32]byte) bool {
+	if dialect == "sqlite" {
+		return true
+	}
+	resources, ids := map[string]string{}, map[string]string{}
+	check := func(seen map[string]string, key string, stored bool) bool {
+		if dialect == "postgres" {
+			return !strings.ContainsRune(key, 0)
+		}
+		if len(key) == 0 || len(key) > 191 {
+			return false
+		}
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+				return false
+			}
+		}
+		folded := strings.ToLower(key)
+		if earlier, ok := seen[folded]; ok {
+			return stored && earlier == key
+		}
+		seen[folded] = key
+		return true
+	}
+	for resource, values := range items {
+		if !check(resources, resource, false) {
+			return false
+		}
+		for _, value := range values {
+			var id string
+			switch v := any(value).(type) {
+			case domain.ActivityEvent:
+				id = v.ID
+			case domain.Comment:
+				id = v.ID
+			default:
+				return false
+			}
+			if !check(ids, id, false) {
+				return false
+			}
+		}
+	}
+	if dialect == "mysql" {
+		for k := range previous {
+			if !check(resources, k.resource, true) || !check(ids, k.id, true) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // syncContentRecordsFrom writes items as the kind's records. With base (the
 // records a full mutation loaded, see recordBase) it keeps records other
 // servers committed after the load instead of deleting or overwriting them.
@@ -760,7 +845,7 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	if err != nil {
 		return err
 	}
-	type key struct{ resource, id string }
+	type key = contentRecordKey
 	previous := map[key][32]byte{}
 	for rows.Next() {
 		var k key
@@ -782,6 +867,24 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	if batch != nil {
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 		resources = slices.Values(sortedKeys(items))
+	}
+	var imports *issueContentBatch
+	if store, ok := ctx.Value(importContentKey{}).(*SQLiteStore); ok && base != nil && batch == nil && len(items) > 1 {
+		charge := issueContentPageBytes
+		if tx.dialect == "mysql" {
+			charge += 320 * (len(items) + 2*len(previous))
+			for _, values := range items {
+				charge += 320 * len(values)
+			}
+		}
+		if _, done, err := store.tryMetadataWork(ctx, charge, true); err == nil {
+			if distinctImportContent(tx.dialect, items, previous) {
+				defer done()
+				imports = &issueContentBatch{limit: contentRecordWriteBatchSize}
+			} else {
+				done()
+			}
+		}
 	}
 	for resource := range resources {
 		values := items[resource]
@@ -824,6 +927,20 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 					delete(previous, k)
 					continue
 				}
+				if imports != nil {
+					// Only single new rows use insert-only conflict detection. Repeated
+					// activity IDs must replace their cycle links in encounter order.
+					fresh := before == nil && len(values) == 1 && validMetadataKey(RecordKey{Kind: resource, ID: id}) &&
+						strings.TrimSpace(id) == id && strings.TrimSpace(resource) == resource
+					if !fresh || slices.ContainsFunc(imports.rows, func(row contentRecordRow) bool { return row.id == id }) {
+						if err := imports.flush(ctx, tx); err != nil {
+							return err
+						}
+					}
+					if fresh {
+						locked = []lockedContentRow{{batch: imports}}
+					}
+				}
 				if batch != nil {
 					locked = []lockedContentRow{{exists: before != nil, batch: batch}}
 				}
@@ -834,6 +951,9 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			}
 			delete(previous, k)
 		}
+	}
+	if err := imports.flush(ctx, tx); err != nil {
+		return err
 	}
 	if err := batch.flush(ctx, tx); err != nil {
 		return err
