@@ -891,10 +891,13 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 			doc, found = window.WindowDocument(key.ID)
 			found = found && s.projectedDocumentVisible(window.Data, doc)
 		} else {
-			probe := *r
-			probe.SetPathValue("id", key.ID)
 			recorder := &httptest.ResponseRecorder{}
-			_, doc, _, closeRead, found = s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
+			// A declined window can retry individually. An access denial is final.
+			if !errors.Is(err, store.ErrAuthForbidden) {
+				probe := *r
+				probe.SetPathValue("id", key.ID)
+				_, doc, _, closeRead, found = s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
+			}
 			if !found && recorder.Code != http.StatusNotFound {
 				closeRead()
 				if s.validateResourceWindowAccess(w, r, access) {

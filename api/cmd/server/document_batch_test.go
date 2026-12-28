@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
@@ -113,6 +114,30 @@ func TestDocumentBatchDifferential(t *testing.T) {
 			t.Fatalf("missing history for item %d", i)
 		}
 	}
+	p := policyDifferentialFixture{scalePlatformFixture: f.scalePlatformFixture}
+	for _, teams := range [][]string{{}, {f.data.Teams[0].ID}} {
+		credential := &domain.APIKey{ID: "selected-reader", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: teams}
+		selected := func(refs []store.RecordKey) store.RecordBatch {
+			t.Helper()
+			r := f.documentRequest(t, refs).WithContext(p.literalRequest(f.viewer, credential, nil).Context())
+			r, closeReads := beginRequestResourceReads(r)
+			defer closeReads()
+			w := httptest.NewRecorder()
+			f.service.syncBatch(w, r)
+			var batch store.RecordBatch
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &batch) != nil || len(batch.Items) != len(refs) {
+				t.Fatalf("selected batch HTTP %d", w.Code)
+			}
+			return batch
+		}
+		batch := selected(keys)
+		for i, k := range keys {
+			one := selected([]store.RecordKey{k})
+			if batch.AuthzEpoch != one.AuthzEpoch || !reflect.DeepEqual(batch.Items[i], one.Items[0]) {
+				t.Fatalf("selected projection changed item %d", i)
+			}
+		}
+	}
 	compare([]store.RecordKey{key("removed-document"), batchDocumentKey(0)})
 	large := []store.RecordKey{batchDocumentKey(4), batchDocumentKey(5), batchDocumentKey(0)}
 	got = compare(large)
@@ -137,17 +162,25 @@ func TestDocumentBatchDifferential(t *testing.T) {
 		t.Fatal("document reads changed records, versions, history, counts or events")
 	}
 
-	// Change the workspace just before the closing revision check. Call the
-	// handler directly so an outer retry cannot hide the first refusal.
-	p := policyDifferentialFixture{scalePlatformFixture: f.scalePlatformFixture}
-	for _, status := range []int{409, 403} {
+	// Change the revision at delivery or revoke membership as the SQL reader
+	// rechecks live access. Keep the first refusal visible to this test.
+	for _, change := range []struct {
+		status int
+		check  string
+	}{
+		{409, ".ResourceWindowRevision"}, {403, ".ResourceWindowRevision"}, {403, ".validateAuthorityStamp"},
+	} {
+		status, check := change.status, change.check
 		r := f.documentRequest(t, keys)
 		seen, changed := false, false
 		ctx := store.WithSQLStatementObserver(p.literalRequest(f.viewer, nil, nil).Context(), func(q string) {
 			if resourceSQLGroup(q) == "projectionSizes" {
 				seen = true
 			}
-			if !seen || changed || !strings.Contains(q, "FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?) FROM workspace_states WHERE workspace_key=") {
+			if changed && status == 403 && calledFrom(".BeginDocumentRead") && !calledFrom(".validateAuthorityStamp") {
+				t.Fatal("document selection restarted after authority changed")
+			}
+			if !seen || changed || !calledFrom(check) {
 				return
 			}
 			changed = true
@@ -166,7 +199,12 @@ func TestDocumentBatchDifferential(t *testing.T) {
 		if !changed || w.Code != status || bytes.Contains(w.Body.Bytes(), []byte(`"items"`)) {
 			t.Fatalf("delivery change=%v HTTP %d, want %d without items", changed, w.Code, status)
 		}
-		if status == 409 {
+		if check == ".ResourceWindowRevision" {
+			if status == 403 {
+				if err := f.repository.ResumeMember(t.Context(), f.data.Workspace.ID, f.viewer.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := f.repository.RefreshInstalledMetadataSource(t.Context(), f.data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
 			}
@@ -210,6 +248,11 @@ func TestProjectAddressCandidates(t *testing.T) {
 				t.Fatalf("SQL and installed responses differ: %d vs %d", w.Code, want.Code)
 			}
 			if tc.id != "" {
+				single := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(single, scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+tc.id))
+				if single.Code != 200 || !bytes.Equal(single.Body.Bytes(), w.Body.Bytes()) {
+					t.Fatalf("address result differs from direct project %s", tc.id)
+				}
 				var p domain.Project
 				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.ID != tc.id {
 					t.Fatalf("HTTP %d selected %q", w.Code, p.ID)
@@ -225,5 +268,24 @@ func TestProjectAddressCandidates(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, f.resourceState(t)) {
 		t.Fatal("project reads changed records, versions, history, counts or events")
+	}
+
+	// Revoke membership after the SQL handoff and before the handler delivers it.
+	p := policyDifferentialFixture{scalePlatformFixture: f.scalePlatformFixture}
+	ctx := context.WithValue(p.literalRequest(f.viewer, nil, nil).Context(), legacyPointRouteKey{}, true)
+	r := scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/shared-address").WithContext(ctx)
+	r, closeReads := beginRequestResourceReads(r)
+	defer closeReads()
+	result := f.service.requestResourceRead(r, f.data.Workspace.URLKey, f.viewer.ID)
+	if result.err != nil || !result.allowed || len(result.data.Projects) != 1 {
+		t.Fatalf("project handoff: %v", result.err)
+	}
+	if err := f.repository.SuspendMember(t.Context(), f.data.Workspace.ID, f.viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	f.service.getProjectRecord(w, r)
+	if w.Code != 403 || strings.Contains(w.Body.String(), "reference-project-") {
+		t.Fatalf("project delivery after revocation: HTTP %d", w.Code)
 	}
 }
