@@ -113,6 +113,7 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
 type Probe = {
   editReply?: (issue: Issue, body: unknown) => Issue
+  truncatedGraph?: boolean
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
   switched?: boolean
@@ -253,7 +254,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === actions) return Response.json([])
     if (url === badge) return Response.json({ unreadCount })
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
-    if (path === graph) return Response.json({ cycleId: cycle.id, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
+    if (path === graph) return Response.json({ cycleId: cycle.id, truncated: probe.truncatedGraph, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
       days: [], breakdown: { assignees: [], labels: [], projects: [] } })
     if (path === records + '/batch' && probe.batches) {
       const body: Batch = JSON.parse(String(init.body))
@@ -824,6 +825,14 @@ it('refreshes the cycle graph on the next day', async () => {
   await advance(80)
   await advance(250)
   expect(reads(graph)).toBe(1)
+})
+
+it('marks truncated cycle progress in details and insights', async () => {
+  await openPage({ page: 'cycle', local: false, inbox: 'none' }, { truncatedGraph: true })
+  const message = 'Progress is limited to 10,000 issues'
+  expect(document.querySelector('.flow-cycle-panel.details')).toHaveTextContent(message)
+  fireEvent.click(screen.getByLabelText('Open cycle insights'))
+  expect(document.querySelector('.flow-cycle-panel.insights')).toHaveTextContent(message)
 })
 
 it('hides the previous cycle graph after a failed reopen', async () => {

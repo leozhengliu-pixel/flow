@@ -17,7 +17,7 @@ import (
 // activity backwards from the snapshot:
 //   - cycle membership from "cycle" / "cycleBefore" (and "initialCycle" on
 //     issue.created),
-//   - workflow state from "stateBeforeId" / "stateBeforeType", falling back to
+//   - workflow state from the recorded entry type, then the exit type, falling back to
 //     startedAt / completedAt / canceledAt when an issue has no state history,
 //   - estimate from "estimateBefore".
 // A day's value is the state at the end of that day in the team timezone (or
@@ -67,6 +67,7 @@ type cycleGraphBreakdown struct {
 
 type cycleGraph struct {
 	CycleID   string              `json:"cycleId"`
+	Truncated bool                `json:"truncated,omitempty"`
 	Timezone  string              `json:"timezone"`
 	StartDate string              `json:"startDate"`
 	EndDate   string              `json:"endDate"`
@@ -112,9 +113,13 @@ func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, sta
 	slices.SortStableFunc(sorted, func(a, b domain.ActivityEvent) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	tracker := cycleGraphTracker{issue: issue, states: states, unestimated: unestimated}
 	for _, event := range sorted {
+		hasEntry := event.Metadata["stateId"] != "" && event.Metadata["stateType"] != ""
 		if event.Type == "issue.created" {
 			if value, ok := event.Metadata["initialCycle"]; ok {
 				tracker.initialCycle = value
+			}
+			if hasEntry {
+				tracker.stateEvents = append(tracker.stateEvents, event)
 			}
 			continue
 		}
@@ -124,7 +129,7 @@ func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, sta
 		if _, ok := event.Metadata["cycle"]; ok {
 			tracker.cycleEvents = append(tracker.cycleEvents, event)
 		}
-		if event.Metadata["stateBeforeId"] != "" || event.Metadata["stateBeforeType"] != "" || event.Metadata["stateBefore"] != "" {
+		if hasEntry || event.Metadata["stateBeforeId"] != "" || event.Metadata["stateBeforeType"] != "" || event.Metadata["stateBefore"] != "" {
 			tracker.stateEvents = append(tracker.stateEvents, event)
 		}
 		if _, ok := event.Metadata["estimateBefore"]; ok {
@@ -186,15 +191,20 @@ func (t cycleGraphTracker) stateTypeAt(at time.Time) string {
 		}
 		return current
 	}
-	state := current
+	state, id := current, t.issue.State.ID
 	for index := len(t.stateEvents) - 1; index >= 0; index-- {
 		event := t.stateEvents[index]
 		if !event.CreatedAt.After(at) {
+			// As in IssueInsightIntervals, a later workflow edit does not retype the interval.
+			if entry := strings.TrimSpace(event.Metadata["stateType"]); entry != "" && id != "" && event.Metadata["stateId"] == id {
+				return entry
+			}
 			break
 		}
+		id = strings.TrimSpace(event.Metadata["stateBeforeId"])
 		if value := strings.TrimSpace(event.Metadata["stateBeforeType"]); value != "" {
 			state = value
-		} else if previous, ok := t.states[strings.TrimSpace(event.Metadata["stateBeforeId"])]; ok {
+		} else if previous, ok := t.states[id]; ok {
 			state = previous.Type
 		} else if name := strings.TrimSpace(event.Metadata["stateBefore"]); name != "" {
 			for _, candidate := range t.states {
@@ -422,10 +432,12 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 	query.Archived = "all"
 	issues := []domain.Issue{}
 	seen := map[string]bool{}
+	truncated := false
 	load := func(q store.IssueRecordQuery) error {
 		for {
 			q.Limit = min(500, cycleGraphMaxIssues-len(issues))
 			if q.Limit <= 0 {
+				truncated = true
 				return nil
 			}
 			page, err := s.store.QueryIssueRecords(r.Context(), q)
@@ -438,7 +450,7 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 					issues = append(issues, issue)
 				}
 			}
-			if !page.HasMore || page.NextCursor == "" || len(issues) >= cycleGraphMaxIssues {
+			if !page.HasMore || page.NextCursor == "" {
 				return nil
 			}
 			q.Cursor = page.NextCursor
@@ -450,12 +462,21 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	historic, err := s.store.FormerCycleIssueIDs(r.Context(), query, cycle.ID, cycleGraphMaxIssues-len(issues))
+	remaining := cycleGraphMaxIssues - len(issues)
+	limit := remaining
+	if !truncated {
+		limit++ // Check one more readable ID without loading its issue or activity.
+	}
+	historic, err := s.store.FormerCycleIssueIDs(r.Context(), query, cycle.ID, limit)
 	if err != nil {
 		issueRecordsError(w, err)
 		return
 	}
 	historic = slices.DeleteFunc(historic, func(id string) bool { return seen[id] })
+	if len(historic) > remaining {
+		truncated = true
+		historic = historic[:remaining]
+	}
 	for chunk := range slices.Chunk(historic, 500) {
 		past := query
 		past.IssueIDs = chunk
@@ -478,5 +499,7 @@ func (s *server) getCycleGraph(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: domain.EffectiveEstimates(data.TeamSettings, cycle.TeamID), Now: time.Now()}))
+	graph := buildCycleGraph(cycleGraphInput{Cycle: *cycle, Issues: issues, Events: events, States: data.States, Settings: domain.EffectiveEstimates(data.TeamSettings, cycle.TeamID), Now: time.Now()})
+	graph.Truncated = truncated
+	writeJSON(w, http.StatusOK, graph)
 }

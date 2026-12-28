@@ -242,6 +242,59 @@ func TestCycleGraphEmptyAndZeroEstimateHistory(t *testing.T) {
 	}
 }
 
+func TestCycleGraphStatusEntryType(t *testing.T) {
+	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
+	ws := f.bootstrap.Workspace.URLKey
+	issue := graphIssue("graph-status", graphCycle.ID, "started", float(3))
+	issue.Team, issue.Creator = f.teamA, f.bootstrap.Viewer
+	issue.Number, issue.Identifier, issue.Title = 100001, "GRAPH-100001", "Status history"
+	issue.UpdatedAt, issue.Version = issue.CreatedAt, 1
+	state := stateForTeamByType(&f.bootstrap, f.teamA.ID, "started")
+	if state == nil {
+		t.Fatal("missing started state")
+	}
+	issue.State = *state
+	if err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
+		cycle := graphCycle
+		cycle.TeamID = f.teamA.ID
+		data.Cycles = append(data.Cycles, cycle)
+		data.Issues = append(data.Issues, issue)
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		data.Activities[issue.ID] = []domain.ActivityEvent{
+			graphEvent("2026-08-30T00:00:00Z", "issue.created", map[string]string{"stateId": state.ID, "stateType": "started"}),
+			graphEvent("2026-09-02T09:00:00Z", "issue.updated", map[string]string{"stateBeforeId": state.ID, "stateBeforeType": "unstarted", "stateId": "review", "stateType": "unstarted"}),
+			graphEvent("2026-09-03T09:00:00Z", "issue.updated", map[string]string{"stateBeforeId": "review", "stateBeforeType": "started", "stateId": state.ID, "stateType": "completed"}),
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issues := []domain.Issue{issue}
+	history, err := f.store.IssueInsightIntervals(t.Context(), ws, issues, f.bootstrap.States)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := history[issue.ID]; len(got) != 3 || got[0].StateType != "started" || got[1].StateType != "unstarted" || got[2].StateType != "completed" {
+		t.Fatalf("status history = %+v", got)
+	}
+	events, err := f.store.IssueHistoryEvents(t.Context(), ws, []string{issue.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := buildCycleGraph(cycleGraphInput{Cycle: graphCycle, Issues: issues, Events: events, States: f.bootstrap.States, Now: graphCycle.EndsAt})
+	if day := graphDay(t, graph, "2026-09-01"); day.Started != 1 || day.Completed != 0 {
+		t.Errorf("initial day = %+v", day)
+	}
+	if day := graphDay(t, graph, "2026-09-02"); day.Scope != 1 || day.Started != 0 || day.StartedPoints != 0 {
+		t.Errorf("review day = %+v", day)
+	}
+	if graph.Summary.Completed != 1 || graph.Summary.CompletedPoints != 3 {
+		t.Errorf("last interval = %+v", graph.Summary)
+	}
+}
+
 func TestCycleGraphFormerIssueLimit(t *testing.T) {
 	f := projectTemplateFixtureForStore(t, selectedFixtureStore(t))
 	ws := f.bootstrap.Workspace.URLKey
@@ -269,17 +322,21 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	check := func(want int) {
+	check := func(want int, truncated bool) {
 		t.Helper()
-		graph := requestJSON[cycleGraph](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
-		if len(graph.Days) == 0 || graph.Days[0].Scope != want {
-			t.Fatalf("want %d, days=%v", want, graph.Days)
+		graph := requestJSON[struct {
+			Days      []cycleGraphPoint `json:"days"`
+			Truncated bool              `json:"truncated"`
+		}](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
+		if len(graph.Days) == 0 || graph.Days[0].Scope != want || graph.Truncated != truncated {
+			t.Fatalf("want %d truncated=%v, got %+v", want, truncated, graph)
 		}
 	}
-	check(2)
-	for start := 2; start < cycleGraphMaxIssues+1; start += 1000 {
+	check(2, false)
+	addCurrent := func(start, end int) {
+		t.Helper()
 		var batch []domain.Issue
-		for i := start; i < min(start+1000, cycleGraphMaxIssues+1); i++ {
+		for i := start; i < end; i++ {
 			item := issue(i)
 			item.CycleID = &cycle.ID
 			batch = append(batch, item)
@@ -288,5 +345,14 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(cycleGraphMaxIssues)
+	for start := 2; start < cycleGraphMaxIssues; start += 1000 {
+		addCurrent(start, min(start+1000, cycleGraphMaxIssues))
+	}
+	check(cycleGraphMaxIssues, false)
+	addCurrent(cycleGraphMaxIssues, cycleGraphMaxIssues+1)
+	check(cycleGraphMaxIssues, true) // One former issue exceeds the remaining slots.
+	addCurrent(0, 1)
+	check(cycleGraphMaxIssues, true) // All slots filled before checking former issues.
+	addCurrent(1, 2)
+	check(cycleGraphMaxIssues, true) // Current issues alone exceed the limit.
 }
