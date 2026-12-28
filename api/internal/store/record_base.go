@@ -39,6 +39,7 @@ type recordBase struct {
 	issues      map[string]recordFingerprint
 	lastNumber  int
 	checkNumber bool
+	checkCycles bool
 	// content holds the loaded records by kind; a kind missing from it was
 	// not loaded from records.
 	content map[string]map[contentRecordKey]recordFingerprint

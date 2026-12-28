@@ -87,6 +87,7 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 	}
 	rows.Close()
 	order := issueCollectionOrder(issues, positions)
+	checkedCycles := map[string]bool{}
 	deltas := map[issueStatsKey]int64{}
 	for start := 0; start < len(issues); start += 64 {
 		batch := issues[start:min(start+64, len(issues))]
@@ -135,12 +136,17 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 				}
 			}
 			if !equalIssueRecordData(payloads[issue.ID], raw) && !refs.equalOwned(payloads[issue.ID], issue) {
+				var previousIssue domain.Issue
 				if old := payloads[issue.ID]; len(old) > 0 {
-					var previousIssue domain.Issue
 					if err := json.Unmarshal(old, &previousIssue); err != nil {
 						return err
 					}
 					addIssueStats(deltas, issueStatsOf(previousIssue), -1)
+				}
+				if snapshot != nil && snapshot.checkCycles {
+					if err := lockReplacedIssueCycle(ctx, tx, workspace, previousIssue.CycleID, issue.CycleID, checkedCycles, nil); err != nil {
+						return err
+					}
 				}
 				addIssueStats(deltas, issueStatsOf(issue), 1)
 				changed = append(changed, issue)
@@ -604,7 +610,7 @@ func normalizeIssueRecord(issue *domain.Issue) {
 	}
 }
 
-// ImportIssues writes bounded batches without building a workspace-sized value.
+// ImportIssues is an offline seeding tool. It writes bounded batches without building a workspace-sized value.
 // Existing IDs are updated atomically with their label index entries.
 func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) > 1000 {

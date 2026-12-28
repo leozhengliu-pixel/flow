@@ -180,6 +180,13 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
+	// Team cascades already hold every selected issue row in this transaction.
+	if teamIssueCascadeFromContext(ctx) != nil && len(missing) == 0 {
+		if err := s.recordIssueFieldHistory(ctx, tx, workspace, changed, previous); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, legacyIssueHistoryPreparedKey{}, true)
+	}
 	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
 		return nil, err
 	}

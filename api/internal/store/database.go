@@ -178,6 +178,7 @@ type sqlTx struct {
 	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
 	deletedParents      map[string]bool
+	rolloverAdded       []domain.Cycle
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).

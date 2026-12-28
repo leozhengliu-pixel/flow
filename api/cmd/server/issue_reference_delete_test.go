@@ -406,6 +406,11 @@ func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func
 	}
 	go func() { defer close(other); second(store.WithSQLStatementArgsObserverForTesting(ctx, observe)) }()
 	defer func() { close(release); <-done; <-other }()
+	awaitRowLockWait(t, ctx, db, other, refused)
+}
+
+func awaitRowLockWait(t *testing.T, ctx context.Context, db *scaleDatabase, other <-chan struct{}, refused func() bool) {
+	t.Helper()
 	query, arg := "SELECT CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME=?", "Innodb_row_lock_current_waits"
 	if strings.HasPrefix(db.config.Driver, "postgres") {
 		query, arg = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type=?", "Lock"

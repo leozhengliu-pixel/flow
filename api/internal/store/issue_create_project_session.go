@@ -148,6 +148,24 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 	return versions, rows.Err()
 }
 
+// Full rollover checks existing targets exclusively and owns the periods it appends.
+// A replacement can flush many batches. Each transaction attempt starts with an empty set.
+func lockReplacedIssueCycle(ctx context.Context, tx *sqlTx, workspace string, before, after *string, checked map[string]bool, owner *ResourceRead) error {
+	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) && !checked[id] &&
+		!slices.ContainsFunc(tx.rolloverAdded, func(c domain.Cycle) bool { return c.ID == id }) {
+		if owner != nil {
+			if err := owner.reserve(ctx, uint64(len(id))+128); err != nil {
+				return err
+			}
+		}
+		if err := lockWorkflowTarget(ctx, tx, workspace, "cycles", id); err != nil {
+			return err
+		}
+		checked[id] = true
+	}
+	return nil
+}
+
 // Explicit targets were checked before the callback. Use NOWAIT for
 // automatic assignments because the issue rows can already be locked.
 func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explicit *string, before map[string]domain.Issue, after []domain.Issue) error {
@@ -171,7 +189,7 @@ func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explic
 // Check the selected state or cycle without waiting on a writer that may
 // itself need our authorization epoch.
 func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id string) error {
-	lock := fenceLock(tx, false)
+	lock := fenceLock(tx, tx.rolloverAdded != nil)
 	if lock != "" {
 		lock += " NOWAIT"
 	}

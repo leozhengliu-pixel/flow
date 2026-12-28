@@ -2041,6 +2041,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		var base *recordBase
 		if !metadataOnly {
 			base = newRecordBase()
+			_, base.checkCycles = mutationScopeFromContext(ctx)
 		}
 		if current.Issues == nil && !metadataOnly {
 			issues, err := s.readIssueRecordsWithBase(ctx, workspaceKey, base)
@@ -2669,6 +2670,9 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.Notifications = nil
 	data.NotificationDeliveries = nil
 	if base != nil {
+		if before != nil && event != nil && event.Type == "cycles.automatically_maintained" {
+			tx.rolloverAdded = data.Cycles[min(len(before.Cycles), len(data.Cycles)):]
+		}
 		if before != nil && tx.dialect != "sqlite" {
 			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
 				return err

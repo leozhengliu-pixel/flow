@@ -161,6 +161,19 @@ func mutationScopeFromContext(ctx context.Context) (MutationScope, bool) {
 	return scope, ok
 }
 
+func lockScopeRows(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, rollover bool) error {
+	present, err := lockRecordRows(ctx, tx, workspace, keys, true)
+	if err == nil && rollover && tx.dialect != "sqlite" {
+		if i := slices.IndexFunc(keys, func(k RecordKey) bool { return k.Kind == "cycles" && !present[k] }); i >= 0 {
+			if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "cycles"); err != nil || inline {
+				return err
+			}
+			return errors.Join(errMutationCopyStale, &metadataConflictError{keys: []metadataRecordKey{{"cycles", keys[i].ID}}})
+		}
+	}
+	return err
+}
+
 var errScopeTooLarge = errors.New("mutation scope exceeds the scoped record limit")
 
 func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType string, payload any, scope MutationScope, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -276,7 +289,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		var workflow []RecordKey
 		if strings.HasPrefix(eventType, "workflow_state") && len(scope.IssueColumns) > 0 {
 			workflow = scope.Retires
-		} else if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
+		} else if err := lockScopeRows(ctx, tx, workspaceKey, scope.Retires, eventType == "cycles.automatically_maintained"); err != nil {
 			return err
 		}
 		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
@@ -517,7 +530,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {
 			return err
 		}
-		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys)
+		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, eventType, next, loaded, payloads, scope.CreateIssues, keys)
 		if err != nil {
 			return err
 		}
@@ -914,7 +927,7 @@ func scopedContentChunked[T any](ctx context.Context, tx *sqlTx, workspace, kind
 // comments, activities, notifications and deliveries. Records outside the
 // scope are only ever inserted, never deleted. It returns the issue ids it
 // wrote.
-func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, workspace string, data domain.Bootstrap, loaded map[string]domain.Issue, stored map[string][]byte, create bool, keys []string) ([]string, error) {
+func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, workspace, eventType string, data domain.Bootstrap, loaded map[string]domain.Issue, stored map[string][]byte, create bool, keys []string) ([]string, error) {
 	metadata := collectionMetadata(data)
 	remaining := map[string]bool{}
 	created := []domain.Issue{}
@@ -940,6 +953,13 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 	for id := range loaded {
 		if !remaining[id] {
 			return nil, fmt.Errorf("scoped mutation cannot delete issue %q", id)
+		}
+	}
+	// Rollover locks existing periods exclusively before issue selection
+	// and can move issues into a period created by this same transaction.
+	if eventType != "cycles.automatically_maintained" {
+		if err := lockCallbackCycles(ctx, tx, workspace, nil, loaded, data.Issues); err != nil {
+			return nil, err
 		}
 	}
 	written, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, metadata, stored)

@@ -11,6 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue edits wait up to two seconds for authorization retries while the workspace’s local copy catches up with API key activity.
 - Projects and Initiatives can load paged lists in larger workspaces within the existing memory limit.
 - Project and initiative lists keep suspended members visible on existing work and leave them out of new lead and owner choices.
+- Cycle rollover rechecks the next cycle before moving open issues.
+- Project progress charts reuse each issue’s history across sample dates when the start date changes.
+- Enabling inherited cycles clears references to removed cycles and checks concurrent issue assignments.
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
 - Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
 - Thread progress and replies stay with the current worker attempt after a run is reassigned.

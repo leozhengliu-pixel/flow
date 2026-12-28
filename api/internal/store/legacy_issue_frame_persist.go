@@ -71,6 +71,7 @@ func (b *legacyRecordBase) persistIssueFrameTargets(ctx context.Context, tx *sql
 	}
 	batch := &legacyIssueFrameWriteBatch{orders: map[string]int{}}
 	defer batch.close()
+	checkedCycles := map[string]bool{}
 	var history *legacyRecordIssueHistory
 	defer func() { history.Close() }()
 	flush := func() error {
@@ -182,7 +183,7 @@ func (b *legacyRecordBase) persistIssueFrameTargets(ctx context.Context, tx *sql
 						return admissionError(err)
 					}
 				}
-				if err := history.appendFrame(ctx, workspace, frames, node, old); err != nil {
+				if err := history.appendFrame(ctx, tx, workspace, frames, node, old, checkedCycles); err != nil {
 					return admissionError(err)
 				}
 				if len(previous) > 0 {
