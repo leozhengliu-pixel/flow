@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Closing New issue with Escape returns focus to the button or the control active before the keyboard shortcut.
 - Escape returns keyboard focus to the View actions button when its menu closes.
 - An open issue picker keeps your search when a live change moves the issue to another cycle list group.
 - Restoring an issue column to its shared setting lets you see later changes to the shared view.
