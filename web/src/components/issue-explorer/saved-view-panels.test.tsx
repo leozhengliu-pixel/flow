@@ -140,6 +140,22 @@ it.each(['access', 'removal', 'tab'])('retires the running estimate and queued e
   } finally { vi.useRealTimers() }
 })
 
+it('returns focus to the selected tab only when the focused bucket disappears', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+  const { rerender } = render(summaryWithEstimates())
+  const item = await screen.findByRole('button', { name: 'No assignee 7' })
+  item.focus()
+  announceSummary({ removedIssueIds: ['other'] })
+  expect(screen.getByRole('tab', { selected: true })).toHaveFocus()
+  await screen.findByRole('button', { name: 'No assignee 7' })
+  const close = screen.getByRole('button', { name: 'Close' })
+  close.focus()
+  read.mockResolvedValue({ groups: [] })
+  rerender(summaryWithEstimates('1', 'member', 1))
+  await screen.findByText('No matching data')
+  expect(close).toHaveFocus()
+})
+
 it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and points on %s', async reason => {
   const groups = { groups: [{ value: '', count: 7 }] }
   const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValueOnce(groups)

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a focused saved view breakdown item disappears, focus returns to the selected tab.
 - Saved view breakdowns finish loading counts and estimates before refreshing for new edits.
 - Accepting the selected issue from its Triage menu announces the change once as selection moves on.
 - Saved views refresh counts and estimates once when a list refresh also covers removed issues.

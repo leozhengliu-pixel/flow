@@ -24,6 +24,12 @@ type SummaryItem = { id: string; label: string; color?: string; avatarUrl?: stri
 export type { SavedViewInsightDimension, SavedViewInsightMeasure, SavedViewInsightsConfig } from './insight-config'
 export { InsightHiddenNotice, SavedViewInsightsPanel, type InsightFilterControl } from './insights-panel'
 
+function summaryItemRef(button: HTMLButtonElement | null) {
+  return () => {
+    if (button && button === document.activeElement) button.closest('section')?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus()
+  }
+}
+
 export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryIssues, summaryOptions, team, teams, users, view, workspace }: {
   viewerId?: string
   viewerRole?: WorkspaceRole
@@ -143,7 +149,7 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
         {loading ? <div className={styles.empty}>{t('Loading...')}</div> : failed ? <div className={styles.empty}><span>{t('Could not load view summary')}</span><button type="button" onClick={() => { setRemote({}); setRetry(value => value + 1) }}>{t('Retry')}</button></div> : items.length ? items.map(item => {
           const label = item.id ? item.label : t(tab === 'assignee' ? 'No assignee' : tab === 'project' ? 'No project' : tab === 'team' ? 'No team' : 'No labels')
           const points = queryKey ? remotePoints.key === estimatesKey ? remotePoints.values?.[item.id] : undefined : sumEstimatePoints(rowsForDimension(rows, tab, item.id), estimateSettingsFor)
-          return <button aria-label={`${label} ${item.count}`} className={styles.summaryItem} data-unassigned={tab === 'assignee' && !item.id ? '' : undefined} key={item.id} onClick={() => onSummaryItemSelect(tab, item.id, label, item.color)} type="button">
+          return <button aria-label={`${label} ${item.count}`} className={styles.summaryItem} ref={summaryItemRef} data-unassigned={tab === 'assignee' && !item.id ? '' : undefined} key={item.id} onClick={() => onSummaryItemSelect(tab, item.id, label, item.color)} type="button">
           <SummaryMark color={item.color} userId={item.id} kind={tab} name={label} avatarUrl={item.avatarUrl} unassigned={!item.id} inline={inline}/><span data-i18n-ignore>{label}</span><small>{t('See issues')}</small><b>{points !== undefined && <EstimateIcon size={14}/>}<span>{points !== undefined ? formatEstimatePoints(points) : item.count}</span></b>
         </button>}) : <div className={styles.empty}>{t('No matching data')}</div>}
         {remotePoints.error && <div role="alert" className={styles.empty}><span>{t('Could not load estimates')}</span>
