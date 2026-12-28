@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import dialogStyles from './create-issue-dialog.module.css'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { createRef, useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -1326,4 +1328,21 @@ it('renders the title only once per edit with suggestions disabled', async () =>
     expect(titleRender).toHaveBeenCalledTimes(4)
     expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
   } finally { titleRender.mockRestore() }
+})
+
+testLocalizedStyle('draft controls and description', async t => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: 'Description',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '',
+  }
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await waitFor(() => expect(screen.getByLabelText(t('Issue title'))).toHaveFocus())
+  loadStyleRules('components/create-issue/create-issue-dialog.module', '.saveDraft', dialogStyles)
+  loadStyleRules('styles/tokens', '[role="dialog"]')
+  const discard = screen.getByLabelText(t('Discard draft'))
+  expect(getComputedStyle(discard).width).toBe('28px')
+  expect(getComputedStyle(discard.querySelector('svg')!).height).toBe('14px')
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveAttribute('aria-label', t('Create issue'))
+  expect(getComputedStyle(dialog.querySelector('.description-editor p')!).color).toBe('var(--composer-text)')
 })
