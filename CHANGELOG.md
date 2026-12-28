@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Paged lists and boards refresh group totals less often during a stream of teammate edits and removals.
 - Project view, initiative view and cycle text fields stay read-only during saves and reopen for editing if a save fails.
 - Cycle names keep your edits until you close the dialog, even when a teammate types the same name.
 - Custom colors keep the HEX digits you are typing when a teammate changes the color.
