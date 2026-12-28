@@ -394,6 +394,13 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 			if delta[0] != 1 || len(changes.Records) != 1 {
 				t.Fatalf("%s delta=%v events=%d", runName, delta, len(changes.Records))
 			}
+			// The next seed computes a delta from the owner's installed copy.
+			// Include this peer's edit so the seed restores the starting links.
+			if svc.store != repo {
+				if err := repo.ReloadWorkspace(ctx, ws.URLKey); err != nil {
+					t.Fatalf("%s reload after peer edit: %v", runName, err)
+				}
+			}
 		} else {
 			if delta != [3]int64{} || !reflect.DeepEqual(before, after) {
 				t.Fatal("refusal changed state")
