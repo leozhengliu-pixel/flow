@@ -17,10 +17,13 @@ import (
 	"flow/api/internal/telemetry"
 )
 
+type optionalDocumentWindowKey struct{}
+
 // DocumentReadRequest describes the repository's document selection contracts.
 // Ref is empty for list authorization; Suffix is the indexed document API's
 // additional reference rule. ProjectIDs includes proposed PATCH attachments.
 type DocumentReadRequest struct {
+	Window             []RecordKey // Optional read-only resource window. Retry individual refs on refusal.
 	Ref                string
 	ProjectIDs         []string
 	TeamIDs            []string
@@ -71,6 +74,7 @@ type DocumentRead struct {
 
 	detailOrdinal int // one-based occurrence selected by the detail policy
 	windowPolicy  *resourceAccessPolicy
+	windowIDs     map[string]string
 }
 
 // DocumentReadOrigin names the metadata source a DocumentRead selected its
@@ -172,7 +176,7 @@ func (r *DocumentRead) Close() {
 		return
 	}
 	r.Data = domain.Bootstrap{}
-	r.windowPolicy = nil
+	r.windowPolicy, r.windowIDs = nil, nil
 	r.owner.Close()
 }
 
@@ -200,6 +204,13 @@ func documentReadRank(item domain.Document, request DocumentReadRequest) int {
 // closure. Headers are transient, including on the canonical fallback. A caller
 // lending a workspace snapshot owns its final live authority revalidation.
 func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (_ *DocumentRead, err error) {
+	if len(request.Window) > 0 {
+		if !s.BoundedMetadataEnabled() || len(request.Window) > MetadataRecordBatchMaxKeys {
+			return nil, ErrMetadataRecordQuery
+		}
+		ctx = context.WithValue(ctx, optionalDocumentWindowKey{}, true)
+		request = DocumentReadRequest{Window: request.Window, ReadOnly: true, Suffix: true}
+	}
 	if !s.BoundedMetadataEnabled() {
 		collections := []string{"documents", "projects"}
 		if request.Trash {
@@ -349,6 +360,9 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		}
 		return read, nil
 	}
+	if len(request.Window) > 0 && !current {
+		return nil, ErrResourceAccessChanged
+	}
 	// A selector run against an older source can miss a new alias, even if
 	// the canonical body for every previously known ID is still available.
 	var recovered DocumentReadOrigin
@@ -386,7 +400,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		}
 	}
 	canonical := false
-	scope, selected, err := read.documentLegacyScope(snapshot, request)
+	scope, selected, err := read.documentLegacyScope(snapshot, request, new(documentNativeChoice))
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +494,39 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			}
 		}
 	}
-	if !canonical && !request.TrashOnly && request.Ref != "" {
+	if len(request.Window) > 0 {
+		// Resolve before projection. A hidden winner must never expose a lower-ranked alias.
+		read.windowIDs = map[string]string{}
+		seen := map[string]int{}
+		for _, k := range request.Window {
+			point := DocumentReadRequest{Ref: k.ID, Suffix: true, Trash: true, ReadOnly: true}
+			var choice documentNativeChoice
+			scope, ok, err := read.documentLegacyScope(snapshot, point, &choice)
+			if err != nil || k.Kind != "documents" || k.ID == "" || !ok || len(scope.Read) != 0 || validateMetadataRecordScope(scope) != nil {
+				return nil, ErrMetadataRecordQuery
+			}
+			if choice.id == "" {
+				continue
+			}
+			read.windowIDs[k.ID] = choice.id
+			if ordinal, ok := seen[choice.id]; ok {
+				if ordinal != choice.ordinal {
+					return nil, ErrMetadataRecordQuery
+				}
+				continue
+			}
+			seen[choice.id] = choice.ordinal
+			doc, err := read.loadDocumentRecord(snapshot, choice.ordinal, choice.node, point)
+			if err != nil {
+				return nil, err
+			}
+			// With no matching project the single projection keeps dangling links.
+			if len(doc.ProjectIDs) > 0 && len(scope.Write) == 1 {
+				return nil, ErrMetadataRecordQuery
+			}
+			read.Data.Documents = append(read.Data.Documents, doc)
+		}
+	} else if !canonical && !request.TrashOnly && request.Ref != "" {
 		var choice documentNativeChoice
 		choice, err = read.documentChoice(snapshot, request)
 		if err != nil {
@@ -510,21 +556,23 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			if err != nil {
 				return nil, err
 			}
-			if wide {
-				directory := DocumentDirectoryRead{owner: owner, Data: read.Data}
-				if err = directory.readLinkedProjects(snapshot, true); err != nil {
-					return nil, err
-				}
-				read.Data.Projects = directory.Data.Projects
-			} else if !request.SkipProjects {
-				if err = read.documentProjects(snapshot, request.ProjectIDs, request.ReadOnly); err != nil {
-					return nil, err
-				}
+		}
+	}
+	if !canonical && len(read.Data.Documents) > 0 {
+		if wide {
+			directory := DocumentDirectoryRead{owner: owner, Data: read.Data}
+			if err = directory.readLinkedProjects(snapshot, true); err != nil {
+				return nil, err
 			}
-			if !request.PointPolicy {
-				if err = read.documentFavorites(snapshot); err != nil {
-					return nil, err
-				}
+			read.Data.Projects = directory.Data.Projects
+		} else if !request.SkipProjects {
+			if err = read.documentProjects(snapshot, request.ProjectIDs, request.ReadOnly); err != nil {
+				return nil, err
+			}
+		}
+		if !request.PointPolicy {
+			if err = read.documentFavorites(snapshot); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -574,6 +622,15 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	return read, nil
+}
+
+func (r *DocumentRead) WindowDocument(ref string) (domain.Document, bool) {
+	for _, doc := range r.Data.Documents {
+		if doc.ID == r.windowIDs[ref] {
+			return doc, true
+		}
+	}
+	return domain.Document{}, false
 }
 
 // ProjectWindowLinks runs after document grants have been evaluated on the original links.
@@ -897,12 +954,13 @@ func (r *DocumentRead) documentMarkerWork(ctx context.Context, workspace string,
 	return nil
 }
 
-func (r *DocumentRead) documentLegacyScope(ctx context.Context, request DocumentReadRequest) (MetadataRecordScope, bool, error) {
+func (r *DocumentRead) documentLegacyScope(ctx context.Context, request DocumentReadRequest, choice *documentNativeChoice) (MetadataRecordScope, bool, error) {
 	scope := MetadataRecordScope{Fields: append(slices.Clone(documentReadPolicyFields), "favorites")}
 	if request.Ref == "" {
 		return scope, true, nil
 	}
-	choice, err := r.documentChoice(ctx, request)
+	var err error
+	*choice, err = r.documentChoice(ctx, request)
 	if err != nil {
 		return scope, false, err
 	}
