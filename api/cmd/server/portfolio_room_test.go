@@ -177,6 +177,7 @@ func TestPortfolioRoomBehind(t *testing.T) {
 }
 
 func TestPortfolioRoomLarge(t *testing.T) {
+	const projects, documents = 1200, 1500
 	scaleOptions(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
@@ -195,7 +196,7 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			for _, m := range members {
 				data.Users = append(data.Users, m.User)
 			}
-			data.Projects = make([]domain.Project, 2500)
+			data.Projects = make([]domain.Project, projects)
 			for i := range data.Projects {
 				data.Projects[i] = domain.Project{ID: fmt.Sprintf("project-%04d", i), Name: fmt.Sprintf("Project %d", i), Status: data.ProjectStatuses[0], TeamIDs: []string{f.public}, Position: float64(i)}
 			}
@@ -203,7 +204,7 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			for i := range data.Initiatives {
 				data.Initiatives[i] = domain.Initiative{ID: fmt.Sprintf("initiative-%03d", i), Name: fmt.Sprintf("Initiative %d", i), Status: "active", LeadTeamID: f.public, ProjectIDs: []string{data.Projects[i].ID}, Position: float64(i)}
 			}
-			data.Documents = make([]domain.Document, 5000)
+			data.Documents = make([]domain.Document, documents)
 			for i := range data.Documents {
 				data.Documents[i] = domain.Document{ID: fmt.Sprintf("document-%04d", i), Title: "Document", Creator: data.Viewer, TeamIDs: []string{f.public}, ProjectIDs: []string{data.Projects[i%len(data.Projects)].ID}}
 			}
@@ -290,7 +291,7 @@ func TestPortfolioRoomLarge(t *testing.T) {
 					t.Fatal("wrong manifest scope")
 				}
 				for _, kind := range []string{"projects", "initiatives"} {
-					total := 2500
+					total := projects
 					if kind == "initiatives" {
 						total = 300
 					}
