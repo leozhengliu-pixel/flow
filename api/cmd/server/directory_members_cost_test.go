@@ -204,6 +204,7 @@ func (f directoryFixture) join(t *testing.T, app bool, n int) directoryWriteCoun
 		if _, err := f.db.Exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id LIKE 'join-%'", ws.ID, user); err != nil {
 			t.Fatal(err)
 		}
+		repairFixtureJournal(t, f.repository)
 		invite, err := f.repository.Invite(t.Context(), ws.ID, f.data.Viewer.ID, f.viewer.Email, "member", ids)
 		if err != nil {
 			t.Fatal(err)

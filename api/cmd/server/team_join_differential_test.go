@@ -52,6 +52,7 @@ func TestTeamJoinDifferential(t *testing.T) {
 		if _, err := f.db.Exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id LIKE 'join-%'", ws.ID, f.viewer.ID); err != nil {
 			t.Fatal(err)
 		}
+		repairFixtureJournal(t, repo)
 	}
 	accept := func(c context.Context, offer domain.Invitation, want []string) []any {
 		t.Helper()
@@ -103,6 +104,7 @@ func TestTeamJoinDifferential(t *testing.T) {
 
 	clearTeams()
 	f.versionSQL(t, "UPDATE workspace_memberships SET role='guest' WHERE workspace_id=? AND user_id=?", ws.ID, f.viewer.ID)
+	repairFixtureJournal(t, repo)
 	guest := func(c context.Context) []any {
 		clearTeams()
 		_, err := repo.AcceptInvitationWithChanges(c, unavailable.Token, f.viewer.ID)
@@ -118,6 +120,7 @@ func TestTeamJoinDifferential(t *testing.T) {
 	// Both children are still present. A restored parent takes the first
 	// child's origin. An existing parent keeps its own.
 	f.versionSQL(t, "UPDATE team_memberships SET origin='sync' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, a, f.viewer.ID)
+	repairFixtureJournal(t, repo)
 	promote := func(c context.Context, probes int, origin string) {
 		t.Helper()
 		reads := 0
@@ -136,8 +139,10 @@ func TestTeamJoinDifferential(t *testing.T) {
 	}
 	promote(old, 2, domain.TeamMemberOriginSync)
 	f.versionSQL(t, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, parent, f.viewer.ID)
+	repairFixtureJournal(t, repo)
 	promote(ctx, 1, domain.TeamMemberOriginSync)
 	f.versionSQL(t, "UPDATE team_memberships SET origin='manual' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, parent, f.viewer.ID)
+	repairFixtureJournal(t, repo)
 	promote(old, 2, domain.TeamMemberOriginManual)
 	promote(ctx, 1, domain.TeamMemberOriginManual)
 

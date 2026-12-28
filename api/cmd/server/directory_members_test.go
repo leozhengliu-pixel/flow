@@ -87,6 +87,7 @@ func TestDirectoryMembersDifferential(t *testing.T) {
 	for _, id := range after {
 		f.versionSQL(t, "UPDATE workspace_memberships SET role='guest' WHERE workspace_id=? AND user_id=?", ws, id)
 	}
+	repairFixtureJournal(t, f.repository)
 	edit := store.SCIMGroupMemberEdit{Replace: true, Add: after}
 	// A failure after membership writes must leave the original version and list.
 	cancelled, cancel := context.WithCancel(ctx)
