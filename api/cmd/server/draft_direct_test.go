@@ -53,18 +53,22 @@ func draftWriteEffects(t *testing.T, f scalePlatformFixture, handler http.Handle
 	ctx, repo, ws := t.Context(), f.repository, f.data.Workspace
 	var live []domain.RealtimeEvent
 	var hooks []domain.DomainEvent
-	repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+	publisher := repo
+	if read, _ := r.Context().Value(coldAuthorizationReadKey{}).(*store.ColdMetadataRead); read != nil {
+		publisher = read.Store()
+	}
+	publisher.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
 		if strings.HasPrefix(e.Type, "draft.") {
 			live = append(live, e)
 		}
 	})
-	repo.SetWebhookSink(func(_ string, e domain.DomainEvent) {
+	publisher.SetWebhookSink(func(_ string, e domain.DomainEvent) {
 		if strings.HasPrefix(e.Type, "draft.") {
 			hooks = append(hooks, e)
 		}
 	})
-	defer repo.SetRealtimeSink(nil)
-	defer repo.SetWebhookSink(nil)
+	defer publisher.SetRealtimeSink(nil)
+	defer publisher.SetWebhookSink(nil)
 	before := journalHead(t, repo, ws.ID)
 	at := time.Now().UTC()
 	w := httptest.NewRecorder()
@@ -101,12 +105,19 @@ func draftWriteEffects(t *testing.T, f scalePlatformFixture, handler http.Handle
 		if i < 0 || hooks[0].ID != live[0].ID {
 			t.Fatal("published event differs from committed event")
 		}
+		seq, err := repo.RecordJournalEventSeq(ctx, live[0].ID)
+		personalCheck(t, err)
+		epoch, err := repo.AuthzEpoch(ctx, ws.ID)
+		personalCheck(t, err)
+		change := &page.Transactions[0]
+		if change.Seq != seq || change.AuthzEpoch != epoch {
+			t.Fatal("draft event and journal do not agree on the commit")
+		}
+		change.Seq, change.TxID, change.AuthzEpoch = "", "", ""
 		stored = events[i]
 		snapshot, actor = hooks[0].Snapshot, hooks[0].ActorID
 		stored.ID, live[0].ID, hooks[0].ID = "", "", ""
 		live[0].Seq = 0
-		change := &page.Transactions[0]
-		change.Seq, change.TxID = "", ""
 		found := false
 		for j, record := range change.Records {
 			if record.Key.Kind == "drafts" && record.Key.ID == id {
@@ -179,14 +190,15 @@ func TestDraftDiscardDifferential(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			base, seed := draftWriteSeed(t, f)
-			mux := http.NewServeMux()
-			mux.HandleFunc("DELETE /api/drafts/{id}", func(w http.ResponseWriter, r *http.Request) { draftDiscardOriginal(f.service, w, r) })
-			original := f.service.withColdMetadataRouteMux(mux, f.service.authenticate(mux))
+			original := draftWriteStack(t, f.service, true, nil)
 			for _, tc := range []struct {
 				suffix string
 				status int
 			}{
-				{"foreign", 404}, {"own?updatedAt=2025-01-01T00:00:00Z", 409}, {"own?updatedAt=2026-01-01T00:00:00Z", 204}, {"issue", 204}, {"project", 204}, {"own", 404},
+				{"foreign", 404},
+				{"own?updatedAt=2025-01-01T00:00:00Z", 409},
+				{"own?updatedAt=2026-01-01T00:00:00Z", 204},
+				{"issue", 204}, {"project", 204}, {"own", 404},
 			} {
 				run := func(h http.Handler) any {
 					seed()
