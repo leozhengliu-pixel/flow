@@ -154,7 +154,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     }
     if (settled !== target) setTarget(settled)
   }
-  const drillRows = remote.openingDrill ? loadingDrillRows : target && !remote.loading && !remote.error ? selectedRows : undefined
+  const drillRows = !target ? undefined : remote.loading || remote.error ? loadingDrillRows : selectedRows
   useEffect(() => { onDrillChange?.(drillRows) }, [drillRows, onDrillChange])
   useEffect(() => () => onDrillChange?.(undefined), [onDrillChange])
   // The reference app's Ctrl ⇧ F toggles fullscreen from anywhere outside a text field.

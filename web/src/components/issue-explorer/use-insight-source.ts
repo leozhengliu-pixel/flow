@@ -209,5 +209,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, openingDrill: key !== base && !ready, pending: Boolean(query) && pending, insight: ready ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  return { rows, detail, pending: Boolean(query) && pending, insight: ready ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }
