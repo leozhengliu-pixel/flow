@@ -63,19 +63,28 @@ func TestChatHistoryPageDifferential(t *testing.T) {
 func compareChatPage(t *testing.T, view *SQLiteStore, ws, owner string, after domain.AgentSession, count int, more bool) []domain.AgentSession {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), metadataPageWorkKey{}, true)
-	want, err := oldChatHistory(ctx, view, ws, owner, &after)
+	used := view.MetadataWorkUsedForTesting
+	var oldReserved int
+	oldCtx := WithSQLStatementObserver(ctx, func(string) { oldReserved = used() })
+	want, err := oldChatHistory(oldCtx, view, ws, owner, &after)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var starts atomic.Int64
 	ctx = WithSQLTransactionCountForTesting(ctx, &starts)
-	work := view.metadataResidency.work
 	var calls, reserved int
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		calls++
 		if calls == 2 {
-			reserved = work.used
-			if !strings.Contains(q, " IN ("+placeholders(count)+")") || strings.Contains(q, "updatedAt") || len(args) != count+2 {
+			reserved = used()
+			key := "record_key"
+			if view.dialect == "sqlite" {
+				key = "rowid"
+				if !strings.Contains(q, "NOT INDEXED") {
+					t.Error("expected SQLite integer primary key lookup")
+				}
+			}
+			if !strings.Contains(q, key+" IN ("+placeholders(count)+")") || strings.Contains(q, "updatedAt") || len(args) != count+2 {
 				t.Errorf("payload query must select only the %d admitted keys without another timestamp search", count)
 			}
 		}
@@ -85,17 +94,17 @@ func compareChatPage(t *testing.T, view *SQLiteStore, ws, owner string, after do
 		if len(items) != count || hasMore != more || want.more != hasMore || !bytes.Equal(mustMarshal(t, want.items), mustMarshal(t, items)) {
 			t.Fatalf("page differs: got %d/%t, old %d/%t, want %d/%t", len(items), hasMore, len(want.items), want.more, count, more)
 		}
-		if count > 0 && (reserved < 64<<10+count*4096 || work.used != reserved) {
-			t.Fatalf("work before payload %d, callback %d", reserved, work.used)
+		if reserved != oldReserved || used() != reserved || count > 0 && reserved < 64<<10+count*4096 {
+			t.Fatalf("work before payload %d, old %d, callback %d", reserved, oldReserved, used())
 		}
 		got = items
 		release()
-		if work.used != 0 {
-			t.Fatalf("callback retained %d bytes", work.used)
+		if used() != 0 {
+			t.Fatalf("callback retained %d bytes", used())
 		}
 	})
-	if err != nil || got == nil || starts.Load() != 1 || calls != min(2, count+1) || work.used != 0 {
-		t.Fatalf("read: %v, transactions %d, statements %d, retained %d", err, starts.Load(), calls, work.used)
+	if err != nil || got == nil || starts.Load() != 1 || calls != 1+min(count, 1) || used() != 0 {
+		t.Fatalf("read: %v, transactions %d, statements %d, retained %d", err, starts.Load(), calls, used())
 	}
 	return got
 }
@@ -133,8 +142,44 @@ func TestChatHistoryPageBudget(t *testing.T) {
 				t.Fatal("callback after refusal")
 			})
 		}
-		if !errors.Is(err, ErrMetadataWorkBudget) || calls != 1 || view.metadataResidency.work.used != 1 {
-			t.Fatalf("old=%t: error %v, statements %d, held %d", old, err, calls, view.metadataResidency.work.used)
+		if !errors.Is(err, ErrMetadataWorkBudget) || calls != 1 || view.MetadataWorkUsedForTesting() != 1 {
+			t.Fatalf("old=%t: error %v, statements %d, held %d", old, err, calls, view.MetadataWorkUsedForTesting())
 		}
+	}
+}
+
+func TestChatHistoryPageSnapshot(t *testing.T) {
+	f := journalScaleDatabase(t)
+	view := scaleIssueAuthorizationView(t, f, false)
+	ws, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil {
+			t.Errorf("reader ended caller's transaction: %v", err)
+		}
+	}()
+	// Only the caller's transaction sees these rows. Their physical keys
+	// determine the tie order even when the IDs inside the JSON agree.
+	for _, key := range []string{"chat-a", "chat-b"} {
+		journalScalePut(t, tx, ws, agentSessionField, key, domain.AgentSession{
+			ID: "same", UserID: owner, Title: key, UpdatedAt: time.Unix(1, 0).UTC(),
+		})
+	}
+	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: ws, reader: tx})
+	ctx = context.WithValue(ctx, issueRecordSQLSnapshotKey{}, issueReadBinding{reader: tx, workspace: ws})
+	var calls int
+	ctx = WithSQLStatementObserver(ctx, func(string) { calls++ })
+	var called bool
+	err = view.ReadAgentHistory(ctx, ws, owner, &domain.AgentSession{}, func(items []domain.AgentSession, more bool, _ func()) {
+		called = true
+		if more || len(items) != 2 || items[0].Title != "chat-b" || items[1].Title != "chat-a" {
+			t.Fatal("wrong snapshot or physical key order")
+		}
+	})
+	if err != nil || !called || calls != 2 || view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("snapshot: %v, called %t, statements %d, work %d", err, called, calls, view.MetadataWorkUsedForTesting())
 	}
 }

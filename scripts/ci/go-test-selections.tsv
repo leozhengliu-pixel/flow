@@ -2883,6 +2883,7 @@ dialect	./internal/store	TestChatCleanupUsesSessionKeys
 dialect	./internal/store	TestChatHistoryCost
 dialect	./internal/store	TestChatHistoryPageBudget
 dialect	./internal/store	TestChatHistoryPageDifferential
+dialect	./internal/store	TestChatHistoryPageSnapshot
 dialect	./internal/store	TestChatSnapshotFlagPublication
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
