@@ -1304,11 +1304,11 @@ html:root[data-theme="light"] body .flow-tooltip-content.project-milestone-stats
   .project-detail-page__top > .project-detail-page__header .project-detail-page__header-action[data-active=true] { background: transparent; color: var(--text); }
   .project-detail-page__top > .project-detail-page__header .project-detail-page__header-action svg { width: 14px; height: 14px; }
   .project-detail-page__top > .project-detail-page__header .project-detail-page__header-action svg { color: var(--phone-icon-fg); }
-  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[aria-label*="favorites"] { margin-left: 6px; }
-  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[aria-label="Project actions"] { margin-left: 2px; }
+  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[data-project-action="favorite"] { margin-left: 6px; }
+  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[data-project-action="menu"] { margin-left: 2px; }
   .project-detail-page__top > .project-detail-page__header .project-detail-page__header-spacer { display: none; }
-  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[aria-label="Copy page URL"] { margin-left: auto; }
-  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[aria-label*="notification" i] { margin-left: 4px; }
+  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[data-project-action="copy-url"] { margin-left: auto; }
+  .project-detail-page__top > .project-detail-page__header > .project-detail-page__header-action[data-project-action="notifications"] { margin-left: 4px; }
   .project-detail-page__top > .project-detail-page__toolbar {
     box-sizing: border-box;
     flex: 0 0 43.5px;
@@ -1384,8 +1384,8 @@ html:root[data-theme="light"] body .flow-tooltip-content.project-milestone-stats
   }
 
   /* Project issues: the reference app's phone empty state. */
-  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-button[aria-label="Add filter"],
-  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[aria-label="Display options"] {
+  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-button[data-filter-menu-trigger],
+  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[data-issue-display-trigger="true"] {
     box-sizing: border-box;
     width: 32px;
     height: 32px;
@@ -1400,9 +1400,9 @@ html:root[data-theme="light"] body .flow-tooltip-content.project-milestone-stats
     font-weight: 500;
     line-height: normal;
   }
-  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-button[aria-label="Add filter"] svg,
-  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[aria-label="Display options"] svg { width: 14px; height: 14px; color: var(--phone-icon-fg); }
-  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[aria-label*="project details"]:not([aria-pressed=true]) { background-color: var(--project-toolbar-bg); background-clip: padding-box; }
+  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-button[data-filter-menu-trigger] svg,
+  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[data-issue-display-trigger="true"] svg { width: 14px; height: 14px; color: var(--phone-icon-fg); }
+  .project-detail-page__top > .project-detail-page__toolbar .project-detail-page__toolbar-actions > button[data-project-details]:not([aria-pressed=true]) { background-color: var(--project-toolbar-bg); background-clip: padding-box; }
   .project-issues { min-width: 0; min-height: 100%; display: flex; flex-direction: column; padding: 0; }
   .project-issues__intro {
     box-sizing: border-box;
@@ -1501,7 +1501,7 @@ html:root[data-theme="light"] body .flow-tooltip-content.project-milestone-stats
   .project-overview__properties .project-lead-trigger > svg { width: 16px; height: 16px; }
   .project-overview__properties .project-overview__team { gap: 8px; padding: 3px 6px; font-size: 13px; font-weight: 500; line-height: normal; }
   .project-overview__properties .project-overview__team svg { color: var(--text); }
-  .project-overview__properties .mini-property-trigger[aria-label^="Change Lead"] svg,
+  .project-overview__properties .mini-property-trigger.project-lead-trigger svg,
   .project-overview__properties .project-overview__date svg,
   .project-overview__properties .project-overview__date-arrow { color: var(--phone-icon-fg); }
   .project-overview__properties .project-overview__more svg { color: var(--phone-icon-dim); }
@@ -1628,7 +1628,7 @@ html:root[data-theme="light"] body .flow-tooltip-content.project-milestone-stats
   .project-detail-page__header .project-detail-page__header-action svg { color: var(--phone-icon-fg); }
   .project-detail-page__toolbar .project-detail-page__add-view svg { color: var(--text); }
   .project-detail-page__toolbar .project-detail-page__toolbar-button svg { color: var(--text); }
-  .project-detail-page__toolbar .project-detail-page__toolbar-button[aria-label*="project details"] { background: var(--project-toolbar-bg); }
+  .project-detail-page__toolbar .project-detail-page__toolbar-button[data-project-details] { background: var(--project-toolbar-bg); }
   .project-detail-page__toolbar .project-detail-page__toolbar-button[aria-pressed=true] svg { color: var(--ui-pill-active-fg); }
   .project-activity { padding-top: 38px; }
   .project-activity__composer {

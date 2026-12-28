@@ -502,6 +502,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
         aria-label={
           detailsOpen ? "Close project details" : "Open project details"
         }
+        data-project-details=""
         aria-pressed={detailsOpen}
         className="project-detail-page__toolbar-button ui-pill"
         onClick={() => {
@@ -569,6 +570,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
         </a>
         <button
           aria-checked={favorited}
+          data-project-action="favorite"
           aria-label={favorited ? "Remove from favorites" : "Add to favorites"}
           className="project-detail-page__header-action"
           data-active={favorited}
@@ -600,6 +602,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
         <FlowTooltip label={t("Copy project URL")} shortcut={shortcutLabels.copyUrl}>
           <button
             aria-keyshortcuts={shortcutLabels.copyUrl.startsWith("⌘") ? "Meta+Shift+C" : "Control+Shift+C"}
+            data-project-action="copy-url"
             aria-label="Copy page URL"
             className="project-detail-page__header-action"
             onClick={copyProjectUrl}

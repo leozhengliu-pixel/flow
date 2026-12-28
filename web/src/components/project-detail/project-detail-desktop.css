@@ -38,7 +38,7 @@
   .project-detail-page__toolbar { height: 43.5px; flex-basis: 43.5px; border-bottom-width: 0; }
   .project-activity { padding-top: 44px; }
   :root .project-detail-page__toolbar-button.ui-pill { --ui-pill-bg: var(--project-toolbar-bg); }
-  :root .project-detail-page__toolbar-actions > button[aria-label="Display options"]:not(:hover, [data-state="open"], [aria-expanded="true"]) { background: var(--project-toolbar-bg); }
+  :root .project-detail-page__toolbar-actions > button[data-issue-display-trigger="true"]:not(:hover, [data-state="open"], [aria-expanded="true"]) { background: var(--project-toolbar-bg); }
   .project-activity__composer > header { height: 24px; }
   .project-activity__composer > footer { padding-bottom: 12px; }
   .project-activity__composer > footer button { box-sizing: border-box; border: .5px solid transparent; }
