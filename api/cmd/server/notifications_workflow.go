@@ -727,6 +727,14 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
+func respondIssueDeletion(w http.ResponseWriter, err error, advice string) {
+	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This deletion exceeds the configured transaction limit. Nothing was changed. "+advice)
+		return
+	}
+	respondMutation(w, err, http.StatusNoContent, nil)
+}
+
 func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 	teamID, stateID := r.PathValue("id"), r.PathValue("stateId")
 	var input domain.WorkflowStateMutationInput
@@ -765,15 +773,11 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		return *state, replacement, nil
 	})
-	if err != nil {
-		if errors.Is(err, errInvalid) {
-			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
-			return
-		}
-		respondWorkflowMutation(w, err, http.StatusOK, nil)
+	if errors.Is(err, errInvalid) {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	respondIssueDeletion(w, err, "Move some issues to another status first.")
 }
 
 func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {

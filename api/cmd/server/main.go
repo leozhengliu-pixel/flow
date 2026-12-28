@@ -3962,11 +3962,7 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		delete(data.ProjectUpdates, id)
 		return nil
 	})
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	respondIssueDeletion(w, err, "Move some issues out of the project first. If you archive them, also remove them from the project.")
 }
 
 func (s *server) createInitiative(w http.ResponseWriter, r *http.Request) {

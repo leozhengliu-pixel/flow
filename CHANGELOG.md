@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and status deletions that exceed the transaction limit return HTTP 413 and explain how to move issues before retrying.
 - Deleting a project now archives and unlinks its issues in batches while preserving their milestone links for restore.
 - Deleting a workflow status now moves issues to its replacement in batches, including issues on teams that inherit the workflow.
 - CSV imports group new activity records and skip redundant writes to unchanged projects.

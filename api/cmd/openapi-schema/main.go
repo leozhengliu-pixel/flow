@@ -522,6 +522,9 @@ func (g *generator) operation(operation publicapi.Operation) schema {
 	for code, ref := range map[string]string{"400": "InvalidInput", "401": "AuthenticationError", "403": "Forbidden", "404": "NotFound", "429": "RateLimited"} {
 		responses[code] = schema{"$ref": "#/components/responses/" + ref}
 	}
+	if operation.Method == "DELETE" && operation.Path == "/api/projects/{id}" {
+		responses["413"] = schema{"$ref": "#/components/responses/InvalidInput", "description": "Deletion exceeds the transaction limit. Move some issues out of the project first."}
+	}
 	responses["default"] = schema{"$ref": "#/components/responses/Error"}
 	result["responses"] = responses
 	if operation.Public {
