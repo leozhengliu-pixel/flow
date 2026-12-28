@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
 - Issue counts and their drill-down lists follow live changes to issues.
 - Printing uses Light colors and restores the selected theme afterward.

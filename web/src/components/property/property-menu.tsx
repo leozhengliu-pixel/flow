@@ -213,6 +213,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     intercept: option => { if (!option.submenu) return false; setOpenSubmenuId(option.id); return true },
     onSelect: option => { if (kind === 'labels') recordLabelUsage(option.id); void onChange?.(option.id) },
   })
+  useLayoutEffect(() => {
+    if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
+    if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
+  }, [commandInputRef, open, openLabelGroupId, orderedOptions])
   const labelMatches = useMemo(() => new Set(command.filteredOptions.map(option => option.id)), [command.filteredOptions])
   const labelMenu = labelMenuModel(kind === 'labels' ? orderedOptions : [], selectedSet, command.query.trim() ? { query: command.query, matches: option => labelMatches.has(option.id), groupMatches: name => matchesSearch(command.query.trim(), [name], undefined, { fuzzy: true }) } : undefined)
   // The reference's label picker: with nothing selected and no query, labels already in use (on issues, or picked by the viewer before) list first under "Frequently used";

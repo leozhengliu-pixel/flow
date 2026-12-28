@@ -31,6 +31,21 @@ async function openMenu() {
 const groupRow = (dialog: HTMLElement, name: string) => [...dialog.querySelectorAll<HTMLElement>('.property-command-label-group-option')].find(row => row.querySelector('.property-command-group-copy > .property-command-label')?.textContent === name)!
 
 describe('label group rows', () => {
+  it('returns to the label search when a live edit removes the last label in a group', async () => {
+    const menu = (labels: PropertyOption[]) => <I18nProvider><PropertyMenu multiple kind="labels" label="Labels" options={labels}/></I18nProvider>
+    const { rerender } = render(menu([options[0], options[3]]))
+    const { user, dialog } = await openMenu()
+    const search = within(dialog).getByRole('textbox')
+    await user.click(groupRow(dialog, longGroup))
+    const submenu = await screen.findByRole('option', { name: '缺陷' })
+    await waitFor(() => expect(submenu.closest('.property-command-label-submenu')?.querySelector('input')).toHaveFocus())
+    rerender(menu([options[3]]))
+    expect(submenu).not.toBeInTheDocument()
+    expect(search).toHaveFocus()
+    await user.keyboard('c')
+    expect(search).toHaveValue('c')
+  })
+
   it('keeps a newer focus choice in the main property menu', async () => {
     const nextFrame = controlAnimationFrames()
     renderMenu()
