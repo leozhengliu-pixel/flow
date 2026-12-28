@@ -1024,6 +1024,7 @@ dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
+dialect	./cmd/server	TestIssueIndexDeleteCost
 dialect	./cmd/server	TestIssueLabelBatchReceiptAfterCommit
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
 dialect	./cmd/server	TestIssueLabelIntentDecodeAllocations
