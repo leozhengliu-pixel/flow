@@ -1,4 +1,5 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   Check,
   ChevronRight,
@@ -370,7 +371,7 @@ export function ImportExportSettings({
           ))}
         </div>
       </section>
-      <MigrationAssistant data={data} onReload={onReload} />
+      <MigrationAssistant key={data.workspace.id} data={data} onReload={onReload} />
       <section className="settings-section">
         <h3>Export</h3>
         <p className="settings-section-description">
@@ -451,7 +452,7 @@ function MigrationAssistant({
   data: BootstrapData;
   onReload: () => Promise<void>;
 }) {
-  const [job, setJob] = useState<MigrationJob | undefined>(
+  const [job, selectJob] = useState<MigrationJob | undefined>(
     data.migrationJobs?.[0],
   );
   const [target, setTarget] = useState<"flow" | "linear">(
@@ -463,29 +464,45 @@ function MigrationAssistant({
   const [apiToken, setApiToken] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  // A newer migration job in the synced data replaces the one shown (adjusted while rendering).
+  const jobRef = useLatestRef(job);
+  const preview = useRef(0);
+  useEffect(() => () => { preview.current++; }, []);
+  const setJob = (next: MigrationJob) => selectJob(held => held?.id === next.id ? next : held);
+  const select = (value: MigrationJob) => {
+    selectJob(value);
+    setTarget(value.target);
+    setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+    setApiToken("");
+  };
   const latestJob = data.migrationJobs?.[0];
-  if (latestJob && latestJob.id !== job?.id) {
-    setJob(latestJob);
-    setTarget(latestJob.target);
-    setTargetTeamId(latestJob.targetTeamId ?? data.teams[0]?.id ?? "");
+  // A refresh can name a superseded upload before its preview response tells us the ID.
+  const [pending, setPending] = useState(0);
+  const [seen, setSeen] = useState(() => new Set(data.migrationJobs?.map(item => item.id)));
+  if (!pending && latestJob && !seen.has(latestJob.id)) {
+    setSeen(new Set([...seen, ...data.migrationJobs.map(item => item.id)]));
+    select(latestJob);
   }
   const upload = async (file?: File) => {
     if (!file) return;
+    const choice = ++preview.current;
+    setPending(count => count + 1);
     setBusy(true);
     try {
       const value = await previewMigration(file);
-      setJob(value);
-      setTarget(value.target);
-      setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+      setSeen(ids => new Set(ids).add(value.id));
+      if (choice !== preview.current) return;
+      select(value);
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
+      if (choice !== preview.current) return;
       toast.error(
         error instanceof Error
           ? error.message
           : "Could not read migration bundle",
       );
     } finally {
-      setBusy(false);
+      setPending(count => count - 1);
+      if (choice === preview.current) setBusy(false);
     }
   };
   const patchMapping = async (
@@ -526,6 +543,7 @@ function MigrationAssistant({
         targetTeamId,
         apiToken: target === "linear" ? apiToken : undefined,
       });
+      if (jobRef.current?.id !== job.id) return;
       setJob(updated);
       setApiToken("");
       refreshAfterConfirmedWrite(onReload);
@@ -767,7 +785,7 @@ function MigrationAssistant({
                   <button
                     className="settings-action"
                     onClick={() =>
-                      void inviteMigrationUsers(job.id).then(setJob)
+                      void inviteMigrationUsers(job.id).then(setJob).catch(error => toast.error(error instanceof Error ? error.message : "Migration failed"))
                     }
                   >
                     <UserRoundPlus size={14} />

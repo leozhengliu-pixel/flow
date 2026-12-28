@@ -1,0 +1,222 @@
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/i18n/i18n'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { makeBootstrap } from '@/test/fixtures'
+import type { AgentSession } from '@/types/flow'
+import { AgentChatPanel } from './agent-chat-panel'
+import { AgentPage } from './agent-page'
+
+const stamp = '2026-12-01T00:00:00Z'
+const chat = (id: string, title: string): AgentSession => ({
+  id, slugId: id, title, userId: 'user-1', location: 'page', favorite: false, issueIds: [], skillIds: [],
+  createdAt: stamp, updatedAt: stamp, lastReadAt: stamp,
+  messages: [{ id: id + '-question', role: 'user', content: title + ' question', createdAt: stamp },
+    { id: id + '-answer', role: 'assistant', content: title + ' answer', createdAt: stamp }],
+})
+const original = chat('q', 'Original'), other = chat('other', 'Other')
+const target = '/api/agent/sessions/q/stop?messageId=reply'
+const stops: { url: string; workspace: string | null }[] = []
+const streams: ReturnType<typeof openStream>[] = []
+
+function openStream(url: string, workspace: string | null, signal: AbortSignal) {
+  let pipe!: ReadableStreamDefaultController<Uint8Array>
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      pipe = controller
+      signal.addEventListener('abort', () => pipe.error(new DOMException('Aborted', 'AbortError')), { once: true })
+      pipe.enqueue(new TextEncoder().encode(': keepalive\n\n'))
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } })
+  const start = (session = original, messageId = 'reply', duplicate = false) => act(async () => {
+    if (signal.aborted) return
+    const frame = JSON.stringify({ type: 'session.started', session, messageId })
+    pipe.enqueue(new TextEncoder().encode(('data: ' + frame + '\n\n').repeat(duplicate ? 2 : 1)))
+  })
+  return { response, signal, start, url, workspace, end: () => act(async () => { if (pipe.desiredSize) pipe.close() }) }
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  window.history.replaceState({}, '', '/alpha/agent')
+  streams.length = stops.length = 0
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const workspace = new Headers(init.headers).get('X-Workspace-Key')
+    if (url === '/api/agent/status') return Response.json({ enabled: true, model: 'model' })
+    if (url.endsWith('/stream')) {
+      const stream = openStream(url, workspace, init.signal!)
+      streams.push(stream)
+      return stream.response
+    }
+    if (url.includes('/stop')) {
+      stops.push({ url, workspace })
+      return new Response(null, { status: 204 })
+    }
+    if (url.endsWith('/q')) return Response.json(original)
+    if (url.endsWith('/other')) return Response.json(other)
+    return new Response(null, { status: 204 })
+  })
+})
+
+afterEach(async () => {
+  for (const stream of streams) await stream.end()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  window.history.replaceState({}, '', '/')
+})
+
+const button = (name: string) => screen.getByRole('button', { name })
+const editor = () => screen.getByRole('textbox', { name: /Send a message to Flow/ })
+const text = () => editor() instanceof HTMLTextAreaElement ? (editor() as HTMLTextAreaElement).value : editor().textContent
+const frame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+
+function show(surface: string, existing = false) {
+  const data = makeBootstrap({ agentSessions: existing ? [original, other] : [], agentSkills: [] })
+  data.workspace.urlKey = 'alpha'
+  const navigate = vi.fn(), changed = vi.fn(), close = vi.fn()
+  const view = (open = true, slug = existing ? 'q' : undefined) => (
+    <I18nProvider>{surface === 'page'
+      ? <AgentPage data={data} chatSlug={slug} onNavigate={navigate} onOpenSidebar={vi.fn()} onSessionChange={changed}/>
+      : <AgentChatPanel data={surface === 'floating chat' ? data : undefined} initialSession={existing ? original : undefined}
+          issues={[]} open={open} onClose={close} onHide={surface === 'floating chat' ? vi.fn() : undefined} onSessionChange={changed}/>}
+    </I18nProvider>
+  )
+  return { ...render(view()), view, navigate, changed, close }
+}
+
+async function send(message: string) {
+  await waitFor(() => expect(editor()).toBeEnabled())
+  await userEvent.type(editor(), message)
+  await userEvent.click(button('Send message'))
+  expect(button('Stop responding')).toBeVisible()
+  return streams.at(-1)!
+}
+
+describe.each(['panel', 'floating chat', 'page'])('early Stop on the %s', surface => {
+  it('accepts typing immediately on a silent stream and keeps it through a late start', async () => {
+    show(surface)
+    const stream = await send('Alpha')
+    await userEvent.click(button('Stop responding'))
+    expect(button('Send message')).toBeVisible()
+    expect(screen.queryByText('Thinking…')).toBeNull()
+    expect(text()).toBe(surface === 'page' ? 'Alpha' : '')
+    await frame()
+    if (surface === 'page') expect(editor()).toHaveFocus()
+    else expect(button('Send message')).toHaveFocus()
+    await userEvent.type(editor(), 'Beta')
+    expect(text()).toContain('Beta')
+    await stream.start()
+    expect(text()).toContain('Beta')
+    expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+    expect(stream.signal.aborted).toBe(true)
+  })
+
+  it('releases a silent reader after 30 seconds', async () => {
+    show(surface)
+    const stream = await send('Alpha')
+    vi.useFakeTimers()
+    await act(async () => { button('Stop responding').click() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999) })
+    expect(stream.signal.aborted).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(stream.signal.aborted).toBe(true)
+    expect(stops).toEqual([])
+    expect(button('Send message')).toBeVisible()
+  })
+
+  it('targets the original workspace after leaving a continued chat', async () => {
+    const { unmount } = show(surface, true)
+    const stream = await send('Alpha')
+    await userEvent.click(button('Stop responding'))
+    unmount()
+    window.history.replaceState({}, '', '/bravo/agent')
+    expect(stream.workspace).toBe('alpha')
+    expect(stream.url).toBe('/api/agent/sessions/q/messages/stream')
+    const immediate = stops.slice()
+    await stream.start()
+    expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+    expect(immediate).toEqual([])
+    expect(stream.signal.aborted).toBe(true)
+  })
+})
+
+describe.each(['panel', 'floating chat'])('reopening the %s', surface => {
+  it.each(['before', 'after'])('keeps a new chat when the old start arrives %s the next send', async order => {
+    const { rerender, view, changed, close } = show(surface)
+    const first = await send('Alpha')
+    await userEvent.click(button('Stop responding'))
+    await userEvent.click(button('Close chat'))
+    expect(close).toHaveBeenCalledOnce()
+    rerender(view(false))
+    if (order === 'before') await first.start()
+    rerender(view())
+    const second = await send('Beta')
+    if (order === 'after') await first.start()
+    expect(second.url).toBe('/api/agent/sessions/stream')
+    expect(screen.queryByText('Beta')).toBeVisible()
+    expect(screen.queryByText('Original question')).toBeNull()
+    expect(changed).not.toHaveBeenCalled()
+    expect(second.signal.aborted).toBe(false)
+    expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+    expect(first.signal.aborted).toBe(true)
+    await second.start(other, 'next')
+    await userEvent.click(button('Stop responding'))
+    expect(stops.map(stop => stop.url)).toEqual([target, '/api/agent/sessions/other/stop?messageId=next'])
+  })
+})
+
+it('keeps the selected history chat and focus when the stopped reply starts', async () => {
+  const { rerender, view, navigate } = show('page', true)
+  const stream = await send('Alpha')
+  await userEvent.click(button('Stop responding'))
+  await frame()
+  await userEvent.click(button('Switch agent chat'))
+  await userEvent.click(screen.getByRole('option', { name: /Other/ }))
+  rerender(view(true, 'other'))
+  await frame()
+  const selected = screen.queryByText('Other answer')
+  const focused = document.activeElement
+  await stream.start()
+  await frame()
+  expect(navigate.mock.calls).toEqual([['/alpha/agent/other']])
+  expect(selected).toBeVisible()
+  expect(screen.queryByText('Other answer')).toBeVisible()
+  expect(document.activeElement).toBe(focused)
+  expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+})
+
+it('ends the detached reader on sign-out', async () => {
+  show('panel')
+  const stream = await send('Alpha')
+  await userEvent.click(button('Stop responding'))
+  expect(stream.signal.aborted).toBe(false)
+  await act(async () => { clearSessionCaches() })
+  expect(stream.signal.aborted).toBe(true)
+  await stream.start()
+  expect(stops).toEqual([])
+})
+
+it('releases the timeout on end of stream without changing the draft', async () => {
+  show('panel')
+  const stream = await send('Alpha')
+  vi.useFakeTimers()
+  await act(async () => { button('Stop responding').click() })
+  expect(stream.signal.aborted).toBe(false)
+  await stream.end()
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+  expect(stream.signal.aborted).toBe(false)
+  expect(stops).toEqual([])
+  expect(text()).toBe('')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('sends one targeted Stop for repeated clicks and duplicate start frames', async () => {
+  show('panel')
+  const stream = await send('Alpha')
+  const stop = button('Stop responding')
+  await act(async () => { stop.click(); stop.click() })
+  await stream.start(original, 'reply', true)
+  expect(stream.signal.aborted).toBe(true)
+  expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+})

@@ -11,6 +11,7 @@ import {
   updateAgentSession,
 } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
+import { stopAgentStream } from '@/lib/agent-stream-stop'
 import { createAgentStreamEventCoalescer } from "@/lib/agent-stream-coalescer";
 import { agentPath, integrationSettingsPath, newAgentSkillPath } from "@/lib/app-routes";
 import type { AgentMessage, AgentMessageAttachment, AgentMessagePart, AgentSession, AgentStatus, AgentToolCall, BootstrapData, PersonalAgentSkill, Project } from "@/types/flow";
@@ -868,11 +869,7 @@ export function AgentPage({
               aria-label={t("Stop responding")}
               className={styles.sendButton}
               data-state="working"
-              onClick={() => {
-                // The reply runs on the server even without this page, so stop it there too.
-                void follow.stop();
-                streamAbortRef.current?.abort();
-              }}
+              onClick={() => stopAgentStream(streamAbortRef.current, follow.stop)}
               type="button"
             ><AgentStopIcon /></button></FlowTooltip> : <FlowTooltip label={t("Send message")} shortcut="Enter" sideOffset={8}><button
               aria-label={t("Send message")}

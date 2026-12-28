@@ -8,6 +8,7 @@ import { splitAgentSuggestions } from './agent-answer-content'
 import { fetchAgentStatus, getAgentSession, updateAgentSession, uploadAgentFile } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from '@/lib/agent-stream'
+import { stopAgentStream } from '@/lib/agent-stream-stop'
 import { createAgentStreamEventCoalescer } from '@/lib/agent-stream-coalescer'
 import { markStoppedAgentReply } from './agent-stopped-reply'
 import { agentSessionStale } from './agent-reply-status'
@@ -639,7 +640,7 @@ export function AgentChatPanel({
         messages={displayMessages}
         onInputChange={setInput}
         // The reply runs on the server even without this panel, so Stop ends it there too.
-        onStop={() => { void follow.stop(abortRef.current?.messageId()); abortRef.current?.controller.abort() }}
+        onStop={() => stopAgentStream(abortRef.current?.controller, () => follow.stop(abortRef.current?.messageId()))}
         onSubmit={() => void submit()}
         // A send the server never took is sent again from the composer; a chat that is gone has nothing to retry.
         onRetryError={retryApproval ?? (error && unsent && status?.enabled ? () => void submit() : !error && follow.lost?.kind === 'gone' ? null : !status?.enabled ? () => { void fetchAgentStatus().then(next => { setStatus(next); setError(next.enabled ? undefined : t('Flow Agent is not configured')) }).catch(reason => setError(String(reason))) } : undefined)}
