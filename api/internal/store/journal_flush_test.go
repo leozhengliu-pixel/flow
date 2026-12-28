@@ -195,6 +195,21 @@ func compareJournalFlush(t *testing.T, config DatabaseConfig, kept bool) {
 	if f.dialect == "mysql" && (f.RecordJournalCapture() != config.RecordJournalCapture || f.db.appCapture.Load() && f.db.captureTriggers.Load() != kept) {
 		t.Fatal("unexpected capture mode")
 	}
+	t.Run("writes", func(t *testing.T) {
+		compareJournalFlushWrites(t, f, peer)
+	})
+	if f.dialect == "mysql" {
+		t.Run("full-page-repeatable-read", func(t *testing.T) {
+			checkJournalFlushPeer(t, f, peer, sql.LevelRepeatableRead)
+		})
+		t.Run("full-page-read-committed", func(t *testing.T) {
+			checkJournalFlushPeer(t, f, peer, sql.LevelReadCommitted)
+		})
+	}
+}
+
+func compareJournalFlushWrites(t *testing.T, f scaleFixture, peer *SQLiteStore) {
+	t.Helper()
 	ws := f.data.Workspace
 	issues := journalFlushIssues(f, 140)
 	events := []string{"z-" + ws.URLKey, "a-" + ws.URLKey}
@@ -269,7 +284,7 @@ func compareJournalFlush(t *testing.T, config DatabaseConfig, kept bool) {
 			wantRanges, wantSingles = 0, 256
 		}
 		if repeatable && f.dialect == "mysql" {
-			wantSingles += 24
+			wantRanges, wantSingles = 0, 280
 		}
 		if ranges != wantRanges || singles != wantSingles {
 			t.Fatalf("point path=%t: ranges=%d singles=%d", points, ranges, singles)
@@ -312,6 +327,86 @@ func compareJournalFlush(t *testing.T, config DatabaseConfig, kept bool) {
 	changes[0].TxID, changes[0].Seq = "", ""
 	if !reflect.DeepEqual(changes[0], want.change) {
 		t.Fatal("committed payload differs from point flush")
+	}
+}
+
+func checkJournalFlushPeer(t *testing.T, f scaleFixture, peer *SQLiteStore, isolation sql.IsolationLevel) {
+	t.Helper()
+	// Reproduce the content index migration's upgrade from version 0 to 1.
+	ws := f.data.Workspace.URLKey
+	records := make([]contentRecordRow, 128)
+	var args []any
+	for i := range records {
+		comment := domain.Comment{ID: fmt.Sprintf("jf-%d-%03d", isolation, i), CreatedAt: time.Unix(1, 0).UTC()}
+		row, err := contentRecordRowFor(ws, "comment", "jf0000", comment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[i] = row
+		args = append(args, row.args()...)
+	}
+	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,0),", len(records)), ",")
+	if _, err := f.db.ExecContext(t.Context(), contentRecordUpsertPrefix+values, args...); err != nil {
+		t.Fatal(err)
+	}
+	var initial int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM record_journal_dirty").Scan(&initial); err != nil || initial != 0 {
+		t.Fatalf("initial marks=%d: %v", initial, err)
+	}
+
+	var reads, points, ranges int
+	var token string
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if q == deleteJournalDirtySQL {
+			points++
+		}
+		if strings.Contains(q, "FROM record_journal_dirty") && strings.Contains(q, "record_key>=?") {
+			ranges++
+		}
+		if !strings.HasPrefix(q, "SELECT d.workspace_key,d.field,d.record_key,d.source") || !strings.Contains(q, "FROM record_journal_dirty d") {
+			return
+		}
+		reads++
+		if reads != 2 {
+			return
+		}
+		if points != 128 && ranges != 1 {
+			t.Fatalf("incomplete page before peer insert: points=%d ranges=%d", points, ranges)
+		}
+		// The page delete has completed. The writer cannot commit until
+		// this synchronous insert on the peer connection returns.
+		token = args[0].(string) + "z"
+		probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, err := peer.db.DB.ExecContext(probe, `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source)
+			VALUES(?,?,'issues','jf0000','issue_records')`, token, ws); err != nil {
+			t.Fatalf("peer insert after full page: %v", err)
+		}
+	})
+	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: isolation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := writeContentRecordRows(ctx, tx, records); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("expected two dirty reads, got %d", reads)
+	}
+	result, err := peer.db.ExecContext(t.Context(), "DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=?", token, ws)
+	if err != nil || rowsAffected(result) != 1 {
+		t.Fatalf("expected one surviving peer mark: %v", err)
+	}
+	wantPoints, wantRanges := 0, 1
+	if isolation == sql.LevelRepeatableRead {
+		wantPoints, wantRanges = 128, 0
+	}
+	if points != wantPoints || ranges != wantRanges {
+		t.Fatalf("points=%d ranges=%d", points, ranges)
 	}
 }
 
