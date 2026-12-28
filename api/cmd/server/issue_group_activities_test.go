@@ -63,7 +63,7 @@ func checkGroupActivityWrites(t *testing.T, action string) {
 				case strings.HasPrefix(q, "DELETE FROM issue_activity_cycles "):
 					got.Cleanup++
 				case issueGroupSQL(q, args) == "activities":
-					if strings.HasPrefix(q, "SELECT ") {
+					if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 						got.Probes++
 					} else if strings.HasPrefix(q, "INSERT INTO ") {
 						got.Writes++

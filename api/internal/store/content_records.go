@@ -236,6 +236,42 @@ func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, 
 	return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...)
 }
 
+type issueActivityPageKey struct{}
+
+// Only independent new activities share a page. Use the strict key check on
+// every database because cycle references are keyed by activity ID alone.
+func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, activities map[string][]domain.ActivityEvent) error {
+	resources := maps.Keys(activities)
+	page, release := issueContentPage(ctx, len(activities) > 1 && len(activities) <= 1000)
+	defer release()
+	if page != nil && page.limit > 1 {
+		for _, items := range activities {
+			if len(items) != 1 || items[0].UpdatedAt != nil {
+				page.limit = 1
+				break
+			}
+		}
+		if page.limit == 1 || !distinctImportContent("mysql", activities, nil) ||
+			tx.dialect == "mysql" && (tx.readImportPacket(ctx) != nil || tx.importPacket < 4<<20) {
+			release()
+			page = nil
+		} else {
+			resources = slices.Values(sortedKeys(activities))
+			ctx = context.WithValue(ctx, issueContentPageKey{}, page)
+			ctx = context.WithValue(ctx, issueActivityPageKey{}, page)
+		}
+	}
+	for resource := range resources {
+		for _, item := range activities[resource] {
+			write := func() error { return writeContentRecord(ctx, tx, workspace, "activity", resource, item) }
+			if err := page.writeRow(ctx, tx, release, write); err != nil {
+				return err
+			}
+		}
+	}
+	return page.flush(ctx, tx)
+}
+
 func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, raw []byte, locked ...lockedContentRow) error {
 	raw = StripJSONNUL(raw) // as stored (buildContentRecordRow), for the comparison below
 	var previous []byte
@@ -275,6 +311,14 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 	row, err := buildContentRecordRow(workspace, kind, resource, raw)
 	if err != nil {
 		return err
+	}
+	if page, _ := ctx.Value(issueActivityPageKey{}).(*issueContentBatch); page != nil && page.limit > 1 {
+		if !existed && len(row.cycleRefs) == 0 {
+			return page.add(ctx, tx, row)
+		}
+		if err := page.flush(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if len(locked) > 0 && locked[0].batch != nil {
 		if row.id != id {
@@ -488,6 +532,7 @@ const issueContentPageBytes = 5<<20 + 2048*contentRecordWriteBatchSize
 
 func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecordRow) error {
 	const chunk = contentRecordWriteBatchSize
+	activityPage := ctx.Value(issueActivityPageKey{}) != nil
 	type actorKey struct{ workspace, issue, user string }
 	actors := map[actorKey]string{}
 	actorOrder := []actorKey{}
@@ -528,8 +573,10 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 		if err != nil {
 			return err
 		}
-		if err := syncActivityCycleRefRows(ctx, tx, unique); err != nil {
-			return err
+		if !activityPage {
+			if err := syncActivityCycleRefRows(ctx, tx, unique); err != nil {
+				return err
+			}
 		}
 		for _, row := range part {
 			if row.actorID == "" {
@@ -558,6 +605,13 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 		if _, err := tx.ExecContext(ctx, issueActorUpsertPrefix+strings.Join(tuples, ",")+issueActorUpsertSuffix, args...); err != nil {
 			return err
 		}
+	}
+	// Keep the single-row order: content, actors, then cycle cleanup.
+	if activityPage {
+		if len(rows) == 1 {
+			return syncActivityCycleRefs(ctx, tx, rows[0])
+		}
+		return syncActivityCycleRefRows(ctx, tx, rows)
 	}
 	for _, row := range rows {
 		if row.kind == "comment" {
@@ -724,11 +778,15 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
 	}
-	if ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
+	upserts := ctx.Value(issueActivityPageKey{}) != nil
+	if upserts && len(b.rows) > 1 || ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
 		// Each resource appears once. Charge the single-row upserts and
 		// cycle statements, less the text and bindings sent by this page.
 		n, actors := len(b.rows), 0
 		extra := (n-1)*(len(contentRecordUpsertPrefix)-1) + n*len(contentRecordUpsertSuffix)
+		if upserts {
+			extra -= len(contentRecordUpsertSuffix)
+		}
 		if b.rows[0].kind == "activity" {
 			for _, row := range b.rows {
 				if row.actorID != "" {

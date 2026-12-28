@@ -407,12 +407,8 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			}
 			defer releaseContent()
 			writeCtx := context.WithValue(ctx, legacyContentWriteBudgetKey{}, s)
-			for resource, items := range data.Activities {
-				for _, item := range items {
-					if err := writeContentRecord(writeCtx, tx, workspace, "activity", resource, item); err != nil {
-						return err
-					}
-				}
+			if err := writeIssueActivities(writeCtx, tx, workspace, data.Activities); err != nil {
+				return err
 			}
 			for resource, items := range data.Comments {
 				for _, item := range items {

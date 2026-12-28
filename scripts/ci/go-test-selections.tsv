@@ -3357,6 +3357,8 @@ dialect	./internal/store	TestInvitationReturnRules
 dialect	./internal/store	TestInvitationRevocationOrder
 dialect	./internal/store	TestInvitationSenderAtAcceptance
 dialect	./internal/store	TestInvitationSuspensionDate
+dialect	./internal/store	TestIssueActivityGroupDifferential
+dialect	./internal/store	TestIssueActivityGroupPeerWrite
 dialect	./internal/store	TestIssueArchivePoint
 dialect	./internal/store	TestIssueArchivePointContention
 dialect	./internal/store	TestIssueArchivePointSettings
