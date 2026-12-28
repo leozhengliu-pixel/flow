@@ -35,6 +35,11 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
+	return seedReferenceWorkspace(t, issues, projects, people, nil)
+}
+
+func seedReferenceWorkspace(t *testing.T, issues, projects, people int, seed func(*domain.Bootstrap, domain.User, []string)) referenceFixture {
+	t.Helper()
 	enableLocalStoreShadowTest(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, cfg)
@@ -61,6 +66,9 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := repo.MutateWorkspace(ctx, ws.URLKey, "test.references", "", nil, func(d *domain.Bootstrap) error {
 		d.Users, d.Members = users, members
+		if seed != nil {
+			seed(d, viewer, ids)
+		}
 		d.Projects = make([]domain.Project, projects)
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
