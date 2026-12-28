@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, type ClipboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { documentSourceToDoc } from '@/components/documents/document-json-doc'
 import { DocumentBlocks } from '@/components/documents/document-json-view'
 import { NearEditor } from '@/components/editor/near-editor'
 import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list'
-import { EditorContent, useEditor, type JSONContent } from '@tiptap/react'
+import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import { ClipboardOrigin, withClipboardMarker } from '@/components/editor/clipboard-origin'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
 import { LinkBehavior } from '@/components/editor/link-behavior'
@@ -132,7 +133,23 @@ export function RichComment({ body, data, version, immediate = false }: CommentP
   useMentionConversion(editor, contentKey, true, !validDocument(data))
 
   if (!editor) return <div aria-label={t('Comment')} role="document"><p>{body}</p></div>
-  return <>{data?.selection ? <SelectionQuote data={data}/> : null}<EditorContent editor={editor}/></>
+  return <>{data?.selection ? <SelectionQuote data={data}/> : null}{immediate ? <SavedView editor={editor}/> : <EditorContent editor={editor}/>}</>
+}
+
+// Let EditorContent initialize and clear its node views outside the document.
+// Move only the editor DOM into the usual wrapper, synchronously before paint.
+function SavedView({ editor }: { editor: Editor }) {
+  const [host] = useState(() => document.createElement('div'))
+  const slot = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const dom = editor.view.dom
+    const home = dom.parentElement!
+    const element = slot.current!
+    editor.setOptions({ element })
+    element.append(dom)
+    return () => { home.append(dom) }
+  }, [editor])
+  return <><div ref={slot}/>{createPortal(<EditorContent editor={editor}/>, host)}</>
 }
 
 function commentContent(body: string, data?: Record<string, unknown>) {
