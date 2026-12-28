@@ -44,3 +44,23 @@ it('keeps a touched project view name through matching and later peer edits', as
   expect(save).toHaveBeenCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Same' }))
   expect(open).toHaveBeenCalledWith(data.savedViews[0])
 })
+
+it.for([false, true])('saves current project view visuals on rename, picked icon %s', async (picked, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = mentionFixture(), save = vi.fn().mockResolvedValue(data.savedViews[0])
+  const props = { ...data, issueData: data, project: data.projects[0], projectIssues: [], filters: [], display: DEFAULT_PROJECT_ISSUE_DISPLAY,
+    editingView: true, onUpdateSavedView: save, onOpenSavedView: vi.fn() } as unknown as Parameters<typeof ProjectNewView>[0]
+  const page = (icon: string, color: string) => <MentionShell data={data}>
+    <ProjectNewView {...props} savedView={{ ...data.savedViews[0], icon, color }}/>
+  </MentionShell>
+  const { rerender } = render(page('CustomView', '#123456'))
+  fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Local' } })
+  if (picked) {
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    fireEvent.click(await screen.findByTitle('Rocket'))
+  }
+  rerender(page('Star', '#654321'))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save changes' })) })
+  expect(save).toHaveBeenCalledExactlyOnceWith(data.savedViews[0].id, expect.objectContaining({ name: 'Local', icon: picked ? 'Rocket' : 'Star', color: '#654321' }))
+})

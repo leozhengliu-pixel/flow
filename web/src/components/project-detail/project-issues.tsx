@@ -245,10 +245,8 @@ export function ProjectNewView({
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
-  const [visual, setVisual] = useState({
-    icon: savedView?.icon || "CustomView",
-    color: savedView?.color || "#8a8f98",
-  });
+  const [icon, setIcon] = useServerDraft(savedView?.icon || "CustomView", "until-close");
+  const [color, setColor] = useServerDraft(savedView?.color || "#8a8f98", "until-close");
   const save = async () => {
     if (saving) return;
     setSaving(true);
@@ -260,7 +258,8 @@ export function ProjectNewView({
         projectId: project.id,
         scope: "workspace" as const,
         view: "all" as const,
-        ...visual,
+        icon,
+        color,
         filters: filters.map(filterSnapshot),
         display: displaySnapshot(display),
       };
@@ -283,9 +282,12 @@ export function ProjectNewView({
     <div className="project-new-view" data-paged={props.issueData?.issueCollectionPaged || undefined}>
       <div className="project-new-view__name">
         <ViewIconPicker
-          color={visual.color}
-          icon={visual.icon}
-          onChange={setVisual}
+          color={color}
+          icon={icon}
+          onChange={next => {
+            if (next.icon !== icon) setIcon(next.icon);
+            if (next.color !== color.toLowerCase()) setColor(next.color);
+          }}
           triggerClassName="project-new-view__icon"
         />
         <input
