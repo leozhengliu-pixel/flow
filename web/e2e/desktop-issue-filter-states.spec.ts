@@ -74,6 +74,31 @@ async function expectLabelsFit(menu: Locator) {
   }))).toEqual([])
 }
 
+test.describe('Customer filter triggers', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  for (const name of ['Customer count', 'Customer status']) {
+    test(`one tap toggles ${name} once`, async ({ page, workspaceKey }) => {
+      await page.goto(`/${workspaceKey}/issues/all`)
+      await page.getByRole('button', { name: 'Add filter', exact: true }).tap()
+      await page.locator('[data-variant=root] [cmdk-item][data-value=Customers]').tap()
+      const trigger = page.locator('[data-level="1"]').getByRole('option', { name, exact: true })
+      const submenu = page.locator('[data-level="2"]')
+      await trigger.tap()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+      await expect(submenu).toBeVisible()
+      await trigger.tap()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      await expect(submenu).toBeHidden()
+      await expect(trigger).toBeFocused()
+      await trigger.tap()
+      await expect(submenu).toBeVisible()
+      await page.touchscreen.tap(2, 2)
+      await expect(submenu).toBeHidden()
+    })
+  }
+})
+
 for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as const) for (const locale of ['en-US', 'zh-CN'] as const) {
   test.describe(`${viewport.width} ${colorScheme} ${locale}`, () => {
     test.use({ viewport, colorScheme, locale, isMobile: viewport.width < 768, hasTouch: viewport.width < 768 })
