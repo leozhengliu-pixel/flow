@@ -131,8 +131,8 @@ func TestWorkflowDeletionDoesNotTouchAnotherTeamUsingSameStateID(t *testing.T) {
 	}
 }
 
-func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
-	cfg := journalScaleDatabaseConfig(t)
+func inheritedDeletionFixture(t *testing.T, cfg DatabaseConfig, inline bool) (scaleFixture, domain.Issue, domain.WorkflowState) {
+	t.Helper()
 	f := openJournalScaleDatabase(t, cfg)
 	workspace, parent := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	old := domain.WorkflowState{ID: "moving", TeamID: parent, Name: "Moving", Type: "started"}
@@ -146,10 +146,87 @@ func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
 		data.TeamSettings["local"] = domain.TeamSettings{TeamID: "local", ParentTeamID: parent}
 		data.TeamSettings["middle"] = domain.TeamSettings{TeamID: "middle", ParentTeamID: parent, InheritWorkflowStatuses: true}
 		data.TeamSettings[leaf.ID] = domain.TeamSettings{TeamID: leaf.ID, ParentTeamID: "middle", InheritWorkflowStatuses: true}
+		if inline {
+			key := strings.Repeat("x", 192)
+			data.TeamSettings[key] = domain.TeamSettings{TeamID: key}
+		}
 		data.States = append(data.States, old, next)
 		data.Issues = append(data.Issues, issue)
 		return nil
 	})
+	return f, issue, next
+}
+
+func TestWorkflowDeletionInlineTeamSettings(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement=%t", replace), func(t *testing.T) {
+			f, issue, next := inheritedDeletionFixture(t, journalScaleDatabaseConfig(t), true)
+			workspace, old := f.data.Workspace.URLKey, issue.State
+			if inline, err := metadataFieldStoredInline(t.Context(), f.db, f.dialect, workspace, "teamSettings"); err != nil || !inline {
+				t.Fatalf("inline team settings=%t, err=%v", inline, err)
+			}
+			before := scaleHead(t, f)
+			plan := workflowDeletionPlan(old, next)
+			err := f.DeleteWorkflowStateRecords(t.Context(), workspace, old.TeamID, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+				if !replace {
+					if inUse {
+						return old, nil, errors.New("replacement required")
+					}
+					return old, nil, nil
+				}
+				return plan(data, inUse)
+			})
+			if !errors.Is(err, ErrMetadataFieldInline) {
+				t.Errorf("expected inline settings refusal, got %v", err)
+			}
+			storedRecord(t, f.SQLiteStore, workspace, "states", old.ID)
+			got, err := f.IssueRecord(t.Context(), workspace, issue.ID)
+			if err != nil || got.State.ID != old.ID || got.Version != issue.Version || scaleHead(t, f) != before {
+				t.Fatalf("after refusal: state=%s version=%d err=%v", got.State.ID, got.Version, err)
+			}
+		})
+	}
+}
+
+func TestWorkflowDeletionCountsMigratedIssues(t *testing.T) {
+	f, issue, next := inheritedDeletionFixture(t, journalScaleDatabaseConfig(t), false)
+	workspace, old := f.data.Workspace.URLKey, issue.State
+	remove := func() {
+		if _, err := f.db.ExecContext(t.Context(), "DELETE FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// SQLite serializes writers. Other databases can commit the removal
+	// between the in-use check and the first issue lock.
+	if f.dialect == "sqlite" {
+		remove()
+	}
+	plan := workflowDeletionPlan(old, next)
+	checked := false
+	err := f.DeleteWorkflowStateRecords(t.Context(), workspace, old.TeamID, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+		if inUse && !checked && f.dialect != "sqlite" {
+			checked = true
+			remove()
+		}
+		return plan(data, inUse)
+	})
+	if err != nil || checked != (f.dialect != "sqlite") {
+		t.Fatalf("in use=%t, err=%v", checked, err)
+	}
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), "SELECT payload FROM domain_events WHERE workspace_id=? AND event_type='workflow_state.deleted' AND aggregate_id=?", f.data.Workspace.ID, old.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var payload struct{ AffectedIssueCount *int }
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.AffectedIssueCount == nil || *payload.AffectedIssueCount != 0 {
+		t.Fatalf("expected zero migrations, got %s, err=%v", raw, err)
+	}
+}
+
+func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
+	cfg := journalScaleDatabaseConfig(t)
+	f, issue, next := inheritedDeletionFixture(t, cfg, false)
+	workspace, parent, old := f.data.Workspace.URLKey, issue.State.TeamID, issue.State
 	peer, err := OpenDatabaseContext(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -178,13 +255,17 @@ func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
 	}
 	var owners []string
 	plan := workflowDeletionPlan(old, next)
-	f.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
-		t.Error("status deletion took the workspace coordinator lock")
+	attempts := 0
+	f.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, key string, run func() error) error {
+		if key != workspace {
+			t.Errorf("coordinated workspace %q, want %q", key, workspace)
+		}
+		attempts++
 		return run()
 	}))
 	defer f.SetWorkspaceCoordinator(nil)
 	err = f.DeleteWorkflowStateRecords(t.Context(), workspace, parent, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
-		owner, _ := domain.WorkflowOwner(data.TeamSettings, leaf.ID)
+		owner, _ := domain.WorkflowOwner(data.TeamSettings, issue.Team.ID)
 		owners = append(owners, owner)
 		if owner == "local" && inUse {
 			t.Error("count included an issue using the independent workflow")
@@ -199,6 +280,9 @@ func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if attempts != len(want)/2 {
+		t.Errorf("coordinated attempts %d, want %d", attempts, len(want)/2)
 	}
 	if !slices.Equal(owners, want) {
 		t.Errorf("workflow owners during validation %v, want %v", owners, want)
