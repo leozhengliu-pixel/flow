@@ -2589,6 +2589,7 @@ export const zhCN: Record<string, string> = {
   "Archived issues": "已归档事项",
   "Archived projects": "已归档项目",
   "Archived cycles": "已归档周期",
+  "{team} archive": "{team} 的归档",
   "Archive sections": "归档分区",
   "Not found": "未找到",
   "We could not find the page you were looking for": "找不到你要访问的页面",
