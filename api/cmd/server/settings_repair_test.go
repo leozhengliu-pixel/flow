@@ -521,14 +521,16 @@ func TestSettingsRepairRolloverStatements(t *testing.T) {
 		t.Run(fmt.Sprintf("inline=%t", inline), func(t *testing.T) {
 			// Subtract the appended case to cancel the ordinary issue and
 			// activity batches. Both runs persist the same number of rows.
-			delta := func(n int) int64 {
-				added := settingsRepairRolloverSQL(t, n, inline, false)
-				existing := settingsRepairRolloverSQL(t, n, inline, true)
-				return existing - added
+			var deltas []int64
+			for _, n := range []int{1000, 3000} {
+				t.Run(fmt.Sprintf("issues=%d", n), func(t *testing.T) {
+					added := settingsRepairRolloverSQL(t, n, inline, false)
+					existing := settingsRepairRolloverSQL(t, n, inline, true)
+					deltas = append(deltas, existing-added)
+				})
 			}
-			small, large := delta(1000), delta(3000)
-			if large != small {
-				t.Errorf("existing minus appended SQL at 3000 issues = %d, at 1000 = %d", large, small)
+			if len(deltas) == 2 && deltas[0] != deltas[1] {
+				t.Errorf("existing minus appended SQL at 1000 and 3000 issues = %v", deltas)
 			}
 		})
 	}
@@ -557,10 +559,11 @@ func settingsRepairRolloverSQL(t *testing.T, n int, inline, existing bool) int64
 			return errors.New("missing rollover fixture issue")
 		}
 		template := d.Issues[i]
+		template.CreatedAt, template.UpdatedAt = current.StartsAt, current.StartsAt
 		d.Issues = make([]domain.Issue, n)
 		for j := range d.Issues {
 			issue := template
-			issue.ID, issue.Identifier, issue.Number = fmt.Sprintf("move-%04d", j), fmt.Sprintf("PLN-%d", j+1), j+1
+			issue.ID, issue.Identifier, issue.Number = fmt.Sprintf("move-%04d", j), fmt.Sprintf("PLN-%d", 10000+j), 10000+j
 			d.Issues[j] = issue
 		}
 		return nil
