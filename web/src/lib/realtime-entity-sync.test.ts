@@ -428,7 +428,7 @@ describe('realtime queue', () => {
   it.each([[viewer.id, 'other'], ['other', viewer.id]])('retains both authors when project edits by %s then %s share one delivery', (first, last) => {
     const queue = new RealtimeEventQueue()
     for (const [index, actorId] of [first, last, last].entries()) {
-      const entity = project({ version: index + 1 })
+      const entity = project({ name: `Rename ${index + 1}` })
       queue.push(event('project.updated', entity.id, { entity }, { actorId, id: String(index) }), 100)
     }
     expect(queue.length).toBe(1)
