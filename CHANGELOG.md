@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Typing in Search keeps unchanged filter and display menus in place.
 - The workspace skips a redraw when a presence check again finds no other viewers.
 - Moving through the Inbox with arrow keys redraws only the notifications that change.
 - Cycle charts combine other people’s edits and refresh when the tab becomes visible.
