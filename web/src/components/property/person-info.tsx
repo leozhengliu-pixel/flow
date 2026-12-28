@@ -94,7 +94,11 @@ export function PersonHover({ children, person, side = 'right', userId }: { chil
         handlers.current.onPointerDown?.(event)
         press.current?.abort()
         const controller = press.current = new AbortController()
-        const finish = () => controller.abort()
+        const finish = (end: Event) => {
+          controller.abort()
+          // The tooltip clears its pressed state only on pointerup.
+          if (end.type !== 'pointerup') { setAnchor(undefined); setOpen(false) }
+        }
         const options = { capture: true, signal: controller.signal }
         document.addEventListener('pointerup', finish, options)
         document.addEventListener('pointercancel', finish, options)

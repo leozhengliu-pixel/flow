@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Person previews open from the keyboard again after a cancelled touch.
 - Project chat groups and settings follow the latest request when you refresh or switch providers.
 - Project details and Overview show renamed statuses and leads, including their accessible names.
 - Inbox notification times update while the page stays open.
