@@ -1,3 +1,4 @@
+import { matchesSearch } from '@/lib/search-match'
 import { useI18n } from '@/i18n/i18n'
 import * as Popover from '@radix-ui/react-popover'
 import { Search, SmilePlus } from 'lucide-react'
@@ -16,8 +17,6 @@ const chineseEmojiNames: Record<string, string> = { '👍':'点赞', '👌':'好
 
 export function EmojiPicker({ children, contentRef, label = 'Add reaction', align = 'start', onSelect }: { children?: ReactNode; contentRef?: Ref<HTMLDivElement>; label?: string; align?: 'start'|'center'|'end'; onSelect: (emoji: string) => void | Promise<void> }) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState('')
-  const normalized = query.trim().toLowerCase()
-  const visibleGroups = useMemo(() => groups.map(group => ({ ...group, emojis: group.emojis.filter(emoji => !normalized || emoji.includes(normalized) || (emojiNames[emoji] ?? '').includes(normalized)) })).filter(group => group.emojis.length), [normalized])
   const choose = async (emoji: string) => {
     try { await onSelect(emoji) } finally { setOpen(false); setQuery('') }
   }
@@ -26,21 +25,29 @@ export function EmojiPicker({ children, contentRef, label = 'Add reaction', alig
     <Popover.Portal><Popover.Content data-flow-motion="floating" className="emoji-picker" ref={contentRef} side="bottom" align={align} sideOffset={4} collisionPadding={10} onOpenAutoFocus={event => event.preventDefault()}>
       <div className="emoji-search"><Search size={13}/><input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Search emoji…" aria-label="Search emoji…"/></div>
       <div className="emoji-scroll">
-        {!normalized && <EmojiGroup name="Frequently used" emojis={frequentlyUsed} onSelect={emoji => void choose(emoji)}/>}
-        {visibleGroups.map(group => <EmojiGroup key={group.id} {...group} onSelect={emoji => void choose(emoji)}/>)}
-        {!visibleGroups.length && <div className="emoji-empty">No emoji found</div>}
+        <EmojiGroups query={query.trim()} onSelect={emoji => void choose(emoji)}/>
       </div>
     </Popover.Content></Popover.Portal>
   </Popover.Root>
 }
 
-function EmojiGroup({ name, zhName, emojis, onSelect }: { name: string; zhName?: string; emojis: string[]; onSelect: (emoji: string) => void }) {
-  const { t, locale } = useI18n()
-  const names = locale === 'zh-CN' ? chineseEmojiNames : emojiNames
-  return <section className="emoji-group"><h4>{locale === 'zh-CN' && zhName ? zhName : name}</h4><div>{emojis.map((emoji, index) => {
-    const title = names[emoji] ?? t('emoji {number}').replace('{number}', () => String(index + 1))
-    return <Popover.Close asChild key={emoji}><button type="button" aria-label={title} title={title} onClick={() => onSelect(emoji)}>{emoji}</button></Popover.Close>
-  })}</div></section>
+function EmojiGroups({ query, onSelect }: { query: string; onSelect: (emoji: string) => void }) {
+  const { locale, t } = useI18n()
+  const visibleGroups = useMemo(() => {
+    const names = locale === 'zh-CN' ? chineseEmojiNames : emojiNames
+    const sections = query ? groups : [{ id: 'frequent', name: 'Frequently used', emojis: frequentlyUsed }, ...groups]
+    return sections.map(group => ({
+      id: group.id,
+      name: locale === 'zh-CN' && group.zhName ? group.zhName : t(group.name),
+      items: group.emojis.map((emoji, index) => ({
+        emoji, title: names[emoji] ?? t('emoji {number}').replace('{number}', () => String(index + 1)),
+      })).filter(({ emoji, title }) => matchesSearch(query, [emoji, emojiNames[emoji], title])),
+    })).filter(group => group.items.length)
+  }, [locale, query, t])
+  if (!visibleGroups.length) return <div className="emoji-empty">No emoji found</div>
+  return visibleGroups.map(group => <section key={group.id} className="emoji-group"><h4>{group.name}</h4><div>
+    {group.items.map(({ emoji, title }) => <Popover.Close asChild key={emoji}><button type="button" aria-label={title} title={title} onClick={() => onSelect(emoji)}>{emoji}</button></Popover.Close>)}
+  </div></section>)
 }
 
 export function ReactionPills({ reactions = {}, viewerId, onToggle }: { reactions?: Record<string,string[]>; viewerId: string; onToggle: (emoji:string)=>void|Promise<void> }) {
