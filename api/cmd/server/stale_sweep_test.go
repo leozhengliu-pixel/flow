@@ -28,7 +28,7 @@ type staleSweepFixture struct {
 
 // Each clock step admits a fresh set of issues. No resets, retries or
 // fixture writes are needed between the measured scheduler calls.
-func seedStaleSweep(t *testing.T, n, teams, rounds int, archive bool) staleSweepFixture {
+func seedStaleSweep(t *testing.T, n, teams, rounds int, archive bool, firstBody string) staleSweepFixture {
 	t.Helper()
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, cfg)
@@ -104,6 +104,9 @@ func seedStaleSweep(t *testing.T, n, teams, rounds int, archive bool) staleSweep
 			}
 			team := active[teamIndex]
 			part[j] = domain.Issue{ID: id, Identifier: fmt.Sprintf("%s-%d", team.Key, i+1), Number: i + 1, Title: id, Version: 1, Team: team, State: states[teamIndex], Creator: f.data.Viewer, CreatedAt: when, UpdatedAt: when}
+			if i == 0 {
+				part[j].Description = firstBody
+			}
 			if archive {
 				part[j].CompletedAt = &when
 			}
@@ -249,7 +252,7 @@ func TestStaleSweepCost(t *testing.T) {
 	for _, archive := range []bool{false, true} {
 		for _, size := range [][2]int{{5, 1}, {1000, 20}} {
 			t.Run(fmt.Sprintf("archive=%t/candidates=%d/teams=%d", archive, size[0], size[1]), func(t *testing.T) {
-				f := seedStaleSweep(t, size[0], size[1], 7, archive)
+				f := seedStaleSweep(t, size[0], size[1], 7, archive, "")
 				var wall, held, peak, save, wait []time.Duration
 				for round := range 7 {
 					m := f.measure(t, rec, round, true)
@@ -263,5 +266,32 @@ func TestStaleSweepCost(t *testing.T) {
 				t.Logf("%s issues=20000 projects=2500 members=800 n=7 p50 wall=%s workspaceHeld=%s longestHold=%s save=%s saveWaitIncludingLockSQL=%s maxSingleHold=%s", f.db.driver, p50(wall), p50(held), p50(peak), p50(save), p50(wait), slices.Max(peak))
 			})
 		}
+	}
+}
+
+func TestStaleSweepStatements(t *testing.T) {
+	rec := staleSweepRecorder(t)
+	for _, archive := range []bool{false, true} {
+		for _, size := range [][2]int{{5, 1}, {120, 6}} {
+			t.Run(fmt.Sprintf("archive=%t/issues=%d", archive, size[0]), func(t *testing.T) {
+				f := seedStaleSweep(t, size[0], size[1], 1, archive, "")
+				m := f.measure(t, rec, 0, false)
+				if m.counts["candidates"] != (f.teams+4)/5 || m.counts["issueBody"] != f.n || m.counts["issueWrite"] != f.n {
+					t.Fatalf("want one page per five teams and one locked body and write per issue, got %v", m.counts)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("archive=%t/large-then-small", archive), func(t *testing.T) {
+			body := strings.Repeat("x", 64<<10)
+			f := seedStaleSweep(t, 2, 1, 1, archive, body)
+			m := f.measure(t, rec, 0, false)
+			if m.counts["issueBody"] != 3 || m.counts["issueWrite"] != 2 {
+				t.Fatalf("want a reread for the large issue only, got %v", m.counts)
+			}
+			row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, "sweep-00000")
+			if err != nil || row.Description != body {
+				t.Fatalf("large description changed, err=%v", err)
+			}
+		})
 	}
 }

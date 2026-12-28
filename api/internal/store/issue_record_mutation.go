@@ -22,13 +22,14 @@ var ErrIssueVersion = errors.New("issue version conflict")
 var ErrNoMutation = errors.New("no mutation")
 
 type IssueMutationScope struct {
-	archive       *scheduledIssueArchive
-	RelatedIDs    []string
-	IncludeFamily bool
-	NewParentID   string
-	KnownParentID string // The parent the caller read the target with. A stale one costs an attempt.
-	Payload       any
-	RebaseVersion *int64 // Optional version advanced directly from the supplied base, including on replay.
+	archive           *scheduledIssueArchive
+	RelatedIDs        []string
+	IncludeFamily     bool
+	ReuseLockedTarget bool // Scheduled edits may reuse a small single-row preimage.
+	NewParentID       string
+	KnownParentID     string // The parent the caller read the target with. A stale one costs an attempt.
+	Payload           any
+	RebaseVersion     *int64 // Optional version advanced directly from the supplied base, including on replay.
 }
 
 // UpdateIssueRecord is a bounded entity transaction. The callback may update
@@ -292,6 +293,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if bodies != nil {
 			raw = bodies[id]
+		}
+		// Keep only a small target until persistence. The writer checks
+		// transaction identity and intervening writes before using it.
+		var prior lockedIssueRows
+		if scope.ReuseLockedTarget && len(ids) == 1 && len(raw) <= metadataSummaryMaxBytes {
+			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, map[string][]byte{id: raw}}
 		}
 		locked = true
 		var original domain.Issue
@@ -755,7 +762,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		for _, issue := range metadata.Issues {
 			if !reflect.DeepEqual(previous[issue.ID], issue) {
-				if err := s.writeIssueRecord(writeCtx, tx, workspace, issue, metadata); err != nil {
+				if err := s.writeIssueRecordLocked(writeCtx, tx, workspace, issue, prior, metadata); err != nil {
 					return err
 				}
 				written = append(written, issue.ID)
