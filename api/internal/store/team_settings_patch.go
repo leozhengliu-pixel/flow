@@ -193,7 +193,7 @@ func stampTeamSettingsPatch(next *domain.Bootstrap, snap *teamMutationSnapshot, 
 
 func (a *TeamSettingsPatchAuthorization) ProjectSettings(policy domain.Bootstrap, id string) domain.TeamSettings {
 	row := domain.EffectiveEstimates(policy.TeamSettings, id)
-	if a != nil && row.ParentTeamID != "" && !teamSettingsAccess(policy, row.ParentTeamID, a.Key).Visible {
+	if a != nil && (&resourceAccessPolicy{key: a.Key}).selected() && !slices.Contains(a.Key.TeamIDs, row.ParentTeamID) {
 		row.ParentTeamID = ""
 	}
 	return row
