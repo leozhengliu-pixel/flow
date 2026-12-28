@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Renaming a project view keeps the latest icon and color unless you changed them.
 - Initiative view editors handle failed saves and keep the draft available for retry.
 - Escape keeps the initiative view and cycle editors open during text composition.
+- When a focused saved view breakdown item disappears, focus returns to the selected tab.
+- Saved view breakdowns finish loading counts and estimates before refreshing for new edits.
+- Triage announces a selected issue leaving the queue once, including when it is snoozed.
+- Saved views refresh counts and estimates once when a list refresh also covers removed issues.
 - An open cycle date picker checks the current day when the page updates.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
 - Triage keeps its header in place while unrelated issues change.
