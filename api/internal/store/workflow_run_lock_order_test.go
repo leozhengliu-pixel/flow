@@ -95,24 +95,20 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 	}
 	edit := <-edited
 	t.Logf("the edit waited %v", edit.waited)
-	if f.dialect == "postgres" {
-		// The observed lock cycle must end with the workflow giving way
-		// and then committing a retry, even on a slow database.
-		yielded, committed := false, false
-		for _, stage := range trace.stages {
-			switch stage.name {
-			case "lock-order-retry":
-				yielded = true
-			case "commit":
-				committed = yielded
-			}
-		}
-		if edit.err != nil || !committed || (measureStoreLatency(t) && edit.waited > 700*time.Millisecond) {
-			t.Fatalf("edit waited %v: %v, workflow committed after yielding=%t", edit.waited, edit.err, committed)
+	// The point run leaves project counts to readers, so the edit can
+	// wait on the issue without the workflow waiting on the project.
+	// Both must commit, whether the workflow gives way or finishes directly.
+	committed := false
+	for _, stage := range trace.stages {
+		switch stage.name {
+		case "deadlock-retry":
+			t.Fatal("workflow needed a deadlock retry")
+		case "commit":
+			committed = true
 		}
 	}
-	if edit.err != nil && !databaseDeadlock(edit.err) {
-		t.Fatal(edit.err)
+	if edit.err != nil || !committed || (f.dialect == "postgres" && measureStoreLatency(t) && edit.waited > 700*time.Millisecond) {
+		t.Fatalf("edit waited %v: %v, workflow committed=%t", edit.waited, edit.err, committed)
 	}
 	var runs int
 	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowRuns' AND record_key='lock-order-run'`, workspace).Scan(&runs); err != nil || runs != 1 {
