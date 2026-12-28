@@ -276,15 +276,30 @@ func (s *SQLiteStore) AppendWorkerActivity(ctx context.Context, run AgentRun, ta
 		}
 		return err
 	}
-	_, err := s.appendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, task.Version, activity, &run, save)
-	// A concurrent copy can win either the session version or the key.
-	// Read its response after the tentative append has rolled back.
-	if errors.Is(err, ErrIssueVersion) || errors.Is(err, ErrAgentTaskArchived) {
-		if cached, found, readErr := s.AgentRunKey(ctx, run.ID, key); found || readErr != nil {
-			return cached, readErr
+	for attempt := 1; ; attempt++ {
+		_, err := s.appendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, task.Version, activity, &run, save)
+		if err == nil {
+			return body, nil
+		}
+		// The receipt confirms a lost commit reply or identifies the winner
+		// after a concurrent copy took the session version or key.
+		uncertain := MayHaveCommitted(err)
+		if uncertain || errors.Is(err, ErrIssueVersion) || errors.Is(err, ErrAgentTaskArchived) {
+			cached, found, readErr := s.AgentRunKey(ctx, run.ID, key)
+			if found {
+				return cached, nil
+			}
+			if readErr != nil && !uncertain {
+				return nil, readErr
+			}
+			return nil, err
+		}
+		temporary := errors.Is(err, ErrDatabaseUnavailable) || IsDatabaseConnectionError(err) ||
+			IsDatabaseLockConflict(err) || DatabaseWriteContended(err)
+		if !temporary || attempt == 3 || concurrentWriteBackoff(ctx, attempt) != nil {
+			return nil, err
 		}
 	}
-	return body, err
 }
 
 func (s *SQLiteStore) appendAgentActivityForRun(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun, save activityReceiptWriter) (domain.AgentTask, error) {
