@@ -62,3 +62,28 @@ it('keeps the first renamed preview member', () => {
   previews([{ ...viewer, displayName: 'Renamed' }, viewer])
   expect(screen.getByText('Renamed')).toBeInTheDocument()
 })
+
+it.each(['list', 'board', 'timeline', 'moved', 'removed'] as const)('restores only the confirmed project control after a forced reload (%s)', async mode => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  localStorage.clear()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const item = { ...project, name: 'First', startDate: '2026-12-01', targetDate: '2026-12-20' }
+  const result = { items: [item], total: 1, hasMore: false }
+  let finish!: () => void
+  vi.mocked(listProjectRecords).mockReset().mockResolvedValueOnce(result).mockImplementationOnce(() =>
+    new Promise(resolve => { finish = () => resolve({ ...result, items: [{ ...item, name: 'Returned', id: mode === 'removed' ? 'other' : item.id }] }) }))
+  const layout = mode === 'board' || mode === 'timeline' ? mode : 'list'
+  const label = (name: string) => layout === 'timeline' ? name + ' timeline bar' : name
+  render(<I18nProvider><button>Elsewhere</button><ProjectsPage projects={data.projects} users={data.users} teams={data.teams}
+    workspaceKey={data.workspace.urlKey} customerData={data} projectDisplayDefault={{ layout, properties: [] }}/></I18nProvider>)
+  const original = await screen.findByLabelText(label('First'))
+  act(() => original.focus())
+  expect(original).toHaveFocus()
+  act(() => { window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  expect(original).not.toBeInTheDocument()
+  if (mode === 'moved') screen.getByText('Elsewhere').focus()
+  await act(async () => finish())
+  const current = await screen.findByLabelText(label('Returned'))
+  await act(async () => { await new Promise(requestAnimationFrame) })
+  expect(mode === 'moved' ? screen.getByText('Elsewhere') : mode === 'removed' ? document.body : current).toHaveFocus()
+})

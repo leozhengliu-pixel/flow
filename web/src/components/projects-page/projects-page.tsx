@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
@@ -319,6 +320,7 @@ export function ProjectsPage({
     let pending = false
     let issueDue = 0
     let nextIssue = 0
+    let focusedControl: string | undefined
     let moreRequested = false
     let appending = false
     let retired = false
@@ -435,6 +437,12 @@ export function ProjectsPage({
             pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
             setDirectoryHasMore(Boolean(after))
           })
+          const control = focusedControl
+          focusedControl = undefined
+          if (control && document.activeElement === document.body) focusNextFrame(() => {
+            if (document.activeElement !== document.body || activeDirectory.current !== directoryKey) return
+            return Array.from(directoryRoot.current?.querySelectorAll<HTMLElement>('[data-project-focus]') ?? []).find(node => node.dataset.projectFocus === control)
+          })
           // The directory may already have contained a later edit.
           if (read.replacedSummary(directoryRows.current)) pending = true
           if (!more) retry = 0
@@ -482,6 +490,8 @@ export function ProjectsPage({
       }
     }
     const refresh = (force: boolean) => {
+      const active = document.activeElement
+      if (force && active instanceof HTMLElement && directoryRoot.current?.contains(active)) focusedControl = active.dataset.projectFocus
       if (force) clear()
       pending = true
       schedule()
