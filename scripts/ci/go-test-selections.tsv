@@ -1658,6 +1658,7 @@ dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
 dialect	./cmd/server	TestRouteReadModeVariants
 dialect	./cmd/server	TestRouteWriteModes
 dialect	./cmd/server	TestRoutesDifferential
+dialect	./cmd/server	TestRowAuthorizationCost
 dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditChangedMapping
 dialect	./cmd/server	TestSCIMAuditCommittedGroup
