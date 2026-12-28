@@ -41,6 +41,9 @@ import { useI18n } from '@/i18n/i18n'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { encodeDirectiveUrl } from '@/lib/directive-url'
 
+type FailedPost = { body: string; json?: Record<string, unknown>; creationKey?: string }
+type DetachedPost = FailedPost & { draft?: DetachedDraft; error: string; id: string }
+
 type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSent?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
 
 export function Composer(props: ComposerProps) {
@@ -136,50 +139,67 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const editing = Boolean(initialValue || initialData)
   // The draft being sent leaves the context with it: it is deleted once the comment is in (after any save it still has in
   // flight, so it cannot come back), or handed back when the send fails.
-  const failedSend = useRef<{ body: string; json?: Record<string, unknown>; draft?: DetachedDraft; creationKey?: string; restored: boolean }>(undefined)
-  const sending = useRef(false)
-  const submit = async (retry = false) => {
+  const failedSend = useRef<FailedPost>(undefined)
+  const [detached, setDetached] = useState<DetachedPost[]>([])
+  const sending = useRef(0)
+  const submit = async (pending?: DetachedPost) => {
     if (!editor) return
     // Restored text sent with the button or the keyboard is the same retry.
-    const failed = retry || failedSend.current?.restored ? failedSend.current : undefined
-    const pending = failed?.restored ? undefined : failed
+    const failed = pending ?? failedSend.current
     const json = pending ? pending.json : editor.getJSON() as Record<string, unknown>
     const body = pending ? pending.body : commentBody(commentText(editor), json)
     const immediate = !editing
     if (!body || (!immediate && (saving || sending.current))) return
     const unchanged = failed && failed.body === body && JSON.stringify(failed.json) === JSON.stringify(json)
     const creationKey = unchanged ? failed.creationKey : onCreateComment && crypto.randomUUID()
-    failedSend.current = undefined
-    setError('')
+    if (pending) setDetached(posts => posts.filter(post => post !== pending))
+    else {
+      failedSend.current = undefined
+      setError('')
+    }
+    sending.current++
     const sentDraft = pending ? pending.draft : autosave?.detach()
-    if (immediate) { if (!pending) editor.commands.clearContent() } else { sending.current = true; setSaving(true) }
+    if (immediate) { if (!pending) editor.commands.clearContent() } else setSaving(true)
     const submitted = revision.current
     try {
       const posted = Promise.resolve(onCreateComment && creationKey ? onCreateComment(body, json, creationKey) : onSubmit?.(body, json))
       await (sentDraft?.trackPost(body, posted) ?? posted)
-      if (!pending && rootRef.current && submitted === revision.current) {
+      if (!pending && !detached.length && sending.current === 1 && rootRef.current && submitted === revision.current) {
         if (!immediate) editor.commands.clearContent()
         onSent?.()
       }
     } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Comment could not be submitted'
       if (immediate) {
-        const restored = editor.isEmpty && json?.type === 'doc'
-        failedSend.current = { body, json, creationKey, restored, draft: restored ? undefined : sentDraft }
-        if (restored) {
-          // The restored text is the draft again; if the composer already started another one, that one takes it over.
+        const failed = { body, json, creationKey }
+        if (editor.isEmpty && json?.type === 'doc') {
+          failedSend.current = failed
           if (sentDraft && !sentDraft.restore()) void sentDraft.discard()
           editor.commands.setContent(json, { emitUpdate: true })
+        } else {
+          // Each earlier send keeps its own draft and Retry alongside the current text.
+          const post = { ...failed, draft: sentDraft, error: message, id: creationKey ?? crypto.randomUUID() }
+          setDetached(posts => [...posts, post])
+          editor.commands.focus('end')
+          return
         }
         editor.commands.focus('end')
       } else sentDraft?.restore()
-      setError(reason instanceof Error ? reason.message : 'Comment could not be submitted')
-    } finally { if (!immediate) { sending.current = false; setSaving(false) } }
+      setError(message)
+    } finally {
+      sending.current--
+      if (!immediate) setSaving(false)
+    }
   }
   const toolbar = useMemo(() => editor && <SelectionToolbar editor={editor} actions={selectionActions}/>, [editor, selectionActions])
   return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative', display: useEditorPrinting() ? 'none' : undefined}}>
     <EditorContent editor={editor}/>
     {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}>{toolbar}</BubbleMenu>}
-    {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit(Boolean(failedSend.current))}>Retry</button></div>}
+    {detached.map(post => <div key={post.id} className="composer-error" role="alert">
+      <span>{post.error} · <span data-i18n-ignore>{post.body.slice(0, 60)}</span></span>
+      <button type="button" onClick={() => void submit(post)}>Retry</button>
+    </div>)}
+    {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit()}>Retry</button></div>}
     <div className="composer-toolbar"><div className="composer-tools">
       <button type="button" aria-label="Attach images, files, or videos" onClick={attachFiles}>{mobileIssue ? <AttachmentIcon size={14}/> : <Paperclip size={14}/>}</button>
     </div><div className="composer-submit">{onCancel && <Button className="composer-cancel" type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>}<Button className="composer-send" type="button" size="icon" aria-label="Submit comment" disabled={saving || empty} onClick={() => void submit()}>{mobileIssue ? <CommentSendIcon size={14}/> : <ArrowUp size={14}/>}</Button></div></div>
