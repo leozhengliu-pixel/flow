@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Viewers stay present on an issue when its title changes.
 - An open Inbox combines first-page checks during busy periods and keeps your own changes immediate.
 - Project totals combine updates from other people and catch up when the tab becomes visible.
 - Triage counts finish refreshing during busy edits and catch up when the tab becomes visible.
