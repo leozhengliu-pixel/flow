@@ -3,18 +3,25 @@ import { flushSync } from 'react-dom'
 import type { Trigger } from '@radix-ui/react-dropdown-menu'
 const clickKeys = new WeakSet<Event>()
 const released = new WeakSet<EventTarget>()
+const spaceReleased = new WeakSet<EventTarget>()
 export function withTriggerClick(Primitive: typeof Trigger, select = false) {
   return function ClickTrigger({ onClick, ...props }: ComponentProps<typeof Primitive>) {
     return <Primitive {...props} onKeyDown={event => {
       if (clickKeys.has(event.nativeEvent)) event.stopPropagation()
       props.onKeyDown?.(event)
-    }} onPointerUp={event => {
+    }} onKeyUp={select ? event => {
+      const button = event.currentTarget
+      // A typeahead space can produce a button click as the default action of keyup.
+      if (event.target === button && event.key === ' ') { spaceReleased.add(button); setTimeout(() => spaceReleased.delete(button), 0) }
+      props.onKeyUp?.(event)
+    } : props.onKeyUp} onPointerUp={event => {
       const button = event.currentTarget
       if (button.labels?.length) { released.add(button); setTimeout(() => released.delete(button), 0) }
       props.onPointerUp?.(event)
     }} onClick={event => {
       const button = event.currentTarget
       if (!event.nativeEvent.composedPath().includes(button)) { onClick?.(event); if (select) event.preventDefault(); return }
+      if (event.detail === 0 && spaceReleased.delete(button)) return onClick?.(event)
       if (event.detail !== 0 && (!button.labels?.length || released.has(button))) return onClick?.(event)
       // Let the trigger's own click (including an asChild handler) open a controlled menu first.
       const closed = button.matches('[aria-expanded="false"], [data-state="closed"]:not([aria-expanded])')
