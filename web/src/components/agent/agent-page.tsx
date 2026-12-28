@@ -1,5 +1,5 @@
 import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, Fragment, memo, useContext, useSyncExternalStore, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
@@ -965,6 +965,26 @@ type ConversationProps = {
   session: AgentSession;
 };
 
+const ConversationDay = createContext("");
+const localDay = () => new Date().toDateString();
+
+function subscribeToMidnight(refresh: () => void) {
+  let timer: number;
+  function schedule() {
+    const next = new Date();
+    next.setHours(24, 0, 0, 0);
+    timer = window.setTimeout(() => { refresh(); schedule(); }, next.getTime() - Date.now());
+  }
+  schedule();
+  return () => window.clearTimeout(timer);
+}
+
+function MessageTime({ value }: { value: string }) {
+  const { t } = useI18n();
+  const today = useContext(ConversationDay);
+  return <time className={styles.messageTime} dateTime={value}>{formatAgentTime(value, t("Today"), today)}</time>;
+}
+
 function Conversation({
   session, onLatestChange, latestRef, scrollRequest, onSuggestion, onAnswer, onSessionChange, onEdit, onRetry,
   data, busy, approvalBusy, editingId, draftContext, draftProject, onToolApproval,
@@ -1036,6 +1056,7 @@ function Conversation({
     };
     return () => { latestRef.current = undefined; };
   }, [latestRef]);
+  const today = useSyncExternalStore(subscribeToMidnight, localDay);
   const latestAssistantIndex = session.messages.findLastIndex((message) => message.role === "assistant");
   // Saving a chat replaces the session list. Links, hovers and cards read the rest of the workspace.
   const entityDeps = useMemo(() => Object.entries(data).filter(([key]) => key !== "agentSessions").flat(), [data]);
@@ -1051,7 +1072,7 @@ function Conversation({
       className={styles.conversation}
       role="group"
     >
-      <div className={styles.conversationInner}>
+      <ConversationDay.Provider value={today}><div className={styles.conversationInner}>
         {visibleAgentMessages(session.messages, editingId).map((savedMessage, index) => {
           const last = index === session.messages.length - 1, latest = index === latestAssistantIndex;
           const { content, parts } = savedMessage;
@@ -1068,7 +1089,7 @@ function Conversation({
             sessionAttachments={parts?.some(part => part.toolCall) ? sessionAttachments : undefined}
             retryTarget={last ? lastUserMessage(session.messages, index) : undefined}/>;
         })}
-      </div>
+      </div></ConversationDay.Provider>
     </div>
   );
 }
@@ -1095,7 +1116,7 @@ const ConversationMessage = memo(function ConversationMessage({
   const answer: AnswerProps = message.role === "assistant" ? { assistant: true, data, onSuggestion: busy ? undefined : onSuggestion, streaming: busy && last } : {};
   if (message.role === "user" ? message.answerTo : isBlankStoppedReply(savedMessage)) return null;
   return <>
-    {showTime && <time className={styles.messageTime} dateTime={message.createdAt}>{formatAgentTime(message.createdAt || createdAt, t("Today"))}</time>}
+    {showTime && <MessageTime value={message.createdAt || createdAt}/>}
     <article data-message-id={message.id} className={message.role === "user" ? styles.user : styles.assistant}>
       <div className={styles.messageContent}>
         {waiting

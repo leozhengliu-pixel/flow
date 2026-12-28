@@ -8,12 +8,10 @@ export function shouldShowAgentTime(messages: AgentMessage[], index: number) {
   return !Number.isFinite(current) || !Number.isFinite(previous) || current - previous >= 12 * 60 * 60 * 1000;
 }
 
-export function formatAgentTime(value: string, todayLabel: string) {
+export function formatAgentTime(value: string, todayLabel: string, today = new Date().toDateString()) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
   const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  if (sameDay) return `${todayLabel} ${time}`;
+  if (date.toDateString() === today) return `${todayLabel} ${time}`;
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
 }

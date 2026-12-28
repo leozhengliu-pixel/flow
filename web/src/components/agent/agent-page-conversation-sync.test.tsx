@@ -357,3 +357,25 @@ describe('a reply whose stream breaks', () => {
     expect(screen.queryByText('Created the checklist.')).not.toBeInTheDocument()
   })
 })
+
+it.each(['workspace refresh', 'timer'])('relabels yesterday after a midnight %s without redrawing bodies', async source => {
+  const saved = chat()
+  const date = new Date(2026, 9, 21, 23, 50)
+  saved.messages.forEach(message => { message.createdAt = date.toISOString() })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(date)
+  api.getAgentSession.mockResolvedValue(saved)
+  const view = render(page(makeBootstrap({ agentSessions: [saved] })))
+  expect(screen.getByText('The dates are set.')).toBeVisible()
+  const header = () => screen.getByRole('group', { name: 'Agent conversation' }).querySelector('time')
+  expect(header()).toHaveTextContent('Today')
+  vi.mocked(AgentRichText).mockClear()
+  if (source === 'timer') {
+    act(() => vi.advanceTimersByTime(10 * 60_000))
+  } else {
+    vi.setSystemTime(new Date(2026, 9, 22, 0, 5))
+    view.rerender(page(makeBootstrap({ agentSessions: [saved] })))
+  }
+  expect(header()).not.toHaveTextContent('Today')
+  expect(AgentRichText).not.toHaveBeenCalled()
+})
