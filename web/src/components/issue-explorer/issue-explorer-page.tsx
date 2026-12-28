@@ -783,7 +783,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onMoveIssueRecord={(issue, input) => onUpdateIssue(issue.id, input)}
         onTotalChange={setPagedTotal}
         onLoadedIssuesChange={setPagedIssues}
-        onGroupSummariesChange={setPagedGroups}
+        onGroupSummariesChange={desktop ? undefined : setPagedGroups}
         emptyState={viewEmptyState}
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}

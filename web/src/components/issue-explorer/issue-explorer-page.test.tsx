@@ -99,12 +99,13 @@ describe('complete issue grouping', () => {
     expect(screen.getByText('Winter drive')).toBeVisible()
   })
 
-  it('defers list counts until requested and shares the result for the current edit', () => {
+  it.each([false, true])('defers list counts and requests group summaries only for compact layouts (desktop %s)', desktop => {
     const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
     const counts = vi.spyOn(model, 'explorerPropertyOptions')
     const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
-    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore() })
+    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore(); vi.unstubAllGlobals() })
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: desktop && query === DESKTOP_LAYOUT_QUERY, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
     const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
     const { rerender } = render(page(data))
     counts.mockClear()
@@ -114,6 +115,7 @@ describe('complete issue grouping', () => {
     expect(toolbar.mock.calls.at(-1)![0].filterOptions!('status')).toContainEqual(selected)
     expect(bar.mock.calls.at(-1)![0].actionOptions!('status')).toContainEqual(selected)
     expect(counts).toHaveBeenCalledTimes(1)
+    expect(Boolean(list.mock.lastCall![0].onGroupSummariesChange)).toBe(!desktop)
   })
 
   it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
