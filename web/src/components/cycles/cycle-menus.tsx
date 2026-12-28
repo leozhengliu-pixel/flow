@@ -38,8 +38,10 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
   const [matrix,setMatrix]=useState<Record<string,Record<string,number>>>(cycle.capacityByMember ?? {})
   const [synced,setSynced]=useState({cycle,open})
   if(synced.cycle!==cycle||synced.open!==open){
-    if(synced.open!==open||synced.cycle.id!==cycle.id||name===synced.cycle.name)setName(cycle.name)
-    setSynced({cycle,open});setDescription(cycle.description);setCapacity(overrideText(cycle));setMatrix(cycle.capacityByMember ?? {});setStartsAt(cycle.startsAt.slice(0,10));setEndsAt(cycle.endsAt.slice(0,10))
+    const reset=synced.open!==open||synced.cycle.id!==cycle.id
+    if(reset||name===synced.cycle.name)setName(cycle.name)
+    if(reset||description===synced.cycle.description)setDescription(cycle.description)
+    setSynced({cycle,open});setCapacity(overrideText(cycle));setMatrix(cycle.capacityByMember ?? {});setStartsAt(cycle.startsAt.slice(0,10));setEndsAt(cycle.endsAt.slice(0,10))
   }
   const automatic=t(capacityUnit==='issues'?'Automatic ({count} issues)':'Automatic ({count} points)').replace('{count}',() => formatEstimatePoints(cycle.capacityAutomatic??cycle.capacity))
   const save=async()=>{

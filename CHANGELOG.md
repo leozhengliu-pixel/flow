@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue titles keep your selection while you edit and show teammates’ renames when you leave an untouched title.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits through refreshes and retry refused saves on the next blur. Milestone descriptions do too. Milestone names keep your typing until you save or cancel.
-- Editing a cycle keeps the name you type when a teammate updates the cycle.
+- Editing a cycle keeps both the name and description you type when a teammate updates the cycle.
 - View names follow teammates’ renames until you start typing. Removing an initiative view closes its editor even if the view returns.
 - Person previews open from the keyboard again after a cancelled touch.
 - Project chat groups and settings follow the latest request when you refresh or switch providers.
