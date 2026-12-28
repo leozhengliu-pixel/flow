@@ -589,7 +589,7 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 		}
 		if draft.finished {
 			message = draft.message
-		} else if draft.text() == "" {
+		} else if draft.text() == "" && !draft.hasResult() {
 			result.Status, result.Error = store.AgentRunFailed, workerChatMissingAnswer
 		}
 	}
@@ -899,6 +899,12 @@ func (d *workerChatDraft) text() string {
 		texts = append(texts, d.message.Parts[index].Text)
 	}
 	return joinAgentTexts(texts)
+}
+
+func (d *workerChatDraft) hasResult() bool {
+	return agentReplyDidWork(d.message.Parts) || slices.ContainsFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
+		return part.Elicitation != nil && part.Status == "completed"
+	})
 }
 
 // workerChatKeptPart marks the text a loop builder reply wrote before a chip question: it stays in the reply (as
@@ -1809,6 +1815,10 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 				if d.err == nil {
 					d.complete(text, duration)
 				}
+				return
+			}
+			if d.hasResult() {
+				d.complete("", duration)
 				return
 			}
 			d.fail(workerChatMissingAnswer, agentReasonRunFailed, false, duration)

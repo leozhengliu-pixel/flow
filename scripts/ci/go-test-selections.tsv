@@ -2299,6 +2299,7 @@ dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
+dialect	./cmd/server	TestWorkerChatCardWithoutFinalText
 dialect	./cmd/server	TestWorkerChatClaimFinishesSavedAnswer
 dialect	./cmd/server	TestWorkerChatCorruptReplyBody
 dialect	./cmd/server	TestWorkerChatDelayedReadRetries

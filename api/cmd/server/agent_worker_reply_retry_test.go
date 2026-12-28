@@ -70,6 +70,34 @@ func TestWorkerChatReadRefusals(t *testing.T) {
 	}
 }
 
+func TestWorkerChatCardWithoutFinalText(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		change := domain.AgentChange{Action: "created", EntityType: "issue", EntityID: "saved", Undoable: true}
+		seq, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "save",
+			"content": map[string]string{"action": "save_issue", "result": "saved"}, "change": newAgentRunChangeRef(run.ID, seq, change)}, http.StatusOK)
+		result := h.call(t, run, "/complete", map[string]string{"status": "done"}, http.StatusOK)
+		if result["status"] != store.AgentRunDone {
+			t.Errorf("card-only run status=%v", result["status"])
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Content != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCompleted || msg.Outcome.Reason != agentReasonNoReplyText || len(agentChangeParts(msg)) != 1 {
+			t.Fatalf("card-only reply outcome=%+v changes=%d", msg.Outcome, len(agentChangeParts(msg)))
+		}
+	}
+}
+
 func TestWorkerChatMissingFinalResponse(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
