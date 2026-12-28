@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event'
 import { controlAnimationFrames } from '@/test/animation-frames'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -115,4 +116,30 @@ it('starts the week on Monday for zh-CN when no first day is chosen, and keeps t
   const cells = within(screen.getByRole('grid')).getAllByRole('gridcell')
   expect(cells[0]).toHaveTextContent('31')
   expect(cells[0]).not.toHaveAttribute('data-weekend')
+})
+
+it('opens the compact target date combobox with ArrowDown', () => {
+  render(<I18nProvider><ProjectDatePicker compactPeriods defaultMode="quarter" triggerRole="combobox"
+    label="Target date" onChange={vi.fn()}>Target</ProjectDatePicker></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  trigger.focus()
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('dialog')).toBeVisible()
+})
+
+it('returns focus to the compact date trigger on Escape after a first keyboard opening', async () => {
+  const onChange = vi.fn()
+  render(<I18nProvider><ProjectDatePicker compactPeriods defaultMode="quarter" label="Target date"
+    onChange={onChange}>Target</ProjectDatePicker></I18nProvider>, { reactStrictMode: true })
+  const user = userEvent.setup()
+  const trigger = screen.getByRole('button')
+  await user.tab()
+  expect(trigger).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(screen.getByRole('textbox')).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(onChange).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(trigger).toHaveFocus())
 })

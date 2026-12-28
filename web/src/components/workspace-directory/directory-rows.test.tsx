@@ -201,3 +201,48 @@ it('shows the current customer name on the first hover', async () => {
   await userEvent.hover(screen.getByText(edited.name))
   expect(await screen.findByRole('tooltip')).toHaveTextContent(edited.name)
 })
+
+const pickers = [
+  ['customer status', customerPage, 'Change customer status'],
+  ['customer owner', customerPage, 'Owner: Viewer'],
+  ['view owner', viewsPage, 'Owner: ' + teammate.displayName],
+] as const
+
+it.each(pickers)('announces the closed %s menu before focus', (_, setup, name) => {
+  setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  expect(button).toHaveAttribute('aria-haspopup', 'menu')
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+})
+
+it.each(pickers)('opens %s from a click without a preceding pointer or key event', (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.click(button, { detail: 0 })
+  expect(props.onOpen).not.toHaveBeenCalled()
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('menu')).toBeVisible()
+})
+
+it.each(pickers)('opens %s on the first ArrowDown and returns focus on Escape', async (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.keyDown(button, { key: 'ArrowDown' })
+  expect(screen.getByRole('menu')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(button).toHaveFocus())
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the first %s row menu with the Menu key and restores the link', async (kind, setup) => {
+  const { props } = setup()
+  const link = screen.getByText(kind === 'customers' ? customers[0].name : views[0].name).closest('a')!
+  link.focus()
+  // Supply the browser default only when the row does not synthesize the menu itself.
+  if (fireEvent.keyDown(link, { key: 'ContextMenu' })) fireEvent.contextMenu(link)
+  expect(screen.getByRole('menu')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(link).toHaveFocus())
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
