@@ -23,6 +23,7 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
   const [bound, setBound] = useState<TriggerProps>()
   const pending = useRef<(props: TriggerProps) => void>(undefined)
   const pointerFocus = useRef(false)
+  const keyboardMenu = useRef(false)
   const active = started || open || !!bound
   // Binding updates the trigger alone. Keep the menu element stable across that update.
   const menu = useMemo(() => active && children(<BindTrigger {...trigger.props} bind={props => {
@@ -39,16 +40,31 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
     onClick: event => { if (!event.defaultPrevented) onFirstClick() },
   } : contextMenu ? {
     'data-state': 'closed',
-    // Start before the opening keystroke so the menu can choose keyboard focus.
-    onFocus: event => { if (!pointerFocus.current && event.target.matches('a:focus-visible')) setStarted(true) },
-    onKeyDownCapture: event => { if (event.key === 'Shift') start() },
-    onPointerDownCapture: event => {
-      if (event.pointerType !== 'mouse' || event.button === 2) start()
-      else pointerFocus.current = true
+    onFocus: event => { if (!pointerFocus.current && event.target.matches('a:focus-visible,button:not([aria-haspopup])')) setStarted(true) },
+    onKeyDownCapture: ({ key, shiftKey }) => { keyboardMenu.current = key === 'ContextMenu' || (shiftKey && key === 'F10') },
+    // The browser can dispatch contextmenu as the default action of keyup.
+    onKeyUpCapture: () => { if (keyboardMenu.current) setTimeout(() => { keyboardMenu.current = false }, 0) },
+    onBlur: () => { keyboardMenu.current = false },
+    onPointerDownCapture: ({ currentTarget, pointerType, button }) => {
+      keyboardMenu.current = false
+      if (pointerType !== 'mouse' || button === 2) return start()
+      pointerFocus.current = true
+      const press = new AbortController()
+      const release = () => { pointerFocus.current = false; press.abort() }
+      const options = { capture: true, signal: press.signal }
+      currentTarget.ownerDocument.addEventListener('pointerup', release, options)
+      currentTarget.ownerDocument.addEventListener('pointercancel', release, options)
     },
-    onPointerUpCapture: () => { pointerFocus.current = false },
-    onPointerCancelCapture: () => { pointerFocus.current = false },
-    onContextMenuCapture: start,
+    onContextMenuCapture: ({ currentTarget: row }) => {
+      start()
+      // The opening key passed document capture before this menu mounted.
+      if (!keyboardMenu.current) return
+      keyboardMenu.current = false
+      row.ownerDocument.addEventListener('focusin', ({ target }) => {
+        if (row.dataset.state !== 'open' || !(target instanceof HTMLElement) || target.role !== 'menu') return
+        target.querySelector<HTMLElement>('[role^=menuitem]:not([data-disabled])')?.focus({ preventScroll: true })
+      }, { once: true, signal: AbortSignal.timeout(0) })
+    },
   } : {
     'data-state': 'closed',
     ...(hintOnly ? {

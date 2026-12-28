@@ -508,6 +508,33 @@ describe('TriagePage', () => {
     } finally { window.removeEventListener(TRIAGE_CHANGED_EVENT, changed) }
   })
 
+  it.each(['keydown', 'keyup'])('focuses Accept on the first Menu key (%s) after selecting a row by mouse', async phase => {
+    const user = userEvent.setup()
+    renderPage({ data: setup([triageIssue(1)]), onSelectIssue: vi.fn() })
+    const row = screen.getByRole('listitem')
+    await user.click(row)
+    expect(row).toHaveFocus()
+    fireEvent.keyDown(row, { key: 'ContextMenu' })
+    if (phase === 'keyup') fireEvent.keyUp(row, { key: 'ContextMenu' })
+    fireEvent.contextMenu(row)
+    expect(await screen.findByRole('menuitem', { name: /Accept/ })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(row).toHaveFocus())
+  })
+
+  it('keeps pointer focus on the menu after a cancelled Menu key', async () => {
+    const user = userEvent.setup()
+    renderPage({ data: setup([triageIssue(1)]), onSelectIssue: vi.fn() })
+    const row = screen.getByRole('listitem')
+    await user.click(row)
+    fireEvent.keyDown(row, { key: 'ContextMenu' })
+    fireEvent.keyUp(row, { key: 'ContextMenu' })
+    await user.pointer({ target: row, keys: '[MouseRight]' })
+    expect(await screen.findByRole('menu')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(row).toHaveFocus())
+  })
+
   it('offers Accept / Decline / Mark as duplicate / Snooze / Copy URL in the row menu', async () => {
     const user = userEvent.setup()
     const onReload = vi.fn()

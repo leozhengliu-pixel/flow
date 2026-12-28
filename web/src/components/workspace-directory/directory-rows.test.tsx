@@ -2,7 +2,7 @@ import userEvent from '@testing-library/user-event'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Fragment, useState, type Key, type ReactNode } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as logos from '@/components/customer/customer-logo'
 import * as tooltips from '@/components/ui/tooltip'
@@ -145,6 +145,45 @@ it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the
   fireEvent.click(within(menu).getByText(customer ? owner.displayName : viewer.displayName))
   expect(onUpdate).toHaveBeenCalledWith(customer ? customers[0] : views[0].id, { ownerId: customer ? owner.id : viewer.id })
   expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it.each(['{Enter}', 'Space'])('focuses Edit after reverse Tab to View actions and %s', async key => {
+  const user = userEvent.setup()
+  viewsPage()
+  const [row, next] = screen.getAllByTestId('views-row')
+  const button = within(row).getByRole('button', { name: 'View actions' })
+  await user.hover(row)
+  act(() => next.focus())
+  await user.tab({ shift: true })
+  expect(button).toHaveFocus()
+  await user.keyboard(key === 'Space' ? ' ' : key)
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+})
+
+it('focuses Edit on the first Shift+F10 after clicking a customer', async () => {
+  const user = userEvent.setup()
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  await user.click(row)
+  expect(row).toHaveFocus()
+  fireEvent.keyDown(row, { key: 'F10', shiftKey: true })
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(row).toHaveFocus())
+})
+
+it('binds the customer menu on keyboard focus after releasing the mouse outside', () => {
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  vi.mocked(ContextMenu.Root).mockClear()
+  fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+  fireEvent.pointerUp(document.body, { pointerType: 'mouse', button: 0 })
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  act(() => row.focus())
+  expect(ContextMenu.Root).toHaveBeenCalled()
 })
 
 it('opens view actions with the keyboard without following the row link', async () => {
