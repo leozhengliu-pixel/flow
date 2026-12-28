@@ -445,8 +445,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!creatingView) removeValue(personalViewKey ?? `${preferencesKey}:display`)
   })
   const saveDisplayAsViewDefault = savedView && onUpdateSavedView ? () => {
+    const submitted = personalViewKey ? ClientStorage.getString(personalViewKey) : undefined
     void onUpdateSavedView(savedView.id, { display: displaySnapshot(display) })
-      .then(() => { if (personalViewKey) removeValue(personalViewKey); toast.success('Saved as default for view') })
+      .then(() => { if (personalViewKey && personalDisplayUnchanged(personalViewKey, submitted)) removeValue(personalViewKey); toast.success('Saved as default for view') })
       .catch(() => toast.error('Could not save view default'))
   } : scope.kind === 'team' ? () => {
     const snapshot = displaySnapshot(display)
@@ -619,7 +620,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const visit = editVisit.current
         const { lastDisplayWrite } = visit
         await onUpdateSavedView(savedView.id, patch)
-        if (patch.display && personalViewKey && lastDisplayWrite && ClientStorage.getString(personalViewKey) === lastDisplayWrite) {
+        if (patch.display && personalViewKey && personalDisplayUnchanged(personalViewKey, lastDisplayWrite)) {
           const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
@@ -1076,6 +1077,9 @@ function subscribeDesktop(notify: () => void) {
 }
 function writeValue(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* Preferences are best-effort. */ } }
 function removeValue(key: string) { try { localStorage.removeItem(key) } catch { /* Preferences are best-effort. */ } }
+function personalDisplayUnchanged(key: string, submitted?: string) {
+  return submitted !== undefined && ClientStorage.getString(key) === submitted
+}
 function readPersonalDisplay(key: string, view: SavedView, routeView: TeamIssuesRouteView): MyIssuesDisplayOptions {
   const fallback = displayFromSavedView(view, routeView)
   try { const value = JSON.parse(localStorage.getItem(key) ?? 'null'); return value ? { ...fallback, ...value, properties: new Set(Array.isArray(value.properties) ? value.properties : [...fallback.properties]) } : fallback } catch { return fallback }

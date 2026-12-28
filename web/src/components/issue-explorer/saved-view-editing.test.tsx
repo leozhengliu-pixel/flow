@@ -483,6 +483,44 @@ describe('editing a saved view', () => {
     if (change === 'replacement') expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent('Assignee')
   })
 
+  it.each([true, false])('checks the submitted personal display when a default finishes, later edit %s', async edited => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { grouping: 'status', properties: [] } })
+    let release!: (view: SavedView) => void
+    const update = vi.fn().mockReturnValueOnce(new Promise<SavedView>(resolve => { release = resolve })).mockResolvedValue(savedView)
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    const first = render(page(data, { savedView, onUpdateSavedView: update }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.click(screen.getByRole('button', { name: 'Save as default for view' }))
+    const submitted = { ...savedView, ...update.mock.calls[0][1] }
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(submitted.display)
+    first.unmount()
+    if (edited) {
+      const other = render(page(data, { savedView: submitted }))
+      await open()
+      await user.click(screen.getByRole('combobox', { name: 'Grouping' }))
+      await user.click(screen.getByRole('option', { name: 'Assignee' }))
+      other.unmount()
+      const editor = render(page(data, { savedView: submitted, editingView: true, onUpdateSavedView: update }))
+      await open()
+      await user.click(screen.getByRole('button', { name: 'Status', pressed: false }))
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ grouping: 'assignee' })
+      editor.unmount()
+    }
+    await act(async () => release(submitted))
+    expect(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(edited ? { grouping: 'assignee' } : null)
+    render(page(data, { savedView: { ...savedView, ...update.mock.lastCall![1] } }))
+    await open()
+    expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent(edited ? 'Assignee' : 'Status')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Status', pressed: edited })).toBeVisible()
+  })
+
   it('keeps newer display options while changing layout', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ display: { layout: 'list', showEmptyGroups: false } })

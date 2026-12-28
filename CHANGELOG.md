@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving a view default keeps personal display changes made in another tab while the save was pending.
 - After a board reload, label search returns to the same chip, including the overflow button.
 - Renaming an issue or project view keeps your personal columns private when you undo a column change.
 - Project summaries keep the latest saved text when a lead change finishes later.
