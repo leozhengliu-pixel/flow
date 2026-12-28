@@ -268,6 +268,11 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 		path, body := linkPatch(kind, links)
 		ref := path[strings.LastIndex(path, "/")+1:]
 		r := issueChildAuthorizationRequest(policyDifferentialFixture{scalePlatformFixture: f}, user, nil, "PATCH", path, ref, "", body)
+		if kind == "initiatives" {
+			cold, scope := store.WithColdScope(r.Context(), "PATCH /api/initiatives/{id}")
+			defer scope.Close()
+			r = r.WithContext(cold)
+		}
 		r, closeReads := beginRequestResourceReads(r)
 		defer closeReads()
 		var sources int
