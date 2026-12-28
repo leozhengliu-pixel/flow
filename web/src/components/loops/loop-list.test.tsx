@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,7 @@ import type { Loop } from '@/types/flow'
 const api = vi.hoisted(() => ({ listLoops: vi.fn(), listLoopTemplates: vi.fn(), updateLoop: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
 
+import * as glyphs from './loop-glyph'
 import { LoopList } from './loop-list'
 
 const base: Pick<Loop, 'connectorIds' | 'teamAccess' | 'allowChangesOutsideTrigger' | 'allowExternalSync' | 'instructions' | 'createdAt' | 'updatedAt'> = {
@@ -55,6 +56,44 @@ describe('LoopList', () => {
     api.listLoopTemplates.mockReset().mockResolvedValue([])
     api.updateLoop.mockReset().mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...loops.find(loop => loop.id === id), ...input }))
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+
+  const list = (loop: Loop, onReload = vi.fn().mockResolvedValue(undefined)) => {
+    api.listLoops.mockResolvedValue([structuredClone(loop)])
+    return <I18nProvider><TooltipProvider><LoopList data={makeBootstrap({ loops: [loop], favorites: [] })}
+      embedded={false} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload}/></TooltipProvider></I18nProvider>
+  }
+
+  it('skips unchanged loop rows after an equal refresh', async () => {
+    const icons = vi.spyOn(glyphs, 'LoopIcon')
+    try {
+      const view = render(list(loops[0]))
+      expect(icons).toHaveBeenCalledOnce()
+      icons.mockClear()
+      await act(async () => view.rerender(list(structuredClone(loops[0]))))
+      expect(icons).not.toHaveBeenCalled()
+    } finally { icons.mockRestore() }
+  })
+
+  it('shows a changed owner and runs the first loop menu action with the latest enabled state', async () => {
+    const user = userEvent.setup()
+    const view = render(list(loops[0]))
+    const select = screen.getByRole('checkbox', { name: 'Select loop' })
+    await user.click(select)
+    const next = { ...loops[0], enabled: false, ownerId: teammate.id, runCount30d: 37 }
+    await act(async () => view.rerender(list(next)))
+    const reload = vi.fn().mockResolvedValue(undefined)
+    await act(async () => view.rerender(list(structuredClone(next), reload)))
+    expect(select).toHaveFocus()
+    expect(select).toBeChecked()
+    const row = select.closest('[role="row"]')!
+    expect(row).toHaveTextContent('Teammate')
+    expect(row).toHaveTextContent('37')
+    expect(row).toHaveTextContent('Disabled')
+    fireEvent.contextMenu(row)
+    await user.click(await screen.findByRole('menuitem', { name: 'Enable' }))
+    expect(api.updateLoop).toHaveBeenCalledWith('loop-1', { enabled: true })
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
   })
 
   it('changes the owner directly from the owner cell without opening the loop', async () => {
