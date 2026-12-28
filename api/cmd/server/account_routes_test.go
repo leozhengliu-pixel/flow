@@ -527,3 +527,42 @@ func TestAccountCallsetRejectsFalseProofs(t *testing.T) {
 		})
 	}
 }
+
+func TestPasskeyScanReleasesEmptyWorkspaces(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+		for i := 1; i <= 200; i++ {
+			key := fmt.Sprintf("%s-%03d", f.data.Workspace.URLKey, i)
+			_, err := repo.CreateWorkspace(ctx, "Account", key, "us")
+			personalCheck(t, err)
+			f.resources.workspaces = append(f.resources.workspaces, key)
+		}
+		last := f.resources.workspaces[200]
+		key := domain.Passkey{ID: idgen.New("passkey_"), UserID: f.data.Viewer.ID, Name: "Last", CredentialJSON: "{}"}
+		personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(ctx), last, "test.factor", "", nil, func(data *domain.Bootstrap) error {
+			data.Passkeys = append(data.Passkeys, key)
+			return nil
+		}))
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, f.resources.workspaces...)
+		personalCheck(t, err)
+		if keys := view.WorkspaceKeys(); len(keys) != 201 || keys[200] != last {
+			t.Fatal("expected 200 empty workspaces followed by one with a passkey")
+		}
+		s := &server{store: view}
+		before := view.MetadataWorkUsedForTesting()
+		view.MetadataWorkPeakForTesting()
+		request, closeRequest := beginMetadataOutputReads(ctx)
+		items, err := s.accountPasskeys(request, key.UserID)
+		peak := view.MetadataWorkPeakForTesting() - before
+		held := view.MetadataWorkUsedForTesting() - before
+		closeRequest()
+		t.Logf("200 empty workspaces then one key: peak %d bytes, retained %d bytes", peak, held)
+		if err != nil || len(items) != 1 || items[0].workspace != last || items[0].key.ID != key.ID {
+			t.Fatal("expected the last key", len(items), err)
+		}
+		if peak > 2<<20 || held <= 0 || held >= 64<<10 || view.MetadataWorkUsedForTesting() != before {
+			t.Fatal("expected one workspace at a time and only the result until close")
+		}
+	}
+}

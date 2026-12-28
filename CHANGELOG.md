@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
 - Chat notifications keep moving when an unrelated team’s authorization cannot be read.
 - Coding follow-ups reach the session without an approval check. Approval replies can be retried when membership cannot be read.
 - Agent chat keeps the worker’s claim while it retries a temporary reply read failure.
