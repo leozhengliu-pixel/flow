@@ -1535,6 +1535,7 @@ dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
+dialect	./cmd/server	TestProjectOrderWindows
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
@@ -1570,6 +1571,7 @@ dialect	./cmd/server	TestProjectUpdateReminderReadRows
 dialect	./cmd/server	TestProjectUpdatesDuringPeerLag
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
+dialect	./cmd/server	TestProjectWindowExcludesArchived
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
 dialect	./cmd/server	TestProjectWriteKeepsAPIKeyTeams
 dialect	./cmd/server	TestProjectWriteOfUnattendedLoops

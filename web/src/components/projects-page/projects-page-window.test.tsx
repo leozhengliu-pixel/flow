@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
@@ -12,7 +13,7 @@ import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { ProjectQueryPage } from '@/lib/api'
-import type { BootstrapData, SyncManifest } from '@/types/flow'
+import type { BootstrapData, Project, SavedView, SyncManifest } from '@/types/flow'
 import type { ProjectsDataViewProps } from './projects-data-view'
 import type { ProjectsPageSurface } from './projects-page-surface'
 import { DEFAULT_PROJECTS_DISPLAY } from './projects-display-model'
@@ -37,7 +38,7 @@ function scope() {
   return { data: client.adapt(), client }
 }
 
-function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents'> = {}) {
+function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents' | 'projectUpdates'> = {}) {
   return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...options}/></WorkspaceStoreProvider></I18nProvider>
 }
 
@@ -57,7 +58,91 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
+const orderCases: {
+  projects: (Partial<Project> & { id: string })[]
+  latestUpdates: Record<string, string>
+  cases: { ordering: string; asc: string[]; desc: string[] }[]
+} = JSON.parse(readFileSync('../api/cmd/server/testdata/project-order.json', 'utf8'))
+
+describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
+  const projects = orderCases.projects.map(row => ({ ...project, updatedAt: '2027-01-01T00:00:00Z', ...row }))
+  beforeEach(() => {
+    localStorage.setItem('flow:locale', locale)
+    document.documentElement.dataset.locale = locale
+  })
+  afterEach(() => { delete document.documentElement.dataset.locale })
+
+  for (const { ordering, ...expected } of orderCases.cases) {
+    for (const orderingDirection of ['asc', 'desc'] as const) {
+      const display = { ...DEFAULT_PROJECTS_DISPLAY, ordering, orderingDirection }
+      const savedView: SavedView = {
+        id: 'date-order', name: ordering, description: '', scope: 'personal', view: 'all', resource: 'projects',
+        filters: [], display, createdAt: '2026-02-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z',
+      }
+      const want = expected[orderingDirection]
+      it(`keeps the saved ${ordering} order ${orderingDirection}`, () => {
+        const data = makeBootstrap({ projects })
+        const projectUpdates = Object.fromEntries(Object.entries(orderCases.latestUpdates).map(([id, createdAt]) => [id, [
+          { id, projectId: id, createdAt, health: project.health, user: data.viewer, body: '', reactions: {}, comments: [], attachments: [] },
+        ]]))
+        const mounted = render(page(data, projects, { projectUpdates, savedView }))
+        expect(captured.surface!.displaySettings).toMatchObject({ ordering, orderingDirection })
+        expect(ids()).toEqual(want)
+        const column = ordering === 'Health updated' ? 'healthUpdated' : ordering === 'Start date' ? 'startDate' : 'targetDate'
+        expect(captured.data!.sort).toEqual({ column, direction: orderingDirection })
+        mounted.unmount()
+        if (ordering !== 'Health updated') {
+          const grouped = { ...savedView, display: { ...display, grouping: ordering, groupOrder: orderingDirection } }
+          render(page(data, projects, { projectUpdates, savedView: grouped }))
+          expect(ids()).toEqual(want)
+        }
+      })
+
+      it(`pages through ${ordering} ${orderingDirection} with the saved key`, async () => {
+        const { data } = scope()
+        api.listProjectRecords.mockImplementation(({ cursor }) => {
+          const offset = Number(cursor ?? 0)
+          const items = want.slice(offset, offset + 4).map(id => projects.find(row => row.id === id)!)
+          const hasMore = offset + items.length < want.length
+          return { items, total: want.length, hasMore, nextCursor: hasMore ? String(offset + items.length) : undefined,
+            groups: [{ id: 'all-projects', total: want.length }], latestUpdates: orderCases.latestUpdates }
+        })
+        render(page(data, [], { savedView }))
+        for (const offset of [0, 4, 8]) {
+          if (offset) await act(async () => { screen.getByRole('button', { name: /^(Next page|下一页)$/ }).click() })
+          await waitFor(() => expect(ids()).toEqual(want.slice(offset, offset + 4)))
+          expect(api.readQueryWindow.mock.calls.at(-1)![2].display).toMatchObject({ ordering, orderingDirection })
+          if (ordering === 'Health updated') {
+            for (const row of captured.data!.groups[0].projects) expect(row.healthUpdatedAt).toBe(orderCases.latestUpdates[row.id])
+          }
+        }
+        expect(screen.getByRole('button', { name: /^(Next page|下一页)$/ })).toBeDisabled()
+      })
+    }
+  }
+})
+
 describe('ProjectsPage integration', () => {
+  it.each(['local', 'window'])('ignores a hidden start subgroup in the %s timeline', async mode => {
+    const june = { ...project, id: 'june', startDate: '2026-01-01', targetDate: '2026-06-30' }
+    const march = { ...project, id: 'march', startDate: '2026-02-01', targetDate: '2026-03-31' }
+    const data = mode === 'local' ? makeBootstrap({ projects: [june, march] }) : scope().data
+    const savedView: SavedView = {
+      id: 'ungrouped', name: 'Ungrouped', description: '', scope: 'personal', view: 'all', filters: [],
+      display: { ...DEFAULT_PROJECTS_DISPLAY, layout: 'timeline', grouping: 'No grouping', subGrouping: 'Start date', ordering: 'Target date' },
+      createdAt: '', updatedAt: '',
+    }
+    api.listProjectRecords.mockResolvedValue({ items: [march, june], total: 2, hasMore: false })
+    render(page(data, data.projects, { savedView }))
+    if (mode === 'window') {
+      await waitFor(() => expect(api.readQueryWindow).toHaveBeenCalledTimes(1))
+      expect(api.readQueryWindow.mock.calls[0][2].display.subGrouping).toBe('No grouping')
+    }
+    await waitFor(() => expect(captured.data!.loading).toBe(false))
+    expect(captured.data!.groups[0].subgroups).toBeUndefined()
+    expect(ids()).toEqual(['march', 'june'])
+  })
+
   it('appends exactly the next directory page when capability negotiation falls back', async () => {
     const data = makeBootstrap({ projects: [] })
     const mounted = render(page(data))

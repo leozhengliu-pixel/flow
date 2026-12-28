@@ -661,8 +661,9 @@ export function ProjectsPage({
   }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const dates = useContext(ProjectUpdateDates)
   const items = useMemo(() => scopedProjects.map(project => ({
-    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
-    ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
+    ...toPageItem(project, projectHref?.(project), itemIndexes, projectWindow.enabled
+      ? projectWindow.metadata?.latestUpdates?.[project.id]
+      : projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),
@@ -721,6 +722,7 @@ export function ProjectsPage({
     })
   }, [extraFilters, handoffScope, insightFilter, insightMode, projectFilters, projectWindow.client, projectWindow.enabled, sidebarOpen, view.state.selectedIds])
   const { properties: _properties, timelineZoom: _timelineZoom, ...queryDisplay } = view.state.display
+  if (queryDisplay.grouping === 'No grouping') queryDisplay.subGrouping = 'No grouping'
   const localizedDates = [queryDisplay.ordering, queryDisplay.grouping, queryDisplay.subGrouping].some(value => value === 'Start date' || value === 'Target date')
   const nextWindowQuery: ServerWindowQuery = { schema: 1, display: queryDisplay, leadTeamId: scopeTeamId, insight: insightFilter, locale: navigator.language, ...(localizedDates ? { dateLocale: document.documentElement.dataset.locale === 'zh-CN' ? 'zh-CN' : 'en' } : {}) }
   if (projectWindow.enabled && JSON.stringify(windowQuery) !== JSON.stringify(nextWindowQuery)) setWindowQuery(nextWindowQuery)
@@ -1213,6 +1215,7 @@ function toPageItem(project: Project, href: string | undefined, indexes: Project
     targetDate: formatProjectRowDate(project.targetDate, dates.month),
     createdAt: project.createdAt,
     updatedAt: latestUpdate ?? project.updatedAt,
+    healthUpdatedAt: latestUpdate ?? undefined,
   }
 }
 
