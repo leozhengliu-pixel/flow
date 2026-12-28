@@ -578,6 +578,8 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
       return
     }
     if (event.key === 'Enter') {
+      // With no matches, let the focused Create button handle its own activation.
+      if (!filtered.length && canCreate && event.target instanceof HTMLButtonElement) return
       event.preventDefault()
       const option = enabled.find(item => item.id === activeId)
       if (option) choose(option)
