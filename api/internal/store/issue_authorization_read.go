@@ -71,6 +71,17 @@ func (r *IssueWriteAuthorizationRead) Close() {
 	}
 }
 
+// ReleaseHeaders gives back the issue headers once the request is authorized,
+// for a write that reads its issues again. Kept until the response, they would
+// look like other requests' work and turn a write too large for the budget into
+// a retryable refusal.
+func (r *IssueWriteAuthorizationRead) ReleaseHeaders() {
+	if r != nil {
+		r.Data = domain.Bootstrap{}
+		r.owner.Close()
+	}
+}
+
 func (r *IssueWriteAuthorizationRead) Context(ctx context.Context) (context.Context, error) {
 	if r.snapshot {
 		return ctx, ctx.Err() // The caller owns the pinned transaction.
