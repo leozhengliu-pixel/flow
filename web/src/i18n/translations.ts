@@ -317,6 +317,7 @@ export const zhCN: Record<string, string> = {
   "Could not update issue": "无法更新事项",
   "Could not update estimates ({count} failed)": "有 {count} 个事项的估算值更新失败",
   "Review the selected issues and try again.": "请检查所选事项后重试。",
+  "The member or team changed. Review the selection and try again.": "成员或团队已变更。请检查所选内容后重试。",
   "Selection too large. Delete up to 1,000 issues at a time, including sub-issues.": "所选事项过多。每次最多可删除 1,000 个事项（含子事项）。",
   "Selection changed. Nothing was deleted.": "所选事项已变更，未删除任何事项。",
   "Issue changed in another session": "事项已在另一个会话中修改",
