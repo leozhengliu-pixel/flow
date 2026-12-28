@@ -54,8 +54,10 @@ it('redraws only the affected list row on directory renames and refreshes the ot
   function List({ snapshot }: { snapshot: typeof data }) {
     const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
     return <I18nProvider><PeopleProvider users={snapshot.users} projects={snapshot.projects}>
-      <MyIssuesRow issue={issueToExplorerRow(changed, 'flow', [], snapshot)} displayProperties={properties} propertyOptions={pickerOptions}/>
-      <MyIssuesRow issue={row} displayProperties={properties} propertyOptions={pickerOptions}/>
+      <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={issueToExplorerRow(changed, 'flow', [], snapshot)} displayProperties={properties} propertyOptions={pickerOptions}/>
+        <MyIssuesRow issue={row} displayProperties={properties} propertyOptions={pickerOptions}/>
+      </IssueRowActionsProvider>
     </PeopleProvider></I18nProvider>
   }
   const page = render(<List snapshot={{ ...data, labels: [label, other] }}/>)
