@@ -75,7 +75,6 @@ export interface CreateIssueInput {
 
 export interface CreateIssueDialogProps {
   suspended?: boolean
-  workspaceUnavailable?: boolean
   open: boolean
   /** Opened by "Create issue in fullscreen…" (V): start in the expanded composer. */
   initialExpanded?: boolean
@@ -135,7 +134,7 @@ function statusRequest(...candidates: (string | undefined)[]): StatusRequest { r
 export function CreateIssueDialog(props: CreateIssueDialogProps) {
   const [opening, setOpening] = useState({ open: props.open, id: 0 })
   if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
-  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props} suspended={props.suspended || props.workspaceUnavailable}/>
+  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
 function IssueDialogForViewer({ suspended, data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
@@ -386,7 +385,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
 
   useEffect(() => {
     const query = title.trim()
-    if (!open || !(data.workspaceSettings.featureFlags?.['triage-intelligence'] ?? false) || query.length < 3 || !teamId) {
+    if (!open || suspended || !(data.workspaceSettings.featureFlags?.['triage-intelligence'] ?? false) || query.length < 3 || !teamId) {
       setQuickSuggestions([])
       setQuickSuggestionsLoading(false)
       return
@@ -411,7 +410,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [data.workspaceSettings.featureFlags, description?.markdown, open, teamId, title])
+  }, [data.workspaceSettings.featureFlags, description?.markdown, open, suspended, teamId, title])
 
   // A backlog status of a triage team files the issue into Triage, which the reference app shows as the Triage status.
   const inTriage = Boolean(data.teamSettings?.[teamId]?.triageEnabled && state?.type === 'backlog')

@@ -125,6 +125,25 @@ it.each(['title', 'status'])('returns focus to the issue %s after Escape twice',
   expect(title).toHaveTextContent('Unfinished issue')
 })
 
+it('pauses pending suggestions while the composer is suspended', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
+  const dialog = (suspended: boolean) => <Shell data={data}><CreateIssueDialog open suspended={suspended} data={data} onOpenChange={vi.fn()} onCreate={vi.fn()}/></Shell>
+  const view = render(dialog(false))
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  vi.useFakeTimers()
+  try {
+    act(() => { title.editor.commands.setContent('Edited note') })
+    view.rerender(dialog(true))
+    await act(() => vi.advanceTimersByTimeAsync(360))
+    expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+    view.rerender(dialog(false))
+    await act(() => vi.advanceTimersByTimeAsync(360))
+    expect(api.fetchIssueSuggestionPreview).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
 it('checks the viewer before suggestions', async () => {
   const data = workspace()
   data.workspaceSettings.featureFlags = { 'triage-intelligence': true }

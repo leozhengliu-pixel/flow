@@ -297,6 +297,31 @@ it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from th
   } finally { realComposer = false }
 })
 
+it.each([401, 403, 404])('drops the composer on a %i Projects refusal', async status => {
+  const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  let refused = false
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return refused ? Response.json({}, { status }) : Response.json(data)
+    return Response.json([])
+  })
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}>
+      <Link to={projectsPath(data.workspace.urlKey)}>Projects</Link><I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    fireEvent.keyDown(document.body, { key: 'c' })
+    expect(screen.getByLabelText('Issue title')).toBeVisible()
+    refused = true
+    await act(async () => { fireEvent.click(screen.getByText('Projects')) })
+    expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect(screen.queryByTestId('records')).toBeNull()
+    expect(fireEvent.keyDown(document.body, { key: 'k', metaKey: true })).toBe(true)
+  } finally { realComposer = false }
+})
+
 it('keeps the edited issue and attachment through a failed Projects load and retry', async () => {
   const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
   stubEditorDom()
@@ -324,9 +349,18 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     await act(async () => { fireEvent.click(screen.getByText('Projects')) })
     for (let attempt = 0; attempt < 2; attempt++) await act(async () => { await vi.advanceTimersByTimeAsync(400) })
     expect(screen.getByText('Unable to load workspace')).toBeVisible()
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    retry.focus()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect.soft(fireEvent.keyDown(retry, { key: 'k', metaKey: true })).toBe(true)
+    fireEvent.keyDown(retry, { key: 'Enter', metaKey: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(retry).toHaveFocus()
     offline = false
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
     expect(screen.queryByText('Unable to load workspace')).toBeNull()
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
     expect.soft(screen.getByLabelText('Issue title')).toHaveTextContent('Edited note')
     expect(screen.queryByText(file.name)).toBeVisible()
   } finally { realComposer = false; vi.useRealTimers() }

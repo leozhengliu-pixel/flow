@@ -1741,7 +1741,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [commandOpen, changeCommandOpen]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || !session || projectLoadFailed || surfaceLoadFailed || (error && !data)) return;
       const inComposer = route.kind === "agent" && e.target instanceof Element && e.target.closest("[data-agent-composer]");
       const targetEditable = inComposer ? !(e.metaKey || e.ctrlKey || e.altKey) : isEditableTarget(e.target);
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
@@ -1987,7 +1987,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [account, data, navigateTo, openCreateIssue, requestedWorkspaceKey, route]);
+  }, [account, data, error, navigateTo, openCreateIssue, projectLoadFailed, requestedWorkspaceKey, route, session, surfaceLoadFailed]);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (
@@ -6151,14 +6151,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         <CreateIssueDialog
           key={index}
           open={createOpen}
-          suspended={covered || index < issueLayers.length}
+          suspended={projectLoadFailed || surfaceLoadFailed || covered || index < issueLayers.length}
           initialExpanded={layer ? layer.expanded : createExpanded}
           initialContext={layer ? layer.context : createContext}
           draftId={layer ? undefined : createDraftId}
           initialTeamId={layer ? undefined : createTeamId}
           initialProjectId={layer ? undefined : createProjectId}
           initialProjectMilestoneId={layer ? undefined : createProjectMilestoneId}
-          workspaceUnavailable={projectLoadFailed || surfaceLoadFailed}
           initialStateId={layer ? undefined : createStateId ?? createStateRef.current}
           initialTemplateId={layer || route.kind === "new-issue" ? undefined : new URLSearchParams(location.search).get("template") ?? undefined}
           onOpenChange={layer ? open => { if (!open) setIssueLayers(layers => layers.filter(item => item !== layer)) } : changeCreateOpen}
