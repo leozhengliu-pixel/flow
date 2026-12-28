@@ -592,6 +592,8 @@ dialect	./cmd/server	TestCycleGraphFormerIssueLimit
 dialect	./cmd/server	TestCycleGraphStatusEntryType
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
+dialect	./cmd/server	TestCycleRolloverCost
+dialect	./cmd/server	TestCycleRolloverWrites
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback

@@ -127,8 +127,17 @@ func rolloverRows(t *testing.T, f automationCycleScheduleFixture, tx *sql.Tx, n 
 		"issue_records": "id", "workspace_content_records": "kind,resource_id,id",
 		"issue_actor_records": "issue_id,user_id", "issue_activity_cycles": "issue_id,cycle_id,activity_id",
 		"workspace_metadata_records": "field,record_key", "record_versions": "field,record_key",
+		"metadata_field_versions": "field", "metadata_catalog": "field,record_key",
+		"metadata_catalog_relations": "field,record_key,relation,value_hash",
+		"issue_scope_counts":         "scope_type,scope_id,state_id,state_type,priority,archived",
 	} {
 		rows[table] = read("SELECT * FROM "+table+" WHERE workspace_key=? ORDER BY "+order, key)
+	}
+	rows["root"] = read("SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?", key)
+	// Revision increments choose a random shard. Readers sum all shards.
+	rows["revisions"] = read("SELECT kind,SUM(revision) FROM workspace_cache_revisions WHERE workspace_key=? GROUP BY kind ORDER BY kind", key)
+	if dirty := read("SELECT field,record_key FROM record_journal_dirty WHERE workspace_key=?", key); len(dirty) != 0 {
+		t.Fatal("undrained journal keys", len(dirty))
 	}
 	events := read(`SELECT e.id,e.event_type,e.aggregate_id,e.payload,e.previous_values,e.actor_id,e.aggregate_field,e.seq,
 		j.id,j.seq,j.authz_epoch,j.payload FROM domain_events e JOIN record_journal_events r ON r.event_id=e.id
@@ -235,7 +244,10 @@ func checkRolloverWrites(t *testing.T, n int) {
 		pages += (min(left, 500) + page - 1) / page
 	}
 	t.Logf("moves=%d single=%v actual=%v", n, control, got)
-	for shape, want := range map[string]int{"scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages, "event": 1, "issue": control["issue"], "history": control["history"], "history-read": 0} {
+	for shape, want := range map[string]int{
+		"scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages,
+		"event": 1, "issue": control["issue"], "history": control["history"], "history-read": 0,
+	} {
 		if got[shape] != want {
 			t.Errorf("%s statements=%d want %d", shape, got[shape], want)
 		}
@@ -351,6 +363,10 @@ func rolloverActivityKeys(t *testing.T) {
 		advanceCycleSchedule(d, f.team, now)
 		d.Activities["move-0000"][0].ID = "alias"
 		d.Activities["move-0500"][0].ID = "ALIAS"
+		d.Activities["move-0002"][0].ID = "repeat"
+		d.Activities["move-0003"][0].ID = "repeat"
+		d.Activities["move-0004"][0].ID = "nul\x00pair"
+		d.Activities["move-0005"][0].ID = "nulpair"
 		d.Activities["move-0001"][0].Actor = domain.User{}
 		delete(d.Activities["move-0001"][0].Metadata, "cycleBefore")
 		return nil
@@ -359,8 +375,8 @@ func rolloverActivityKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(single)
-	if !slices.Equal(single, []string{"move-0000", "move-0500"}) {
-		t.Errorf("single rows=%d, want only the two aliases", len(single))
+	if !slices.Equal(single, []string{"move-0000", "move-0002", "move-0003", "move-0004", "move-0005", "move-0500"}) {
+		t.Errorf("single rows=%d, want only rows with ambiguous IDs", len(single))
 	}
 	for table, want := range map[string]int{"issue_actor_records": 0, "issue_activity_cycles": 1} {
 		rows := f.reader.query(t, "SELECT COUNT(*) FROM "+table+" WHERE workspace_key=? AND issue_id='move-0001'", f.data.Workspace.URLKey)
