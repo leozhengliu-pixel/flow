@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,29 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+type keyUseBackoffContext struct {
+	context.Context
+	onBackoff func()
+}
+
+func (c *keyUseBackoffContext) Done() <-chan struct{} {
+	// Skip forwarding Done methods. Only the retry select itself counts,
+	// since reads beneath the same handler also check cancellation.
+	var pcs [64]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, ".retryInstalledAuthorization.") {
+			c.onBackoff()
+			break
+		}
+		if !more || !strings.HasSuffix(frame.Function, ".Done") {
+			break
+		}
+	}
+	return c.Context.Done()
+}
 
 func TestKeyUseDuringWritePublication(t *testing.T) {
 	checkKeyUseDuringWrite(t, http.StatusOK, 2)
@@ -98,7 +122,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 			policyRead = true
 		}
 	})
-	request = context.WithValue(request, authorizationBackoffKey{}, func() {
+	request = &keyUseBackoffContext{Context: request, onBackoff: func() {
 		waits++
 		if !policyRead {
 			t.Fatal("backoff without a point policy read")
@@ -113,7 +137,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.Key.ID, nil, ws, http.StatusNoContent)
 			}
 		}
-	})
+	}}
 	r := httptest.NewRequestWithContext(request, http.MethodPatch, f.host.URL+"/api/issues/"+issue.ID, strings.NewReader(`{"priority":2}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", ws)
