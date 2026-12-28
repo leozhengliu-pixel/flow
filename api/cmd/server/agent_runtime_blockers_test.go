@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -171,8 +172,13 @@ func TestAgentRuntimeCancelLongPoll(t *testing.T) {
 // Tool calls in flight are bounded (each holds a private workspace copy); nested calls do not wait again and a
 // caller that gives up stops waiting.
 func TestToolCallLimiterBoundsCallsInFlight(t *testing.T) {
+	synctest.Test(t, checkToolCallLimiterBoundsCallsInFlight)
+}
+
+func checkToolCallLimiterBoundsCallsInFlight(t *testing.T) {
 	limiter := newToolCallLimiter(3)
 	var inFlight, peak atomic.Int32
+	finish := make(chan struct{})
 	var group sync.WaitGroup
 	for range 20 {
 		group.Go(func() {
@@ -194,10 +200,12 @@ func TestToolCallLimiterBoundsCallsInFlight(t *testing.T) {
 				t.Error(err)
 			}
 			nestedRelease()
-			time.Sleep(5 * time.Millisecond)
+			<-finish
 			inFlight.Add(-1)
 		})
 	}
+	synctest.Wait()
+	close(finish)
 	group.Wait()
 	if peak.Load() != 3 {
 		t.Fatalf("peak calls in flight = %d, want 3", peak.Load())
