@@ -43,6 +43,7 @@ export function beginOverviewSave(key: string, request: object, text: string) {
     if (overviewSaves.get(key) !== request) return
     overviewSaves.delete(key)
     if (!accepted) fallback.set(key, text)
+    return text
   }
 }
 registerSessionCacheClearer((_, workspace) => {

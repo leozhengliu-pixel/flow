@@ -479,6 +479,26 @@ it('shows the saved name once a save covers the spacing left on Escape', async (
 
 const overviewFields = fields.filter(label => !label.startsWith('Milestone'))
 
+describe.each(overviewFields)('late refusal of %s', label => {
+  it.each([false, true])('offers the edit on return unless typing resumed, typed %s', async typed => {
+    const old = await editField(label)
+    const request = pendingSave()
+    old.save.mockReturnValueOnce(request.promise)
+    old.type('Lost')
+    await old.blur()
+    old.unmount()
+    const back = await editField(label)
+    if (typed) back.type('Newer')
+    else act(() => screen.getByLabelText(label).focus())
+    await act(async () => request.refuse())
+    const expected = typed ? 'Newer' : 'Lost'
+    expect(back.read()).toBe(expected)
+    expect(back.writes()).toEqual([])
+    await back.blur()
+    expect(back.writes()).toEqual([expected])
+  })
+})
+
 it.each(overviewFields)('recovers a refused %s only on returning to the same overview', async label => {
   const old = await editField(label)
   const request = pendingSave()

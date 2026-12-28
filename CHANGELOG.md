@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- If an overview save fails after you return, the untouched field offers your edit for retry.
 - Overview fields follow newer revisions even when a teammate restores the original text.
 - Live project and initiative updates keep the latest edit even within the same millisecond.
 - Project summaries keep newer edits when a rename finishes before an earlier summary save.

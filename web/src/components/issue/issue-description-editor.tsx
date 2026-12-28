@@ -77,8 +77,8 @@ interface DescriptionEditorProps {
   loadingFallback?: ReactNode
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
-  /** Standalone fields keep edits until confirmed. */
-  blurDraft?: () => string | undefined
+  /** A string protects local typing. Null offers a recovered draft to an untouched editor. */
+  blurDraft?: () => string | null | undefined
   onBlur?: () => void
   onSubmit?: () => void
   editorRef?: (editor: Editor | null) => void
@@ -615,12 +615,12 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
     if (!editor) return
     if (collaborationSession) return
     const sync = () => {
-      if (editor.isDestroyed || editor.isFocused || blurDraft?.() !== undefined) return
+      if (editor.isDestroyed || (blurDraft?.() !== null && (editor.isFocused || blurDraft?.() !== undefined))) return
       if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
       const next = parseDescriptionContent(value, state)
       replaceLocalContent(editor, next.content, next.contentType)
     }
-    if (!editor.isFocused || !blurDraft) return sync()
+    if (!editor.isFocused || !blurDraft || blurDraft() === null) return sync()
     editor.on('blur', sync)
     return () => { editor.off('blur', sync) }
   }, [blurDraft, collaborationSession, editor, state, value])

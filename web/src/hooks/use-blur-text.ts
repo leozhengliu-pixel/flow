@@ -1,7 +1,8 @@
-import { createContext, useContext, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { beginOverviewSave, discardOverviewRecovery, readOverviewRecovery } from '@/lib/issue-title-recovery'
 
 export const OverviewRecovery = createContext<{ scope?: string; updatedAt?: string }>({})
+const recoveries = new Set<(key: string, text: string) => void>()
 type Field = HTMLInputElement | HTMLTextAreaElement
 type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
 
@@ -19,6 +20,15 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
   if (accepted && !current) setAccepted(undefined)
   const saved = current ? accepted.text : value
 
+  useLayoutEffect(() => {
+    if (!key) return
+    const recover = (changed: string, text: string) => {
+      if (changed !== key || revision.current || raw.current !== undefined) return
+      raw.current = text; refused.current = 0; setRecovered(text)
+    }
+    recoveries.add(recover)
+    return () => { recoveries.delete(recover) }
+  }, [key])
   const onChange = (text?: string) => {
     if (recovered !== undefined) setRecovered(undefined)
     if (key && text === undefined) discardOverviewRecovery(key)
@@ -50,12 +60,13 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
     }, () => {
       if (pending.current !== request) return
       pending.current = undefined
-      finish?.(false)
+      const lost = finish?.(false)
+      if (key && lost !== undefined && revision.current === request.revision) for (const recover of recoveries) recover(key, lost)
       refused.current = request.revision
       setEdit?.(raw.current)
     })
   }
-  return { value: recovered ?? saved, blurDraft: () => raw.current, onChange, onBlur }
+  return { value: recovered ?? saved, blurDraft: () => recovered !== undefined && !setEdit && !revision.current ? null : raw.current, onChange, onBlur }
 }
 
 export function useBlurText(value: string, commit: (next: string) => Promise<unknown>, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {

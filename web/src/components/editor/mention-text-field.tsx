@@ -23,7 +23,7 @@ export type MentionTextFieldProps = {
   autoFocus?: boolean
   /** Cmd/Ctrl+Enter. */
   onSubmit?: () => void
-  blurDraft?: () => string | undefined
+  blurDraft?: () => string | null | undefined
   onBlur?: () => void
   editorRef?: (editor: Editor | null) => void
   /** Extra actions on the floating selection toolbar (Ask agent, Create issue from selection). */
