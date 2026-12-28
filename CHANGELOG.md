@@ -2384,6 +2384,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Team issue statuses keep the loaded counts and focused links while the same team’s workflow refreshes.
+
 - Identity provider group mappings keep unsaved names when a different mapping changes.
 
 - Welcome message and Coding tools keep your typing when an earlier save finishes or a teammate edits another field.

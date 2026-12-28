@@ -322,7 +322,8 @@ export function TeamWorkflowSettings({
   if (section === "statuses")
     return (
       <StatusesSettings
-        key={team.id}
+        key={JSON.stringify([data.workspace.id, data.viewer.id, data.viewerRole, data.sync?.authzEpoch, team.id,
+          data.teamSettings?.[team.id]?.inheritWorkflowStatuses ? data.teamSettings[team.id].parentTeamId : null])}
         data={data}
         team={team}
         onBack={() => onNavigate("overview")}
@@ -2777,10 +2778,13 @@ function StatusesSettings({
       setStates(teamWorkflowStates(data, team.id));
       setCounts({});
       setLoading(false);
-    } else {
+    } else if (loadError) {
       setLoading(true);
     }
   });
+  const discardRefused = (error: unknown) => {
+    if (readRefused(error)) { setStates([]); setCounts({}); setDeleting(null); setEditing(null); setCreateType(null) }
+  }
   useEffect(() => {
     if (inherited) return;
     const generation = lastReorder.current;
@@ -2790,7 +2794,7 @@ function StatusesSettings({
     const load = Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
     void Promise.race([load, deadline])
       .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
-      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length)setLoadError(message(error))})
+      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length){discardRefused(error);setLoadError(message(error))}})
       .finally(()=>{controller.abort();if(active)setLoading(false)});
     return ()=>{active=false;controller.abort()};
   }, [data, inherited, team.id, loadRetry]);
@@ -2802,7 +2806,7 @@ function StatusesSettings({
       return;
     }
     const generation = lastReorder.current;
-    const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]);
+    const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]).catch(error => { discardRefused(error); throw error });
     if (generation !== lastReorder.current || pending.current.length) return;
     setStates(next);
     setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])));

@@ -308,3 +308,44 @@ describe('first workflow reorder', () => {
     error.mockRestore()
   })
 })
+
+describe('workflow refresh', () => {
+  const data = makeBootstrap({ states: [], issueCollectionPaged: true })
+  const page = (current = data) => <I18nProvider><TeamWorkflowSettings data={current} team={current.teams[0]}
+    section="statuses" onNavigate={vi.fn()} onReload={vi.fn()}/></I18nProvider>
+
+  it('keeps the focused count until the updated statuses and counts arrive', async () => {
+    const view = render(page())
+    const count = await screen.findByText(/75675/)
+    count.focus()
+    let finish!: () => void
+    vi.mocked(listIssueRecordGroups).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ groups: [{ value: started.id, count: 2 }] })
+    }))
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(stateList.filter(state => state.id !== staged.id))
+    view.rerender(page({ ...data, states: [...data.states] }))
+    expect(screen.queryByText(/Loading issue statuses/)).toBeNull()
+    expect(count).toHaveFocus()
+    expect(screen.getByText('Staged')).toBeVisible()
+    await act(async () => finish())
+    expect(screen.queryByText('Staged')).toBeNull()
+    expect(screen.getByText('2 issues')).toBeVisible()
+  })
+
+  it('discards the accepted statuses on refusal and loads a changed viewer separately', async () => {
+    const view = render(page())
+    await screen.findByText(/75675/)
+    vi.mocked(fetchWorkflowStates).mockRejectedValueOnce(new ApiError('Refused', 403))
+    view.rerender(page({ ...data, states: [...data.states] }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Refused')
+    expect(screen.queryByText('Staged')).toBeNull()
+    expect(screen.queryByText(/75675/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByText(/75675/)
+    vi.mocked(fetchWorkflowStates).mockImplementationOnce(() => new Promise(() => {}))
+    view.rerender(page({ ...data, viewer: { ...data.viewer, id: 'next' } }))
+    expect(screen.getByText(/Loading issue statuses/)).toBeVisible()
+    expect(screen.queryByText('Staged')).toBeNull()
+    expect(screen.queryByText(/75675/)).toBeNull()
+  })
+})
