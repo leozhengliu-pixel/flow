@@ -898,6 +898,7 @@ dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
 dialect	./cmd/server	TestInitiativesManifestBudgetFallback
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
 dialect	./cmd/server	TestInsightCountAnswers
+dialect	./cmd/server	TestInsightCountBounds
 dialect	./cmd/server	TestInsightCountCost
 dialect	./cmd/server	TestInsightCountDifferential
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity

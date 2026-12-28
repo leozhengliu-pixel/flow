@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 const insightGroups = "/api/issue-records/groups?aggregate=insightCountsV1&groupBy=none"
@@ -45,6 +48,7 @@ func TestInsightCountAnswers(t *testing.T) {
 		missing.ID, missing.Title, missing.Identifier, missing.Number, missing.State.ID = "missing-state", "Unresolved", "TEST-991", 991, "unknown-state"
 		d.Issues = append(d.Issues, missing)
 	})
+	checkInsightDriver(t, p.config.Driver, p.repository)
 	handler := holdBrowserPeer(t, p)
 	get := func(path string) *httptest.ResponseRecorder { return browserPeerGET(t, p, handler, client, path) }
 	got := decodeRecorder[insightReply](t, get(insightDefault+"&q=Orchard"), 200)
@@ -75,8 +79,65 @@ func TestInsightCountAnswers(t *testing.T) {
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records/groups", insightDefault, p.peer.listIssueRecordGroups, "insightCountsV1")
 }
 
+func checkInsightDriver(t *testing.T, driver string, repo *store.SQLiteStore) {
+	t.Helper()
+	if driver == "postgresql" {
+		driver = "postgres"
+	}
+	if actual := reflect.ValueOf(repo).Elem().FieldByName("dialect").String(); actual != driver {
+		t.Fatalf("opened %s, want %s", actual, driver)
+	}
+}
+
+func TestInsightCountBounds(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		checkInsightDriver(t, driver, repo)
+		f := resourceAccessScaleFixture(t, repo)
+		key := f.data.Workspace.URLKey
+		now := time.Now().UTC()
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.countBounds", "", nil, func(d *domain.Bootstrap) error {
+			for i := 0; i < 513; i++ {
+				state := domain.WorkflowState{ID: fmt.Sprintf("column-%d", i), Name: fmt.Sprintf("State %d", i), Type: "started", Color: "#ffaabb"}
+				d.States = append(d.States, state)
+				title := "Included"
+				if i == 512 {
+					title = "Overflow"
+				}
+				d.Issues = append(d.Issues, domain.Issue{ID: fmt.Sprintf("bound-%d", i), Identifier: fmt.Sprintf("%s-%d", d.Teams[0].Key, 1000+i), Number: 1000 + i, Team: d.Teams[0], Creator: d.Viewer, State: state, Title: title, Priority: i % 5, CreatedAt: now, UpdatedAt: now})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		read := func(scope string) (insightReply, int64) {
+			var statements atomic.Int64
+			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) })
+				f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			})
+			w := browserPeerGET(t, syncChangesPair{scalePlatformFixture: f}, observe, f.admin, scope)
+			return decodeRecorder[insightReply](t, w, 200), statements.Load()
+		}
+		if got, _ := read(insightDefault + "&q=Included"); !got.Complete || got.IssueCount != 512 || len(got.Rows) != 512 || len(got.States) != 512 {
+			t.Fatalf("512 states: %d issues, %d rows", got.IssueCount, len(got.Rows))
+		}
+		if got, _ := read(insightDefault); got.Complete || got.Fallback != "pages" || got.Rows != nil || got.States != nil {
+			t.Fatal("expected pages beyond 512 states")
+		}
+		if got, _ := read(insightGroups + "&slice=priority&segment=none"); !got.Complete || got.IssueCount != 513 || len(got.States) != 0 {
+			t.Fatal("priority needs no state lookup")
+		}
+		_, page := read(insightList + "&limit=500&q=Overflow")
+		got, small := read(insightDefault + "&q=Overflow")
+		if !got.Complete || got.IssueCount != 1 || small > page+2 {
+			t.Fatalf("one issue: count %d, list %d statements", small, page)
+		}
+	}
+}
+
 func TestInsightCountDifferential(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
+		checkInsightDriver(t, driver, repo)
 		for seed := 0; seed < 60; seed++ {
 			t.Run(fmt.Sprintf("%s/seed-%d", driver, seed), func(t *testing.T) {
 				rng := rand.New(rand.NewSource(int64(seed)))
@@ -103,7 +164,8 @@ func TestInsightCountDifferential(t *testing.T) {
 					d.TeamSettings["closed"] = domain.TeamSettings{TeamID: "closed", Access: "restricted"}
 					d.TeamSettings["child"] = domain.TeamSettings{TeamID: "child", ParentTeamID: team.ID}
 					d.States = append(d.States, domain.WorkflowState{ID: "copy", Name: " " + strings.ToUpper(d.States[0].Name) + " ", Type: d.States[0].Type, TeamID: "child", Color: "#ffaabb"})
-					for i := 0; i < 25+rng.Intn(8); i++ {
+					size := 25 + rng.Intn(8)
+					for i := 0; i < size; i++ {
 						group := teams[i%len(teams)]
 						issue := domain.Issue{ID: fmt.Sprintf("chart-%d", i), Identifier: fmt.Sprintf("%s-%d", group.Key, 1000+i), Number: 1000 + i, Title: fmt.Sprintf("Chart %d", i), Creator: d.Viewer, Team: group, State: d.States[rng.Intn(len(d.States))], Priority: rng.Intn(5), CreatedAt: now, UpdatedAt: now}
 						if i > 6 && rng.Intn(4) == 0 {
@@ -127,8 +189,12 @@ func TestInsightCountDifferential(t *testing.T) {
 					return resourceAccessScaleRead(t, f, client, token, "GET", path, key)
 				}
 				filter := []string{`{"and":[]}`, `{"field":"hasSubIssues","operator":"isNotEmpty"}`, `{"not":{"field":"priority","values":["0"]}}`, `{"or":[{"field":"priority","values":["1","3"]},{"field":"title","operator":"contains","values":["Chart 1"]}]}`, `{"field":"labels","operator":"in","values":["none-here"]}`, `{"field":"status","values":["started","completed"]}`}[rng.Intn(6)]
+				// Give every viewer one unrestricted selection with known shares.
+				if seed >= 5 && seed < 10 {
+					filter = `{"and":[]}`
+				}
 				scope := "&q=Chart&filter=" + url.QueryEscape(filter) + "&archived=" + []string{"false", "all"}[seed%2]
-				if seed%7 == 0 {
+				if seed%7 == 0 && seed != 7 {
 					scope += "&teamId=" + url.QueryEscape(team.ID) + "&includeSubTeams=true"
 				}
 				var items []domain.Issue
@@ -143,6 +209,15 @@ func TestInsightCountDifferential(t *testing.T) {
 						t.Fatal("invalid continuation")
 					}
 					cursor = page.NextCursor
+				}
+				if seed >= 5 && seed < 10 {
+					seen := map[string]bool{}
+					for _, item := range items {
+						seen[item.ID] = true
+					}
+					if seen["chart-3"] || seen["chart-2"] || seen["chart-11"] || seen["chart-1"] != (seed <= 7) || seen["chart-6"] != (seed <= 7) || seen["chart-0"] != (seed != 9) {
+						t.Fatalf("unexpected viewer fixture: %v", seen)
+					}
 				}
 				for _, slice := range []string{"status", "statusType", "priority"} {
 					for _, segment := range []string{"priority", "none"} {
@@ -211,6 +286,13 @@ func TestInsightCountCost(t *testing.T) {
 		t.Skip("explicit count measurement only")
 	}
 	for driver, repo := range scaleServerTestStores(t) {
+		checkInsightDriver(t, driver, repo)
+		rec, err := telemetry.New(telemetry.Options{Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Start()
+		t.Cleanup(func() { rec.Close(context.Background()) })
 		f := resourceAccessScaleFixture(t, repo)
 		key, team := f.data.Workspace.URLKey, f.data.Teams[0]
 		member, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("cost-")+"@example.test", "member", team.ID)
@@ -226,18 +308,53 @@ func TestInsightCountCost(t *testing.T) {
 			}
 		}
 		type sample struct {
-			elapsed               time.Duration
-			statements            int64
-			requests, rows, bytes int
+			elapsed, waiting, begin time.Duration
+			byGroup                 map[string]time.Duration
+			statements              int64
+			requests, rows, bytes   int
 		}
-		measure := func(client *http.Client, aggregate bool, scope string) sample {
-			var result sample
+		measure := func(client *http.Client, aggregate bool, scope string, profile bool) sample {
+			result := sample{byGroup: map[string]time.Duration{}}
 			var statements atomic.Int64
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ctx := store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) })
+				if !profile {
+					start := time.Now()
+					f.host.Config.Handler.ServeHTTP(w, r)
+					result.elapsed += time.Since(start)
+					return
+				}
+				// As in the invitation cost fixture, sample the preceding driver
+				// call at the next observer. Row iteration remains in handler time.
+				ctx := rec.BeginRequest(r.Context(), r.URL.Path, r.Method)
+				stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+				elapsed := func(stage telemetry.Stage) time.Duration {
+					return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+				}
+				var previous time.Duration
+				group := "other"
+				finish := func() {
+					total := elapsed(telemetry.SQL)
+					result.byGroup[group] += total - previous
+					previous = total
+				}
+				ctx = store.WithSQLStatementObserver(ctx, func(stmt string) {
+					statements.Add(1)
+					finish()
+					group = "other"
+					for _, name := range []string{"issue_records", "issue_label_records", "workspace_metadata_records", "workspace_authz_epochs", "workspace_states", "workspace_memberships", "auth_sessions", "auth_users"} {
+						if strings.Contains(stmt, name) {
+							group = name
+							break
+						}
+					}
+				})
 				start := time.Now()
 				f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 				result.elapsed += time.Since(start)
+				rec.EndRequest(ctx, w.(*httptest.ResponseRecorder).Code, false, 0)
+				finish()
+				result.waiting += elapsed(telemetry.MetadataReadQueue) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.WriteLockWait)
+				result.begin += elapsed(telemetry.SQLBegin)
 			})
 			path := insightList + "&limit=500&archived=false" + scope
 			if aggregate {
@@ -274,11 +391,21 @@ func TestInsightCountCost(t *testing.T) {
 			for i, client := range clients {
 				samples := make([]sample, 15)
 				for j := range samples {
-					samples[j] = measure(client, aggregate, "")
+					samples[j] = measure(client, aggregate, "", false)
 				}
 				slices.SortFunc(samples, func(a, b sample) int { return a.elapsed.Compare(b.elapsed) })
 				mid := samples[7]
-				t.Logf("%s %s aggregate=%t runs=15 p50=%s p95=%s requests=%d statements=%d responseRows=%d bytes=%d", driver, []string{"admin", "member"}[i], aggregate, mid.elapsed, samples[14].elapsed, mid.requests, mid.statements, mid.rows, mid.bytes)
+				// Keep observer work outside all fifteen timing samples.
+				observed := measure(client, aggregate, "", true)
+				if observed.statements == 0 || observed.rows != mid.rows {
+					t.Fatal("missing SQL observations or changed row count")
+				}
+				t.Logf("%s %s aggregate=%t runs=15 p50=%s p95=%s requests=%d statements=%d responseRows=%d bytes=%d", driver, []string{"admin", "member"}[i], aggregate, mid.elapsed, samples[14].elapsed, mid.requests, observed.statements, mid.rows, mid.bytes)
+				var sqlTime time.Duration
+				for _, duration := range observed.byGroup {
+					sqlTime += duration
+				}
+				t.Logf("profiled read total=%s driverSQL=%v begin=%s slotAndLockWait=%s remainingIncludingRowIteration=%s", observed.elapsed, observed.byGroup, observed.begin, observed.waiting, observed.elapsed-observed.begin-observed.waiting-sqlTime)
 				if !aggregate {
 					baseline[client] = mid.elapsed
 					continue
@@ -287,7 +414,7 @@ func TestInsightCountCost(t *testing.T) {
 					t.Errorf("count p50 %s exceeds quarter of %s", mid.elapsed, baseline[client])
 				}
 				scope := "&filter=" + url.QueryEscape(`{"field":"id","values":["measure-00000"]}`)
-				page, small := measure(client, false, scope), measure(client, true, scope)
+				page, small := measure(client, false, scope, true), measure(client, true, scope, true)
 				if small.statements > page.statements+2 {
 					t.Errorf("one issue: count %d, list %d statements", small.statements, page.statements)
 				}
