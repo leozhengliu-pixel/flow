@@ -30,6 +30,7 @@ import * as resume from '@/lib/local-store-resume'
 import type { OutboxEdit, OutboxOutcome } from '@/lib/local-store-outbox-model'
 import type { IssueUpdateInput } from '@/types/flow'
 import { connectLocalOutbox, queueDurableIssueEdit } from '@/lib/local-store-outbox'
+import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -1955,13 +1956,13 @@ it('retries the newer team label after an older timeout read finishes', async ()
   expect(batches[2]).toEqual({ issueIds: rows.map(row => row.id), update: { addedLabelIds: ['Beta'] } })
 })
 
-async function checkingAlpha(bulk = false) {
+async function checkingAlpha(bulk = false, preview = false) {
   const write = pending<Response>(), read = pending<Response>(), next = pending<Response>()
   const readback = vi.fn<NonNullable<Probe['readback']>>(() => read.promise)
   const edit = vi.fn().mockReturnValueOnce(write.promise).mockReturnValueOnce(next.promise)
   const rows: Issue[] = [], batches: Batch[] = []
   const { send, data, probe } = await openPage(previewList, {
-    edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
+    preview, edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
       rows.push(...issues.slice(0, 2))
       workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
       for (const row of rows) row.labels = [workspace.labels[1]]
@@ -1991,6 +1992,41 @@ async function checkingAlpha(bulk = false) {
   expect(readback).toHaveBeenCalledExactlyOnceWith(saved.map(row => row.id))
   return { edit, read, next, saved, batches, choose, select, chip, readback, rows, probe, send, data }
 }
+
+it('shows the directory name on a retained label after the retries finish', async () => {
+  const { data, send, chip, read, readback } = await checkingAlpha()
+  const fresh = { ...data.labels[0], name: 'Fresh' }
+  data.labels = [fresh, data.labels[1]]
+  send('label.updated', { label: fresh }, fresh.id)
+  await advance(1000)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Fresh'))
+  readback.mockRejectedValue(new TypeError('Failed to fetch'))
+  read.reject(new TypeError('Failed to fetch'))
+  await advance(11_000)
+  expect(readback).toHaveBeenCalledTimes(3)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Fresh'))
+  fireEvent.click(chip())
+  expect(screen.getByRole('option', { name: /Fresh/ })).toHaveAttribute('aria-checked', 'true')
+})
+
+it.each([200, 403])('keeps a newly confirmed preview through an older negative check (%i)', async status => {
+  const { read, next, rows, choose, readback, edit, send, probe } = await checkingAlpha(false, true)
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual({ removedLabelIds: ['Alpha'] })
+  Object.assign(rows[0], { version: 3, title: 'Fresh' })
+  next.resolve(Response.json(rows[0]))
+  await advance(1000)
+  await openPreview(1)
+  expect(titleField()).toHaveTextContent('Fresh')
+  read.resolve(Response.json(status === 403 ? {} : { items: [], hasMore: false }, { status }))
+  await advance(11_000)
+  expect(readback).toHaveBeenCalledOnce()
+  expect(screen.queryByLabelText('Issue title')).toHaveTextContent('Fresh')
+  probe.deletedId = rows[0].id
+  send('issue.deleted', { deleted: true }, rows[0].id)
+  await advance(1000)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+})
 
 it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice during a recheck', async mode => {
   const { edit, read, next, saved, batches, choose, select, chip, rows, data } = await checkingAlpha(mode === 'checked')
@@ -2171,6 +2207,50 @@ it.each(['preview', 'deleted', 'child', 'recheck', 'timeout', 'conflict'])('read
   act(() => field().blur())
   await advance(1000)
   expect(edit.mock.lastCall?.[1]).toMatchObject({ expectedVersion: 4, title: 'Final' })
+})
+
+it.each(['timeout', 'held', 'page'])('waits for the record title after an unnamed access change (%s)', async mode => {
+  const write = pending<Response>(), check = pending<Response>(), detail = pending<Issue>()
+  const readback = vi.fn(() => check.promise)
+  let first!: Issue
+  const { probe, send, data } = await openPage(previewList, {
+    edit: () => write.promise, readback, setupLabels(rows, workspace) {
+      first = rows[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+      if (mode === 'held') workspace.issues = [first]
+    },
+  })
+  fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+  await pickOption('Alpha')
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  if (mode === 'timeout') {
+    await advance(31_000)
+    expect(readback).toHaveBeenCalledOnce()
+  }
+  probe.deletedId = first.id
+  data.issues = []
+  send('issue.permissions_updated', {}, '')
+  await advance(2000)
+  expect(issueRow()).toBeNull()
+  if (mode === 'held') expect(probe.visibilityChecks).toBeGreaterThan(0)
+  const saved = { ...first, version: 2, labels: data.labels }
+  if (mode !== 'timeout') write.resolve(Response.json(saved))
+  await advance(1)
+  check.resolve(Response.json({ items: [{ ...saved, isSummary: true }], hasMore: false }))
+  await advance(1000)
+  const record = vi.spyOn(api, 'fetchIssueRecord').mockReturnValue(detail.promise)
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+  expect.soft(document.title).toBe('Issue · Workspace')
+  expect.soft(readback).toHaveBeenCalledTimes(mode === 'held' ? 0 : 1)
+  expect(record).toHaveBeenCalledOnce()
+  if (mode === 'timeout') detail.reject(new ApiError('Missing', 404))
+  else detail.resolve({ ...saved, version: 4, title: 'Welcome back' })
+  await advance(1000)
+  if (mode !== 'timeout') expect(titleField()).toHaveTextContent('Welcome back')
+  expect(record).toHaveBeenCalledOnce()
 })
 
 it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
@@ -2412,6 +2492,134 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(error).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
+})
+
+const firstTitleKey = titleRecoveryKey(viewer.id, 'workspace-1', 'issue-1')
+const titleField = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+const typeTitle = (title: string) => act(() => { titleField().focus(); titleField().editor.commands.setContent(title) })
+
+it('shows a teammate rename on blur of an untouched preview title without saving', async () => {
+  stubEditorEnvironment()
+  const titleSave = vi.fn(async () => Response.json({}, { status: 409 }))
+  let first!: Issue
+  const { send } = await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  await openPreview(1)
+  const field = titleField()
+  act(() => field.focus())
+  Object.assign(first, { title: 'Renamed', version: 2 })
+  send('issue.updated', { entity: first }, first.id)
+  await advance(1000)
+  expect(field).toHaveFocus()
+  expect(field).toHaveTextContent('Task 1')
+  act(() => field.blur())
+  await advance(1000)
+  expect(field).toHaveTextContent('Renamed')
+  expect(titleSave).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('refreshes the group once after trash restore (saving=%s)', async saving => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn(() => reply.promise)
+  let first!: Issue
+  const { send, probe, groups, reads } = await openPage(previewList, {
+    preview: true, titleSave, setupLabels(rows) { first = rows[0] },
+  })
+  if (saving) {
+    await openPreview(1)
+    typeTitle('One')
+    await advance(700)
+    expect(titleSave).toHaveBeenCalledOnce()
+  }
+  probe.deletedId = first.id
+  send('issue.deleted', { deleted: true }, first.id)
+  await advance(2000)
+  expect(issueRow()).toBeNull()
+  const before = reads(groups)
+  probe.deletedId = undefined
+  Object.assign(first, { title: 'Restored', version: 4 })
+  send('trash.restored', {}, 'trash-entry')
+  await advance(1)
+  reply.resolve(Response.json({ ...first, title: 'One', version: 2 }))
+  await advance(123_000)
+  expect(reads(groups) - before).toBe(1)
+  expect(issueRow()).toHaveTextContent('Restored')
+  expect(reads('/api/issue-records/trash-entry')).toBe(0)
+})
+
+it.each(['deleted', 'batch', 'summary'])('keeps a paused title local on removal (%s)', async mode => {
+  const titleSave = vi.fn(async () => Response.json({}, { status: 404 }))
+  let first!: Issue
+  const { send, probe, reads } = await openPage(previewList, {
+    preview: true, titleSave, recordLabels: mode === 'summary' ? [] : undefined,
+    setupLabels(rows) { first = rows[0] },
+  })
+  await openPreview(1)
+  typeTitle('New title')
+  await advance(100)
+  probe.deletedId = first.id
+  if (mode === 'batch') send('issue.batch_updated', { issueIds: [first.id], removedIssueIds: [first.id] })
+  else send('issue.deleted', { deleted: true }, first.id)
+  await advance(1000)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+  expect.soft(titleSave).not.toHaveBeenCalled()
+  const history = pending<void>()
+  probe.holdHistory = history.promise
+  Object.assign(first, { version: 4, title: 'Restored' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(1000)
+  expect.soft(reads('/api/issue-records/TST-1')).toBe(1)
+  expect.soft(titleField()).toHaveTextContent('Restored')
+  history.resolve()
+  await advance(1000)
+  expect(readTitleRecovery(firstTitleKey)).toBe('New title')
+  expect(titleSave).not.toHaveBeenCalled()
+})
+
+it.each(['Other tab', 'One', 'Earlier'])('clears only the recovery covered by a title save (%s)', async current => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn(() => reply.promise)
+  let first!: Issue
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  keepTitleRecovery(firstTitleKey, 'Earlier')
+  await openPreview(1)
+  typeTitle('One')
+  await openPreview(2)
+  expect(titleSave).toHaveBeenCalledOnce()
+  act(() => keepTitleRecovery(firstTitleKey, current))
+  reply.resolve(Response.json({ ...first, title: 'One', version: 2 }))
+  await advance(1000)
+  await openPreview(1)
+  expect(titleField()).toHaveTextContent('One')
+  expect(readTitleRecovery(firstTitleKey)).toBe(current === 'Other tab' ? current : undefined)
+  if (current === 'Other tab') expect(document.querySelector('a[download="issue-title.txt"]')?.getAttribute('href')).toContain('Other%20tab')
+  expect(titleSave).toHaveBeenCalledOnce()
+})
+
+it.each([409, 500])('keeps a queued title after an earlier recovery clears (%i)', async status => {
+  keepTitleRecovery(firstTitleKey, 'Earlier')
+  const one = pending<Response>(), third = pending<Response>()
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>().mockReturnValueOnce(one.promise).mockReturnValueOnce(third.promise)
+  let first!: Issue
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  await openPreview(1)
+  typeTitle('One')
+  await advance(700)
+  await openPreview(2)
+  await openPreview(1)
+  typeTitle('Third')
+  act(() => titleField().blur())
+  await advance(1)
+  one.resolve(Response.json({ ...first, version: 2, title: 'One' }))
+  await advance(1)
+  expect(titleSave.mock.calls.map(([body]) => [body.title, body.expectedVersion])).toEqual([['One', 1], ['Third', 2]])
+  if (status === 500) await openPreview(2)
+  third.resolve(Response.json(status === 409 ? { code: 'VERSION_CONFLICT', current: { ...first, title: 'Other', version: 3 } } : {}, { status }))
+  await advance(1000)
+  if (status === 500) await openPreview(1)
+  else expect(titleField()).toHaveTextContent('Other')
+  expect(readTitleRecovery(firstTitleKey)).toBe('Third')
+  expect(document.querySelector('a[download="issue-title.txt"]')?.getAttribute('href')).toContain('Third')
+  expect(titleSave).toHaveBeenCalledTimes(2)
 })
 
 it.each(['Third', 'Two', 'draft'])('keeps the newest preview title through an earlier queue (%s)', async newest => {

@@ -22,7 +22,7 @@ import { teamEquivalentState } from '@/lib/team-workflow'
 import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
 import { pagedGroupFilter, pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
-import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
 import styles from '@/components/my-issues/my-issues-list.module.css'
 import boardStyles from './issue-board.module.css'
 import { BoardPickerProvider, BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
@@ -373,8 +373,9 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
-      cancelLocalTotal()
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
+      if (event.type === ISSUE_SELECTION_VERSIONS) return
+      cancelLocalTotal()
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
         active.current?.removals.forEach(removed => removed.add(id))
@@ -432,8 +433,9 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         requestRefresh()
       }
     }
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    const events = [ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS]
+    events.forEach(name => window.addEventListener(name, invalidate))
+    return () => events.forEach(name => window.removeEventListener(name, invalidate))
   }, [cache, cancelLocalTotal, invalidateSelection, requestRefresh, updateGroups])
   const observedIssues = useRef(data.issues)
   useEffect(() => {
@@ -448,7 +450,8 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       const oldRecord = oldRecords.get(issue.id)
       if (oldRecord === issue) continue
       const previous = cache.update(issue)
-      const before = previous ?? oldRecord
+      const selected = groupSelection.current.records.get(issue.id)
+      const before = previous ?? oldRecord ?? (selectionVersions.current.get(issue.id) === issue.version && selected?.version === issue.version ? selected : undefined)
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
       if (confirmedIssueChoices.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
         const unchanged = () => !before || !issueQueryChanged(before, issue, queryRef.current, 'filter')

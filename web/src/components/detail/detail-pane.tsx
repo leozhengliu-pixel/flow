@@ -59,7 +59,7 @@ import { IssueReleasePicker } from '@/components/issue/issue-release-picker'
 import { IssueSubscriberPicker } from '@/components/issue/issue-subscriber-picker'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey, watchTitleRecovery } from '@/lib/issue-title-recovery'
+import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey, titleRecoveryOnSave, watchTitleRecovery } from '@/lib/issue-title-recovery'
 import type { Editor } from '@tiptap/core'
 import { insertImageFiles } from '@/components/issue/editor/image-extension'
 import { insertEmbedFiles } from '@/components/issue/editor/file-extension'
@@ -142,8 +142,9 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
   const [titleEditor, setTitleEditor] = useState<Editor | null>(null)
   const recoveryKey = titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id)
   const autosave = useIssueAutosave(async input => {
+    const clearRecovery = !full && input.title !== undefined ? titleRecoveryOnSave(recoveryKey, input.title) : undefined
     await onUpdate(input)
-    if (!full && input.title !== undefined) keepTitleRecovery(recoveryKey)
+    clearRecovery?.()
   }, undefined, recoveryKey, () => titleEditor?.getText())
   const { state: saveState, flush, retry } = autosave
   const subIssues=useMemo(()=>flattenSubIssues(issue,data.issues,subDisplay.nested).filter(({issue:child})=>subDisplay.completed==='all'||(child.state.type!=='completed'&&child.state.type!=='canceled')).sort((a,b)=>(subDisplay.ordering==='created'?b.issue.createdAt.localeCompare(a.issue.createdAt):subDisplay.ordering==='updated'?b.issue.updatedAt.localeCompare(a.issue.updatedAt):a.issue.priority-b.issue.priority||a.issue.sortOrder-b.issue.sortOrder)*(subDisplay.direction==='asc'?1:-1)), [issue,data.issues,subDisplay])

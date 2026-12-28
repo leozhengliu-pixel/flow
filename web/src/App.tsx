@@ -406,7 +406,7 @@ import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { discardLocalIssueHistory, loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
-import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
+import { titleRecoveryOnSave, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
@@ -439,7 +439,7 @@ import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
 import { CycleProgressContext, usePreviewCycleProgress } from '@/components/cycles/use-cycle-issue-progress'
-import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
 import { canEditInitiatives, setViewerCanEditInitiatives } from '@/lib/initiative-permission'
@@ -822,22 +822,29 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
   const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, check?: { valid: () => boolean; expected: Map<string, Issue>; deadline: Promise<never> }) => watchIssues(async removed => {
-    const viewerId = dataRef.current?.viewer.id;
+    const viewerId = dataRef.current?.viewer.id, generation = accessHead.current;
+    const stale = () => checkChoice && (generation !== accessHead.current || reconcile?.aborted);
     for (let start = 0; start < ids.length; start += 500) {
-      const chunk = ids.slice(start, start + 500).filter(id => !removed.has(id));
+      let chunk = ids.slice(start, start + 500).filter(id => !removed.has(id) && (!check || check.expected.has(id)));
       if (!chunk.length) continue;
-      const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      const read = () => {
+        if (stale()) throw new DOMException("Access changed", "AbortError");
+        return listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      };
       const page = check && reconcile ? await Promise.race([singleReadAttempt(reconcile, read), check.deadline]).catch(error => {
         if (readRefused(error)) return { items: [], hasMore: false };
         throw error;
       }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
-      if (check && !check.valid()) return;
+      if (stale() || (check && !check.valid())) return;
+      if (check) chunk = chunk.filter(id => check.expected.has(id));
+      if (!chunk.length) continue;
       page.items = page.items.filter(row => !removed.has(row.id) && chunk.includes(row.id));
       if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !removed.has(id) && !selectionVersions.has(id));
         if (check) for (const id of removedIssueIds) check.expected.delete(id);
-        if (!check || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (check) for (const [id, version] of selectionVersions) if (!(version >= (check.expected.get(id)?.version ?? Infinity))) selectionVersions.delete(id);
+        window.dispatchEvent(new CustomEvent(check && !removedIssueIds.length ? ISSUE_SELECTION_VERSIONS : ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
       }
       if (check) {
         page.items = page.items.filter(row => row.version >= (check.expected.get(row.id)?.version ?? Infinity));
@@ -845,7 +852,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (!page.items.length) continue;
       }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
-        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
+        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project, ...(check && row.isSummary && { needsTitleCheck: true }) })) : page.items) }) : mergeScopedIssues(current, page.items)
         : current);
     }
   }), [watchIssues]);
@@ -2713,7 +2720,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (data.issueCollectionPaged || event.payload?.removedIssueIds?.length) {
         const changed = action.kind === 'refetch' ? action.issueIds : action.kind === 'resync' && event.type === 'issue.updated' && event.aggregateId ? [event.aggregateId] : [];
         const issueIds = Array.isArray(event.payload?.removedIssueIds) ? changed.concat(event.payload.removedIssueIds) : changed;
-        if (issueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds, removedIssueIds: event.payload?.removedIssueIds } satisfies IssueQueryInvalidation }));
+        if (issueIds.length || event.type === 'trash.restored') window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds, removedIssueIds: event.payload?.removedIssueIds } satisfies IssueQueryInvalidation }));
       }
       if (action.kind === 'entity') {
         // Documents, projects, initiatives and team renames apply from the viewer's projected payload (realtime-entity-sync).
@@ -2865,7 +2872,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return merged;
       });
       if(deletedWorkflowState)window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey:workspace}}));
-      if(visible && checkedIds.some(id=>!visible.has(id))) window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey:workspace,force:true}}));
+      const removedIssueIds = visible && checkedIds.filter(id => !visible.has(id));
+      if (removedIssueIds?.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, force: true, removedIssueIds: applies(dataRef.current) ? removedIssueIds : undefined } }));
       if(checkVisibility && selectedIssue && visible?.has(selectedIssue.id)) {
         const refreshed=await fetchIssueRecord(selectedIssue.id,undefined,workspace);
         setData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId?{...current,issues:mergeIssueRecords(current.issues,[refreshed])}:current);
@@ -2918,6 +2926,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const valid = () => !session.aborted && generation === accessHead.current && sameWorkspace(dataRef.current) &&
       sessionViewerRef.current === current.viewer.id && dataRef.current.sync?.authzEpoch === epoch;
     const ids = [...expected.keys()];
+    choices.checks.add(expected);
     const done = watchIssues(async removed => {
       const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal]);
       const deadline = abortableDelay(10_000, signal).then(() => { timer.abort(); throw signal.reason; });
@@ -2931,6 +2940,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           if (attempt < 2) await waitToRetry(signal, attempt, failure);
         }
       } finally {
+        choices.checks.delete(expected);
         timer.abort();
         if (fallback && valid()) for (const row of expected.values()) if (!removed.has(row.id)) fallback(row);
       }
@@ -3459,7 +3469,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const { finish: finishChoice, settle, checking } = choices.begin(ids, input, mutationId);
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
-      rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
+      rows.forEach(row => { noteIssueReply(row, data, choices.checks); confirmedIssueChoices.add(row); });
       const visible = rows.filter(row => !removed.has(row.id));
       if (active()) visible.forEach(row => choices.confirmed.delete(row.id));
       const check = active() && applyIssueReplies(visible, false, row => {
@@ -3552,7 +3562,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         };
         const acknowledged = watchIssues(() => durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
-            if (data) noteIssueReply(confirmation.issue, data);
+            if (data) noteIssueReply(confirmation.issue, data, choices.checks);
             apply(confirmation.issue);
             return confirmation.issue;
           }
@@ -3603,9 +3613,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     if (optimistic !== current) applyCurrentIssue(optimistic);
     try {
+      const clearRecovery = data && input.title !== undefined ? titleRecoveryOnSave(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id), input.title) : undefined;
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
-      if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
-      if (data) noteIssueReply(updated, data);
+      clearRecovery?.();
+      if (data) noteIssueReply(updated, data, choices.checks);
       burst.settled = updated;
       if (finish()) applyCurrentIssue(updated);
       return updated;
@@ -5340,7 +5351,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     });
-    if (data) for (const issue of issues) noteIssueReply(issue, data);
+    if (data) for (const issue of issues) noteIssueReply(issue, data, choices.checks);
     const visible = issues.filter(row => !removed.has(row.id));
     applyIssueReplies(visible);
     return visible;
@@ -9251,8 +9262,14 @@ function IssueDetails(props: IssueDetailsProps) {
   const data: BootstrapData = historyUnverified ? { ...snapshot, comments: {}, activities: {}, issueHistoryCursors: {} } : snapshot;
   const issueId = issue.id;
   const workspaceKey = data.workspace.urlKey;
+  const removed = useRef(false);
+  const update = useStableCallback((input: IssueUpdateInput) => removed.current ? Promise.reject(new ApiError("Issue removed", 404)) : props.onUpdate(input));
   useEffect(() => {
-    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose("removed"); };
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => {
+      if (detail?.workspaceKey !== workspaceKey || (detail.issueId && !detail.eventId) || !detail.removedIssueIds?.includes(issueId)) return;
+      removed.current = true;
+      props.onClose("removed");
+    };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
   }, [issueId, workspaceKey, props]);
@@ -9270,6 +9287,7 @@ function IssueDetails(props: IssueDetailsProps) {
   return (
     <DetailPane
       {...detailProps}
+      onUpdate={update}
       data={data}
       issue={issue}
       onNavigateIssue={onNavigateIssue}

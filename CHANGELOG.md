@@ -28,7 +28,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
 - Filtered lists and boards share a date cutoff for rows and totals. They refresh in place at local midnight and keep your page when you return to the tab.
 - Escape closes the innermost issue filter menu and keeps the focused category available.
-- A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
@@ -38,6 +37,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project names stay required and initiative summaries can be cleared.
 - The initiative view shortcut waits for text composition to finish.
 - Initiative view edits keep your description and use the latest untouched fields.
+- Saving an initiative view leaves a later edit open, even if you reopen the same view.
 - Issue titles keep your selection while you edit and show teammates’ renames when you leave an untouched title.
 - Team settings keep your name and description edits through refreshes, including the reload after a rename. Clearing a description while it saves keeps it empty.
 - Project and initiative names, summaries and descriptions keep your edits through refreshes and retry refused saves on the next blur. Milestone descriptions do too. Milestone names keep your typing until you save or cancel.
@@ -2400,6 +2400,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Restoring an issue from trash refreshes the open issue list.
 - Reopening a removed issue checks the current record and history, including after an edit finishes.
 - Switching issue previews keeps the most recently typed title when earlier saves finish.
 - Clicking a label during a visibility check applies the choice shown in the menu to every selected issue.
@@ -2410,12 +2411,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The cycle editor keeps your capacity, weekday and date edits during a refresh and updates untouched fields.
 - The Start cycle confirmation closes if the cycle can no longer start today.
 - Open cycle date filters refresh their issue counts when the page updates, including across midnight.
+- Saving a title keeps a different draft saved in another tab while the request was pending.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.
 - Assigned Insights shows saved labels immediately, so the next click reverses the change.
 - After a label save times out, Flow checks which changes were saved and keeps newer failed edits selected for retry.
-- After an access change, Flow checks edited issues outside the workspace cache before showing the saved values.
+- After an access change, Flow checks edited issues outside the workspace cache before using their records. Pending labels appear immediately, and saved labels can stay visible if the check cannot finish.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.
