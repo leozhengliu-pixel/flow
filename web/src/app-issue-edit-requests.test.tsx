@@ -2419,6 +2419,35 @@ const firstTitleKey = titleRecoveryKey(viewer.id, 'workspace-1', 'issue-1')
 const titleField = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
 const typeTitle = (title: string) => act(() => { titleField().focus(); titleField().editor.commands.setContent(title) })
 
+it.each(['deleted', 'batch', 'summary'])('keeps a paused title local on removal (%s)', async mode => {
+  const titleSave = vi.fn(async () => Response.json({}, { status: 404 }))
+  let first!: Issue
+  const { send, probe, reads } = await openPage(previewList, {
+    preview: true, titleSave, recordLabels: mode === 'summary' ? [] : undefined,
+    setupLabels(rows) { first = rows[0] },
+  })
+  await openPreview(1)
+  typeTitle('New title')
+  await advance(100)
+  probe.deletedId = first.id
+  if (mode === 'batch') send('issue.batch_updated', { issueIds: [first.id], removedIssueIds: [first.id] })
+  else send('issue.deleted', { deleted: true }, first.id)
+  await advance(1000)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+  expect.soft(titleSave).not.toHaveBeenCalled()
+  const history = pending<void>()
+  probe.holdHistory = history.promise
+  Object.assign(first, { version: 4, title: 'Restored' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(1000)
+  expect.soft(reads('/api/issue-records/TST-1')).toBe(1)
+  expect.soft(titleField()).toHaveTextContent('Restored')
+  history.resolve()
+  await advance(1000)
+  expect(readTitleRecovery(firstTitleKey)).toBe('New title')
+  expect(titleSave).not.toHaveBeenCalled()
+})
+
 it.each([409, 500])('keeps a queued title after an earlier recovery clears (%i)', async status => {
   keepTitleRecovery(firstTitleKey, 'Earlier')
   const one = pending<Response>(), third = pending<Response>()

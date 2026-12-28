@@ -9248,8 +9248,13 @@ function IssueDetails(props: IssueDetailsProps) {
   const data: BootstrapData = historyUnverified ? { ...snapshot, comments: {}, activities: {}, issueHistoryCursors: {} } : snapshot;
   const issueId = issue.id;
   const workspaceKey = data.workspace.urlKey;
+  const removed = useRef(false);
   useEffect(() => {
-    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose("removed"); };
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => {
+      if (detail?.workspaceKey !== workspaceKey || (detail.issueId && !detail.eventId) || !detail.removedIssueIds?.includes(issueId)) return;
+      removed.current = true;
+      props.onClose("removed");
+    };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
   }, [issueId, workspaceKey, props]);
@@ -9267,6 +9272,7 @@ function IssueDetails(props: IssueDetailsProps) {
   return (
     <DetailPane
       {...detailProps}
+      onUpdate={input => removed.current ? Promise.reject(new ApiError("Issue removed", 404)) : props.onUpdate(input)}
       data={data}
       issue={issue}
       onNavigateIssue={onNavigateIssue}
