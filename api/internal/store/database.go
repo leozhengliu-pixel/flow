@@ -233,6 +233,8 @@ type sqlTx struct {
 	journalToken           string
 	batchIssueJournal      bool
 	batchImportJournal     bool
+	indexRollover          func()
+	releaseRollover        func()
 	rolloverActivities     map[string]string
 	rolloverStored         map[contentRecordKey]bool
 	importPacket           int

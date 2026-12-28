@@ -706,12 +706,15 @@ func issueContentPage(ctx context.Context, enabled bool) (*issueContentBatch, fu
 func (b *issueContentBatch) writeRow(ctx context.Context, tx *sqlTx, release func(), write func() error) error {
 	writes := tx.metadataWrites
 	err := write()
-	if b != nil && b.limit > 1 && tx.metadataWrites == writes && errors.Is(err, ErrMetadataWorkBudget) {
+	if (b != nil && b.limit > 1 || tx.releaseRollover != nil) && tx.metadataWrites == writes && errors.Is(err, ErrMetadataWorkBudget) {
 		if err := b.flush(ctx, tx); err != nil {
 			return err
 		}
 		release()
-		b.limit = 1
+		tx.dropRolloverActivities()
+		if b != nil {
+			b.limit = 1
+		}
 		return write()
 	}
 	return err
@@ -778,19 +781,33 @@ func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind s
 
 var plainContentKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,191}$`)
 
-// Cycle links use the activity ID alone. Check both images across all chunks.
+// Reuse locked issue history immediately, but leave all room for issue writes
+// until activity sync starts.
 func (tx *sqlTx) prepareRolloverActivities(ctx context.Context, s *SQLiteStore, before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) func() {
-	tx.rolloverActivities = map[string]string{}
+	tx.indexRollover = func() { tx.indexRolloverActivities(ctx, s, before, after, loaded) }
+	return tx.dropRolloverActivities
+}
+
+func (tx *sqlTx) dropRolloverActivities() {
+	tx.indexRollover, tx.rolloverActivities, tx.rolloverStored = nil, nil, nil
+	if tx.releaseRollover != nil {
+		tx.releaseRollover()
+		tx.releaseRollover = nil
+	}
+}
+
+// Cycle links use the activity ID alone. Check both images across all chunks.
+func (tx *sqlTx) indexRolloverActivities(ctx context.Context, s *SQLiteStore, before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) {
 	work := 1024 * (1 + len(loaded))
 	images := []map[string][]domain.ActivityEvent{before, after}
 	for _, image := range images {
 		for issue, history := range image {
 			if _, ok := loaded[issue]; tx.dialect == "mysql" && (!ok || !plainContentKey.MatchString(issue)) {
-				return func() {}
+				return
 			}
 			for _, event := range history {
 				if tx.dialect == "mysql" && !plainContentKey.MatchString(event.ID) {
-					return func() {}
+					return
 				}
 				work += 320 + 8*len(event.ID)
 			}
@@ -798,8 +815,10 @@ func (tx *sqlTx) prepareRolloverActivities(ctx context.Context, s *SQLiteStore, 
 	}
 	_, release, err := s.tryMetadataWork(ctx, work, true)
 	if err != nil {
-		return func() {}
+		return
 	}
+	tx.releaseRollover = release
+	tx.rolloverActivities = map[string]string{}
 	fold := func(id string) string { return strings.ToUpper(strings.ToLower(strings.TrimSpace(StripNUL(id)))) }
 	issues, ids := map[string]int{}, map[string]int{}
 	for issue := range loaded {
@@ -827,7 +846,9 @@ func (tx *sqlTx) prepareRolloverActivities(ctx context.Context, s *SQLiteStore, 
 			tx.rolloverActivities[issue] = event.ID
 		}
 	}
-	return release
+	if len(tx.rolloverActivities) == 0 {
+		tx.dropRolloverActivities()
+	}
 }
 
 // Check the whole kind before queuing any rows. Cycle links use the activity
