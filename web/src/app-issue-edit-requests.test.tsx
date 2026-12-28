@@ -155,6 +155,7 @@ type Probe = {
   previewCycles?: boolean
   holdClosed?: Promise<number>
   singles?: string[]
+  batchReply?: Promise<Response>
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
 function RouterBack() {
   const navigate = useNavigate()
@@ -358,6 +359,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       days: [], breakdown: { assignees: [], labels: [], projects: [] } })
     if (path === records + '/batch' && probe.batches) {
       const body: Batch = JSON.parse(String(init.body))
+      if (probe.batchReply) { probe.batches.push(body); return probe.batchReply }
       if (!probe.batches.length) issue = { ...issue, priority: 4, priorityLabel: 'Low', version: 2 }
       probe.batches.push(body)
       const selected = [issue, ...rest].filter(row => body.issueIds.includes(row.id))
@@ -1885,6 +1887,62 @@ async function pickOption(name: string) {
   await advance(200)
 }
 
+it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const held = (id: string) => stores.mock.lastCall?.[0]?.issues.find(row => row.id === id)
+  const gate = pending<Response>()
+  const edit = vi.fn(() => gate.promise)
+  const batches: Batch[] = []
+  const rows: Issue[] = []
+  const bulk = kind === 'bulk'
+  const { probe, unshare, data } = await openPage(previewList, {
+    preview: true, edit, batches, batchReply: gate.promise,
+    setupLabels(issues, workspace) {
+      rows.push(...issues)
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      issues[0].labels = [workspace.labels[1]]
+      workspace.issues = issues.slice(0, 2)
+    },
+  })
+  if (bulk) {
+    for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    await pickOption('Change priority')
+    await pickOption('Medium')
+  } else if (kind === 'status' || kind === 'chip') {
+    fireEvent.click(issueRow().querySelector(kind === 'status' ? '[data-property="status"]' : '[data-property="labels"]')!)
+    await pickOption(kind === 'status' ? 'Todo' : 'Alpha')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  } else {
+    await openPreview(1)
+    if (kind === 'title') {
+      const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+      act(() => { field.focus(); field.editor.commands.setContent('Edited') })
+      await advance(700)
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'Add labels' }))
+      await pickOption('Alpha')
+    }
+  }
+  expect(bulk ? batches : edit.mock.calls).toHaveLength(1)
+  const removed = rows[bulk ? 1 : 0].id
+  expect(held(removed)).toBeDefined()
+  probe.deletedId = removed
+  probe.visible = bulk
+  data.issues = []
+  unshare()
+  await advance(2000)
+  expect(probe.visibilityChecks).toBeGreaterThan(0)
+  expect(held(removed)).toBeUndefined()
+  const replies = rows.slice(0, 2).map(row => ({ ...row, version: 2, title: 'Edited', labels: data.labels, priority: 3 }))
+  gate.resolve(Response.json(bulk ? replies : replies[0]))
+  await advance(1000)
+  expect(held(removed)?.id).toBeUndefined()
+  if (bulk) expect(held(rows[0].id)?.version).toBe(2)
+  await openPreview(bulk ? 1 : 2)
+  expect(held(removed)?.id).toBeUndefined()
+})
+
 it('keeps a late issue edit out of a paged list after switching workspaces', async () => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   let release!: (response: Response) => void
@@ -1972,6 +2030,26 @@ it.each(['drag', 'reload'] as const)('removes the preceding queued label on a se
   expect(writes.filter(w => w.input.removedLabelIds).map(w => w.input)).toEqual([{ removedLabelIds: ['Berry'] }])
   expect(rows[0].labels.map(l => l.id)).toEqual(['Cherry'])
   expect(card(1).closest('[data-board-column]')).toHaveAttribute('aria-label', expect.stringContaining('No label'))
+})
+
+it('retries a refused Cycle board label from the same picker', async () => {
+  let row!: Issue
+  const edit = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 403 }))
+  await openPage({ ...previewList, page: 'cycle' }, {
+    edit, setupLabels(issues, data) {
+      row = issues[0]
+      data.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      row.labels = data.labels
+    },
+  })
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(document.querySelector('[data-board-card] [data-property="labels"]')!)
+  await pickOption('Alpha')
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not update selected issue labels')
+  edit.mockResolvedValueOnce(Response.json({ ...row, labels: row.labels.slice(1), version: 2 }))
+  await pickOption('Alpha')
+  expect(edit.mock.calls.map(([, input]) => input)).toEqual(Array(2).fill({ removedLabelIds: ['Alpha'] }))
+  expect(screen.getByRole('option', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'false')
 })
 
 it('keeps a confirmed label visible after a status rollback', async () => {

@@ -463,12 +463,26 @@ const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane')
 
 type SettingsAnswers = { user: number; workspace: number; name: number };
 
-type WorkspaceDataState = { data: BootstrapData | null; deletedLabels: Map<string, Set<string>> };
-type WorkspaceDataUpdate = SetStateAction<BootstrapData | null> | { workspaceId: string; deletedLabelIds: string[] };
+type WorkspaceDataState = { access: number; data: BootstrapData | null; deletedLabels: Map<string, Set<string>> };
+type WorkspaceDataUpdate = SetStateAction<BootstrapData | null> | 'accessChanged' |
+  { workspaceId: string; viewerId: string; access: number; epoch?: string; replies: Issue[]; counts: boolean } |
+  { workspaceId: string; deletedLabelIds: string[] };
 
 function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceDataUpdate): WorkspaceDataState {
   let { data, deletedLabels } = current;
-  if (update && typeof update === 'object' && 'deletedLabelIds' in update) {
+  if (update === 'accessChanged') return { ...current, access: current.access + 1 };
+  if (update && typeof update === 'object' && 'replies' in update) {
+    if (!data || data.workspace.id !== update.workspaceId || data.viewer.id !== update.viewerId) return current;
+    let rows = update.replies;
+    if (data.issueCollectionPaged && (current.access !== update.access || data.sync?.authzEpoch !== update.epoch)) {
+      // Only refresh rows still held after the visibility check.
+      const held = new Set(data.issues.map(issue => issue.id));
+      rows = rows.filter(row => held.has(row.id));
+      if (!rows.length) return current;
+    }
+    data = data.issueCollectionPaged ? { ...data, issues: mergeIssueRecords(data.issues, rows) } : mergeRefreshedIssues(data, rows);
+    if (update.counts && data.issueCollectionPaged) data = deriveResourceCounts(data);
+  } else if (update && typeof update === 'object' && 'deletedLabelIds' in update) {
     const previous = deletedLabels.get(update.workspaceId);
     if (update.deletedLabelIds.every(id => previous?.has(id))) return current;
     deletedLabels = new Map(deletedLabels);
@@ -483,7 +497,7 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
   }
   const deleted = data && deletedLabels.get(data.workspace.id);
   if (data && deleted) data = stripDeletedWorkspaceLabels(data, deleted);
-  return data === current.data && deletedLabels === current.deletedLabels ? current : { data, deletedLabels };
+  return data === current.data && deletedLabels === current.deletedLabels ? current : { data, deletedLabels, access: current.access };
 }
 
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
@@ -512,7 +526,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
     [bootstrapError, setError] = useState<boolean | { projectRequestKey: string } | "unavailable">(false);
   const error = bootstrapError === true || bootstrapError === "unavailable";
-  const [{ data: baseData, deletedLabels }, dispatchData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map() }));
+  const [{ data: baseData, deletedLabels, access }, dispatchData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map(), access: 0 }));
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
   const [pendingEdits, setPendingEdits] = useState<LocalOutboxView>();
   const pendingScope = pendingEdits?.scope;
@@ -2111,7 +2125,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       issueContextKey.current = key;
       if(initialIssueRef.current?.key===key)initialIssueRef.current=null;
       setInitialIssue(current=>current?.key===key?null:current);
-      if (error instanceof ApiError && [403,404].includes(error.status)) dispatchData(current=>current?.workspace.urlKey===detailWorkspaceKey && syncScopeMatches(current, syncClient)?{...current,issues:current.issues.filter(issue=>issue.identifier.toUpperCase()!==recordIdentifier.toUpperCase())}:current);
+      if (error instanceof ApiError && [403,404].includes(error.status)) {
+        dispatchData('accessChanged');
+        dispatchData(current=>current?.workspace.urlKey===detailWorkspaceKey && syncScopeMatches(current, syncClient)?{...current,issues:current.issues.filter(issue=>issue.identifier.toUpperCase()!==recordIdentifier.toUpperCase())}:current);
+      }
       toast.error('Could not load issue', { description: error.message });
     } })
       .finally(() => { if (!signal.aborted) setIssueContextLoading(false); });
@@ -2430,15 +2447,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
   const journalRealtime = Boolean(syncClient) && resourceWindowCursor === undefined;
   useEffect(() => {
-    const removeLabels = (event: Event) => {
+    const invalidateIssues = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       const current = dataRef.current;
+      if (detail?.force && current?.workspace.urlKey === detail.workspaceKey) dispatchData('accessChanged');
       if (!detail?.labelIds?.length || !current || current.workspace.urlKey !== detail.workspaceKey) return;
       clearNavigationCache(current.viewer.id, detail.workspaceKey);
       dispatchData({ workspaceId: current.workspace.id, deletedLabelIds: detail.labelIds });
     };
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
-    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
   }, []);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
@@ -2809,12 +2827,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
-  // An answer that arrives after a workspace or account switch belongs to neither list.
-  const replaceIssue = (issue: Issue) => setData(current => !current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id
-    ? current
-    : current.issueCollectionPaged
-      ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, [issue]) })
-      : mergeRefreshedIssues(current, [issue]));
+  const applyIssueReplies = (replies: Issue[], counts = false) => {
+    if (data) dispatchData({ workspaceId: data.workspace.id, viewerId: data.viewer.id, access, epoch: data.sync?.authzEpoch, replies, counts });
+  };
+  const replaceIssue = (issue: Issue) => applyIssueReplies([issue], true);
   const updateIssueAttachments = (issueId: string, update: (attachments: Issue['attachments']) => Issue['attachments']) =>
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, issues: current.issues.map(issue => issue.id === issueId ? { ...issue, attachments: update(issue.attachments ?? []) } : issue) }
@@ -3341,8 +3357,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
-      if (active()) setData(current => current?.issueCollectionPaged
-        ? { ...current, issues: mergeIssueRecords(current.issues, rows) } : current && mergeRefreshedIssues(current, rows));
+      if (active()) applyIssueReplies(rows);
       settle(rows.map(row => row.id).filter(id => pending.delete(id)));
     };
     let failure: unknown;
@@ -3350,7 +3365,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       failure = error;
       const unconfirmed = uncertainIssueWrite(error);
       const timeout = error instanceof DOMException && error.name === "TimeoutError";
-      if (unconfirmed || (subscriberEdit && timeout)) keys.forEach(id => verify.add(id));
+      if (unconfirmed || timeout) keys.forEach(id => verify.add(id));
       if (unconfirmed || timeout || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
@@ -5194,19 +5209,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const selection = new Set(ids);
     const pending = visibleEdits?.some(edit => selection.has(edit.issueId)) || (localRealtimeScope && hasPendingIssueEdit(localRealtimeScope, selection));
     const versions = pending ? undefined : Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
-    const apply = (issues: Issue[]) => setData(current => current?.issueCollectionPaged
-      ? { ...current, issues: mergeIssueRecords(current.issues, issues) } : current && mergeRefreshedIssues(current, issues));
     const issues = await batchUpdateIssues(ids, input, data?.workspace.urlKey, versions).catch(error => {
       if (!sameWorkspace(dataRef.current)) throw error;
       const conflict = error instanceof ApiError && error.status === 409 && error.code === "VERSION_CONFLICT";
-      if (conflict && Array.isArray(error.current)) apply(error.current);
+      if (conflict && Array.isArray(error.current)) applyIssueReplies(error.current);
       toast.error(translateTitle(conflict ? "Issue changed in another session" : message), {
         description: conflict ? translateTitle("Review the selected issues and try again.") : error instanceof Error ? translateTitle(error.message) : undefined,
       });
       throw error;
     });
     if (data) for (const issue of issues) noteIssueReply(issue, data);
-    apply(issues);
+    applyIssueReplies(issues);
     return issues;
   };
   const deleteIssuesFromPage = async (ids: string[], selectedVersions?: Record<string, number>, message = "Could not delete issues") => {

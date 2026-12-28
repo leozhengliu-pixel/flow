@@ -2367,6 +2367,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
+- After removing the last label, Escape returns keyboard focus to the issue row or board card.
+- Release Issues keeps the saved labels visible while the release refreshes.
+- Assigned Insights shows saved labels immediately, so the next click reverses the change.
+- After a label save times out, the selection keeps only issues whose changes could not be confirmed.
+- Issue edits that finish after an access change update only issues still in the workspace cache.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.

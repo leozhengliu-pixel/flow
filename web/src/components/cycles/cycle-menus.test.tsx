@@ -27,6 +27,20 @@ async function openEditor(user: ReturnType<typeof userEvent.setup>, cycle: Cycle
   return screen.findByRole('dialog')
 }
 
+it('keeps the cycle name available to retry a refused save', async () => {
+  const user = userEvent.setup()
+  const update = vi.fn().mockRejectedValueOnce(new Error('Cycle refused')).mockResolvedValue(undefined)
+  const dialog = await openEditor(user, mentionFixture().cycles[0], update)
+  const name = within(dialog).getByLabelText('Cycle name')
+  await user.clear(name)
+  await user.type(name, 'Next')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(name).toHaveValue('Next')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(update.mock.calls.map(([input]) => input.name)).toEqual(['Next', 'Next'])
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+})
+
 describe('cycle edit dialog mentions', () => {
   it('saves a cycle description that mentions a document and a pasted Flow URL', async () => {
     const user = userEvent.setup()

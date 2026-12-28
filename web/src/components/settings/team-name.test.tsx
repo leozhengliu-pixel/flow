@@ -1,11 +1,31 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { toast } from '@/lib/toast'
 import { updateTeam } from '@/lib/api'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateTeam: vi.fn().mockResolvedValue(undefined) }))
+
+it('reports a refused team name and saves the next edit', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  onTestFinished(() => { error.mockRestore(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+  vi.mocked(updateTeam).mockClear().mockRejectedValueOnce(new Error('Team refused'))
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const reload = vi.fn()
+  render(<MentionShell data={data}><TeamWorkflowSettings data={data} team={data.teams[0]} section="general" onReload={reload} onNavigate={vi.fn()}/></MentionShell>)
+  const input = screen.getByLabelText('Name')
+  for (const value of ['First', 'Second']) {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    await act(async () => input.blur())
+  }
+  expect(error).toHaveBeenCalledExactlyOnceWith('Team refused')
+  expect(vi.mocked(updateTeam).mock.calls.map(([, , input]) => input.name)).toEqual(['First', 'Second'])
+  expect(reload).toHaveBeenCalledOnce()
+})
 
 it('keeps team name edits on Enter and Escape until blur or a team switch', ({ onTestFinished }) => {
   stubEditorEnvironment()

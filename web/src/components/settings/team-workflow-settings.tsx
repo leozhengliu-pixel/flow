@@ -819,7 +819,10 @@ function GeneralSettings({
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
   const name = useBlurText(team.name, next => {
-    void updateTeam(data.workspace.urlKey, team.id, { name: next }).then(() => refreshAfterConfirmedWrite(onReload));
+    void updateTeam(data.workspace.urlKey, team.id, { name: next }).then(
+      () => refreshAfterConfirmedWrite(onReload),
+      error => toast.error(message(error)),
+    );
   });
   const [identifier, setIdentifier] = useState(team.key);
   const [icon, setIcon] = useState(team.icon || "Team");

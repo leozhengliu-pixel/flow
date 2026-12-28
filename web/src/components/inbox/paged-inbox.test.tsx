@@ -245,6 +245,10 @@ describe('paged inbox', () => {
     expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ id: issue.id }), false)
     act(() => { choice.settle([issue.id], true); choice.finish() })
     expect(subscribe()).toBeVisible()
+    change.mockRejectedValueOnce(new Error('Subscription refused'))
+    await userEvent.click(subscribe())
+    await userEvent.click(subscribe())
+    expect(change.mock.calls.slice(2)).toEqual(Array(2).fill([expect.objectContaining({ id: issue.id }), true]))
   })
 
   it('opening an issue notification loads that issue’s full record into the app', async () => {

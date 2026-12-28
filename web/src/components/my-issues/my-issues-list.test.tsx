@@ -285,11 +285,12 @@ describe('MyIssuesList label preview', () => {
     const change = vi.fn((_: typeof row, property: string, id: string | string[]) => {
       store.begin([row.id], labelChoice(String(id), property === 'labels'))
     })
+    const open = vi.fn()
     const props = { propertyOptions: explorerPropertyOptions(data), onPropertyChange: change }
     render(<I18nProvider><IssueChoices.Provider value={{ store, directory: data, write: vi.fn() }}>
-      {layout === 'list' ? <MyIssuesRow issue={row} {...props}/> :
+      {layout === 'list' ? <MyIssuesRow issue={row} {...props} onOpen={open}/> :
         <IssueBoard {...props} groups={[{ id: 'one', label: 'One', issues: [row] }]} properties={new Set(['labels'])}
-          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>}
+          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={open} onSelectIssue={vi.fn()}/>}
     </IssueChoices.Provider></I18nProvider>)
     const user = userEvent.setup()
     await user.click(screen.getByText('Bug'))
@@ -306,6 +307,14 @@ describe('MyIssuesList label preview', () => {
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     expect(screen.getByText('Bug')).toBeVisible()
+    await user.click(screen.getByText('Bug'))
+    await screen.findByRole('listbox')
+    await user.keyboard('Bug{Enter}')
+    expect(option()).toHaveAttribute('aria-checked', 'false')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('link', { name: new RegExp(issue.identifier) })).toHaveFocus())
+    await user.keyboard(' ')
+    expect(open).toHaveBeenCalledOnce()
   })
 
   it.each(['chip', 'context menu'])('sends the clicked ID from the %s and limits choices to the row team', async source => {

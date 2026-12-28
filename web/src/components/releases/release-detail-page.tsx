@@ -144,7 +144,15 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
     })()
     return () => { cancelled = true; controller.abort() }
   }, [key, data.issueCollectionRevision, release.id, t])
-  return { issues: loaded, loading }
+  const issues = useMemo(() => {
+    if (!loaded.length) return loaded
+    const current = new Map(data.issues.map(issue => [issue.id, issue]))
+    return loaded.map(row => {
+      const saved = current.get(row.id)
+      return saved && saved.version > (row.version ?? 0) ? saved : row
+    })
+  }, [loaded, data.issues])
+  return { issues, loading }
 }
 
 function ReleaseIssuesTab({ data, release, pipeline, state, filters, setFilters, issueOptions, display, onAddIssues, onAddFilter, onNavigate, onReload }: { data: BootstrapData; release: Release; pipeline: ReleasePipeline; state: IssuesState; filters: MyIssuesAppliedFilter[]; setFilters: (update: (current: MyIssuesAppliedFilter[]) => MyIssuesAppliedFilter[]) => void; issueOptions: ReturnType<typeof explorerPropertyOptions>; display: MyIssuesDisplayOptions; onAddIssues: () => void; onAddFilter: () => void; onNavigate: (path: string) => void; onReload: () => Promise<void> }) {
