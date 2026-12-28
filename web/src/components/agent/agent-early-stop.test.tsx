@@ -34,7 +34,11 @@ function openStream(url: string, workspace: string | null, signal: AbortSignal) 
     const frame = JSON.stringify({ type: 'session.started', session, messageId })
     pipe.enqueue(new TextEncoder().encode(('data: ' + frame + '\n\n').repeat(duplicate ? 2 : 1)))
   })
-  return { response, signal, start, url, workspace, end: () => act(async () => { if (pipe.desiredSize) pipe.close() }) }
+  const complete = (session: AgentSession) => act(async () => {
+    pipe.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ type: 'session.completed', session }) + '\n\n'))
+    pipe.close()
+  })
+  return { response, signal, start, complete, url, workspace, end: () => act(async () => { if (pipe.desiredSize) pipe.close() }) }
 }
 
 beforeEach(() => {
@@ -200,6 +204,23 @@ it('keeps an edit and its Stop in their own chat after another chat is opened', 
   expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
   const next = await send('Beta')
   expect(next.url).toBe('/api/agent/sessions/other/messages/stream')
+})
+
+it('ends an accepted edit even when stopped from another chat', async () => {
+  const { rerender, view } = show('page', true)
+  await userEvent.click(button('Edit message'))
+  const edit = await send(' again')
+  await edit.start({ ...original, messages: [{ ...original.messages[0], content: 'Original question again' }] })
+  expect.soft(screen.queryByText('Editing message')).toBeNull()
+  rerender(view(true, 'other'))
+  await userEvent.click(button('Stop responding'))
+  const next = await send('Beta')
+  expect(next.url).toBe('/api/agent/sessions/other/messages/stream')
+  await next.start(other, 'second')
+  await next.complete(other)
+  rerender(view(true, 'q'))
+  expect.soft(screen.queryByText('Editing message')).toBeNull()
+  expect((await send('New question')).url).toBe('/api/agent/sessions/q/messages/stream')
 })
 
 it('ends the detached reader on sign-out', async () => {

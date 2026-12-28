@@ -355,6 +355,7 @@ export function AgentPage({
           setSessions((list) => [next, ...list.filter((item) => item.id !== next.id)]);
           if (event.type === "session.started") {
             started = true;
+            if (editingId && !retrying) setEditingId((id) => (id === editingId ? undefined : id));
             if (event.messageId) streamReplyRef.current = { id: next.id, messageId: event.messageId };
             // The stream carries the whole chat: no read is needed when it ends.
             setHydratedIds((ids) => (ids.has(next.id) ? ids : new Set(ids).add(next.id)));
@@ -397,10 +398,7 @@ export function AgentPage({
       else if (current) await streamAgentSessionMessage(current.id, message, onEvent, controller.signal, mentioned);
       else await streamNewAgentSession({ message, ...mentioned, location: "page" }, onEvent, controller.signal);
       coalescer.flush();
-      if (!retrying) {
-        if (!current) clearAgentDraft(agentDraftKey);
-        setEditingId((id) => (id === editingId ? undefined : id));
-      }
+      if (!current) clearAgentDraft(agentDraftKey);
     } catch (reason) {
       setPending(undefined);
       // When the server reported the failure it had already saved the question and its error row (shown with Retry),
