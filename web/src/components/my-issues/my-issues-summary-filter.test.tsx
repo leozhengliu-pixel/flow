@@ -163,6 +163,8 @@ it('projects only the changed My issues page record and defers menu counts', () 
   expect(options('dates')?.length).toBeGreaterThan(0)
   expect(counts).toHaveBeenCalledTimes(1)
   rerender(view({ ...data, states: [...data.states] }))
+  expect(reads).toBe(0)
+  rerender(view({ ...data, states: data.states.map(state => ({ ...state, name: `${state.name} renamed` })) }))
   expect(reads).toBeGreaterThan(0)
 })
 
