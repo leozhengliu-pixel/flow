@@ -1266,6 +1266,7 @@ dialect	./cmd/server	TestMilestoneSuspendedLead
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMovedDocumentsCost
+dialect	./cmd/server	TestMovedDocumentsStatements
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
@@ -3768,6 +3769,7 @@ dialect	./internal/store	TestMetadataWorkWaitingWriteGoesAheadOfReads
 dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
+dialect	./internal/store	TestMovedDocumentsDifferential
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
 dialect	./internal/store	TestMySQLAccountTriggerLockOrder

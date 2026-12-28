@@ -17,7 +17,7 @@ type issueMetadataFieldPlan struct {
 	inline bool
 }
 
-func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, workspace, field string, ids []string, inputs *issueHotInputs) error {
+func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, workspace, field string, ids []string, inputs *issueHotInputs, orders map[RecordKey]int) error {
 	lock := ""
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
@@ -27,13 +27,15 @@ func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, wor
 		length = "LENGTH(CAST(data AS BLOB))"
 	}
 	clause, args := bindList("record_key", ids)
-	rows, err := tx.QueryContext(ctx, `SELECT `+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,collection_order,`+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
+		var key string
+		var order int
 		var size int64
-		if err := rows.Scan(&size); err != nil {
+		if err := rows.Scan(&key, &order, &size); err != nil {
 			rows.Close()
 			return err
 		}
@@ -45,6 +47,7 @@ func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, wor
 			rows.Close()
 			return err
 		}
+		orders[RecordKey{field, key}] = order
 	}
 	err = rows.Err()
 	rows.Close()
@@ -202,6 +205,9 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	}
 	work := &issueProgressWork{inputs: inputs}
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
+	// The admission pages lock the physical rows through persistence.
+	// Only an exact key match supplies an order for the rebased change.
+	orders := make(map[RecordKey]int)
 	var splitKeys []RecordKey
 	inline := false
 	for _, plan := range plans {
@@ -219,7 +225,7 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 		// The legacy rebase reads canonical rows even for an inline field.
 		// Reserve a peer-enlarged preimage before the driver copies it.
 		for start := 0; start < len(ids); start += 500 {
-			if err := s.admitIssueMetadataRows(ctx, tx, workspace, plan.name, ids[start:min(start+500, len(ids))], inputs); err != nil {
+			if err := s.admitIssueMetadataRows(ctx, tx, workspace, plan.name, ids[start:min(start+500, len(ids))], inputs, orders); err != nil {
 				return nil, err
 			}
 		}
@@ -235,6 +241,9 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	changes, err := selectedIssueMetadataChanges(base, next, splitKeys)
 	if err != nil {
 		return nil, err
+	}
+	for i, change := range changes {
+		changes[i].order, changes[i].orderKnown = orders[RecordKey{change.field, change.key}]
 	}
 	// rebaseIssueMetadata already locked and merged these rows. Repeating
 	// rebase here would apply first-occurrence removal twice to inline data.

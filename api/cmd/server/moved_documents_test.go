@@ -216,3 +216,41 @@ func TestMovedDocumentsCost(t *testing.T) {
 		t.Logf("documents=%d n=7 request p50=%s document locks held p50 lower bound=%s", n, wall[3], held[3])
 	}
 }
+
+func TestMovedDocumentsStatements(t *testing.T) {
+	useProductionAggregateLookups(t)
+	f := seedMovedDocuments(t, false)
+	rec := movedDocumentRecorder(t)
+	grouped := f.db.driver != "sqlite"
+	if f.db.driver == "mysql" {
+		var packet int
+		if err := f.db.QueryRow("SELECT @@SESSION.max_allowed_packet").Scan(&packet); err != nil {
+			t.Fatal(err)
+		}
+		grouped = packet >= 4<<20
+	}
+	for index, n := range []int{5, 500, 1} {
+		stats, _, _ := measureMovedDocuments(t, f, rec, referenceIssue(index), "moved-team", n, true)
+		want := n
+		if grouped {
+			want = (n + 31) / 32
+		}
+		if stats.orders != 0 || stats.writes != want {
+			t.Errorf("%d documents: order reads=%d writes=%d, want 0 and %d", n, stats.orders, stats.writes, want)
+		}
+	}
+
+	// A stale move must stop before changing a document or its version.
+	r := f.request(t, http.MethodPatch, "/api/issue-records/"+referenceIssue(1), map[string]any{"teamId": f.data.Teams[0].ID, "expectedVersion": 99})
+	w := httptest.NewRecorder()
+	var writes atomic.Int64
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if len(args) > 1 && args[1] == "documents" && strings.HasPrefix(q, "INSERT INTO workspace_metadata_records(") {
+			writes.Add(1)
+		}
+	})
+	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+	if w.Code != http.StatusConflict || writes.Load() != 0 {
+		t.Fatalf("stale move: HTTP %d writes=%d", w.Code, writes.Load())
+	}
+}
