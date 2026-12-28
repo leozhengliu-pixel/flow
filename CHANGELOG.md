@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cycle charts and project history use the status type recorded when an issue entered that status.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.

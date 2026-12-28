@@ -17,7 +17,7 @@ import (
 // activity backwards from the snapshot:
 //   - cycle membership from "cycle" / "cycleBefore" (and "initialCycle" on
 //     issue.created),
-//   - workflow state from "stateBeforeId" / "stateBeforeType", falling back to
+//   - workflow state from the recorded entry type, then the exit type, falling back to
 //     startedAt / completedAt / canceledAt when an issue has no state history,
 //   - estimate from "estimateBefore".
 // A day's value is the state at the end of that day in the team timezone (or
@@ -112,9 +112,13 @@ func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, sta
 	slices.SortStableFunc(sorted, func(a, b domain.ActivityEvent) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	tracker := cycleGraphTracker{issue: issue, states: states, unestimated: unestimated}
 	for _, event := range sorted {
+		hasEntry := event.Metadata["stateId"] != "" && event.Metadata["stateType"] != ""
 		if event.Type == "issue.created" {
 			if value, ok := event.Metadata["initialCycle"]; ok {
 				tracker.initialCycle = value
+			}
+			if hasEntry {
+				tracker.stateEvents = append(tracker.stateEvents, event)
 			}
 			continue
 		}
@@ -124,7 +128,7 @@ func newCycleGraphTracker(issue domain.Issue, events []domain.ActivityEvent, sta
 		if _, ok := event.Metadata["cycle"]; ok {
 			tracker.cycleEvents = append(tracker.cycleEvents, event)
 		}
-		if event.Metadata["stateBeforeId"] != "" || event.Metadata["stateBeforeType"] != "" || event.Metadata["stateBefore"] != "" {
+		if hasEntry || event.Metadata["stateBeforeId"] != "" || event.Metadata["stateBeforeType"] != "" || event.Metadata["stateBefore"] != "" {
 			tracker.stateEvents = append(tracker.stateEvents, event)
 		}
 		if _, ok := event.Metadata["estimateBefore"]; ok {
@@ -186,15 +190,20 @@ func (t cycleGraphTracker) stateTypeAt(at time.Time) string {
 		}
 		return current
 	}
-	state := current
+	state, id := current, t.issue.State.ID
 	for index := len(t.stateEvents) - 1; index >= 0; index-- {
 		event := t.stateEvents[index]
 		if !event.CreatedAt.After(at) {
+			// As in IssueInsightIntervals, a later workflow edit does not retype the interval.
+			if entry := strings.TrimSpace(event.Metadata["stateType"]); entry != "" && id != "" && event.Metadata["stateId"] == id {
+				return entry
+			}
 			break
 		}
+		id = strings.TrimSpace(event.Metadata["stateBeforeId"])
 		if value := strings.TrimSpace(event.Metadata["stateBeforeType"]); value != "" {
 			state = value
-		} else if previous, ok := t.states[strings.TrimSpace(event.Metadata["stateBeforeId"])]; ok {
+		} else if previous, ok := t.states[id]; ok {
 			state = previous.Type
 		} else if name := strings.TrimSpace(event.Metadata["stateBefore"]); name != "" {
 			for _, candidate := range t.states {
