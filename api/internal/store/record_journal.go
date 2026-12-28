@@ -515,7 +515,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		var authz []string
 		var projects *labelCatalogBatch
 		first, end := 0, 0
-		if checkpoint != nil && tx.labelDeletionWorkspace != "" && !batchFullPages && tx.patchedProject == nil && tx.journalCatalogInputs == nil {
+		if checkpoint != nil && tx.labelCatalogWorkspace != "" && !batchFullPages && tx.patchedProject == nil && tx.journalCatalogInputs == nil {
 			first, end = tx.labelCatalogRange(batch)
 		}
 		for i := 0; i < len(batch); i++ {
@@ -977,7 +977,7 @@ func (tx *sqlTx) labelCatalogRange(page []recordJournalEntry) (int, int) {
 			continue
 		}
 		first = min(first, i)
-		if e.workspace != tx.labelDeletionWorkspace || e.source != "workspace_metadata_records" ||
+		if e.workspace != tx.labelCatalogWorkspace || e.source != "workspace_metadata_records" ||
 			!e.version.Valid || e.version.Int64 <= 0 || !e.deleted.Valid || e.deleted.Int64 != 0 ||
 			!issueKeyUsable(RecordKey{e.field, e.id}) || i > first && (i != end || e.id <= page[i-1].id) {
 			return 0, 0
@@ -997,7 +997,7 @@ func (b *labelCatalogBatch) flush(ctx context.Context, tx *sqlTx) error {
 		return nil
 	}
 	defer func() { *b = labelCatalogBatch{} }()
-	ws := tx.labelDeletionWorkspace
+	ws := tx.labelCatalogWorkspace
 	// Preserve the single-row bill. Each removed statement saves its fixed
 	// text and common bindings, less one comma between tuples or keys.
 	clearBytes := len(metadataCatalogRelationDelete+"record_key IN ()") + len(ws) + len("projects")

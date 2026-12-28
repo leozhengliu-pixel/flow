@@ -212,7 +212,7 @@ func checkLabelCatalogDeletion(t *testing.T, resource string, group bool) {
 }
 
 func TestLabelDeletionCatalogRange(t *testing.T) {
-	tx := &sqlTx{labelDeletionWorkspace: "ws"}
+	tx := &sqlTx{labelCatalogWorkspace: "ws"}
 	page := make([]recordJournalEntry, 14)
 	page[0].field, page[13].field = "labels", "savedViews"
 	for i := 1; i <= 12; i++ {
