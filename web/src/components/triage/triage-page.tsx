@@ -160,9 +160,9 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   }, [data, favorited, select, selected, selectedKey, team.id, visible])
 
   useEffect(() => {
-    if (!selected) return
+    if (!selected?.id) return
     document.querySelector(`[data-triage-row="${selected.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
-  }, [selected])
+  }, [selected?.id])
 
   const settle = useStableCallback((updated: Issue) => {
     setMenuAction(undefined)

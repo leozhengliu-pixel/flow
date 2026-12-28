@@ -81,6 +81,26 @@ describe('TriagePage', () => {
     } finally { menu.mockRestore() }
   })
 
+  it('scrolls on first appearance and selection changes, once per selected ID', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const data = setup([])
+    const first = triageIssue(1), second = triageIssue(2)
+    const select = vi.fn()
+    const page = (rows: Issue[], id = first.identifier) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={data.teams[0]} data={{ ...data, issues: rows }} selectedIdentifier={id} onSelectIssue={select}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(page([]))
+    expect(scroll).not.toHaveBeenCalled()
+    rerender(page([first, second]))
+    expect(scroll.mock.contexts).toEqual([screen.getAllByRole('listitem')[0]])
+    scroll.mockClear()
+    const edit = { ...first, description: 'Edited elsewhere', version: first.version + 1 }
+    rerender(page([edit, second]))
+    expect(scroll).not.toHaveBeenCalled()
+    rerender(page([edit, second], second.identifier))
+    expect(scroll.mock.contexts).toEqual([screen.getAllByRole('listitem')[1]])
+  })
+
   it('redraws only the new selection through a queue refresh and removal', () => {
     const draws = vi.spyOn(avatars, 'UserAvatar')
     const issues = Array.from({ length: 20 }, (_, i) => triageIssue(i + 1))
