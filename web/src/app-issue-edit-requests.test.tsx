@@ -407,7 +407,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, connected: (value: boolean) => act(() => stream.onStatus(value)), probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, connected: (value: boolean) => act(() => stream.onStatus(value)), probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -510,7 +510,7 @@ it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { p
   })
 
 it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
-  const { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk, unread, cursor, head } =
+  const { measure, shared, refresh, graph, actions, detail, journal, retainedList, disk, unread, cursor, head } =
     await openPage({ page, local, inbox })
   const assigned = !local && page === 'assigned'
   const byPriority = !local && page === 'list'
