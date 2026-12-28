@@ -103,9 +103,13 @@ export function resetPulseSessionChoices() {
 export async function changePulseSubscription(type: PulseSubscriptionType, id: string, subscribed: boolean): Promise<boolean> {
   const result = await setPulseSubscription(type, id, subscribed);
   const value = typeof result?.subscribed === "boolean" ? result.subscribed : subscribed;
+  confirmPulseChoice(type, id, value);
+  return value;
+}
+
+function confirmPulseChoice(type: PulseSubscriptionType, id: string, value: boolean) {
   sessionChoices.set(choiceKey(type, id), { value });
   window.dispatchEvent(new CustomEvent<PulseSubscriptionChange>(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, { detail: { type, id, subscribed: value } }));
-  return value;
 }
 
 /**
@@ -136,8 +140,14 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
   useEffect(() => {
     if (!refresh || !id) return;
     const controller = new AbortController();
+    const before = sessionChoices.get(key);
     fetchPulseSubscriptionState(type, id, controller.signal)
-      .then(state => { if (!controller.signal.aborted && typeof state?.subscribed === "boolean") setServer({ key, value: state.subscribed }); })
+      .then(state => {
+        if (controller.signal.aborted || typeof state?.subscribed !== "boolean") return;
+        setServer({ key, value: state.subscribed });
+        if (type === "project" && state.explicit && before === sessionChoices.get(key) && before?.value !== state.subscribed)
+          confirmPulseChoice(type, id, state.subscribed);
+      })
       .catch(() => undefined);
     return () => controller.abort();
   }, [fallback, id, key, refresh, type]);

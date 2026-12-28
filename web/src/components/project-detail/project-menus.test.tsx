@@ -239,10 +239,57 @@ describe('project header menu', () => {
   })
 
   function openBell(subscribed: boolean) {
-    const menu = (pulseSubscribed: boolean) => <I18nProvider><TooltipProvider><ProjectNotificationMenu open onOpenChange={vi.fn()} project={project} pulseSubscribed={pulseSubscribed} onSetEvents={vi.fn()} onUpdate={vi.fn()}/></TooltipProvider></I18nProvider>
+    const onSetEvents = vi.fn().mockResolvedValue(undefined)
+    const menu = (pulseSubscribed: boolean) => <I18nProvider><TooltipProvider><ProjectNotificationMenu open onOpenChange={vi.fn()} project={project} pulseSubscribed={pulseSubscribed} onSetEvents={onSetEvents} onUpdate={vi.fn()}/></TooltipProvider></I18nProvider>
     const { rerender } = render(menu(subscribed))
-    return { pulse: screen.getByRole('checkbox', { name: 'Subscribe to project updates' }), preference: (next: boolean) => rerender(menu(next)) }
+    return { onSetEvents, pulse: screen.getByRole('checkbox', { name: 'Subscribe to project updates' }), preference: (next: boolean) => rerender(menu(next)) }
   }
+
+  it('uses a fresh explicit Pulse opt-out for the next Inbox change', async () => {
+    const { pulse, preference, onSetEvents } = openBell(false)
+    pulseMocks.setPulseSubscription.mockResolvedValue({ subscribed: true })
+    await userEvent.click(pulse)
+    expect(pulse).toBeChecked()
+    pulseMocks.request.mockResolvedValue({ subscribed: true, explicit: true })
+    await act(async () => preference(true))
+    pulseMocks.request.mockResolvedValue({ subscribed: false, explicit: true })
+    await act(async () => preference(false))
+    expect(pulse).not.toBeChecked()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'An issue is added to the project' }))
+    expect(onSetEvents).toHaveBeenCalledExactlyOnceWith(['issueAdded'])
+  })
+
+  it('updates the cached bell choice on an explicit read while preserving a pending toggle', async () => {
+    const { open, user } = headerMenus(['projectUpdate'])
+    pulseMocks.setPulseSubscription.mockResolvedValueOnce({ subscribed: true })
+    await user.click((await open('bell')).pulse)
+    await user.keyboard('{Escape}')
+    pulseMocks.request.mockResolvedValueOnce({ subscribed: false, explicit: true })
+    const { pulse } = await open('bell')
+    await waitFor(() => expect(pulse).not.toBeChecked())
+    let reply!: (value: { subscribed: boolean; explicit: boolean }) => void
+    pulseMocks.request.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+    await user.keyboard('{Escape}')
+    const actions = await open('actions')
+    let finish!: (value: { subscribed: boolean }) => void
+    pulseMocks.setPulseSubscription.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await user.click(actions.pulse)
+    await act(async () => reply({ subscribed: false, explicit: true }))
+    expect(actions.pulse).toBeChecked()
+    await act(async () => finish({ subscribed: true }))
+  })
+
+  it('keeps a Pulse confirmation newer than the explicit read', async () => {
+    let reply!: (value: { subscribed: boolean; explicit: boolean }) => void
+    pulseMocks.request.mockReturnValue(new Promise(resolve => { reply = resolve }))
+    const { pulse, onSetEvents } = openBell(false)
+    pulseMocks.setPulseSubscription.mockResolvedValue({ subscribed: true })
+    await userEvent.click(pulse)
+    await act(async () => reply({ subscribed: false, explicit: true }))
+    expect(pulse).toBeChecked()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'An issue is added to the project' }))
+    expect(onSetEvents).toHaveBeenCalledExactlyOnceWith(['pulse', 'issueAdded'])
+  })
 
   it('keeps a newer Pulse choice from Project actions when the bell save fails', async () => {
     const { open, user } = headerMenus(['projectUpdate'])
