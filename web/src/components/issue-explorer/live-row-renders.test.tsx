@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -25,10 +25,10 @@ afterEach(() => {
 
 const pages = ['Assigned', 'Cycle', 'Saved view'] as const
 
-async function liveRows(surface: typeof pages[number]) {
+async function liveRows(surface: typeof pages[number], statusChangedAt?: string) {
   const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
   const cycleId = data.cycles[0].id
-  const first = makeIssue({ cycleId, version: 1 })
+  const first = makeIssue({ cycleId, version: 1, statusChangedAt })
   const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Second issue', cycleId, version: 1 })
   vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
   vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [first, second], total: 2, hasMore: false })
@@ -36,7 +36,7 @@ async function liveRows(surface: typeof pages[number]) {
   const priorityCalls = () => menus.mock.calls.filter(([props]) => props.label === 'Priority').length
   const onUpdateIssue = vi.fn().mockResolvedValue({ ...second, state: completed, version: 2 })
   const props = { onOpenIssue: vi.fn(), onUpdateIssue, onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
-  const display = { layout: 'list', grouping: 'none', nestedSubIssues: false, properties: ['priority', 'status'] }
+  const display = { layout: 'list', grouping: 'none', nestedSubIssues: false, properties: ['priority', 'status', ...(statusChangedAt ? ['timeInStatus'] : [])] }
   localStorage.setItem('workspace:my-issues:assigned:display', JSON.stringify({ ...display, orderCompletedByRecency: true }))
   localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
   const savedView = { ...data.savedViews[0], display }
@@ -75,4 +75,19 @@ it.each(pages)('shows a teammate edit and handles the first status selection on 
   fireEvent.click(await screen.findByRole('option', { name: /Done/ }))
   const target = surface === 'Cycle' ? expect.objectContaining({ id: 'other' }) : 'other'
   await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledWith(target, { stateId: completed.id }))
+})
+
+it.each(pages)('ticks only the visible status time in %s and keeps its picker usable', async surface => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  try {
+    const { priorityCalls } = await liveRows(surface, new Date(Date.now() - 300_000).toISOString())
+    const before = priorityCalls()
+    const time = screen.getByLabelText('5m in status')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(time).toHaveTextContent('6m')
+    expect(time).toHaveAccessibleName('6m in status')
+    expect(priorityCalls()).toBe(before)
+    fireEvent.click(within(time.closest<HTMLElement>('[data-issue-row-id]')!).getByLabelText(/Change status/))
+    expect(await screen.findByRole('option', { name: /Done/ })).toBeVisible()
+  } finally { vi.useRealTimers() }
 })
