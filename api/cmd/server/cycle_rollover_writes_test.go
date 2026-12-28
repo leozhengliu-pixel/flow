@@ -75,6 +75,8 @@ func rolloverShape(q string, args []any) string {
 		return "journal"
 	case strings.HasPrefix(q, "INSERT INTO domain_events"):
 		return "event"
+	case strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records"):
+		return "history-read"
 	case strings.HasPrefix(q, "INSERT INTO issue_records"):
 		return "issue"
 	case strings.HasPrefix(q, "INSERT INTO workspace_content_records") && len(args) > 1 && args[1] == "issue_field_history":
@@ -233,7 +235,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 		pages += (min(left, 500) + page - 1) / page
 	}
 	t.Logf("moves=%d single=%v actual=%v", n, control, got)
-	for shape, want := range map[string]int{"scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages, "event": 1, "issue": control["issue"], "history": control["history"]} {
+	for shape, want := range map[string]int{"scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages, "event": 1, "issue": control["issue"], "history": control["history"], "history-read": 0} {
 		if got[shape] != want {
 			t.Errorf("%s statements=%d want %d", shape, got[shape], want)
 		}
