@@ -239,7 +239,7 @@ func checkIndexDeletePlan(t *testing.T, f scaleFixture) {
 	for i := range 800 {
 		rows = append(rows, []string{"popular", user(i)})
 	}
-	for _, batch := range slices.Chunk(rows, 200) {
+	for batch := range slices.Chunk(rows, 200) {
 		var args []any
 		for _, r := range batch {
 			args = append(args, ws, r[0], r[1])
@@ -689,7 +689,7 @@ func checkIndexDeletePackets(t *testing.T, f scaleFixture) {
 		seed = append(seed, []string{"packet", fmt.Sprintf("%03d", i) + strings.Repeat("'", 97)})
 	}
 	// Seed in small pages before simulating cached session packet limits.
-	for _, batch := range slices.Chunk(seed, 20) {
+	for batch := range slices.Chunk(seed, 20) {
 		var args []any
 		for _, r := range batch {
 			args = append(args, ws, r[0], r[1])
