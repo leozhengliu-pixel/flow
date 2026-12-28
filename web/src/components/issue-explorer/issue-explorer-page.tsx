@@ -616,12 +616,12 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const visit = editVisit.current
         const { lastDisplayWrite } = visit
         await onUpdateSavedView(savedView.id, patch)
-        if (visit !== editVisit.current) return
         if (patch.display && personalViewKey && lastDisplayWrite && ClientStorage.getString(personalViewKey) === lastDisplayWrite) {
           const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
         }
+        if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const origin = window.location.pathname
