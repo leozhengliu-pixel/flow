@@ -327,8 +327,19 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		var err error
 		reply, err = s.workerChatReplyForResult(r.Context(), run, chat, &result)
 		result.ChatReplyOpen = reply != nil
-		if err != nil && writeWorkerChatUnavailable(w, err) {
-			return
+		if err != nil && !errors.Is(err, errAgentLiveSkip) {
+			if writeWorkerChatUnavailable(w, err) {
+				return
+			}
+			if retryAgentRead(err, run.Attempts) {
+				writeProjectionBusy(w, busyDeadlineRetryAfter)
+				return
+			}
+			// A permanently unreadable reply can still end in failure or cancellation.
+			if result.Status != store.AgentRunFailed && result.Status != store.AgentRunCanceled {
+				writeError(w, http.StatusInternalServerError, "The chat reply could not be read")
+				return
+			}
 		}
 	}
 	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())

@@ -163,3 +163,53 @@ func TestWorkerChatStopWithUnreadablePayload(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerCompletionRetriesShortReply(t *testing.T) {
+	repo, objects := workerReplyBodyStore(t)
+	h, data := workerRunFixture(t, repo)
+	s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+	before := loadErrorsEventCount(t, repo, "agent.message_completed")
+	objects.short.Store(true)
+	postWorkerAnswer(t, s, run, info, true, 503)
+	objects.short.Store(false)
+	current, err := repo.AgentRun(t.Context(), run.ID)
+	if err != nil || current.Status != run.Status || current.LeaseOwner != run.LeaseOwner || current.LeaseUntil != run.LeaseUntil {
+		t.Fatal("completion changed the claim", err)
+	}
+	postWorkerAnswer(t, s, run, info, true, 200)
+	postWorkerAnswer(t, s, run, info, true, 409)
+	checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Hello")
+	if n := loadErrorsEventCount(t, repo, "agent.message_completed") - before; n != 1 {
+		t.Fatalf("completed %d times", n)
+	}
+}
+
+func TestWorkerCompletionUnreadableLastAttempt(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, status := range []string{store.AgentRunFailed, store.AgentRunCanceled} {
+			first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			expiry := time.UnixMilli(first.LeaseUntil + 1)
+			if _, _, err := repo.ReleaseExpiredAgentRuns(t.Context(), expiry, agentRuntimeMaxAttempts); err != nil {
+				t.Fatal(err)
+			}
+			runs, err := repo.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "retry", Free: map[int]int{first.Priority: 1}, Now: expiry})
+			if err != nil || len(runs) != 1 || runs[0].ID != first.ID || runs[0].Attempts != agentRuntimeMaxAttempts {
+				t.Fatal("reclaim", err)
+			}
+			run, err := repo.AgentRun(t.Context(), first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.Principal = nil
+			postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"`+status+`"}`))
+			h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+			current, err := repo.AgentRun(t.Context(), run.ID)
+			if w.Code != 200 || err != nil || current.Status != status {
+				t.Fatalf("end as %s: HTTP %d, status %s, %v", status, w.Code, current.Status, err)
+			}
+		}
+	}
+}
