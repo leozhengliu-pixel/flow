@@ -185,6 +185,16 @@ describe('project write and bootstrap ordering', () => {
     expect(read().sent).toBe(tag + '.9')
   })
 
+  it('keeps a newer teammate rename when the summary receipt arrives later', () => {
+    const summary = edit('new')
+    const answer = { ...row('new'), updatedAt: '2026-12-01T10:00:01Z' }
+    summary.observe(response(tag + '.9'))
+    summary.complete(answer)
+    const visible = { ...answer, name: 'Teammate', updatedAt: '2026-12-01T10:00:02Z' }
+    expect(summary.merge(visible, answer)).toEqual(visible)
+    expect(read().sent).toBe(tag + '.9')
+  })
+
   it('holds a later displayed snapshot against a delayed PATCH and an older read', () => {
     save('initial', tag + '.5')
     const delayed = edit('late')
