@@ -1,3 +1,4 @@
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useBylineUsers } from '@/hooks/use-byline-users'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
@@ -182,15 +183,15 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update issue')))
   })
 
-  if (!enabled) return <TriageDisabledPage team={team} onOpenSettings={onNavigate ? () => onNavigate(settingsPath(data.workspace.urlKey, 'team', team.key, 'triage')) : undefined}/>
-
-  const header = <header className="flow-triage-list__header">
+  const toggleFavorite = useStableCallback(() => void toggleFavoriteFor(data, 'triage', team.id, undefined, favorited))
+  const header = useDepsSnapshot([t, team, displayKey, display, filters, filterOpen, filterOpen ? options : undefined,
+    favorited, toggleFavorite], () => <header className="flow-triage-list__header">
     <button type="button" className="flow-triage-list__sidebar flow-triage-icon-button" data-sidebar-trigger aria-label={t('Open sidebar')} onClick={() => window.dispatchEvent(new Event('flow:open-sidebar'))}><SidebarLeftIcon width={14} height={14}/></button>
     <div className="flow-triage-list__title">
       <span className="flow-triage-list__team" aria-hidden="true"><TeamIcon team={team}/></span>
       <h2>{t('Triage')}</h2>
       <FlowTooltip label={t(favorited ? 'Remove from favorites' : 'Add to favorites')} shortcut="⌥ F">
-        <ContentViewHeaderFavoriteActionButton className="flow-triage-list__favorite" favorited={favorited} favoriteLabel={t('Add to favorites')} unfavoriteLabel={t('Remove from favorites')} icon={<><span className="flow-triage-list__phone-star">{favorited ? <FlowFavoriteFilledIcon/> : <FlowFavoriteIcon/>}</span><Star className="flow-triage-list__desktop-star" size={14} fill={favorited ? 'currentColor' : 'none'}/></>} onClick={() => void toggleFavoriteFor(data, 'triage', team.id, undefined, favorited)}/>
+        <ContentViewHeaderFavoriteActionButton className="flow-triage-list__favorite" favorited={favorited} favoriteLabel={t('Add to favorites')} unfavoriteLabel={t('Remove from favorites')} icon={<><span className="flow-triage-list__phone-star">{favorited ? <FlowFavoriteFilledIcon/> : <FlowFavoriteIcon/>}</span><Star className="flow-triage-list__desktop-star" size={14} fill={favorited ? 'currentColor' : 'none'}/></>} onClick={toggleFavorite}/>
       </FlowTooltip>
     </div>
     <div className="flow-triage-list__actions">
@@ -208,7 +209,9 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       />
       <TriageDisplayMenu value={display} onChange={setDisplay}/>
     </div>
-  </header>
+  </header>)
+
+  if (!enabled) return <TriageDisabledPage team={team} onOpenSettings={onNavigate ? () => onNavigate(settingsPath(data.workspace.urlKey, 'team', team.key, 'triage')) : undefined}/>
 
   const rows = error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
     key={issue.id}

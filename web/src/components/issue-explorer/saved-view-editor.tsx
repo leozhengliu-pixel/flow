@@ -1,3 +1,5 @@
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
+import { useStableCallback, useOptionalAction } from '@/hooks/use-latest-ref'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { useEffect, useInsertionEffect, useRef, useState, type ReactNode } from 'react'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -133,7 +135,14 @@ function SavedViewOptionsIcon() {
   return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg>
 }
 
-export function SavedViewMenu({ view, users = [], teams = [], subscriptionEvents = [], onEdit, onDuplicate, onUpdate, onSetSubscriptionEvents, onCopy, onExport, onDelete }: { view: SavedView; users?: User[]; teams?: Team[]; subscriptionEvents?: string[]; onEdit: () => void; onDuplicate?: () => void; onUpdate?: (input: SavedViewMutationInput) => void; onSetSubscriptionEvents?: (events: string[]) => void; onCopy?: () => void; onExport?: () => void; onDelete: () => void }) {
+export function SavedViewMenu({ view, users = [], teams = [], subscriptionEvents = [], ...actions }: { view: SavedView; users?: User[]; teams?: Team[]; subscriptionEvents?: string[]; onEdit: () => void; onDuplicate?: () => void; onUpdate?: (input: SavedViewMutationInput) => void; onSetSubscriptionEvents?: (events: string[]) => void; onCopy?: () => void; onExport?: () => void; onDelete: () => void }) {
+  const onEdit = useStableCallback(actions.onEdit)
+  const onDelete = useStableCallback(actions.onDelete)
+  const onDuplicate = useOptionalAction(actions.onDuplicate)
+  const onUpdate = useOptionalAction(actions.onUpdate)
+  const onSetSubscriptionEvents = useOptionalAction(actions.onSetSubscriptionEvents)
+  const onCopy = useOptionalAction(actions.onCopy)
+  const onExport = useOptionalAction(actions.onExport)
   const { t } = useI18n()
   // Custom view notifications are a Slack integration feature; Lark and Feishu deployments do not offer them.
   const slackPlatform = useChatPlatform().platform === 'slack'
@@ -147,7 +156,9 @@ export function SavedViewMenu({ view, users = [], teams = [], subscriptionEvents
     onSetSubscriptionEvents?.([...next])
   }
   // The reference app's view menu: Edit… · Duplicate… · Owner ▸ · Move to ▸ | Subscribe ▸ · Configure custom view Slack notifications… | Copy link · Export … as CSV… | Delete.
-  return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={styles.menuTrigger} type="button" aria-label={t(view.resource === 'projects' ? 'Project view options' : 'Issue view options')}><SavedViewOptionsIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" data-i18n-ignore className={styles.menu} align="end" collisionPadding={8} sideOffset={4}>
+  return useDepsSnapshot([view, t, slackPlatform, workspaceSlug, onEdit, onDelete, onDuplicate, onUpdate,
+    onSetSubscriptionEvents, onCopy, onExport, users.length, ...users, teams.length, ...teams, ...subscriptionEvents], () =>
+    <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={styles.menuTrigger} type="button" aria-label={t(view.resource === 'projects' ? 'Project view options' : 'Issue view options')}><SavedViewOptionsIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" data-i18n-ignore className={styles.menu} align="end" collisionPadding={8} sideOffset={4}>
     <DropdownMenu.Item className={styles.menuItem} onSelect={onEdit}><MenuRow icon={<IssueActionGlyph label="Edit" fallback={null}/>} label={t('Edit…')}/></DropdownMenu.Item>
     {onDuplicate && <DropdownMenu.Item className={styles.menuItem} onSelect={onDuplicate}><MenuRow icon={<AddViewIcon/>} label={t('Duplicate…')}/></DropdownMenu.Item>}
     {onUpdate && <DropdownMenu.Sub><DropdownMenu.SubTrigger className={styles.menuItem}><MenuRow icon={<FlowGlyph name="owner"/>} label={t('Owner')} submenu/></DropdownMenu.SubTrigger><DropdownMenu.Portal><DropdownMenu.SubContent data-flow-motion="floating" className={`${styles.menu} ${styles.subMenu} ${styles.ownerMenu}`} sideOffset={SUBMENU_SIDE_OFFSET} alignOffset={SUBMENU_ALIGN_OFFSET} collisionPadding={8}>{users.map(user => <DropdownMenu.Item key={user.id} className={styles.menuItem} onSelect={() => onUpdate({ ownerId: user.id })}><span className={styles.menuIcon} aria-hidden="true"><UserAvatar className={`people-menu-avatar ${styles.avatar}`} avatarUrl={user.avatarUrl} name={user.displayName || user.name} userId={user.id}/></span><span className={styles.menuLabel} data-i18n-ignore>{user.displayName || user.name}</span>{user.app && <AgentBadge/>}{owner?.id === user.id && <Check className={styles.menuCheck} size={16} aria-hidden="true"/>}</DropdownMenu.Item>)}</DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>}
@@ -165,7 +176,7 @@ export function SavedViewMenu({ view, users = [], teams = [], subscriptionEvents
     {onExport && <DropdownMenu.Item className={styles.menuItem} onSelect={onExport}><MenuRow icon={<FlowGlyph name="exportCsv"/>} label={t(view.resource === 'projects' ? 'Export projects as CSV…' : 'Export issues as CSV…')}/></DropdownMenu.Item>}
     <DropdownMenu.Separator className={styles.separator}/>
     <DropdownMenu.Item className={styles.menuItem} onSelect={onDelete}><MenuRow icon={<IssueActionGlyph label="Delete" fallback={null}/>} label={t('Delete')}/></DropdownMenu.Item>
-  </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+  </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>)
 }
 
 /** Submenus overlap their parent's edge by 2px and line their first row up with the trigger row. */

@@ -1,5 +1,6 @@
+import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
 import { commonIssueLabels } from '@/lib/labels'
-import { createContext, useCallback, useContext, useMemo } from 'react'
+import { createContext, use, useCallback, useContext, useMemo } from 'react'
 import { useFlowRowShortcuts } from '@/components/ui/menu-shortcuts'
 import type { BootstrapData, Issue, IssueUpdateInput, TeamSettings } from '@/types/flow'
 import type { IssueConversionKind } from '@/components/issue/issue-options-menu'
@@ -24,6 +25,19 @@ export interface IssueRowActionContextValue {
 export const IssueRowActionContext = createContext<IssueRowActionContextValue | undefined>(undefined)
 
 export function useIssueRowActions() { return useContext(IssueRowActionContext) }
+
+export function rowDirectory(data: BootstrapData) {
+  const { users, states, labels, cyclesById, projectsById } = explorerDataIndex(data)
+  return { users, states, labels, cyclesById, projectsById, viewerRole: data.viewerRole, preventGuestAgents: data.workspaceSettings?.preventGuestAgents }
+}
+export const RowDirectoryContext = createContext<ReturnType<typeof rowDirectory> | undefined>(undefined)
+
+export function useRowDirectory() {
+  const directory = use(RowDirectoryContext)
+  if (directory) return directory
+  const actions = use(IssueRowActionContext)
+  return actions && rowDirectory(actions.data)
+}
 
 type Options = MyIssuesRowPropertyOptions
 export const RowLabelsContext = createContext<(options: Options, teamId?: string) => Options['labels']>(options => options.labels)
@@ -52,7 +66,9 @@ export function useIssueRowShortcuts(enabled = true) {
  * for every team when the list is rendered outside an issue page provider.
  */
 export function useTeamEstimateSettings() {
-  return useEstimateResolver(useIssueRowActions()?.data.teamSettings)
+  const resolve = use(IssueEstimateContext)
+  const fallback = useEstimateResolver(resolve ? undefined : use(IssueRowActionContext)?.data.teamSettings)
+  return resolve ?? fallback
 }
 
 export const IssueEstimateContext = createContext<ReturnType<typeof useEstimateResolver> | undefined>(undefined)

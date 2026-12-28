@@ -1,5 +1,7 @@
+import * as dropdown from '@radix-ui/react-dropdown-menu'
+vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
 import type { Editor } from '@tiptap/react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -74,6 +76,36 @@ describe('cycle edit dialog mentions', () => {
 })
 
 describe('cycle edit dialog capacity', () => {
+  it('keeps edited capacity and weekdays, follows untouched values and resets on reopen', async () => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const member = data.users[0]
+    const cycle = { ...data.cycles[0], capacityOverride: undefined, capacityByMember: undefined }
+    const menu = (item: Cycle) => <MentionShell data={data}><CycleActions cycle={item} members={[member]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>
+    const view = render(menu(cycle))
+    const open = async () => {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+      await screen.findByRole('dialog')
+    }
+    const field = (name: RegExp) => screen.getByRole('spinbutton', { name })
+    await open()
+    await user.type(field(/Cycle capacity/), '47')
+    await user.clear(field(/mon capacity/))
+    await user.type(field(/mon capacity/), '5')
+    const remote = { ...cycle, capacityOverride: 20, capacityByMember: { [member.id]: { mon: 3, tue: 7 } } }
+    view.rerender(menu(remote))
+    expect.soft(field(/Cycle capacity/)).toHaveValue(47)
+    expect.soft(field(/mon capacity/)).toHaveValue(5)
+    expect(field(/tue capacity/)).toHaveValue(7)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await open()
+    expect(field(/Cycle capacity/)).toHaveValue(20)
+    expect(field(/mon capacity/)).toHaveValue(3)
+    view.rerender(menu(cycle))
+    expect(field(/Cycle capacity/)).toHaveValue(null)
+    expect(field(/mon capacity/)).toHaveValue(0)
+  })
+
   it('shows the automatic capacity, saves a typed override and leaves capacity out when untouched', async () => {
     const user = userEvent.setup()
     const cycle = { ...mentionFixture().cycles[0], capacity: 8, capacityAutomatic: 8, capacitySource: 'velocity', capacityOverride: undefined } as Cycle
@@ -138,6 +170,65 @@ describe('cycle date actions', () => {
   }
   const dayButton = (year: number, month: number, date: number) => screen.getByRole('button', { name: new Date(year, month - 1, date).toLocaleDateString() })
 
+  it.each(['start', 'end'] as const)('keeps a selected %s date on refresh until the editor is closed', async mode => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const menu = (cycle: Cycle) => <MentionShell data={data}><CycleActions cycle={cycle} cycles={[c1, cycle, c3]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>
+    const view = render(menu(c2))
+    const start = mode === 'start'
+    const open = async () => {
+      await openDates(user)
+      await choose(user, `Move ${mode} date…`)
+      return screen.findByRole('button', { name: start ? 'Start date' : 'End date' })
+    }
+    const date = await open()
+    const remote = { ...c2, startsAt: '2026-11-29T00:00:00Z', endsAt: '2026-12-12T00:00:00Z' }
+    view.rerender(menu(remote))
+    expect(date).toHaveTextContent(start ? '2026/11/29' : '2026/12/12')
+    await user.click(date)
+    await user.click(start ? dayButton(2026, 11, 28) : dayButton(2026, 12, 11))
+    view.rerender(menu(c2))
+    expect(date).toHaveTextContent(start ? '2026/11/28' : '2026/12/11')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await open()).toHaveTextContent(start ? '2026/11/30' : '2026/12/13')
+  })
+
+  it.each(['UTC midnight', 'visibility restoration'])('refreshes an idle date editor on %s', async wake => {
+    renderActions(c1, [c1, c2, c3])
+    await openDates(userEvent.setup())
+    vi.useRealTimers()
+    vi.useFakeTimers({ now: new Date('2026-11-02T23:59:59Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Move end date…' }), { key: 'Enter' })
+    act(() => vi.advanceTimersByTime(1))
+    const dialog = screen.getByRole('dialog', { name: 'Change cycle end date' })
+    if (wake === 'UTC midnight') act(() => vi.advanceTimersByTime(2000))
+    else {
+      vi.setSystemTime(new Date('2026-11-03T12:00:00Z'))
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'End date' }))
+    expect(dayButton(2026, 11, 2)).toBeDisabled()
+    expect(dayButton(2026, 11, 3)).toBeEnabled()
+    act(() => vi.advanceTimersByTime(new Date('2026-11-04T00:00:01Z').getTime() - Date.now()))
+    expect(dayButton(2026, 11, 3)).toBeDisabled()
+    expect(dayButton(2026, 11, 4)).toBeEnabled()
+  })
+
+  it('refreshes the earliest end date on the first render of the next day', async () => {
+    const user = userEvent.setup()
+    const data = mentionFixture()
+    const cycles = [c1, c2, c3]
+    const menu = () => <MentionShell data={data}><CycleActions cycle={c1} cycles={cycles} onReload={vi.fn()} onUpdate={vi.fn()}/></MentionShell>
+    const view = render(menu())
+    await openDates(user)
+    await choose(user, 'Move end date…')
+    const dialog = await screen.findByRole('dialog', { name: 'Change cycle end date' })
+    vi.setSystemTime(new Date('2026-11-03T08:00:00Z'))
+    view.rerender(menu())
+    await user.click(within(dialog).getByRole('button', { name: 'End date' }))
+    expect(dayButton(2026, 11, 2)).toBeDisabled()
+    expect(dayButton(2026, 11, 3)).toBeEnabled()
+  })
+
   it('offers only "Move end date…" on the current cycle and no way to complete it', async () => {
     const user = userEvent.setup()
     renderActions(c1, [c1, c2, c3])
@@ -153,6 +244,23 @@ describe('cycle date actions', () => {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await screen.findByRole('menuitem', { name: 'Change cycle dates' })
     expect(screen.queryByRole('menuitem', { name: /Start cycle today/ })).toBeNull()
+  })
+
+  it('dismisses Start when another cycle becomes current and stays closed if eligibility returns', async () => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const first = vi.fn(), latest = vi.fn()
+    const menu = (cycles: Cycle[], onStart: () => Promise<unknown>) =>
+      <MentionShell data={data}><CycleActions cycle={c2} cycles={cycles} onReload={vi.fn()} onUpdate={vi.fn()} onStart={onStart}/></MentionShell>
+    const view = render(menu([c2, c3], first))
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Start cycle today…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start Cycle 2 today?' })
+    view.rerender(menu([c1, c2, c3], latest))
+    expect(dialog).not.toBeInTheDocument()
+    view.rerender(menu([c2, c3], latest))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).not.toHaveBeenCalled()
   })
 
   it('starts the next upcoming cycle today after a confirmation when no cycle is current', async () => {
@@ -249,6 +357,28 @@ it('keeps a changed cycle name until Save or Cancel and reopens with the newest 
   rerender(view('Later'))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Next' }))
+})
+
+it('keeps cycle options idle and uses a remote favorite and the latest action on first open', async () => {
+  const root = vi.spyOn(dropdown, 'Root')
+  try {
+    const data = mentionFixture()
+    const cycle = { ...data.cycles[0], favorite: false }
+    const current = vi.fn().mockResolvedValue(undefined)
+    const menu = (item: Cycle, onUpdate = vi.fn()) =>
+      <MentionShell data={data}><CycleActions cycle={item} onReload={vi.fn()} onUpdate={onUpdate}/></MentionShell>
+    const page = render(menu(cycle))
+    expect(root).toHaveBeenCalled()
+    root.mockClear()
+    page.rerender(menu(cycle))
+    expect.soft(root).not.toHaveBeenCalled()
+    const updated = { ...cycle, favorite: true }
+    page.rerender(menu(updated))
+    page.rerender(menu(updated, current))
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Unfavorite' }))
+    expect(current).toHaveBeenCalledWith({ favorite: false })
+  } finally { root.mockRestore() }
 })
 
 it('keeps both cycle edits across refresh and resets the description on reopen', async () => {

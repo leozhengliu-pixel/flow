@@ -1,3 +1,4 @@
+import * as tips from '@/components/ui/tooltip'
 import { addDays, format, startOfDay } from 'date-fns'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -363,6 +364,28 @@ describe('project sidebar parity', () => {
     await userEvent.setup().click(value)
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('keeps dependency options idle and offers a newly available project on first open', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const data = makeBootstrap()
+      const props = { ...data, project: { ...project, createdAt: '2026-01-01T00:00:00Z' }, projects: [project], projectIssues: [], projectUpdates: [], integrationConnections: [] }
+      const page = (projects = props.projects) => <I18nProvider><ProjectDetailsSidebar {...props} projects={projects}
+        data={{ ...data }} onUpdate={vi.fn()} onUpdateProject={vi.fn()} onCreateMilestone={vi.fn()} onConvertMilestone={vi.fn()}
+        onDeleteMilestone={vi.fn()} onMoveMilestone={vi.fn()} onOpenIssueFilter={vi.fn()} onOpenMilestoneIssues={vi.fn()}
+        onReorderMilestones={vi.fn()} onTabChange={vi.fn()} onUpdateMilestone={vi.fn()}/></I18nProvider>
+      const view = render(page())
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      expect(labels()).toContain('All projects are related to this project')
+      tip.mockClear()
+      view.rerender(page())
+      expect.soft(labels()).not.toContain('All projects are related to this project')
+      view.rerender(page([project, { ...project, id: 'new', name: 'New dependency' }]))
+      await userEvent.click(screen.getByLabelText('Add dependency'))
+      await userEvent.hover(await screen.findByText('Blocked by…'))
+      expect(await screen.findByText('New dependency')).toBeVisible()
+    } finally { tip.mockRestore() }
   })
 
   it('disables Add dependency when there is no other active project', async () => {

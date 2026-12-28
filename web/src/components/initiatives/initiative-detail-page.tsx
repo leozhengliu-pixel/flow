@@ -1,3 +1,4 @@
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
@@ -190,10 +191,16 @@ export function InitiativeDetailPage(props: Props) {
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
   const activeView = tab === 'view' ? storedViews.find(view => view.slugId === props.viewId || view.id === props.viewId) : undefined
-  const update = (input: InitiativeMutationInput) => onUpdate(initiative.id, input)
+  const update = useStableCallback((input: InitiativeMutationInput) => onUpdate(initiative.id, input))
   // Explicit choices are not in this page's props; the menus ask the server when opened.
   const pulseSubscribed = useMemo(() => initiativePulseSubscribed(initiative, { viewerId: props.viewer.id, projects: props.projects, initiatives: props.initiatives }), [initiative, props.viewer.id, props.projects, props.initiatives])
   const initiativeLabels = useMemo(() => labelsForResource(props.labels, 'initiative', props.labelGroups), [props.labelGroups, props.labels])
+  const changeTab = useStableCallback(onTabChange)
+  const createLabel = useStableCallback(props.onCreateLabel)
+  const sidebar = useDepsSnapshot([initiative, props.initiatives, props.initiativeUpdates, props.users, props.teams,
+    initiativeLabels, props.labelGroups, currentProjects, props.projectUpdates, props.viewer, update, createLabel, changeTab],
+  () => <InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}
+    onTabChange={changeTab} onCreateLabel={createLabel}/>)
   const projectLabels = useMemo(() => labelsForResource(props.labels, 'project', props.labelGroups), [props.labelGroups, props.labels])
 
   // Opening a stored view (or a changed copy of it) loads its roadmap settings.
@@ -293,7 +300,7 @@ export function InitiativeDetailPage(props: Props) {
       onOpenActivity={() => onTabChange('activity')}
       onCreateUpdate={props.onCreateUpdate}
       onUpdate={update}
-      detailsSidebar={<InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}/>}
+      detailsSidebar={sidebar}
     >
       {tab === 'overview' && <InitiativeOverview {...props} projects={currentProjects} update={update} creatingSubParentId={creatingSubParentId} onCreatingSubParentIdChange={setCreatingSubParentId} onCreateNewProject={() => setProjectCreateOpen(true)} sidePanelOpen={detailsOpen || updatesOpen} resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0} onResolvedCommentsClose={closeResolvedComments}/>}
       {tab === 'activity' && <InitiativeActivity {...props} display={activityDisplay}/>}

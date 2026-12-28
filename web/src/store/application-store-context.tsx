@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { AccountBootstrap, AuthSession, BootstrapData } from '@/types/flow'
-import { ApplicationStoreContext, EntityStoreContext, type ApplicationStoreValue } from './application-store-contexts'
+import { ApplicationStoreContext, EntityStoreContext, WorkflowContext, type ApplicationStoreValue } from './application-store-contexts'
 import { createWorkspaceStore, type WorkspaceStore } from './workspace-store'
 
 export type WorkspaceStoreProviderProps = {
@@ -36,9 +36,14 @@ export function WorkspaceStoreProvider({
     [data, session, account],
   )
 
+  const states = data?.states, teamSettings = data?.teamSettings
+  const workflow = useMemo(() => states ? { states, teamSettings } : undefined, [states, teamSettings])
+
   return (
     <ApplicationStoreContext.Provider value={applicationStore}>
-      <EntityStoreContext.Provider value={entityStore}>{children}</EntityStoreContext.Provider>
+      <EntityStoreContext.Provider value={entityStore}>
+        <WorkflowContext.Provider value={workflow}>{children}</WorkflowContext.Provider>
+      </EntityStoreContext.Provider>
     </ApplicationStoreContext.Provider>
   )
 }

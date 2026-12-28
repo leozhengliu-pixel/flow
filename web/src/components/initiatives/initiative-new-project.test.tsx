@@ -1,3 +1,4 @@
+import * as shared from './initiative-shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -41,6 +42,30 @@ describe('a new project of an initiative', () => {
     const props = { ...data, data, initiative: current, initiativeUpdates: [], documents: [], projectTemplates: [], savedViews: [], tab } as unknown as Detail
     return (changes: Partial<Detail> = {}) => <MemoryRouter><I18nProvider><InitiativeDetailPage {...props} {...changes}/></I18nProvider></MemoryRouter>
   }
+
+  it('keeps initiative properties idle and uses a renamed owner and latest status action on first open', async () => {
+    const draws = vi.spyOn(shared, 'InitiativeProperties')
+    const key = 'flow:initiative:initiative-1:details'
+    localStorage.setItem(key, 'true')
+    try {
+      const page = linkedDetail('projects')
+      const current = { ...initiative, owner: viewer }
+      const view = render(page({ initiative: current, onUpdate: vi.fn() }))
+      expect(draws).toHaveBeenCalled()
+      draws.mockClear()
+      view.rerender(page({ initiative: current, data: makeBootstrap(), onUpdate: vi.fn() }))
+      expect.soft(draws).not.toHaveBeenCalled()
+      const users = [{ ...viewer, displayName: 'New owner name' }]
+      const update = vi.fn().mockResolvedValue(undefined)
+      view.rerender(page({ initiative: current, users, onUpdate: vi.fn() }))
+      view.rerender(page({ initiative: current, users, onUpdate: update }))
+      const sidebar = view.container.querySelector('.li-detail-sidebar')!
+      expect(sidebar).toHaveTextContent('New owner name')
+      await userEvent.click(sidebar.querySelector<HTMLElement>('[aria-label="Active"]')!)
+      await userEvent.click(await screen.findByText('Planned'))
+      expect(update).toHaveBeenCalledWith(current.id, { status: 'planned' })
+    } finally { draws.mockRestore(); localStorage.removeItem(key) }
+  })
 
   it.each(['projects', 'overview'] as const)('%s follows the user directory for the project lead', tab => {
     const detail = linkedDetail(tab)

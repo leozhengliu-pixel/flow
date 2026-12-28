@@ -1,3 +1,5 @@
+import * as dropdown from '@radix-ui/react-dropdown-menu'
+vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -161,4 +163,23 @@ describe('phone filter glyphs', () => {
     expect(icons[0].querySelector('path')).toHaveAttribute('d', expect.stringContaining('M12.5 13.5V15'))
     expect(icons[1].querySelector('path')).toHaveAttribute('d', expect.stringContaining('M3.741 14.5'))
   })
+})
+
+it('keeps view options idle and uses the new permissions and latest action on first open', async () => {
+  const root = vi.spyOn(dropdown, 'Root')
+  try {
+    const current = vi.fn()
+    const menu = (onDuplicate?: () => void) => <I18nProvider><SavedViewMenu view={view} users={users} teams={teams}
+      subscriptionEvents={['created']} onEdit={vi.fn()} onDuplicate={onDuplicate} onDelete={vi.fn()}/></I18nProvider>
+    const page = render(menu())
+    expect(root).toHaveBeenCalled()
+    root.mockClear()
+    page.rerender(menu())
+    expect.soft(root).not.toHaveBeenCalled()
+    page.rerender(menu(vi.fn()))
+    page.rerender(menu(current))
+    await userEvent.click(screen.getByRole('button', { name: 'Issue view options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Duplicate…' }))
+    expect(current).toHaveBeenCalledOnce()
+  } finally { root.mockRestore() }
 })

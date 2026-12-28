@@ -1,3 +1,4 @@
+import * as tips from '@/components/ui/tooltip'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { Editor } from '@tiptap/react'
@@ -142,6 +143,27 @@ describe('project detail header and tabs', () => {
     expect(container.querySelector('.project-overview__mobile-icon rect')?.getAttribute('x')).toBe('7')
     await user.click(screen.getByRole('button', { name: 'Close project details' }))
     expect(container.querySelector('.project-overview__mobile-icon rect')?.getAttribute('x')).toBe('10')
+  })
+
+  it('keeps project navigation idle and follows the latest project and tab on the first click', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const { props, rerender } = renderPage()
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      expect(labels()).toContain('View Overview')
+      tip.mockClear()
+      const change = vi.fn()
+      const page = (next: Partial<Props>) => <I18nProvider><TooltipProvider delayDuration={0}><ProjectDetailPage {...props} {...next}/></TooltipProvider></I18nProvider>
+      rerender(page({ issueData: makeBootstrap(), onTabChange: vi.fn() }))
+      expect.soft(labels()).not.toContain('View Overview')
+      expect.soft(labels()).not.toContain('Open project insights')
+      rerender(page({ project: { ...props.project, name: 'New project name' }, tab: 'activity', onTabChange: change }))
+      expect(screen.getByRole('link', { name: 'Activity' })).toHaveAttribute('aria-current', 'page')
+      await userEvent.click(screen.getByRole('link', { name: 'Overview' }))
+      expect(change).toHaveBeenCalledWith('overview')
+      await userEvent.click(screen.getByLabelText('Open project insights'))
+      expect(screen.getByLabelText('Close project insights')).toBeVisible()
+    } finally { tip.mockRestore() }
   })
 
   it('shows shortcut tooltips on the project tabs', async () => {

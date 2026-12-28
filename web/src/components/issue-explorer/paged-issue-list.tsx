@@ -32,7 +32,7 @@ import { useBoardEstimateTotals } from './use-board-estimate-totals'
 import { openPagedIssueNavigation } from './paged-issue-navigation'
 import { issueNavigationPage, stepIssueNavigation, type IssueNavigationCursor } from '@/lib/paged-issue-navigation'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
 /** The server's customer group for requests whose customer no longer exists. */
 const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
@@ -919,7 +919,12 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
+        return <PagedRow id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
+          revision={revision} run={() => revalidate(group.value, pageIndex)} issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)}
+          active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties}
+          nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions}
+          mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))}
+          onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/>
     }
     const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
@@ -1013,8 +1018,27 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, 
   return [...fields].some(field => value(before, field) !== value(after, field)) || Boolean(query.q && (before.title !== after.title || before.description !== after.description))
 }
 
+type PageProbe = { id: string; mounted: Set<{ id: string }>; stale: boolean; revision: number; run: () => void }
+
+function StalePageProbe(props: PageProbe) {
+  useStalePage(props)
+  return null
+}
+
+function PagedRow({ id, mounted, stale, revision, run, ...props }: PageProbe & React.ComponentProps<typeof MyIssuesRow>) {
+  useStalePage({ id, mounted, stale, revision, run })
+  const onOpen = useOptionalAction(props.onOpen), onSelect = useOptionalAction(props.onSelect)
+  const onPropertyChange = useOptionalAction(props.onPropertyChange), onContextAction = useOptionalAction(props.onContextAction)
+  const onRetryMutation = useOptionalAction(props.onRetryMutation)
+  const { issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves } = props
+  return useMemo(() => <MyIssuesRow {...{ issue, active, selected, milestoneOverdue, displayProperties, nestedLines,
+    propertyOptions, mutationError, menuMoves, onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation }}/>,
+  [issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves,
+    onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation])
+}
+
 /** Starts a stale page's re-fetch once one of its rows is rendered, and again whenever a refresh lands (`revision`). */
-function StalePageProbe({ id, mounted, stale, revision, run }: { id: string; mounted: Set<{ id: string }>; stale: boolean; revision: number; run: () => void }) {
+function useStalePage({ id, mounted, stale, revision, run }: PageProbe) {
   useInsertionEffect(() => {
     const row = { id }
     mounted.add(row)
@@ -1023,7 +1047,6 @@ function StalePageProbe({ id, mounted, stale, revision, run }: { id: string; mou
   const runRef = useRef(run)
   useInsertionEffect(() => { runRef.current = run })
   useEffect(() => { if (stale) runRef.current() }, [stale, revision])
-  return null
 }
 
 /** A not-yet-fetched page: fetches it and shows the list-footer caret meanwhile. */

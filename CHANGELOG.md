@@ -7,6 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- An open cycle date picker checks the current day when the page updates.
+- Cycle navigation follows renames and loads the latest filter choices on first open.
+- Triage keeps its header in place while unrelated issues change.
+- Initiative details follow owner changes without redrawing for unrelated issue edits.
+- Cycle menus follow favorite changes without redrawing for unrelated issue edits.
+- My issues keeps the create and details buttons in place during teammate edits.
+- Project Overview reuses the add resource menu as issues change.
+- Saved view menus follow permission changes while skipping unrelated issue edits.
+- Project dependency menus stay ready while progress updates.
+- Project tabs and panel buttons skip redraws during unrelated issue changes.
+- Paged issue lists keep unchanged rows in place during page refreshes.
+- Issue rows follow directory and estimate changes without reading unrelated issue updates.
+- The chat buttons stay in place while teammates edit issues.
+- Issue groups keep their headings and menus in place when row changes leave totals unchanged.
+- Issue status pickers follow team workflows without redrawing for unrelated issue edits.
+- The sidebar refreshes triage counts without redrawing unchanged navigation.
 - Team Documents skips redrawing the list when a teammate edits an unrelated issue.
 - My Issues keeps the same relative date filter while grouped results load.
 - Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
@@ -2389,6 +2405,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Clicking a label during a visibility check applies the choice shown in the menu to every selected issue.
 - Saved labels stay visible while Flow retries an unavailable or outdated access check.
 - If a title save fails after you switch issue previews, reopen the issue to download the unsaved title.
+- Open cycle date editors update the earliest available date at midnight UTC and when you return to the tab.
+- Due date shortcuts such as Tomorrow update at local midnight while the picker stays open.
+- The cycle editor keeps your capacity, weekday and date edits during a refresh and updates untouched fields.
+- The Start cycle confirmation closes if the cycle can no longer start today.
+- Open cycle date filters refresh their issue counts when the page updates, including across midnight.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.

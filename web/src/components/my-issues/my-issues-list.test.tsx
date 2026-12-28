@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import * as people from '@/components/property/people-context'
+import * as issueIcons from '@/components/issue/issue-icons'
 import { labelChoice } from '@/lib/labels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
@@ -20,6 +22,39 @@ import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
+
+it('keeps a closed status trigger idle across unrelated issue edits', () => {
+  const status = vi.spyOn(issueIcons, 'StatusIcon')
+  try {
+    const data = makeBootstrap()
+    const row = <MyIssuesRow issue={issueToExplorerRow(data.issues[0], 'flow')} displayProperties={new Set(['status'])}/>
+    const tree = (title: string) => <I18nProvider><WorkspaceStoreProvider session={null} account={null}
+      data={{ ...data, issues: [data.issues[0], makeIssue({ id: 'other', title })] }}>{row}</WorkspaceStoreProvider></I18nProvider>
+    const view = render(tree('Before'))
+    expect(status).toHaveBeenCalled()
+    status.mockClear()
+    view.rerender(tree('After'))
+    expect(status).not.toHaveBeenCalled()
+  } finally { status.mockRestore() }
+})
+
+it('uses a changed team workflow and the newest action on the first status selection', async () => {
+  const teamId = 'team-1'
+  const data = makeBootstrap()
+  const issue = issueToExplorerRow(makeIssue({ state: started }), 'flow')
+  const options = explorerPropertyOptions(data, data.issues)
+  const tree = (own: string, change: () => void) => <I18nProvider><WorkspaceStoreProvider session={null} account={null}
+    data={{ ...data, states: data.states.map(s => ({ ...s, teamId: s.id === own ? teamId : 'another' })) }}>
+    <MyIssuesRow issue={issue} displayProperties={new Set(['status'])} propertyOptions={options} onPropertyChange={change}/>
+  </WorkspaceStoreProvider></I18nProvider>
+  const old = vi.fn(), current = vi.fn()
+  const view = render(tree(started.id, old))
+  view.rerender(tree(backlog.id, current))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  await userEvent.click(await screen.findByRole('option', { name: /Backlog/ }))
+  expect(current).toHaveBeenCalledWith(issue, 'status', backlog.id)
+  expect(old).not.toHaveBeenCalled()
+})
 
 it('builds only the opened picker once across rows and leaves filter counts cold', async () => {
   const reads = { people: 0, projects: 0, labels: 0, cycles: 0, counts: 0 }
@@ -44,6 +79,32 @@ it('builds only the opened picker once across rows and leaves filter counts cold
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(reads).toEqual({ people: 0, projects: 1, labels: 0, cycles: 0, counts: 0 })
   }
+})
+
+it('keeps row inputs idle but follows a renamed label and newest menu choices', async () => {
+  const read = vi.spyOn(people, 'usePeopleDirectory')
+  try {
+    const data = makeBootstrap()
+    const issue = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const display = new Set(['labels'] as const)
+    const list = (snapshot: typeof data, options = initial) => <I18nProvider>
+      <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={issue} displayProperties={display} propertyOptions={options}/>
+      </IssueRowActionsProvider>
+    </I18nProvider>
+    const initial = explorerPropertyOptions(data)
+    const view = render(list(data))
+    expect(read).toHaveBeenCalled()
+    read.mockClear()
+    view.rerender(list({ ...data, issues: [makeIssue({ id: 'other', title: 'Remote change' })] }))
+    expect.soft(read).not.toHaveBeenCalled()
+    const changed = { ...data, labels: [{ ...label, name: 'Renamed' }] }
+    view.rerender(list(changed))
+    expect(read).toHaveBeenCalled()
+    view.rerender(list(changed, explorerPropertyOptions(changed)))
+    await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+    expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+  } finally { read.mockRestore() }
 })
 
 it('renders only the changed row while using the latest list actions', async () => {
@@ -310,6 +371,7 @@ describe('MyIssuesList label preview', () => {
     expect(screen.getByText('Bug')).toBeVisible()
     await user.click(screen.getByText('Bug'))
     await screen.findByRole('listbox')
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
     await user.keyboard('Bug{Enter}')
     expect(option()).toHaveAttribute('aria-checked', 'false')
     await user.keyboard('{Escape}')

@@ -1,3 +1,4 @@
+import * as glyphs from '@/components/ui/agent-glyph'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -36,6 +37,7 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
     stream = options
     return () => {}
   })
+  const history = vi.spyOn(glyphs, 'AgentHistoryGlyph')
   const issue = makeIssue({ version: 1 })
   const data = makeBootstrap({
     issueCollectionPaged: true, issues: [issue], comments: {}, userSettings: {},
@@ -60,6 +62,8 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
   expect(renders).toHaveBeenCalled()
   renders.mockClear()
   await act(async () => heartbeat())
+  expect(history).toHaveBeenCalled()
+  history.mockClear()
   expect.soft(renders, 'presence').toHaveBeenCalledTimes(0)
   renders.mockClear()
   await act(async () => {
@@ -69,6 +73,7 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
   })
   expect(await screen.findByText('Revised title')).toBeVisible()
   expect.soft(renders, 'teammate edit').toHaveBeenCalledTimes(0)
+  expect.soft(history).not.toHaveBeenCalled()
   renders.mockClear()
   act(() => pulseUnread.set({ count: 0, latestAt: '2026-12-22T01:00:00Z' }, 'workspace'))
   expect.soft(renders, 'unchanged Pulse badge').toHaveBeenCalledTimes(0)
@@ -80,6 +85,10 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
   expect(document.documentElement.dataset.theme).toBe('dark')
   expect.soft(renders, 'theme changes through the document').toHaveBeenCalledTimes(0)
 
+  const trigger = screen.getByRole('button', { name: 'Chat history' })
+  fireEvent.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(trigger)
   fireEvent.click(screen.getByRole('button', { name: 'Search' }))
   const input = await screen.findByPlaceholderText(/Search issues, projects/)
   renders.mockClear()

@@ -1,3 +1,4 @@
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { MyIssuesListError } from '@/components/my-issues/my-issues-list'
 import { LoadingContainer } from '@/components/ui/loading-caret'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -472,6 +473,47 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     }
   };
 
+  const changeDetails = useStableCallback(setDetailsOpen);
+  const panelButtons = useMemo(() => <>
+    {!phone && <FlowTooltip label={t(insightsOpen ? "Close project insights" : "Open project insights")}>
+      <button
+        aria-label={t(insightsOpen ? "Close project insights" : "Open project insights")}
+        aria-pressed={insightsOpen}
+        data-project-insights=""
+        className="project-detail-page__toolbar-button ui-pill"
+        onClick={() => {
+          setInsightsOpen((value) => !value);
+          changeDetails(false);
+          setResolvedCommentsOpen(false);
+        }}
+        type="button"
+      >
+        <InsightsIcon height={14} width={14} />
+      </button>
+    </FlowTooltip>}
+    <FlowTooltip
+      label={t(detailsOpen ? "Close project details" : "Open project details")}
+      shortcut={shortcutLabels.toggleDetails}
+    >
+      <button
+        aria-label={
+          detailsOpen ? "Close project details" : "Open project details"
+        }
+        aria-pressed={detailsOpen}
+        className="project-detail-page__toolbar-button ui-pill"
+        onClick={() => {
+          changeDetails((value) => !value);
+          setInsightsOpen(false);
+          setResolvedCommentsOpen(false);
+        }}
+        type="button"
+      >
+        <SidebarIcon className="project-overview__desktop-icon" />
+        <SidebarRightIcon className="project-overview__mobile-icon" open={detailsOpen} />
+      </button>
+    </FlowTooltip>
+  </>, [phone, t, insightsOpen, detailsOpen, shortcutLabels.toggleDetails, changeDetails]);
+
   return (
     // An issue made from a comment's selection goes to this project (and its first team).
     <SelectionIssueProvider value={{ teamId: project.teamIds?.[0], projectId: project.id }}>
@@ -745,43 +787,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
               }}
             />
           )}
-          {!phone && <FlowTooltip label={t(insightsOpen ? "Close project insights" : "Open project insights")}>
-            <button
-              aria-label={t(insightsOpen ? "Close project insights" : "Open project insights")}
-              aria-pressed={insightsOpen}
-              data-project-insights=""
-              className="project-detail-page__toolbar-button ui-pill"
-              onClick={() => {
-                setInsightsOpen((value) => !value);
-                setDetailsOpen(false);
-                setResolvedCommentsOpen(false);
-              }}
-              type="button"
-            >
-              <InsightsIcon height={14} width={14} />
-            </button>
-          </FlowTooltip>}
-          <FlowTooltip
-            label={t(detailsOpen ? "Close project details" : "Open project details")}
-            shortcut={shortcutLabels.toggleDetails}
-          >
-            <button
-              aria-label={
-                detailsOpen ? "Close project details" : "Open project details"
-              }
-              aria-pressed={detailsOpen}
-              className="project-detail-page__toolbar-button ui-pill"
-              onClick={() => {
-                setDetailsOpen((value) => !value);
-                setInsightsOpen(false);
-                setResolvedCommentsOpen(false);
-              }}
-              type="button"
-            >
-              <SidebarIcon className="project-overview__desktop-icon" />
-              <SidebarRightIcon className="project-overview__mobile-icon" open={detailsOpen} />
-            </button>
-          </FlowTooltip>
+          {panelButtons}
         </div>
       </div>
       </div>
@@ -975,7 +981,8 @@ function ProjectTab({
     /\/(overview|activity|requests|issues|view\/new|view\/[^/]+(?:\/edit)?)$/,
     "",
   );
-  return (
+  const change = useStableCallback(onChange);
+  return useMemo(() => (
     <FlowTooltip label={tooltip ? t(tooltip) : undefined} shortcut={shortcut}>
     <a
       aria-current={active ? "page" : undefined}
@@ -986,13 +993,13 @@ function ProjectTab({
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return;
         event.preventDefault();
-        onChange(id);
+        change(id);
       }}
     >
       <div>{children}</div>
     </a>
     </FlowTooltip>
-  );
+  ), [active, change, children, id, projectBase, shortcut, t, tooltip]);
 }
 
 const PROJECT_TAB_SHORTCUTS: Record<string, ProjectDetailTab> = {

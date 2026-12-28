@@ -456,6 +456,31 @@ describe('mounted sidebar updates', () => {
     expect(value()).toBe(after)
   })
 
+  it('refreshes triage counts without redrawing navigation for equal results', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'team-1', count: 3 }] })
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    try {
+      const update = mount({ ...data, favorites: [], issueCollectionPaged: true, issues: [] })
+      await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+      expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('3')
+      renders.mockClear()
+      read.mockClear()
+      update({ issues: [{ ...data.issues[0], title: 'Changed elsewhere', state: backlog }] })
+      await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+      expect(read).toHaveBeenCalledOnce()
+      expect(renders).not.toHaveBeenCalled()
+    } finally { read.mockReset(); vi.useRealTimers() }
+  })
+
+  it('shows a renamed team and its new favorite on first menu use', async () => {
+    const update = mount()
+    update({ teams: [{ ...data.teams[0], name: 'Dispatch' }, second], favorites: [{ ...favorite, resourceType: 'team', resourceId: data.teams[0].id }] })
+    expect(screen.getByRole('button', { name: 'Dispatch' })).toBeVisible()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Team menu' })[0])
+    expect(await screen.findByRole('menuitem', { name: /^Unfavorite/ })).toBeVisible()
+  })
+
   it('ignores a list reset without triage or favorites', () => {
     const renders = vi.spyOn(layout, 'useSidebarLayout')
     mount({ ...base, issueCollectionPaged: true })
