@@ -74,7 +74,17 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const [filterOpenSignal, setFilterOpenSignal] = useState(0)
   const [openAdvancedId, setOpenAdvancedId] = useState<string>()
   const [insightsOpen,setInsightsOpen]=useState(false)
-  const [drillRows,setDrillRows]=useState<MyIssuesRowData[]>()
+  const [drillSnapshot, setDrillRows] = useState<MyIssuesRowData[]>()
+  const drillRows = useMemo(() => {
+    if (!drillSnapshot?.length) return drillSnapshot
+    const current = new Map(data.issues.map(issue => [issue.id, issue]))
+    return drillSnapshot.map(row => {
+      const issue = current.get(row.id)
+      if (!issue || issue.team.id !== row.teamId || (issue.version ?? 0) <= (row.version ?? 0)) return row
+      const updated = issueToExplorerRow(issue, workspaceSlug, data.issues, data)
+      return { ...updated, viewMatch: row.viewMatch, myActivityAt: updated.myActivityAt ?? row.myActivityAt }
+    })
+  }, [data, drillSnapshot, workspaceSlug])
   const [insightsConfig,setInsightsConfig]=useState<Record<string,unknown>>(()=>readInsights(`${workspaceSlug}:my-issues:${initialView}:insights`))
   const [previewIssueId, setPreviewIssueId] = useState<string>()
   const [mutationErrors, setMutationErrors] = useState<Map<string, string>>(new Map())
