@@ -45,6 +45,19 @@ func (h portfolioRoutes) work() string {
 
 func portfolioCompare(t *testing.T, path string, want, got map[string]any, who string) {
 	t.Helper()
+	if path == portfolioManifest {
+		// Default settings carry the time of the read, so it differs per request.
+		for _, body := range []map[string]any{want, got} {
+			core, _ := body["core"].(map[string]any)
+			settings, _ := core["userSettings"].(map[string]any)
+			if len(settings) == 0 {
+				t.Fatalf("%s for %s has no user settings", path, who)
+			}
+			for _, value := range settings {
+				delete(value.(map[string]any), "updatedAt")
+			}
+		}
+	}
 	if !reflect.DeepEqual(want, got) {
 		var diff []string
 		rtJSONDiff("response", want, got, "want", "got", &diff)
@@ -207,6 +220,13 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			if !remaining {
 				break
 			}
+		}
+		// A bulk seed can defer journal and catalog updates to the repair pass.
+		if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+			t.Fatalf("fixture metadata did not become ready: %v, incomplete collections=%d", err, report.IncompleteCollections)
+		}
+		if err := repo.RefreshInstalledMetadataSource(t.Context(), ws.URLKey); err != nil {
+			t.Fatal(err)
 		}
 		h := portfolioHandler(repo)
 		logs := captureServerLogs(t)
