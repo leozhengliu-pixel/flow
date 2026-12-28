@@ -2906,6 +2906,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await updateComment(
         issue.id,
@@ -2935,7 +2936,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         { description: error instanceof Error ? error.message : undefined },
       );
       throw error;
-    }
+    } finally { finish(); }
   };
   const resolveCommentOptimistically = async (
     issue: Issue,
@@ -2957,6 +2958,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await resolveComment(
         issue.id,
@@ -2987,7 +2989,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         { description: error instanceof Error ? error.message : undefined },
       );
       throw error;
-    }
+    } finally { finish(); }
   };
     const deleteCommentOptimistically = async (issue: Issue, id: string) => {
     const comments = data?.comments[issue.id] ?? [];
@@ -2997,6 +2999,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateIssueComments(issue.id, (current) =>
       current.filter((comment) => comment.id !== id && comment.parentId !== id),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       await deleteComment(issue.id, id);
     } catch (error) {
@@ -3009,7 +3012,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
-    }
+    } finally { finish(); }
   };
   const reactToCommentOptimistically = async (
     issue: Issue,
@@ -3032,6 +3035,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         comment.id === id ? { ...comment, reactions } : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await toggleCommentReaction(issue.id, id, emoji);
       updateIssueComments(issue.id, (comments) =>
@@ -3045,7 +3049,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
-    }
+    } finally { finish(); }
   };
   const run = async <T,>(work: () => Promise<T>, message: string) => {
     try {

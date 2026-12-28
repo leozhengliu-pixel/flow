@@ -1788,3 +1788,77 @@ it('keeps the cycle date deadline after an unrelated live issue edit', async () 
   await advance(3000)
   expect(read).toHaveBeenCalledTimes(3)
 })
+
+const historyPages = ['list', 'issue'] as const
+async function openDiscussion(page: typeof historyPages[number], initial: Comment, options: Probe = {}) {
+  const opened = await openPage({ ...previewList, page }, { preview: page === 'list', ...options })
+  opened.comments.push(initial)
+  if (page === 'list') await openPreview(1)
+  else {
+    opened.send('comment.created', { entity: makeIssue(), commentId: initial.id })
+    await advance(300)
+  }
+  expect(document.querySelector('.comment-card')).toHaveTextContent(initial.body)
+  return opened
+}
+
+it.each(historyPages.flatMap(page => ['edit', 'reaction', 'resolve', 'delete'].map(action => ({ page, action }))))(
+  'keeps a saved $action across an earlier history read on the $page', async ({ page, action }) => {
+    const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+    const { probe, send, reads, history, comments } = await openDiscussion(page, myPost)
+    const held = pending<Response>()
+    probe.historyReply = held.promise
+    const before = reads(history)
+    send('comment.created', { entity: makeIssue(), commentId: firstComment.id })
+    await advance(200)
+    expect(reads(history)).toBe(before + 1)
+    probe.historyReply = undefined
+    const edited = { ...myPost, version: 2, body: 'Updated today' }
+    const reacted = { ...myPost, reactions: { '👍': [viewer.id] } }
+    const resolved = { ...myPost, version: 2, resolved: true }
+    vi.spyOn(api, 'updateComment').mockResolvedValue(edited)
+    vi.spyOn(api, 'toggleCommentReaction').mockResolvedValue(reacted)
+    vi.spyOn(api, 'resolveComment').mockResolvedValue(resolved)
+    vi.spyOn(api, 'deleteComment').mockResolvedValue(undefined)
+    const props = () => timeline.mock.calls.at(-1)![0]
+    const state = () => props().comments.find(comment => comment.id === myPost.id)
+    const expected = action === 'delete' ? undefined : action === 'edit' ? edited : action === 'reaction' ? reacted : resolved
+    comments.splice(0, 1, ...(expected ? [expected] : []), firstComment)
+    await act(async () => {
+      if (action === 'delete') await props().onDelete(myPost.id)
+      if (action === 'edit') await props().onEdit(myPost.id, edited.body)
+      if (action === 'reaction') await props().onReaction(myPost.id, '👍')
+      if (action === 'resolve') await props().onResolve!(myPost.id, true)
+    })
+    expect(state()).toEqual(expected)
+    held.resolve(Response.json({ comments: [myPost, firstComment], activities: [] }))
+    await advance(1500)
+    expect(document.body).toHaveTextContent(firstComment.body)
+    expect(state()).toEqual(expected)
+    expect(reads(history)).toBe(before + 2)
+  },
+)
+
+it('refreshes once after both comment writes settle when a live read finishes first', async () => {
+  const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+  const { send, reads, history, comments } = await openDiscussion('issue', myPost)
+  const edit = pending<Comment>(), reaction = pending<Comment>()
+  vi.spyOn(api, 'updateComment').mockReturnValue(edit.promise)
+  vi.spyOn(api, 'toggleCommentReaction').mockReturnValue(reaction.promise)
+  const props = () => timeline.mock.calls.at(-1)![0]
+  const before = reads(history)
+  act(() => { void props().onEdit(myPost.id, 'Saved'); void props().onReaction(myPost.id, '👍') })
+  send('comment.created', { entity: makeIssue(), commentId: firstComment.id })
+  await advance(300)
+  expect(reads(history)).toBe(before + 1)
+  expect(props().comments[0].body).toBe('Saved')
+  const edited = { ...myPost, body: 'Saved', version: 2 }
+  await act(async () => edit.resolve(edited))
+  expect(reads(history)).toBe(before + 1)
+  const reacted = { ...edited, reactions: { '👍': [viewer.id] } }
+  comments.splice(0, 1, reacted, firstComment)
+  await act(async () => reaction.resolve(reacted))
+  await advance(300)
+  expect(reads(history)).toBe(before + 2)
+  expect(props().comments).toEqual(comments)
+})
