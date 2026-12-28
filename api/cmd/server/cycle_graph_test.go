@@ -322,17 +322,21 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	check := func(want int) {
+	check := func(want int, truncated bool) {
 		t.Helper()
-		graph := requestJSON[cycleGraph](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
-		if len(graph.Days) == 0 || graph.Days[0].Scope != want {
-			t.Fatalf("want %d, days=%v", want, graph.Days)
+		graph := requestJSON[struct {
+			Days      []cycleGraphPoint `json:"days"`
+			Truncated bool              `json:"truncated"`
+		}](t, f.handler, "GET", "/api/cycles/"+cycle.ID+"/graph", nil, 200)
+		if len(graph.Days) == 0 || graph.Days[0].Scope != want || graph.Truncated != truncated {
+			t.Fatalf("want %d truncated=%v, got %+v", want, truncated, graph)
 		}
 	}
-	check(2)
-	for start := 2; start < cycleGraphMaxIssues+1; start += 1000 {
+	check(2, false)
+	addCurrent := func(start, end int) {
+		t.Helper()
 		var batch []domain.Issue
-		for i := start; i < min(start+1000, cycleGraphMaxIssues+1); i++ {
+		for i := start; i < end; i++ {
 			item := issue(i)
 			item.CycleID = &cycle.ID
 			batch = append(batch, item)
@@ -341,5 +345,14 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(cycleGraphMaxIssues)
+	for start := 2; start < cycleGraphMaxIssues; start += 1000 {
+		addCurrent(start, min(start+1000, cycleGraphMaxIssues))
+	}
+	check(cycleGraphMaxIssues, false)
+	addCurrent(cycleGraphMaxIssues, cycleGraphMaxIssues+1)
+	check(cycleGraphMaxIssues, true) // One former issue exceeds the remaining slots.
+	addCurrent(0, 1)
+	check(cycleGraphMaxIssues, true) // All slots filled before checking former issues.
+	addCurrent(1, 2)
+	check(cycleGraphMaxIssues, true) // Current issues alone exceed the limit.
 }
