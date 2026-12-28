@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as rowInputs from '@/components/initiatives/use-row-input'
 import * as icons from '@/components/documents/document-icon'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { getCommandContext, resetCommandContext, OPEN_COMMAND_MENU_EVENT } from '@/components/command/command-context'
@@ -20,7 +21,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 const prompt = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 vi.mock('@/components/ui/action-dialog-service', async importOriginal => ({ ...(await importOriginal<typeof import('@/components/ui/action-dialog-service')>()), promptAction: prompt }))
 vi.mock('@/lib/route-pages', () => ({
-  AgentChatPanel: ({ pageContext }: { pageContext?: unknown }) => <div data-testid="agent-panel">{JSON.stringify(pageContext)}</div>,
+  AgentChatPanel: ({ pageContext, data }: { pageContext?: unknown; data: BootstrapData }) => <div data-testid="agent-panel" data-issue={data.issues[0]?.title}>{JSON.stringify(pageContext)}</div>,
 }))
 
 import { encodeFiltersParam } from '@/components/issue-explorer/advanced-filter'
@@ -51,13 +52,13 @@ function setup(documents: FlowDocument[], overrides: Partial<BootstrapData> = {}
   const onNavigate = vi.fn()
   const onReload = vi.fn().mockResolvedValue(undefined)
   const onReloadResources = vi.fn().mockResolvedValue(undefined)
-  const list = (current: BootstrapData) => (
+  const list = (current: BootstrapData, reload = onReload) => (
     <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
-      <TeamDocuments creating={false} data={current} documents={current.documents} onNavigate={onNavigate} onNew={vi.fn()} onReload={onReload} onReloadResources={onReloadResources} resources={[]} team={current.teams[0]}/>
+      <TeamDocuments creating={false} data={current} documents={current.documents} onNavigate={onNavigate} onNew={vi.fn()} onReload={reload} onReloadResources={onReloadResources} resources={[]} team={current.teams[0]}/>
     </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>
   )
   const view = render(list(data))
-  const refresh = (next: Partial<BootstrapData>) => view.rerender(list({ ...data, ...next }))
+  const refresh = (next: Partial<BootstrapData>, reload = onReload) => view.rerender(list({ ...data, ...next }, reload))
   return { ...view, data, refresh, onNavigate, onReload, onReloadResources }
 }
 
@@ -71,6 +72,37 @@ describe('team documents list', () => {
     window.history.replaceState(null, '', '/')
     resetCommandContext()
     for (const mock of Object.values(api)) mock.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('skips document row inputs when only issues change', () => {
+    const input = vi.spyOn(rowInputs, 'useRowInput')
+    try {
+      const doc = makeDocument()
+      const { data, refresh } = setup([doc])
+      expect(input).toHaveBeenCalledWith(doc)
+      input.mockClear()
+      for (let version = 2; version <= 6; version++) {
+        refresh({ documents: [doc], issues: [{ ...data.issues[0], version, title: 'Edit ' + version }] })
+      }
+      expect(input.mock.calls.filter(([value]) => value === doc)).toHaveLength(0)
+    } finally { input.mockRestore() }
+  })
+
+  it('uses a teammate’s new title and the latest reload on the first menu rename', async () => {
+    const { data, refresh, onReload } = setup([makeDocument()])
+    const documents = [makeDocument({ title: 'Updated elsewhere' })]
+    refresh({ documents })
+    const reload = vi.fn().mockResolvedValue(undefined)
+    refresh({ documents, issues: [{ ...data.issues[0], title: 'Another edit' }] }, reload)
+    expect(screen.getByText('Updated elsewhere')).toBeVisible()
+    prompt.mockResolvedValueOnce('Final plan')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByText('Rename…'))
+    expect(prompt).toHaveBeenCalledWith('Rename document', 'Updated elsewhere', expect.anything())
+    expect(api.updateDocument).toHaveBeenCalledWith(documents[0].id, { title: 'Final plan' })
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(onReload).not.toHaveBeenCalled()
   })
 
   it('renders only the renamed document picker on a workspace refresh', () => {
@@ -391,6 +423,19 @@ describe('team documents list', () => {
       await user.click(screen.getByRole('checkbox', { name: 'Select document' }))
       await user.click(screen.getByRole('button', { name: 'Clear selection' }))
       expect(getCommandContext()).toBeUndefined()
+    })
+
+    it('passes issue edits to the agent on first open and while it stays open', async () => {
+      const { data, refresh } = setup([makeDocument()])
+      const edit = (title: string) => refresh({ issues: [{ ...data.issues[0], title }] })
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('checkbox', { name: 'Select document' }))
+      edit('Before opening')
+      await user.click(screen.getByRole('button', { name: 'Ask agent' }))
+      const panel = await screen.findByTestId('agent-panel')
+      expect(panel).toHaveAttribute('data-issue', 'Before opening')
+      edit('While open')
+      expect(panel).toHaveAttribute('data-issue', 'While open')
     })
 
     it('opens the agent with the selected documents as context', async () => {

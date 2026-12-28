@@ -12,7 +12,7 @@ import { openCommandMenu, useRegisterCommandContext } from '@/components/command
 import { useRowInput } from '@/components/initiatives/use-row-input'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction, useStableCallback } from '@/hooks/use-latest-ref'
 import { resourceWindowDocuments } from '@/lib/resource-window-adapters'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { DocumentGlyph, DocumentIconPicker } from '@/components/documents/document-icon'
@@ -87,7 +87,7 @@ function CloseGlyph() {
   return <svg aria-hidden="true" fill="currentColor" focusable="false" height={14} viewBox="0 0 16 16" width={14}><path d="M2.96967 2.96967C3.26256 2.67678 3.73744 2.67678 4.03033 2.96967L8 6.939L11.9697 2.96967C12.2626 2.67678 12.7374 2.67678 13.0303 2.96967C13.3232 3.26256 13.3232 3.73744 13.0303 4.03033L9.061 8L13.0303 11.9697C13.2966 12.2359 13.3208 12.6526 13.1029 12.9462L13.0303 13.0303C12.7374 13.3232 12.2626 13.3232 11.9697 13.0303L8 9.061L4.03033 13.0303C3.73744 13.3232 3.26256 13.3232 2.96967 13.0303C2.67678 12.7374 2.67678 12.2626 2.96967 11.9697L6.939 8L2.96967 4.03033C2.7034 3.76406 2.6792 3.3474 2.89705 3.05379L2.96967 2.96967Z"/></svg>
 }
 
-export function TeamDocuments({ creating, data, documents, onNavigate, onNew, onNewInGroup, onReload, onReloadResources, resources, team }: {
+interface TeamDocumentsProps {
   creating: boolean
   data: BootstrapData
   documents: FlowDocument[]
@@ -100,9 +100,33 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
   onReloadResources: () => Promise<void>
   resources: TeamPinnedResource[]
   team: Team
+}
+
+export function TeamDocuments({ data, documents, resources, onNavigate, onNew, onNewInGroup, onReload, onReloadResources, ...props }: TeamDocumentsProps) {
+  const [agentOpen, setAgentOpen] = useState(false)
+  // Only the agent reads issues. Check the current window even when the workspace documents are unchanged.
+  const workspace = Object.entries(data).filter(([key]) => key !== 'issues' && key !== 'documents').flat()
+  const allDocuments = useDepsSnapshot(data.documents, () => data.documents)
+  const directory = useDepsSnapshot([...workspace, allDocuments], () => data)
+  const visible = useMemo(() => resourceWindowDocuments(data, documents), [data, documents])
+  const windowDocuments = useDepsSnapshot(visible, () => visible)
+  const pins = useDepsSnapshot(resources, () => resources)
+  const navigate = useStableCallback(onNavigate)
+  const create = useStableCallback(onNew)
+  const createInGroup = useOptionalAction(onNewInGroup)
+  const reload = useStableCallback(async () => { await Promise.all([onReload(), onReloadResources()]) })
+  return <DocumentDirectory {...props} data={agentOpen ? data : directory} documents={windowDocuments} resources={pins}
+    onNavigate={navigate} onNew={create} onNewInGroup={createInGroup} onReload={reload} agentOpen={agentOpen} setAgentOpen={setAgentOpen}/>
+}
+
+const DocumentDirectory = memo(function DocumentDirectory({
+  creating, data, documents: windowDocuments, onNavigate: navigate, onNew, onNewInGroup,
+  onReload: reload, resources, team, agentOpen, setAgentOpen,
+}: Omit<TeamDocumentsProps, 'onReloadResources'> & {
+  agentOpen: boolean
+  setAgentOpen: (open: boolean) => void
 }) {
   const { t, formatRelative, formatDate } = useI18n()
-  const windowDocuments = useMemo(() => resourceWindowDocuments(data, documents), [data, documents])
   const phone = usePhoneLayout()
   const initial = useMemo(() => readDocumentDirectoryState(), [])
   const [search, setSearch] = useState(initial.search)
@@ -120,7 +144,6 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
   const [properties, setProperties] = useState<Set<DocumentProperty>>(initial.properties)
   const [selected, setSelected] = useState<string[]>([])
   const [activeId, setActiveId] = useState('')
-  const [agentOpen, setAgentOpen] = useState(false)
   const collapseKey = `flow:${data.workspace.id}:${data.viewer.id}:team-documents:${team.id}:collapsed`
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
@@ -135,8 +158,6 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
     for (const item of resources) pins.set(item.id, item)
     return { ...data, teamPinnedResources: [...pins.values()] }
   }, [data, resources])
-  const reload = useStableCallback(async () => { await Promise.all([onReload(), onReloadResources()]) })
-  const navigate = useStableCallback(onNavigate)
   const ctx = useMemo<DocumentActionContext>(() => ({ data: actionData, reload, navigate, t }), [actionData, navigate, reload, t])
   // Closed rows use the workspace link and owner directory. Both menus need the full current workspace.
   const users = useRowInput(data.users)
@@ -247,7 +268,7 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
     row?.scrollIntoView({ block: 'nearest' })
   }, [])
   const rowIdsRef = useLatestRef(rowIds)
-  const handlers = useLatestRef({ focusRow, toggleSelected, onNavigate })
+  const handlers = useLatestRef({ focusRow, toggleSelected, onNavigate: navigate })
   const activeRef = useLatestRef(activeId)
   const selectionRef = useLatestRef(selectedVisible)
   const visibleDocumentsRef = useLatestRef(visible)
@@ -375,7 +396,7 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
       </Suspense>}
     </div>
   )
-}
+})
 
 interface DocumentRowProps {
   active: boolean
