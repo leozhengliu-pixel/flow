@@ -75,7 +75,7 @@ interface Generation {
   parked?: string
   parkedForRetry?: boolean
   /** The input of a create whose outcome is unknown: the server may hold it under clientKey. */
-  uncertainCreate?: DraftSaveInput
+  uncertainCreate?: DraftSaveInput & { creationKey: string }
   inflight?: Promise<void>
   retryTimer?: ReturnType<typeof setTimeout>
   retries: number
@@ -326,9 +326,10 @@ export class DraftAutosave {
   }
 
   private async send(generation: Generation, input: DraftSaveInput, fingerprint: string) {
-    const creating = !generation.id
+    const retry = generation.uncertainCreate
+    const create = !generation.id && (retry && draftFingerprint(retry) === fingerprint ? retry : { ...input, creationKey: crypto.randomUUID() })
     try {
-      const body = { ...input, clientKey: generation.clientKey }
+      const body = { ...(create || input), clientKey: generation.clientKey }
       const options: [string, boolean?] = this.keepalive ? [this.workspace, true] : [this.workspace]
       const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, ...options) : createDraft(body, ...options),
         this.session, generation.wanted?.admitted)
@@ -345,7 +346,7 @@ export class DraftAutosave {
     } catch (error) {
       const failure = failureOf(error)
       if (failure !== 'retry' || generation.retries >= RETRY_ATTEMPTS) generation.parkedForRetry = failure === 'retry'
-      if (failure === 'missing' && !creating) {
+      if (failure === 'missing' && !create) {
         // The server has no such draft (deleted elsewhere): the next pump creates one, if the context is still edited.
         generation.id = undefined
         generation.confirmed = undefined
@@ -353,7 +354,7 @@ export class DraftAutosave {
         return
       }
       if (failure === 'retry') {
-        if (creating) generation.uncertainCreate = input
+        if (create) generation.uncertainCreate = create
         // The update may have arrived, so the server's text is unknown until one is confirmed.
         else generation.confirmed = undefined
         this.retryLater(generation, fingerprint)
@@ -401,7 +402,7 @@ export class DraftAutosave {
     if (id) {
       discardedDraftIds.add(id)
       if (sentBody !== undefined) ClientStorage.setEphemeralSession(JSON.stringify(['sent-draft', localViewer, this.workspace, id]), true)
-      // The page may close before the delete reply. Retire only the matching local revision.
+      // The page may close before the delete reply. Keep any newer local revision.
       if (keepalive && generation.serverRevision) clear?.()
       try { await retryCleanup(remove) } catch (error) {
         if (clearing && error instanceof ApiError && error.status === 409) discardedDraftIds.delete(id)
@@ -409,7 +410,7 @@ export class DraftAutosave {
       }
     }
     if (this.session.aborted) return false
-    if (this.pristine) clear?.()
+    if (this.pristine || (clearing && this.hooks.prepareClear)) clear?.()
     return true
   }
 }
@@ -463,7 +464,8 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       const key = composerDraftKey(type, resourceId, userId, workspaceId)
       const raw = ClientStorage.getString(key)
       const saved = ClientStorage.get<StoredComposerDraft>(key) ?? local.value
-      return saved?.id === discardedId && (revision === undefined || saved?.updatedAt === revision) ? draftCleanup(key, local.retire, raw) : () => {}
+      const matches = revision === undefined || saved?.updatedAt === revision || isDraftOlder(saved?.updatedAt, revision)
+      return saved?.id === discardedId && matches ? draftCleanup(key, local.retire, raw) : () => {}
     } : undefined,
     prepareSent: local ? (sentId, confirmed) => {
       // The final edit may still be waiting for autosave. Only retire the copy present at submission.
