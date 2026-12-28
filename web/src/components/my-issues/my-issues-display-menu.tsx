@@ -163,7 +163,7 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
           {!hideSplit && options.layout === 'split' && <button type="button" role="tab" aria-selected={options.layout === 'split'} onClick={() => change({ layout: 'split' })}><Columns2 size={13} />{t('Split')}</button>}
         </div>
 
-        <section className={styles.section} aria-label={t('Grouping options')}>
+        <section className={styles.section} data-display-section="grouping" aria-label={t('Grouping options')}>
           <div className={styles.groupingControl}>
             <span className={styles.rowLabel}>{t(options.layout === 'board' ? 'Columns' : 'Grouping')}</span>
             <div className={styles.groupingActions}>
@@ -196,14 +196,14 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
                 onClick={() => change({ orderDirection: direction === 'asc' ? 'desc' : 'asc' })}
                 data-ordering={options.ordering}
               ><span className={styles.desktopSortIcon}><ArrowDownUp size={14} /></span><PhoneSortIcon kind="ordering" /></button>
-              <SelectControl ariaLabel="Ordering" disabled={options.grouping === 'focus'} value={options.ordering} options={visibleOrderingOptions} onChange={ordering => change({ ordering, orderDirection: undefined })} />
+              <SelectControl ordering ariaLabel="Ordering" disabled={options.grouping === 'focus'} value={options.ordering} options={visibleOrderingOptions} onChange={ordering => change({ ordering, orderDirection: undefined })} />
             </div>
           </div>
           {(!phone || !myIssuesPhoneMenu) && <SwitchRow className={styles.recencyRow} label="Order completed by recency" checked={options.orderCompletedByRecency} onChange={orderCompletedByRecency => change({ orderCompletedByRecency })} />}
         </section>
         {extraActions && <section className={styles.section} aria-label={t('Additional options')}>{extraActions}</section>}
 
-        <section className={styles.section} aria-label={t('Visible issues')}>
+        <section className={styles.section} data-display-section="visible" aria-label={t('Visible issues')}>
           {!hideCompletedIssues && <SelectField label="Completed issues" value={options.completedWindow} options={completedOptions} onChange={completedWindow => change({ completedWindow })} />}
           {toggles.includes('triage') && <SwitchRow label="Show sub-issues" checked={options.showSubIssues} onChange={showSubIssues => change({ showSubIssues, nestedSubIssues: showSubIssues ? options.nestedSubIssues : false })} />}
           {toggles.includes('triage') && <SwitchRow label="Show triage issues" checked={options.showTriageIssues !== false} onChange={showTriageIssues => change({ showTriageIssues })} />}
@@ -212,7 +212,7 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
           {!toggles.includes('triage') && <SwitchRow label="Show sub-issues" checked={options.showSubIssues} onChange={showSubIssues => change({ showSubIssues, nestedSubIssues: showSubIssues ? options.nestedSubIssues : false })} />}
         </section>
 
-        <section className={styles.section} aria-label={t(options.layout === 'board' ? 'Board options' : 'List options')}>
+        <section className={styles.section} data-display-section={options.layout === 'board' ? 'board' : 'list'} aria-label={t(options.layout === 'board' ? 'Board options' : 'List options')}>
           <span className={styles.sectionLabel}>{t(options.layout === 'board' ? 'Board options' : 'List options')}</span>
           {options.layout === 'board' && <SwitchRow label="Show empty columns" checked={options.showEmptyGroups} onChange={showEmptyGroups => change({ showEmptyGroups })} />}
           {options.layout === 'board' && !hideSubGrouping && options.subGrouping !== 'none' && <SwitchRow label="Show empty rows" checked={Boolean(options.showEmptyRows)} onChange={showEmptyRows => change({ showEmptyRows })} />}
@@ -298,8 +298,9 @@ function SelectField<T extends string>({ className, disabled = false, label, onC
 /** A select choice; `heading` starts a captioned section ("Workspace", a team name) when it changes between options. */
 type SelectOption<T extends string> = { value: T; label: string; heading?: string; translatableHeading?: boolean }
 
-function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange, options, value }: {
+function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange, options, ordering, value }: {
   ariaLabel: string
+  ordering?: boolean
   disabled?: boolean
   onChange: (value: T) => void
   options: SelectOption<T>[]
@@ -307,7 +308,7 @@ function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange
 }) {
   const { t } = useI18n()
   return <Select.Root disabled={disabled} value={value} onValueChange={onChange}>
-    <Select.Trigger className={styles.selectTrigger} aria-label={t(ariaLabel)}>
+    <Select.Trigger className={styles.selectTrigger} data-display-ordering={ordering} aria-label={t(ariaLabel)}>
       <Select.Value /><Select.Icon><span className={styles.desktopSelectChevron}><CompactSelectChevron /></span><span className={styles.phoneSelectChevron}><ChevronDown size={12} aria-hidden="true" /></span></Select.Icon>
     </Select.Trigger>
     <Select.Portal>
