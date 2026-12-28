@@ -9,6 +9,7 @@ import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { CycleTimelineCard } from '@/components/cycles/cycle-timeline'
 import { cycleStats } from '@/components/cycles/cycle-model'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
+import * as activity from '@/components/activity/paged-activity-timeline'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
 import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
@@ -126,6 +127,7 @@ type Probe = {
   refreshSignal?: AbortSignal | null
   preview?: boolean
   previewCycles?: boolean
+  holdClosed?: Promise<number>
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
@@ -286,7 +288,8 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (probe.missingVersion && rows[0]?.id === issue.id) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
       if (path === groups && by === 'cycle') {
-        const count = rows.filter(row => row.cycleId === cycle.id && (!params.has('filter') || row.state.type === 'completed')).length
+        const count = params.has('filter') && probe.holdClosed ? await probe.holdClosed
+          : rows.filter(row => row.cycleId === cycle.id && (!params.has('filter') || row.state.type === 'completed')).length
         return Response.json({ groups: [{ value: cycle.id, count }] })
       }
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
@@ -436,6 +439,20 @@ it('shares cycle reads across keyed issue previews', async () => {
   await openPreview(1)
   await openPreview(2)
   expect(reads(cycleGroups)).toBe(2)
+})
+
+it('updates late cycle counts without redrawing the preview activity', async () => {
+  const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+  let finish!: (count: number) => void
+  const holdClosed = new Promise<number>(resolve => { finish = resolve })
+  await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true, holdClosed })
+  await openPreview(2)
+  expect(timeline).toHaveBeenCalled()
+  timeline.mockClear()
+  await act(async () => finish(1))
+  const ring = document.querySelector('.issue-view .cycle-picker .cycle-progress-icon__value')!
+  expect(parseFloat(ring.getAttribute('stroke-dashoffset')!)).toBeCloseTo(26.95, 2)
+  expect(timeline).not.toHaveBeenCalled()
 })
 
 it('updates the first preview cycle menu after a teammate completes another issue', async () => {

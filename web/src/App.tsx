@@ -5468,8 +5468,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const issues = await Promise.all([issue.id, relatedIssueId].filter((id): id is string => Boolean(id)).map(id => fetchIssueRecord(id, undefined, data?.workspace.urlKey)));
       issues.forEach(replaceIssue);
     };
-    return (
-      <IssuePreview
+    const details = (
+      <IssueDetails
+        key={issue.id}
         issue={issue}
         data={data!}
         // A preview sits beside the list it was opened from: that list is its breadcrumb context.
@@ -5589,6 +5590,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
+    return <PreviewCycleProgress data={data!} issue={issue}>{details}</PreviewCycleProgress>;
   };
   const addWorkspace = async (input: {
     name: string;
@@ -9080,12 +9082,10 @@ function triageOrigin(state: unknown, workspace: string) {
   const parsed = parseAppRoute(url.pathname, url.search);
   return parsed.kind === "team-triage" ? parsed : undefined;
 }
-function IssuePreview(props: React.ComponentProps<typeof IssueDetails>) {
-  const { data, issue } = props;
+// Keep the detail element stable when a group read finishes. Only the pickers consume it.
+function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; issue: Issue; children: React.ReactNode }) {
   const progress = usePreviewCycleProgress(data, issue);
-  return <CycleProgressContext.Provider value={progress}>
-    <IssueDetails key={issue.id} {...props} />
-  </CycleProgressContext.Provider>;
+  return <CycleProgressContext.Provider value={progress}>{children}</CycleProgressContext.Provider>;
 }
 
 function IssueDetails(
