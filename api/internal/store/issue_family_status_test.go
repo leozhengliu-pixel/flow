@@ -80,9 +80,13 @@ func TestIssueFamilyStatusWriteDifferential(t *testing.T) {
 				rows    []domain.Issue
 				history map[string][]issueFieldHistory
 			}
-			run := func(bounded bool) result {
-				view, ws, family := issueStatusFamily(t, bounded, []string{"small", strings.Repeat("x", 80<<10)})
-				scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: new("p21-completed")}}
+			run := func(grouped bool) result {
+				view, ws, family := issueStatusFamily(t, true, []string{"small", strings.Repeat("x", 80<<10)})
+				input := domain.IssueUpdateInput{StateID: new("p21-completed")}
+				if !grouped {
+					input.Title = new(family[0].Title) // A second field selects single-row writes.
+				}
+				scope := IssueMutationScope{IncludeFamily: true, Payload: input}
 				var large weak.Pointer[byte]
 				ctx := context.WithValue(t.Context(), issueFamilyRowsObserverKey{}, func(rows map[string][]byte) {
 					large = weak.Make(&rows[family[2].ID][0])
@@ -117,11 +121,11 @@ func TestIssueFamilyStatusWriteDifferential(t *testing.T) {
 				want := 2
 				if changeLarge {
 					want = 3
-				} else if bounded {
+				} else if grouped {
 					want = 1
 				}
 				if upserts != want {
-					t.Fatalf("bounded=%t upserts=%d want %d", bounded, upserts, want)
+					t.Fatalf("grouped=%t upserts=%d want %d", grouped, upserts, want)
 				}
 				ids := []string{family[0].ID, family[1].ID, family[2].ID}
 				tx := beginFenceTx(t, view)
@@ -153,7 +157,7 @@ func TestIssueFamilyStatusWriteDifferential(t *testing.T) {
 				}
 				return out
 			}
-			if single, bounded := run(false), run(true); !reflect.DeepEqual(single, bounded) {
+			if single, grouped := run(false), run(true); !reflect.DeepEqual(single, grouped) {
 				t.Fatal("receipt, stored issues or field histories differ from single-row writes")
 			}
 		})

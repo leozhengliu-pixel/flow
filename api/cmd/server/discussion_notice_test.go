@@ -677,6 +677,7 @@ func TestDiscussionCreateRetriesUnreadSelection(t *testing.T) {
 }
 
 func TestDiscussionReplyReadsFirstMute(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true") // Return the invitation token.
 	size := discussionSize{recipients: 5}
 	f, db := discussionFixture(t, []discussionSize{size}, false)
 	ws, issue := f.data.Workspace.URLKey, size.issue()
