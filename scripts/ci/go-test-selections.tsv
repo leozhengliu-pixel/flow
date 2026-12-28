@@ -3183,6 +3183,8 @@ dialect	./internal/store	TestForceReauthChatOrder
 dialect	./internal/store	TestForceReauthDeleteError
 dialect	./internal/store	TestForceReauthLockOrder
 dialect	./internal/store	TestForcedLoginRequiresSessionRevocation
+dialect	./internal/store	TestFormerCycleCost
+dialect	./internal/store	TestFormerCycleDifferential
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes

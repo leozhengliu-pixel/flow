@@ -32,6 +32,12 @@ func (s *SQLiteStore) FormerCycleIssueIDs(ctx context.Context, q IssueRecordQuer
 		return nil, err
 	}
 	history, values := s.cycleHistorySelection(ctx, q.Workspace, cycleID)
+	if from == "issue_records i" && strings.Contains(history, "FROM issue_activity_cycles ") && q.Archived == "all" && issueFilterEmpty(q.Filter) && (s.dialect == "mysql" || s.dialect == "sqlite") {
+		plan := issueForestPlan{dialect: s.dialect}
+		from = "(" + history + ") former " + map[string]string{"mysql": "STRAIGHT_JOIN", "sqlite": "CROSS JOIN"}[s.dialect] + " " + plan.indexedTable("issue_records", "i", "issue_records_search_visibility_idx") + " ON i.id=former.issue_id"
+		query := prefix + "SELECT i.id FROM " + from + " WHERE " + where + " AND NOT EXISTS (SELECT 1 FROM " + plan.indexedTable("issue_records", "c", "issue_records_cycle_idx") + " WHERE c.workspace_key=i.workspace_key AND c.cycle_id=? AND c.id=i.id) ORDER BY i.id LIMIT ?"
+		return s.cycleHistoryRows(ctx, query, append(append(append(params, values...), args...), cycleID, remaining)...)
+	}
 	// Drive ordinary lookups from the cycle index, including on a newly imported workspace.
 	if from == "issue_records i" && s.dialect == "mysql" {
 		from = "(" + history + ") former STRAIGHT_JOIN issue_records i ON i.id=former.issue_id"
