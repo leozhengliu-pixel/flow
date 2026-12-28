@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -338,6 +339,29 @@ func TestTriageSuggestionsAfterQuickRestore(t *testing.T) {
 		if err != nil || job.Workspace != f.key || job.Kind != store.PostCommitPrune {
 			t.Fatalf("expected suggestion cleanup: %v", err)
 		}
+		if job.Subject == "issue" && slices.Contains(job.IDs, gone) {
+			fault := &failingDatabase{Context: ctx, done: make(chan struct{})}
+			fired := false
+			attempt := store.WithSQLStatementObserver(fault, func(string) {
+				if !fired && calledFrom(".visibleIssueRecordIDsFrom") {
+					fired = true
+					close(fault.done)
+				}
+			})
+			err = f.service.runPostCommitJob(attempt, job)
+			if !fired || err == nil || f.service.reschedulePostCommitJob(ctx, job, err) != "retry" {
+				t.Fatalf("expected a retry after a failed target read: %v", err)
+			}
+			retry := pinnedRequestRebind(config.Driver, "UPDATE post_commit_jobs SET due_at=-2 WHERE id=? AND workspace_key=? AND claim_token=''")
+			if _, err := db.ExecContext(ctx, retry, job.ID, f.key); err != nil {
+				t.Fatal(err)
+			}
+			next, err := f.repository.ClaimPostCommitJob(ctx, time.UnixMilli(-2), postCommitLease)
+			if err != nil || next.ID != job.ID || next.Attempts != job.Attempts+1 {
+				t.Fatalf("expected the same job on retry: %v", err)
+			}
+			job = next
+		}
 		if err := f.service.runPostCommitJob(ctx, job); err != nil {
 			t.Fatal(err)
 		}
@@ -345,5 +369,54 @@ func TestTriageSuggestionsAfterQuickRestore(t *testing.T) {
 	check()
 	if got, err := f.repository.IssueRecord(t.Context(), f.key, source); err != nil || !slices.Equal(got.SuggestedRelatedIDs, []string{other}) {
 		t.Fatalf("remaining related suggestions: %v, %v", got.SuggestedRelatedIDs, err)
+	}
+}
+
+func TestTriageSuggestionsRestoredDuringPrune(t *testing.T) {
+	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
+	source := f.issue(t, f.admin, "Source", nil)
+	target := f.issue(t, f.admin, "Target", map[string]any{"teamId": f.private})
+	gone := f.issue(t, f.admin, "Removed", nil)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.suggestions", source, nil, func(data *domain.Bootstrap) error {
+		issue, err := issueByID(data, source)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		persistTriageSuggestions(data, issue, []domain.IssueSuggestion{
+			{ID: "kept", IssueID: source, Type: "similarIssue", SuggestedIssueID: target, State: "active", CreatedAt: now},
+			{ID: "gone", IssueID: source, Type: "relatedIssue", SuggestedIssueID: gone, State: "active", CreatedAt: now},
+		}, now, triageSourceHeuristic, "", false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restore := f.trashKeepingChildren(t, target)
+	f.trashKeepingChildren(t, gone)
+	job := store.PostCommitJob{Subject: "issue", Workspace: f.key, IDs: []string{gone}, Before: time.Now().UTC()}
+	for len(job.IDs) < 999 {
+		job.IDs = append(job.IDs, "deleted-"+strconv.Itoa(len(job.IDs)))
+	}
+	job.IDs = append(job.IDs, target)
+	// Both targets are absent when the worker selects candidate suggestions.
+	stale := postCommitStaleSuggestion(job)
+	restored := false
+	err := f.service.pruneIssueSuggestionTargets(f.service.coldWorkerContext(t.Context()), job, func(item domain.IssueSuggestion) bool {
+		if !restored && stale(item) {
+			restore()
+			f.patch(t, "/api/issue-records/"+target, map[string]any{"archived": true})
+			restored = true
+		}
+		return stale(item)
+	})
+	if err != nil || !restored {
+		t.Fatalf("restore during candidate scan: %t, cleanup: %v", restored, err)
+	}
+	got, err := f.repository.IssueRecord(t.Context(), f.key, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.SuggestedDuplicateIDs, []string{target}) || len(got.SuggestedRelatedIDs) != 0 {
+		t.Fatalf("remaining duplicate and related suggestions: %v, %v", got.SuggestedDuplicateIDs, got.SuggestedRelatedIDs)
 	}
 }

@@ -54,6 +54,20 @@ type IssueSuggestionWrite struct {
 	// syncs every scoped issue's history in bounded chunks with the
 	// callback's timeline edits applied, as the full callback would leave it.
 	HistoryHeads bool
+	// Each attempt checks target presence in the same transaction as cleanup.
+	PruneIssueIDs  []string
+	PresentTargets *map[string]bool
+}
+
+func (s *SQLiteStore) mutateWithSuggestionTargets(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, mutate func(*domain.Bootstrap) (string, error)) (string, error) {
+	if input, _ := issueSuggestionWriteFromContext(ctx); input.PresentTargets != nil {
+		present, err := s.visibleIssueRecordIDsFrom(ctx, tx, IssueRecordQuery{Workspace: workspace}, input.PruneIssueIDs, false)
+		if err != nil {
+			return "", err
+		}
+		*input.PresentTargets = present
+	}
+	return tx.mutateWithIssueInbox(data, mutate)
 }
 
 type issueSuggestionWriteKey struct{}
@@ -765,7 +779,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		transferred = true
 		traceMark(ctx, "load")
-		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
+		aggregate, callbackErr := s.mutateWithSuggestionTargets(ctx, tx, workspace, &data, mutate)
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		historyErr := data.ActivityHistoryError
 		data.ActivityHistoryLoader, data.ActivityHistoryError = nil, nil

@@ -829,7 +829,7 @@ func (s *server) finishPersonErasure(ctx context.Context, key, workspaceID, user
 	if err := s.store.DeleteUserChatRuns(ctx, key, userID); err != nil {
 		return err
 	}
-	if err := s.pruneIssueSuggestionTargets(ctx, key, false, func(item domain.IssueSuggestion) bool {
+	if err := s.pruneIssueSuggestionTargets(ctx, store.PostCommitJob{Workspace: key}, func(item domain.IssueSuggestion) bool {
 		return item.Type == "assignee" && item.SuggestedUserID == userID
 	}); err != nil {
 		return err

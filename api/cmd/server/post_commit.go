@@ -240,18 +240,7 @@ func (s *server) runPostCommitJob(ctx context.Context, job store.PostCommitJob) 
 		if err := s.ensureCurrentWorkspace(ctx, job.Workspace); err != nil {
 			return err
 		}
-		if job.Subject == "issue" {
-			// A family can be restored in part before this job runs.
-			present, err := s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: job.Workspace}, job.IDs)
-			if err != nil {
-				return err
-			}
-			job.IDs = slices.DeleteFunc(slices.Clone(job.IDs), func(id string) bool { return present[id] })
-			if len(job.IDs) == 0 {
-				break
-			}
-		}
-		if err := s.pruneIssueSuggestionTargets(ctx, job.Workspace, job.Subject == "project", postCommitStaleSuggestion(job)); err != nil {
+		if err := s.pruneIssueSuggestionTargets(ctx, job, postCommitStaleSuggestion(job)); err != nil {
 			return err
 		}
 	default:

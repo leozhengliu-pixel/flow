@@ -2243,6 +2243,7 @@ dialect	./cmd/server	TestTriageSuggestionReorderOverPeerRows
 dialect	./cmd/server	TestTriageSuggestionsAfterQuickRestore
 dialect	./cmd/server	TestTriageSuggestionsBrowserDelivery
 dialect	./cmd/server	TestTriageSuggestionsDuringPeerLag
+dialect	./cmd/server	TestTriageSuggestionsRestoredDuringPrune
 dialect	./cmd/server	TestTriageSuggestionsWithLongTargetIdsAreStored
 dialect	./cmd/server	TestTriageTeamMoveKeepsStaleMemberSnapshots
 dialect	./cmd/server	TestTriageTeamMoveMemberSnapshots
