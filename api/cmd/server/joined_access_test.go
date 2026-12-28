@@ -221,3 +221,50 @@ func TestJoinedAccessRoleChangesHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinedReadFailuresHTTP(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		doc := "/api/documents/" + liveEditDocument(t, f, "Session reads")
+		const list = "/api/issue-records?projection=list&limit=25"
+		const events = "/api/realtime/events"
+		handler := apiErrorEnvelope(f.service.authenticate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Fatal("request passed a failed read")
+		})))
+		check := func(ctx context.Context, path string, status int, message, retry string) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, scaleSmallReadRequest(f, path).WithContext(ctx))
+			checkSettingsFailure(t, w, status, message)
+			if w.Header().Get("Retry-After") != retry || w.Header().Get("Set-Cookie") != "" {
+				t.Fatalf("%s: retry %q, changed cookie %t", path, w.Header().Get("Retry-After"), w.Header().Get("Set-Cookie") != "")
+			}
+		}
+		for _, tc := range []struct {
+			path, method   string
+			cause          error
+			message, retry string
+		}{
+			{list, ".readSessionIdentity", store.ErrDatabaseUnavailable, databaseUnavailableMessage, "2"},
+			{list, ".EnforceReadSession", context.DeadlineExceeded, databaseUnavailableMessage, "2"},
+			{list, ".EnforceReadSession", store.ErrDatabaseUnavailable, databaseUnavailableMessage, "2"},
+			{list, ".EnforceReadSession", errors.New("sign-in read"), "could not validate authentication policy", ""},
+			{events, ".EnforceReadSession", context.Canceled, "could not validate authentication policy", "2"},
+		} {
+			fault := failSettingsRead(t.Context(), tc.method, tc.cause)
+			check(fault, tc.path, http.StatusServiceUnavailable, tc.message, tc.retry)
+			if !fault.fired.Load() {
+				t.Fatalf("%s did not reach %s", tc.path, tc.method)
+			}
+		}
+		role := failRoleRead(t.Context(), "EnforceReadSession")
+		check(role, doc, http.StatusServiceUnavailable, metadataReadBusyMessage, "2")
+		if !role.fired.Load() {
+			t.Fatal("document did not reach role read")
+		}
+		for _, path := range []string{list, doc} {
+			check(refuseWorkerRead(t, "LEFT JOIN auth_session_security p", ""), path, http.StatusRequestTimeout, "Request canceled", "")
+			scaleSQLStatements(t, f, path)
+		}
+	}
+}
