@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,13 +17,24 @@ import (
 
 func waitForInstalledKeyUse(t *testing.T, repo *store.SQLiteStore, workspace, token string) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := repo.DrainCredentialActivity(ctx); err != nil {
+		t.Fatalf("drain credential activity: %v", err)
+	}
+	metadata, ok, err := repo.WorkspaceMetadataFieldsContext(ctx, workspace, "apiKeys")
+	if err != nil {
+		t.Fatalf("read installed keys: %v", err)
+	}
 	hash := secretHash(token)
-	streamWait(t, "installed credential use", func() bool {
-		metadata, ok := repo.WorkspaceMetadataFields(workspace, "apiKeys")
-		return ok && slices.ContainsFunc(metadata.APIKeys, func(key domain.APIKey) bool {
-			return key.SecretHash == hash && key.LastUsedAt != nil
-		})
-	})
+	if !ok || !slices.ContainsFunc(metadata.APIKeys, func(key domain.APIKey) bool {
+		return key.SecretHash == hash && key.LastUsedAt != nil
+	}) {
+		t.Fatal("key use missing from installed metadata after drain")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("checking installed key use: %v", err)
+	}
 }
 
 func TestScaleDocumentAccessPermissionsGolden(t *testing.T) {
