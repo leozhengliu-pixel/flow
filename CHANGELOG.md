@@ -69,6 +69,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Offline sync checks issue versions in bounded groups, keeping the same page and batch order even for long issue IDs.
 - Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
 - Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
+- Flow confirms a worker’s thread output from its saved receipt if the database reply is lost. Retrying with the same activity ID returns the original result and keeps one copy in the thread.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
 - Similar issues, semantic search, and triage suggestions share visibility checks across full-text phrases on MySQL and longer search terms on PostgreSQL.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.

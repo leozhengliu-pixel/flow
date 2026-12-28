@@ -2611,7 +2611,9 @@ dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
 dialect	./cmd/server	TestWorkerThreadChecksAttemptAtWrite
+dialect	./cmd/server	TestWorkerThreadOutputCommitReply
 dialect	./cmd/server	TestWorkerThreadOutputReceipt
+dialect	./cmd/server	TestWorkerThreadOutputWriteRetry
 dialect	./cmd/server	TestWorkerThreadRetriesRunLookup
 dialect	./cmd/server	TestWorkerTokenStorageFailure
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
