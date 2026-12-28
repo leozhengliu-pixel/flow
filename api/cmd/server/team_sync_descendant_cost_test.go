@@ -144,6 +144,9 @@ type teamSyncSample struct {
 	times                                                            map[string]time.Duration
 	total, targetRows, descendantKeys, largestPage, deleted, windows int
 	transactions                                                     int64
+	pageSQL                                                          string
+	pageArgs                                                         []any
+	residualPages                                                    int
 }
 
 func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, ids []string, preview bool, width int) teamSyncSample {
@@ -193,6 +196,15 @@ func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, i
 		group = "other"
 		switch {
 		case reads.observe(t, root, q, args):
+			if strings.HasPrefix(q, syncPagePrefix+"CASE WHEN ") {
+				m.residualPages++
+			}
+			if rec == nil {
+				checkSyncPage(t, f.data.Workspace.ID, q, args, f.db.driver == "mysql")
+				if m.pageSQL == "" {
+					m.pageSQL, m.pageArgs = q, slices.Clone(args)
+				}
+			}
 			group = "descendants"
 			m.descendantKeys += len(args) - 2
 			m.largestPage = max(m.largestPage, len(args)-2)
@@ -303,6 +315,9 @@ func TestTeamSyncDescendantCost(t *testing.T) {
 				}
 				t.Logf("people=%d descendants=%d preview=%t n=7 p50=%s statements=%d descendantSELECTs=%d keys=%d rows(target/deleted)=%d/%d transactions=%d p50TeamLockHold=%s counts=%v SQL=%v begin=%s commit=%s admissionWait=%s serverRemainder=%s",
 					people, n, preview, m.wall, m.total, m.counts["descendants"], m.descendantKeys, m.targetRows, m.deleted, m.transactions, lockHold, m.counts, m.times, m.begin, m.commit, m.wait, m.wall-m.sql-m.begin-m.commit-m.wait)
+				// Keep the breakdown intact in logs that truncate long lines.
+				t.Logf("people=%d descendants=%d preview=%t residualPages=%d SQL=%v begin=%s commit=%s admissionWait=%s serverRemainder=%s",
+					people, n, preview, m.residualPages, m.times, m.begin, m.commit, m.wait, m.wall-m.sql-m.begin-m.commit-m.wait)
 			}
 		}
 	}
