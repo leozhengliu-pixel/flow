@@ -1,3 +1,4 @@
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { desktopInboxLink } from '@/hooks/use-desktop-notifications'
 import { parseAppRoute } from '@/lib/app-routes'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -61,15 +62,19 @@ function pagedData(overrides: Partial<BootstrapData> = {}) {
   return makeBootstrap({ issueCollectionPaged: true, issues: [], notifications: [], reviews: [], comments: {}, userSettings: {}, ...overrides } as Partial<BootstrapData>)
 }
 
-function renderInbox(data: BootstrapData, onLoadIssueContext = vi.fn(async () => undefined), pending = false) {
+function renderInbox(data: BootstrapData, onLoadIssueContext = vi.fn(async () => undefined), pending = false, onSubscriberChange?: (issue: typeof pagedIssue, subscribed: boolean) => void) {
   const noop = vi.fn(async () => undefined)
+  const store = createIssueChoices()
+  const choices = onSubscriberChange && { store, directory: data, write: vi.fn() }
   const element = (nextData: BootstrapData, nextPending = pending) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage data={nextData} pending={nextPending} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={onLoadIssueContext}/>
+      <IssueChoices.Provider value={choices}>
+        <InboxAppPage onSubscriberChange={onSubscriberChange} data={nextData} pending={nextPending} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={onLoadIssueContext}/>
+      </IssueChoices.Provider>
     </TooltipProvider></I18nProvider>
   )
   const view = render(element(data))
-  return { ...view, rerenderInbox: (nextData: BootstrapData, nextPending = pending) => view.rerender(element(nextData, nextPending)), onLoadIssueContext }
+  return { ...view, store, rerenderInbox: (nextData: BootstrapData, nextPending = pending) => view.rerender(element(nextData, nextPending)), onLoadIssueContext }
 }
 
 const row = (text: string) => screen.getAllByRole('link').find(item => item.textContent?.includes(text))!
@@ -223,6 +228,23 @@ describe('paged inbox', () => {
     await userEvent.setup().click(await screen.findByRole('menuitem', { name: /Mark as read/ }))
     await waitFor(() => expect(updateInboxNotification).toHaveBeenCalledWith('n-issue', { read: true }))
     await waitFor(() => expect(row('Paged issue')).toHaveAttribute('data-read', 'true'))
+  })
+
+  it('shows a pending subscription and restores the saved choice on refusal', async () => {
+    const change = vi.fn()
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([{ ...assignment, readAt: assignment.updatedAt }]))
+    const issue = { ...pagedIssue, isSummary: false, subscriberIds: [] }
+    const { store } = renderInbox(pagedData({ issues: [issue] }), undefined, false, change)
+    await userEvent.click(await screen.findByText('Paged issue'))
+    const subscribe = () => screen.getByRole('button', { name: 'Subscribe to issue' })
+    expect(subscribe()).toBeEnabled()
+    fireEvent.click(subscribe())
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({ id: issue.id }), true)
+    const choice = await act(() => store.begin([issue.id], { addedSubscriberIds: [viewer.id] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe from issue' }))
+    expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ id: issue.id }), false)
+    act(() => { choice.settle([issue.id], true); choice.finish() })
+    expect(subscribe()).toBeVisible()
   })
 
   it('opening an issue notification loads that issue’s full record into the app', async () => {
