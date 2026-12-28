@@ -1,8 +1,10 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import * as icons from '@/components/issue/issue-icons'
 import * as reactions from '@/components/reactions/emoji-picker'
+import * as menus from '@/components/ui/dropdown-menu'
+import * as hints from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { Comment } from '@/types/flow'
@@ -136,4 +138,83 @@ it('reveals the latest inline selection and removes the quote when it is cleared
   } finally {
     window.removeEventListener(name, reveal)
   }
+})
+
+const reply = { ...root, id: 'answer', parentId: root.id, body: 'First reply' }
+
+it('mounts no untouched comment menus, pickers or activity hints', async ({ onTestFinished }) => {
+  const menu = vi.spyOn(menus, 'DropdownMenu')
+  const picker = vi.spyOn(reactions, 'EmojiPicker')
+  const hint = vi.spyOn(hints, 'FlowTooltip')
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  onTestFinished(() => { menu.mockRestore(); picker.mockRestore(); hint.mockRestore(); copy.mockRestore() })
+  const events = [{ id: 'event', type: 'issue.created', actor: viewer, createdAt: root.createdAt, metadata: {} }]
+  const { container } = render(<I18nProvider><ActivityTimeline {...props} events={events} comments={[root, reply]} onReaction={vi.fn()}/></I18nProvider>)
+  expect(screen.getAllByLabelText('Comment options')).toHaveLength(2)
+  expect(screen.getAllByLabelText('Add reaction')).toHaveLength(2)
+  expect([menu, picker, hint].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0])
+  const time = container.querySelector<HTMLAnchorElement>('.activity-time a')!
+  act(() => time.focus())
+  expect(screen.getByRole('tooltip')).toHaveTextContent(time.getAttribute('aria-label')!)
+  await user.keyboard('{Enter}')
+  expect(copy).toHaveBeenCalledExactlyOnceWith(time.href)
+  expect(time.hash).toBe('#activity-event')
+})
+
+it('opens both controls on the first Enter in tab order and restores focus after a new comment', async () => {
+  const user = userEvent.setup()
+  const timeline = (comments: Comment[], canModerate = false) => <I18nProvider><ActivityTimeline {...props}
+    events={[]} comments={comments} canModerate={canModerate} onReaction={vi.fn()}/></I18nProvider>
+  const view = render(timeline([root]))
+  const reaction = screen.getByLabelText('Add reaction')
+  const options = screen.getByLabelText('Comment options')
+  act(() => screen.getByRole('link').focus())
+  for (const trigger of [reaction, options]) {
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.tab()
+    expect(trigger).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    if (trigger === reaction) {
+      expect(screen.getByLabelText('Search emoji…')).toHaveFocus()
+    } else {
+      const item = screen.getByRole('menuitem', { name: 'Copy link to comment' })
+      expect(item).toHaveFocus()
+      const incoming = { ...root, id: 'new', body: 'New comment', createdAt: '2026-09-02T00:00:01Z' }
+      view.rerender(timeline([root, incoming], true))
+      expect(screen.getByText(incoming.body)).toBeInTheDocument()
+      expect(item).toHaveFocus()
+      expect(screen.getByRole('menuitem', { name: 'Delete comment' })).toBeVisible()
+    }
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+  }
+})
+
+it('opens reply options on the first right click', () => {
+  render(<I18nProvider><ActivityTimeline {...props} events={[]} comments={[root, reply]} onReaction={vi.fn()}/></I18nProvider>)
+  const options = screen.getAllByLabelText('Comment options')[1]
+  fireEvent.contextMenu(options, { button: 2 })
+  expect(options).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('menuitem', { name: 'Copy link to comment' })).toBeVisible()
+})
+
+it('keeps the reply picker search through an update and sends the reaction to the latest handler', async () => {
+  const user = userEvent.setup()
+  const latest = vi.fn()
+  const timeline = (body: string, onReaction: typeof latest) => <I18nProvider><ActivityTimeline {...props}
+    events={[]} comments={[root, { ...reply, body }]} onReaction={onReaction}/></I18nProvider>
+  const view = render(timeline(reply.body, vi.fn()))
+  const button = screen.getAllByLabelText('Add reaction')[1]
+  await user.click(button)
+  const search = screen.getByLabelText('Search emoji…')
+  await user.keyboard('rocket')
+  view.rerender(timeline('Edited reply', latest))
+  expect(screen.getByText('Edited reply')).toBeInTheDocument()
+  expect(search).toHaveFocus()
+  expect(search).toHaveValue('rocket')
+  await user.click(screen.getByTitle('rocket'))
+  expect(latest).toHaveBeenCalledExactlyOnceWith(reply.id, '🚀')
+  await waitFor(() => expect(button).toHaveFocus())
 })
