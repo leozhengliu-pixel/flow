@@ -5163,6 +5163,7 @@ Object.assign(zhCN, {
   "Merged PR": "已合并的拉取请求",
   "Closed PR": "已关闭的拉取请求",
   "Draft PR": "拉取请求草稿",
+  "{count} pull requests": "{count} 个关联的拉取请求",
   "{count} linked PRs": "{count} 个关联的拉取请求",
   "{count} merged PRs": "{count} 个已合并的拉取请求",
   "{count} closed PRs": "{count} 个已关闭的拉取请求",

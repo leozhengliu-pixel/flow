@@ -351,3 +351,12 @@ it.for(['open', 'merged'] as const)('uses linked wording for open and mixed pull
     properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
   expect(screen.queryByTitle('2 个关联的拉取请求')).toHaveAttribute('aria-label', '2 个关联的拉取请求')
 })
+
+it('names two open pull requests in English', () => {
+  const issue = makeIssue()
+  const reviews = ['a', 'b'].map(id => ({ id, status: 'open', issueIds: [issue.id] }))
+  const item = issueToExplorerRow(issue, 'workspace', [issue], makeBootstrap({ reviews: reviews as never }))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [item] }]}
+    properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  expect(screen.queryByTitle('2 pull requests')).toHaveAccessibleName('2 pull requests')
+})

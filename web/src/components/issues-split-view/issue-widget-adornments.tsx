@@ -9,7 +9,8 @@ function prLabel(lifecycle: PullRequestLifecycle | undefined, count: number) {
   if (lifecycle === 'merged') return count === 1 ? 'Merged PR' : '{count} merged PRs'
   if (lifecycle === 'closed') return count === 1 ? 'Closed PR' : '{count} closed PRs'
   if (lifecycle === 'draft') return count === 1 ? 'Draft PR' : '{count} draft PRs'
-  return count === 1 ? 'Linked PR' : '{count} linked PRs'
+  if (count === 1) return 'Linked PR'
+  return lifecycle === 'approved' || lifecycle === 'inReview' ? '{count} linked PRs' : '{count} pull requests'
 }
 
 function PrIcon({ lifecycle }: { lifecycle?: PullRequestLifecycle }) {
