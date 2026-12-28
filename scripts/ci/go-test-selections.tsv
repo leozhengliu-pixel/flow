@@ -1318,6 +1318,9 @@ dialect	./cmd/server	TestPointProjectUpdatesRecoverSQLSnapshot
 dialect	./cmd/server	TestPointReadDeliveryRechecksCredential
 dialect	./cmd/server	TestPointResourceAuthorization
 dialect	./cmd/server	TestPointTriageSuggestionsConcurrentCompletion
+dialect	./cmd/server	TestPortfolioRoomBehind
+dialect	./cmd/server	TestPortfolioRoomLarge
+dialect	./cmd/server	TestPortfolioRoomParity
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPreparedUploadCommit
