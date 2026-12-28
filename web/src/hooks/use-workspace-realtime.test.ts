@@ -175,6 +175,50 @@ describe('useWorkspaceRealtime', () => {
     unmount()
   })
 
+  it.each(['departure', 'disconnect'])('keeps a %s during queued renames when an earlier heartbeat finishes', async change => {
+    const { result, rerender, unmount } = renderHook((route: string) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: viewer.id, issueId: 'one', route, remoteRoute: true, baselineCursor: '10', onRemoteSync: vi.fn(),
+    }), { initialProps: '/acme/issue/one' })
+    const stream = FakeEventSource.all[0]
+    const rows = [{ clientId: 'other', user: teammate, issueId: 'one', lastSeenAt: new Date().toISOString() }]
+    await act(async () => { stream.onopen?.() })
+    act(() => stream.emit('connected_1', { type: 'connected', payload: { presence: rows } }))
+    expect(result.current.presence).toEqual(rows)
+    let finish!: () => void
+    vi.mocked(updatePresence).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(rows) }))
+    rerender('/acme/issue/first')
+    rerender('/acme/issue/second')
+    act(() => {
+      if (change === 'disconnect') stream.onerror?.()
+      else stream.emit('presence_2', { type: 'presence.updated', payload: { presence: [] } })
+    })
+    expect.soft(result.current.presence).toEqual([])
+    await act(async () => finish())
+    expect(result.current.presence).toEqual([])
+    unmount()
+  })
+
+  it('cancels a hidden route across sleep, workspace changes and sign-out', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const { rerender, unmount } = renderHook(({ workspaceKey, route }) => useWorkspaceRealtime({
+      workspaceKey, route, issueId: 'one', remoteRoute: true, viewerId: workspaceKey && viewer.id, onRemoteSync: vi.fn(),
+    }), { initialProps: { workspaceKey: 'acme' as string | undefined, route: '/acme/issue/one' }, reactStrictMode: true })
+    const reads = vi.mocked(updatePresence).mockClear()
+    visibility.mockReturnValue('hidden')
+    rerender({ workspaceKey: 'acme', route: '/acme/issue/renamed' })
+    vi.setSystemTime(Date.now() + 60_000)
+    rerender({ workspaceKey: 'other', route: '/other/issue/one' })
+    rerender({ workspaceKey: 'other', route: '/other/issue/renamed' })
+    rerender({ workspaceKey: undefined, route: '/login' })
+    visibility.mockReturnValue('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(21_000)
+    })
+    expect(reads.mock.calls).toEqual([['tab-self', 'one', '/other/issue/one']])
+    unmount()
+  })
+
   it('uses the latest address for a heartbeat and departure during queued renames', async () => {
     const { rerender, unmount } = renderHook(({ route, issueId }) => useWorkspaceRealtime({
       workspaceKey: 'acme', viewerId: 'u1', route, issueId, remoteRoute: true, onRemoteSync: vi.fn(),

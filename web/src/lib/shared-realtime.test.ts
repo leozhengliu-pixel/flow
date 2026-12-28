@@ -1748,6 +1748,21 @@ describe('shared realtime stream', () => {
     tabs.forEach(tab => tab.dispose())
   })
 
+  it('keeps the last roster off a new tab while the stream is disconnected', async () => {
+    const first = openTab()
+    await settle()
+    const stream = FakeStream.live()[0]
+    stream.open()
+    stream.emit('connected_9', { type: 'connected', payload: { presence: [{ clientId: 'a' }] } })
+    stream.fail()
+    const late = openTab()
+    await settle()
+    expect(late.status.at(-1)).toBe(false)
+    expect(late.messages.map(message => message.lastEventId)).not.toContain('connected_9')
+    late.dispose()
+    first.dispose()
+  })
+
   it('a late tab joins as a follower and receives presence, status and recent events', async () => {
     const first = openTab()
     await settle()

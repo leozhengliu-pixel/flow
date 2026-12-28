@@ -49,6 +49,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
+  const presenceVersion = useRef(0)
   const [presence, setPresence] = useState<Presence[]>([])
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
@@ -109,6 +110,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     let timer: number | undefined
     let syncing = false
     const queue = new RealtimeEventQueue()
+    const updateRoster = (rows: Presence[]) => { presenceVersion.current++; setPresence(rows) }
     // The forced event last announced on arrival and not yet applied. Its apply, or that of a resync it was folded
     // into, repeats the announcement under the same id, so a list that already restarted for it does not again.
     let announcedForce: string | undefined
@@ -249,7 +251,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       if (event.type === 'project.updated' && event.payload?.progressHistory === true && event.aggregateId) {
         announceProjectProgress({ workspaceKey, projectId: event.aggregateId })
       }
-      if (event.payload?.presence) setPresence(event.payload.presence)
+      if (event.payload?.presence) (event.type === 'connected' ? setPresence : updateRoster)(event.payload.presence)
       if (event.type === 'connected') {
         acknowledge()
         return
@@ -297,7 +299,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       },
       cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
-      onStatus: connected => { if (!disposed) setConnected(connected) },
+      onStatus: connected => { if (!disposed) { setConnected(connected); if (!connected) updateRoster([]) } },
       onMessage,
     })
     return () => {
@@ -306,7 +308,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
       setConnected(false)
-      setPresence([])
+      updateRoster([])
     }
   }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
@@ -317,13 +319,11 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   useEffect(() => {
     if (!workspaceKey) return
     const clientId = realtimeClientId()
-    let active = true
-    let requested = path.current
-    let sequence = 0
+    let requested = path.current, active = true
     const heartbeat = (signal?: AbortSignal) => {
-      const run = ++sequence
+      const run = ++presenceVersion.current
       return updatePresence(clientId, issueId, requested).then(rows => {
-        if (active && run === sequence && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
+        if (active && run === presenceVersion.current && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
       }).catch(() => undefined)
     }
     const routes = liveReads(heartbeat)
