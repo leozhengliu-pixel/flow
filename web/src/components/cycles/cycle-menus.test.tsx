@@ -173,6 +173,23 @@ describe('cycle date actions', () => {
     expect(screen.queryByRole('menuitem', { name: /Start cycle today/ })).toBeNull()
   })
 
+  it('dismisses Start when another cycle becomes current and stays closed if eligibility returns', async () => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const first = vi.fn(), latest = vi.fn()
+    const menu = (cycles: Cycle[], onStart: () => Promise<unknown>) =>
+      <MentionShell data={data}><CycleActions cycle={c2} cycles={cycles} onReload={vi.fn()} onUpdate={vi.fn()} onStart={onStart}/></MentionShell>
+    const view = render(menu([c2, c3], first))
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Start cycle today…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start Cycle 2 today?' })
+    view.rerender(menu([c1, c2, c3], latest))
+    expect(dialog).not.toBeInTheDocument()
+    view.rerender(menu([c2, c3], latest))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).not.toHaveBeenCalled()
+  })
+
   it('starts the next upcoming cycle today after a confirmation when no cycle is current', async () => {
     const user = userEvent.setup()
     const onStart = vi.fn().mockResolvedValue(undefined)
