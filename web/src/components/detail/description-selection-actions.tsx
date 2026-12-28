@@ -14,7 +14,7 @@ export const CREATE_ISSUE_FROM_SELECTION = 'flow-create-issue-from-selection'
  * issue's team and project right away (first line title, the rest description) and puts a mention of it where the
  * text was; "Ask agent" opens the floating chat with the selection as a quote chip; "Comment" starts a comment on it.
  */
-export function useDescriptionSelectionActions(issue: Issue, data: BootstrapData, onComment: (body: string, bodyData?: Record<string,unknown>) => Promise<void>, onUpload?: (file: File) => Promise<string>) {
+export function useDescriptionSelectionActions(issue: Issue, data: BootstrapData, onComment: (body: string, bodyData?: Record<string,unknown>, parentId?: string, creationKey?: string) => Promise<void>, onUpload?: (file: File) => Promise<string>) {
   const { t } = useI18n()
   const [comment, setComment] = useState<SelectedDescription & { issueId: string }>()
   const actions: DescriptionSelectionActions = {
@@ -23,7 +23,7 @@ export function useDescriptionSelectionActions(issue: Issue, data: BootstrapData
     onAskAgent: (selection, editor) => askAgentAboutSelection(selection, editor, { issueId: issue.id }),
     onComment: selection => setComment({ ...selection, issueId: issue.id }),
   }
-  const panels = <Dialog open={Boolean(comment && comment.issueId === issue.id)} onOpenChange={open => { if (!open) setComment(undefined) }}><DialogContent className="description-selection-comment" aria-describedby={undefined}><DialogTitle>{t('Comment on selection')}</DialogTitle>{comment && <><blockquote>{comment.text}</blockquote><Composer key={`${issue.id}:${comment.from}`} users={data.users} placeholder={t('Add a comment…')} onUpload={onUpload} onCancel={() => setComment(undefined)} onSubmit={async (body, bodyData) => { await onComment(body, { ...bodyData, selection: { ...comment } }); setComment(undefined) }}/></>}</DialogContent></Dialog>
+  const panels = <Dialog open={Boolean(comment && comment.issueId === issue.id)} onOpenChange={open => { if (!open) setComment(undefined) }}><DialogContent className="description-selection-comment" aria-describedby={undefined}><DialogTitle>{t('Comment on selection')}</DialogTitle>{comment && <><blockquote>{comment.text}</blockquote><Composer key={`${issue.id}:${comment.from}`} users={data.users} placeholder={t('Add a comment…')} onUpload={onUpload} onCancel={() => setComment(undefined)} onCreateComment={async (body, bodyData, key) => { await onComment(body, { ...bodyData, selection: { ...comment } }, undefined, key); setComment(undefined) }}/></>}</DialogContent></Dialog>
   return { actions, panels }
 }
 

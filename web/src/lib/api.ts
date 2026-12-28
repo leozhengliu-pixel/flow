@@ -3424,10 +3424,11 @@ export async function createComment(
   body: string,
   bodyData?: Record<string, unknown>,
   parentId?: string,
+  creationKey?: string,
 ): Promise<Comment> {
   return request(`/api/issues/${issueId}/comments`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(creationKey && { "Idempotency-Key": creationKey }) },
     body: JSON.stringify({ body, bodyData, parentId }),
   });
 }

@@ -44,7 +44,7 @@ function listActivities(data: BootstrapData) {
 
 // One workspace can have record writes in flight for several issues, but only one open timeline.
 export class IssueHistoryRequests {
-  reader?: { id: string; signal?: AbortSignal; lost?: () => void; finish: (success: boolean) => void }
+  reader?: { id: string; signal?: AbortSignal; lost?: () => void; refresh: () => void; finish: (success: boolean) => void }
   private latest = new Map<string, { stale: boolean }>()
   readonly setData: Dispatch<SetStateAction<BootstrapData | null>>
   constructor(setData: IssueHistoryRequests['setData']) { this.setData = setData }
@@ -63,6 +63,24 @@ export class IssueHistoryRequests {
       !data.comments[id]?.some(known => known.id === comment.id))) await Promise.allSettled(pending)
   }
 
+  private writes = new Map<string, { count: number; refresh: boolean }>()
+
+  // Only reads that overlap changes to existing comments need a replacement.
+  beginCommentWrite(id: string) {
+    const writes = this.writes.get(id) ?? { count: 0, refresh: false }
+    this.writes.set(id, writes)
+    writes.count++
+    if (this.latest.has(id)) {
+      writes.refresh = true
+      this.invalidate(id)
+    }
+    return () => {
+      if (--writes.count) return
+      this.writes.delete(id)
+      if (writes.refresh && this.reader?.id === id) this.reader.refresh()
+    }
+  }
+
   invalidate(id: string) {
     const previous = this.latest.get(id)
     if (previous) previous.stale = true
@@ -71,19 +89,22 @@ export class IssueHistoryRequests {
 
   begin(id: string) {
     this.invalidate(id)
-    const request = { stale: false, done: () => { if (!request.stale) this.latest.delete(id) } }
-    this.latest.set(id, request)
+    const writes = this.writes.get(id)
+    if (writes) writes.refresh = true
+    const request = { stale: Boolean(writes), done: () => { if (!request.stale) this.latest.delete(id) } }
+    if (!writes) this.latest.set(id, request)
     return request
   }
 }
 
-export function useIssueHistory({ requests, data, issue, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
+export function useIssueHistory({ requests, data, issue, enabled, accessPending, checkpoint, visit, preview, access, onAccessLost }: {
   requests: IssueHistoryRequests
   data: BootstrapData | null
   issue?: Issue | null
   enabled: boolean
   accessPending?: boolean
   checkpoint?: boolean
+  preview?: boolean
   visit?: RefObject<IssueVisit | undefined>
   access?: RefObject<AbortController | undefined>
   onAccessLost?: () => void
@@ -102,7 +123,7 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
   const loaded = Boolean(id && Object.hasOwn(data?.issueHistoryCursors ?? {}, id))
   // Preview rows can stay summaries in the list cache even after the detail read.
   const needed = retained ? historyUnverified || !loaded :
-    !loaded && (!issue?.isSummary || Boolean(onAccessLost)) && (data?.issueCollectionPaged || checkpoint)
+    !loaded && (!issue?.isSummary || preview) && (data?.issueCollectionPaged || checkpoint)
   const [state, setIssueHistoryState] = useState<{ key: string; loading: boolean; error: boolean }>()
   const initial = useRef<AbortController | undefined>(undefined)
   const active = useRef<AbortController | undefined>(undefined)
@@ -174,7 +195,7 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
     })
   })
   useEffect(() => {
-    if (onAccessLost || !workspace) return
+    if (preview || !workspace) return
     const changed = (event: Event) => expire((event as CustomEvent<string>).detail)
     const forced = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -186,11 +207,11 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
       window.removeEventListener('flow-issue-history-changed', changed)
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, forced)
     }
-  }, [expire, onAccessLost, workspace])
+  }, [expire, preview, workspace])
 
   useEffect(() => {
     if (!id || !enabled) return
-    const detach = requests.attach({ id, signal: access?.current?.signal, lost: onAccessLost, finish(success) {
+    const detach = requests.attach({ id, signal: access?.current?.signal, lost: onAccessLost, refresh: () => void read(false), finish(success) {
       if (success && historyLocation) setVerifiedHistory({ location: historyLocation, key: navigationKey })
       setIssueHistoryState({ key, loading: false, error: !success })
     } })

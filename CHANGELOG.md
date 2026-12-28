@@ -13,6 +13,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.
 - Chat keeps ratings you add or remove while a new answer is arriving.
 - Inline review comments keep their text and selection while a diff reloads or is unavailable. Sending waits for the line to be confirmed.
+- Returning from older issue activity shows live comments again and keeps the draft you were typing.
+- Full issue pages and Triage close the discussion and clear its comments when access to current or older activity is refused.
+- Retrying an unchanged issue comment reuses its original send, even if you started typing another comment.
+- Issue activity keeps saved edits, reactions, resolutions and deletions when new comments arrive at the same time.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
 - Issue lists size the identifier column when rows first appear after loading, an error or an empty result.

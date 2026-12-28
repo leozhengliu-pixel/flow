@@ -9,7 +9,7 @@ import { ActivityTimeline } from './activity-timeline'
 type Cursor = { commentsCursor?: string; activitiesCursor?: string }
 type Page = IssueHistoryPage
 
-export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onAccessLost?: (id: string) => void }) {
+export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onNewest?: () => void; onAccessLost?: (id: string) => void }) {
   const { t } = useI18n()
   const [page, setPage] = useState<Page>()
   const [request, setRequest] = useState<Cursor>()
@@ -32,9 +32,9 @@ export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props
     await deleteComment(issueId, id)
     setPage(current => current ? { ...current, comments: current.comments.filter(comment => comment.id !== id && comment.parentId !== id) } : current); changed()
   }
-  const reply: typeof props.onReply = async (body, bodyData, parentId) => {
-    if (!page) return props.onReply(body, bodyData, parentId)
-    const saved = await createComment(issueId, body, bodyData, parentId)
+  const reply: typeof props.onReply = async (body, bodyData, parentId, creationKey) => {
+    if (!page) return props.onReply(body, bodyData, parentId, creationKey)
+    const saved = await createComment(issueId, body, bodyData, parentId, creationKey)
     setPage(current => current ? { ...current, comments: [...current.comments, saved] } : current); changed()
   }
   const react: typeof props.onReaction = async (id, emoji) => {
@@ -44,6 +44,8 @@ export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props
   }
   const load = async (target: Cursor | undefined, older: boolean) => {
     if (loading) return
+    // The newest page and its write handlers belong to the live reader.
+    if (!target && onNewest) { setPrevious([]); setRequest(undefined); setPage(undefined); setError(''); return onNewest() }
     setLoading(true); setError('')
     const controller = new AbortController(); active.current = controller
     try {

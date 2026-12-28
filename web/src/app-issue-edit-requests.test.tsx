@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { Fragment, type ReactNode } from 'react'
 import { Link, MemoryRouter } from 'react-router-dom'
@@ -16,7 +16,7 @@ import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import * as activity from '@/components/activity/paged-activity-timeline'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
-import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
+import { cyclePath, issuePath, myIssuesPath, teamIssuesPath, teamTriagePath } from '@/lib/app-routes'
 import { INBOX_STATE_CAPABILITY, inboxUnread } from '@/lib/inbox-unread'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import * as store from '@/lib/local-store-db'
@@ -26,10 +26,11 @@ import * as resume from '@/lib/local-store-resume'
 import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
+import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage, WorkspaceSecondaryPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
-import { completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import { backlog, completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
 vi.mock('@/lib/route-pages', async original => ({
@@ -55,7 +56,7 @@ vi.mock('react-virtuoso', async original => ({
 }))
 
 beforeAll(async () => {
-  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage].map(page => page.preload()))
+  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage, WorkspaceSecondaryPage].map(page => page.preload()))
 })
 
 afterEach(() => {
@@ -132,10 +133,12 @@ type Probe = {
   switched?: boolean
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
+  triage?: boolean
   preview?: boolean | 'split'
   initialComments?: Comment[]
   initialActivities?: ActivityEvent[]
   older?: Comment
+  create?: (key: string, body: string) => Promise<Response>
   post?: Promise<Comment>
   historyStatus?: number
   recordReply?: Promise<Response>
@@ -144,7 +147,7 @@ type Probe = {
   previewCycles?: boolean
   holdClosed?: Promise<number>
   singles?: string[]
-  batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
+  batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -179,6 +182,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  if (probe.triage) {
+    data.teamSettings[issue.team.id] = { triageEnabled: true } as BootstrapData['teamSettings'][string]
+    data.states.push(backlog)
+    issue = { ...issue, state: backlog, triagedAt: undefined }
+  }
   if (probe.previewCycles) data.cycleSettings[cycle.teamId] = { enabled: true } as BootstrapData['cycleSettings'][string]
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
@@ -273,6 +281,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.previewCycles ? JSON.parse(String(init.body)).ids : probe.visible ? [issue.id] : [] })
+    if (path === record + '/comments' && probe.create) return probe.create(new Headers(init.headers).get('Idempotency-Key') ?? '', JSON.parse(String(init.body)).body)
     if (path === record + '/comments' && probe.post) return Response.json(await probe.post)
     if (probe.preview) {
       const next = rest.find(row => path === records + '/' + row.id || path === records + '/' + row.id + '/history')
@@ -281,7 +290,6 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === history) {
       if (probe.historyStatus) return Response.json({}, { status: probe.historyStatus })
       if (params.get('commentsCursor') === 'more' && probe.older) return Response.json({ comments: [probe.older], activities })
-      if (probe.failHistory) return Response.json({}, { status: 404 })
       probe.historySignal = init.signal
       if (probe.historyReply) return probe.historyReply
       if (probe.holdHistory) await probe.holdHistory
@@ -331,7 +339,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[route]}>
+    render(<MemoryRouter initialEntries={[probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
@@ -834,6 +842,10 @@ it.each([false, true])('bounds foreign history reads and cancels on access loss 
   revoke()
   await advance(1200)
   expect(reads(history)).toBe(5)
+  expect(document.querySelector('.issue-view')).toBeNull()
+  fireEvent.click(screen.getByText('Return to page'))
+  await advance(500)
+  expect(document.querySelector('.issue-view')).toBeInTheDocument()
   await change()
   await change()
   expect((await measure('comment'))[history]).toBe(1)
@@ -1142,19 +1154,25 @@ it('refreshes the cycle graph on status confirmation', async () => {
   expect(reads(graph)).toBe(2)
 })
 
-it('offers retry after a failed comment refresh', async () => {
+it.each([400, 404])('offers retry only for a recoverable comment refresh failure (%s)', async status => {
   let release!: () => void
   const { probe, send, history, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' },
     { holdHistory: new Promise<void>(resolve => { release = resolve }) })
   expect(probe.historySignal?.aborted).toBe(false)
-  probe.failHistory = true
+  probe.historyStatus = status
   send('comment.created', { entity: makeIssue(), commentId: 'reply' })
   await advance(100)
   expect(reads(history)).toBe(1)
   release()
   await advance(100)
+  if (status === 404) {
+    expect(document.querySelector('.issue-view')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(reads(history)).toBe(1)
+    return
+  }
   expect(document.body.textContent).toContain('Could not load issue history')
-  probe.failHistory = false
+  probe.historyStatus = undefined
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await advance(100)
   expect(reads(history)).toBe(2)
@@ -1279,7 +1297,7 @@ const myPost = { ...firstComment, id: 'saved', user: viewer, body: 'Posted today
 function submitPost() {
   const box = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
   act(() => { box.editor.commands.insertContent(myPost.body) })
-  fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+  fireEvent.click(within(box.closest<HTMLElement>('.composer')!).getByRole('button', { name: 'Submit comment' }))
 }
 
 it('keeps list activity and a pending post when another retained preview loads', async () => {
@@ -1787,4 +1805,183 @@ it('keeps the cycle date deadline after an unrelated live issue edit', async () 
   expect(read).toHaveBeenCalledTimes(3)
   await advance(3000)
   expect(read).toHaveBeenCalledTimes(3)
+})
+
+const historyPages = ['list', 'issue'] as const
+async function openDiscussion(page: typeof historyPages[number], initial: Comment, options: Probe = {}) {
+  const opened = await openPage({ ...previewList, page }, { preview: page === 'list', ...options })
+  opened.comments.push(initial)
+  if (page === 'list') await openPreview(1)
+  else {
+    opened.send('comment.created', { entity: makeIssue(), commentId: initial.id })
+    await advance(300)
+  }
+  expect(document.querySelector('.comment-card')).toHaveTextContent(initial.body)
+  return opened
+}
+
+it.each(historyPages.flatMap(page => ['edit', 'reaction', 'resolve', 'delete'].map(action => ({ page, action }))))(
+  'keeps a saved $action across an earlier history read on the $page', async ({ page, action }) => {
+    const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+    const { probe, send, reads, history, comments } = await openDiscussion(page, myPost)
+    const held = pending<Response>()
+    probe.historyReply = held.promise
+    const before = reads(history)
+    send('comment.created', { entity: makeIssue(), commentId: firstComment.id })
+    await advance(200)
+    expect(reads(history)).toBe(before + 1)
+    probe.historyReply = undefined
+    const edited = { ...myPost, version: 2, body: 'Updated today' }
+    const reacted = { ...myPost, reactions: { '👍': [viewer.id] } }
+    const resolved = { ...myPost, version: 2, resolved: true }
+    vi.spyOn(api, 'updateComment').mockResolvedValue(edited)
+    vi.spyOn(api, 'toggleCommentReaction').mockResolvedValue(reacted)
+    vi.spyOn(api, 'resolveComment').mockResolvedValue(resolved)
+    vi.spyOn(api, 'deleteComment').mockResolvedValue(undefined)
+    const props = () => timeline.mock.calls.at(-1)![0]
+    const state = () => props().comments.find(comment => comment.id === myPost.id)
+    const expected = action === 'delete' ? undefined : action === 'edit' ? edited : action === 'reaction' ? reacted : resolved
+    comments.splice(0, 1, ...(expected ? [expected] : []), firstComment)
+    await act(async () => {
+      if (action === 'delete') await props().onDelete(myPost.id)
+      if (action === 'edit') await props().onEdit(myPost.id, edited.body)
+      if (action === 'reaction') await props().onReaction(myPost.id, '👍')
+      if (action === 'resolve') await props().onResolve!(myPost.id, true)
+    })
+    expect(state()).toEqual(expected)
+    held.resolve(Response.json({ comments: [myPost, firstComment], activities: [] }))
+    await advance(1500)
+    expect(document.body).toHaveTextContent(firstComment.body)
+    expect(state()).toEqual(expected)
+    expect(reads(history)).toBe(before + 2)
+  },
+)
+
+it('refreshes once after both comment writes settle when a live read finishes first', async () => {
+  const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+  const { send, reads, history, comments } = await openDiscussion('issue', myPost)
+  const edit = pending<Comment>(), reaction = pending<Comment>()
+  vi.spyOn(api, 'updateComment').mockReturnValue(edit.promise)
+  vi.spyOn(api, 'toggleCommentReaction').mockReturnValue(reaction.promise)
+  const props = () => timeline.mock.calls.at(-1)![0]
+  const before = reads(history)
+  act(() => { void props().onEdit(myPost.id, 'Saved'); void props().onReaction(myPost.id, '👍') })
+  send('comment.created', { entity: makeIssue(), commentId: firstComment.id })
+  await advance(300)
+  expect(reads(history)).toBe(before + 1)
+  expect(props().comments[0].body).toBe('Saved')
+  const edited = { ...myPost, body: 'Saved', version: 2 }
+  await act(async () => edit.resolve(edited))
+  expect(reads(history)).toBe(before + 1)
+  const reacted = { ...edited, reactions: { '👍': [viewer.id] } }
+  comments.splice(0, 1, reacted, firstComment)
+  await act(async () => reaction.resolve(reacted))
+  await advance(300)
+  expect(reads(history)).toBe(before + 2)
+  expect(props().comments).toEqual(comments)
+})
+
+it.each(historyPages.flatMap(page => ['Retry', 'Submit comment'].map(button => [page, button] as const)))('keeps the creation key after lost acknowledgements on the %s with %s', async (page, button) => {
+  stubEditorEnvironment()
+  const stored = new Map<string, Comment>()
+  let offline = true
+  const create = vi.fn(async (key: string) => {
+    if (!key) throw new Error('Missing creation key')
+    if (!stored.has(key)) stored.set(key, { ...myPost, id: 'saved-' + stored.size })
+    if (offline) throw new TypeError('Failed to fetch')
+    return Response.json(stored.get(key))
+  })
+  const { comments, send } = await openPage({ ...previewList, page }, { preview: page === 'list', create })
+  if (page === 'list') await openPreview(1)
+  submitPost()
+  await advance(50)
+  comments.push(...stored.values())
+  send('comment.created', { entity: makeIssue(), commentId: comments[0].id }, 'issue-1', viewer.id)
+  await advance(2000)
+  expect(create).toHaveBeenCalledTimes(3)
+  expect(stored.size).toBe(1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
+  offline = false
+  const failed = screen.getByText('Retry').closest<HTMLElement>('.composer')!
+  fireEvent.click(within(failed).getByRole('button', { name: button }))
+  await advance(500)
+  expect(create).toHaveBeenCalledTimes(4)
+  expect.soft(stored.size).toBe(1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
+  submitPost()
+  await advance(500)
+  expect(stored.size).toBe(2)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
+})
+
+it.each(['restored', 'new draft'])('keeps the right text and key on Retry after typing into a %s', async stage => {
+  stubEditorEnvironment()
+  const first = pending<Response>()
+  const create = vi.fn(async (_key: string, body: string) => Response.json({ ...myPost, body }))
+    .mockReturnValueOnce(first.promise)
+  await openPage({ ...previewList, page: 'issue' }, { create })
+  submitPost()
+  await advance(50)
+  const box = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  const type = () => act(() => { box.editor.commands.setContent('Changed') })
+  if (stage === 'new draft') type()
+  first.resolve(Response.json({}, { status: 400 }))
+  await advance(100)
+  if (stage === 'restored') type()
+  fireEvent.click(screen.getByText('Retry'))
+  await advance(500)
+  const [[original], [retry, body]] = create.mock.calls
+  expect(body).toBe(stage === 'restored' ? 'Changed' : myPost.body)
+  expect(box.textContent).toBe(stage === 'restored' ? '' : 'Changed')
+  expect(retry === original).toBe(stage === 'new draft')
+})
+
+it.each(historyPages)('posts once without another history read on the %s', async page => {
+  const create = vi.fn(async () => Response.json(myPost))
+  const { reads, history, counts, actions } = await openPage({ ...previewList, page }, { preview: page === 'list', create })
+  if (page === 'list') await openPreview(1)
+  const before = reads(history)
+  const snapshot = { ...counts() }
+  submitPost()
+  await advance(1500)
+  expect(counts()).toEqual({ ...snapshot, [actions]: 2 })
+  expect(create).toHaveBeenCalledOnce()
+  expect(reads(history)).toBe(before)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
+})
+
+it.each(['issue', 'triage'].flatMap(view => ['refresh', 'older'].map(source => ({ view, source }))))(
+  'clears the $view discussion after a refused $source history read', async ({ view, source }) => {
+    const current = observeWorkspace()
+    const { probe, send } = await openDiscussion('issue', firstComment, { triage: view === 'triage', older: myPost })
+    if (view === 'triage') expect(document.querySelector('.flow-triage-issue-panel')).toBeInTheDocument()
+    expect(current().comments['issue-1']).toHaveLength(1)
+    probe.historyStatus = source === 'refresh' ? 403 : 404
+    if (source === 'older') fireEvent.click(screen.getByText('Older activity'))
+    else send('comment.updated', { entity: makeIssue(), commentId: firstComment.id })
+    await advance(1500)
+    expect(document.querySelector('.comment-card')).toBeNull()
+    for (const map of [current().comments, current().activities, current().issueHistoryCursors]) expect(map ?? {}).not.toHaveProperty('issue-1')
+  },
+)
+
+it.each(historyPages)('returns to live comments from older activity on the %s', async page => {
+  const older = { ...firstComment, id: 'old', body: 'Older note' }
+  const { comments, send, history, reads, actions } = await openDiscussion(page, firstComment, { older })
+  const editor = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  act(() => { editor.editor.commands.insertContent('Still typing') })
+  fireEvent.click(screen.getByText('Older activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(older.body)
+  fireEvent.click(screen.getByText('Newer activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(firstComment.body)
+  const before = reads(history), beforeActions = reads(actions)
+  comments.push(myPost)
+  send('comment.created', { entity: makeIssue(), commentId: myPost.id }, 'issue-1', viewer.id)
+  await advance(1500)
+  expect(reads(history)).toBe(before + 1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
+  expect(reads(actions)).toBe(beforeActions + 1)
+  expect(screen.getByRole('textbox', { name: 'Leave a comment…' })).toHaveTextContent('Still typing')
 })

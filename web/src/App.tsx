@@ -2104,7 +2104,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
   const historyRequests = useMemo(() => new IssueHistoryRequests(setData), [setData]);
+  const fullAccess = useIssueAccess(data, historyIssueId, id => dropInaccessibleIssue(id));
   const { props: historyProps, historyUnverified } = useIssueHistory({
+    access: fullAccess.access, onAccessLost: fullAccess.lost,
     requests: historyRequests, data, issue: selectedIssue, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
     enabled: data?.workspace.urlKey === detailWorkspaceKey && data.viewer.id === detailViewerId,
     accessPending: detailAccessPending === detailWorkspaceKey,
@@ -2851,6 +2853,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
     if (!data) throw new Error("Workspace is not loaded");
     const temporary: Comment = {
@@ -2865,7 +2868,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     updateIssueComments(issue.id, (comments) => [...comments, temporary]);
     const posts = historyRequests.posts.get(issue.id) ?? new Set<Promise<Comment>>();
-    const post = createComment(issue.id, body, bodyData, parentId);
+    const post = createComment(issue.id, body, bodyData, parentId, creationKey);
     historyRequests.posts.set(issue.id, posts);
     posts.add(post);
     try {
@@ -2906,6 +2909,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await updateComment(
         issue.id,
@@ -2935,7 +2939,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         { description: error instanceof Error ? error.message : undefined },
       );
       throw error;
-    }
+    } finally { finish(); }
   };
   const resolveCommentOptimistically = async (
     issue: Issue,
@@ -2957,6 +2961,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await resolveComment(
         issue.id,
@@ -2987,7 +2992,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         { description: error instanceof Error ? error.message : undefined },
       );
       throw error;
-    }
+    } finally { finish(); }
   };
     const deleteCommentOptimistically = async (issue: Issue, id: string) => {
     const comments = data?.comments[issue.id] ?? [];
@@ -2997,6 +3002,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateIssueComments(issue.id, (current) =>
       current.filter((comment) => comment.id !== id && comment.parentId !== id),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       await deleteComment(issue.id, id);
     } catch (error) {
@@ -3009,7 +3015,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
-    }
+    } finally { finish(); }
   };
   const reactToCommentOptimistically = async (
     issue: Issue,
@@ -3032,6 +3038,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         comment.id === id ? { ...comment, reactions } : comment,
       ),
     );
+    const finish = historyRequests.beginCommentWrite(issue.id);
     try {
       const saved = await toggleCommentReaction(issue.id, id, emoji);
       updateIssueComments(issue.id, (comments) =>
@@ -3045,7 +3052,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
-    }
+    } finally { finish(); }
   };
   const run = async <T,>(work: () => Promise<T>, message: string) => {
     try {
@@ -3125,9 +3132,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
     if (!selectedIssue) return;
-    await createCommentOptimistically(selectedIssue, body, bodyData, parentId);
+    await createCommentOptimistically(selectedIssue, body, bodyData, parentId, creationKey);
   };
   const editComment = async (
     id: string,
@@ -3767,8 +3775,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
-    await createCommentOptimistically(issue, body, bodyData, parentId);
+    await createCommentOptimistically(issue, body, bodyData, parentId, creationKey);
   };
   const editInboxComment = async (
     issue: Issue,
@@ -5468,8 +5477,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           );
           replaceIssue(updated);
         }}
-        onComment={async (body, bodyData, parentId) => {
-          await createCommentOptimistically(issue, body, bodyData, parentId);
+        onComment={async (body, bodyData, parentId, creationKey) => {
+          await createCommentOptimistically(issue, body, bodyData, parentId, creationKey);
         }}
         onEditComment={async (id, body, bodyData) => {
           await editCommentOptimistically(issue, id, body, bodyData);
@@ -6873,7 +6882,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               titlePending={visibleEdits?.some(edit => edit.issueId === selectedIssue.id && edit.input.title !== undefined)}
               onUpdate={updateSelected}
               onIssueUpdated={replaceIssue}
-              onIssueAccessLost={dropInaccessibleIssue}
+              onIssueAccessLost={fullAccess.lost}
               onDelete={removeSelected}
               onCreateSubIssue={addSubIssue}
               onCreateProject={addIssueProject}
@@ -9019,6 +9028,24 @@ function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; 
 
 type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
 
+function useIssueAccess(data: BootstrapData | null, issueId?: string, onIssueAccessLost?: (id: string) => void) {
+  const workspaceKey = data?.workspace.urlKey;
+  const access = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    if (!issueId) return;
+    const visit = access.current = new AbortController();
+    return () => visit.abort();
+  }, [issueId, workspaceKey, data?.viewer.id]);
+  const lost = useStableCallback((id = issueId) => {
+    if (!issueId || id !== issueId || !access.current || access.current.signal.aborted) return;
+    access.current.abort();
+    discardLocalIssueHistory(issueId, localSliceScope(data));
+    onIssueAccessLost?.(issueId);
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
+  });
+  return { access, lost };
+}
+
 function IssuePreview({ requests, enabled, checkpoint, ...props }: IssueDetailsProps & {
   requests: IssueHistoryRequests;
   enabled: boolean;
@@ -9028,22 +9055,14 @@ function IssuePreview({ requests, enabled, checkpoint, ...props }: IssueDetailsP
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
   const workspaceKey = data.workspace.urlKey;
   const [ready, setReady] = useState(false);
-  const access = useRef<AbortController | undefined>(undefined);
+  const { access, lost } = useIssueAccess(data, issueId, onIssueAccessLost);
   useEffect(() => {
-    const visit = access.current = new AbortController();
     const release = retainOpenIssueDetail(issueId);
     // Key repeats change the selection faster than a reader can use the detail.
     const timer = setTimeout(() => setReady(true), 120);
-    return () => { visit.abort(); clearTimeout(timer); release(); };
+    return () => { clearTimeout(timer); release(); };
   }, [issueId]);
-  const lost = useStableCallback(() => {
-    if (!access.current || access.current.signal.aborted) return;
-    access.current.abort();
-    discardLocalIssueHistory(issueId, localSliceScope(data));
-    onIssueAccessLost?.(issueId);
-    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
-  });
-  const history = useIssueHistory({ requests, data, issue, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
+  const history = useIssueHistory({ requests, data, issue, enabled: enabled && ready, checkpoint, preview: true, access, onAccessLost: lost });
   const updated = useLatestRef(onIssueUpdated);
   useEffect(() => {
     if (!ready || !enabled || !access.current || !(isSummary || needsDetailRefresh)) return;
@@ -9055,7 +9074,7 @@ function IssuePreview({ requests, enabled, checkpoint, ...props }: IssueDetailsP
       if (!signal.aborted && error instanceof ApiError && [403, 404].includes(error.status)) lost();
     });
     return () => controller.abort();
-  }, [updated, lost, enabled, ready, isSummary, issueId, needsDetailRefresh, workspaceKey]);
+  }, [access, updated, lost, enabled, ready, isSummary, issueId, needsDetailRefresh, workspaceKey]);
   return <IssueDetails {...props} {...history.props} onIssueAccessLost={lost}/>;
 }
 
