@@ -2,14 +2,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CycleDetailPage } from '@/components/cycles/cycle-detail-page'
+import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
 import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
 import * as menu from '@/components/property/property-menu'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
-import { completed, makeBootstrap, makeIssue } from '@/test/fixtures'
+import { completed, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
+
+vi.mock('@/components/cycles/use-cycle-graph', () => ({ useCycleGraph: () => ({}) }))
 
 afterEach(() => {
   clearPagedIssueListCache()
@@ -17,12 +21,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const pages = ['Assigned'] as const
+const pages = ['Assigned', 'Cycle'] as const
 
-async function liveRows() {
-  const first = makeIssue({ version: 1 })
-  const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Second issue', version: 1 })
-  const data = makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+async function liveRows(surface: typeof pages[number]) {
+  const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const cycleId = data.cycles[0].id
+  const first = makeIssue({ cycleId, version: 1 })
+  const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Second issue', cycleId, version: 1 })
   vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
   vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [first, second], total: 2, hasMore: false })
   const menus = vi.spyOn(menu, 'PropertyMenu')
@@ -31,7 +36,10 @@ async function liveRows() {
   const props = { onOpenIssue: vi.fn(), onUpdateIssue, onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
   const display = { layout: 'list', grouping: 'none', nestedSubIssues: false, properties: ['priority', 'status'] }
   localStorage.setItem('workspace:my-issues:assigned:display', JSON.stringify({ ...display, orderCompletedByRecency: true }))
+  localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
   const content = (data: BootstrapData) => {
+    if (surface === 'Cycle') return <CycleDetailPage data={data} cycle={data.cycles[0]} team={data.teams[0]} onUpdateIssue={onUpdateIssue}
+      onBack={vi.fn()} onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={vi.fn()}/>
     return <MyIssuesPage {...props} data={data} initialView="assigned"/>
   }
   const page = (data: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
@@ -47,16 +55,16 @@ async function liveRows() {
   return { priorityCalls, onUpdateIssue }
 }
 
-it.each(pages)('updates only one closed priority picker after a teammate edit in %s', async () => {
-  const { priorityCalls } = await liveRows()
+it.each(pages)('updates only one closed priority picker after a teammate edit in %s', async surface => {
+  const { priorityCalls } = await liveRows(surface)
   expect(priorityCalls()).toBe(1)
 })
 
-it.each(pages)('shows a teammate edit and handles the first status selection on another row in %s', async () => {
-  const { onUpdateIssue } = await liveRows()
+it.each(pages)('shows a teammate edit and handles the first status selection on another row in %s', async surface => {
+  const { onUpdateIssue } = await liveRows(surface)
   const row = screen.getByText('Second issue').closest<HTMLElement>('[data-issue-row-id]')!
   fireEvent.click(within(row).getByLabelText(/Change status/))
   fireEvent.click(await screen.findByRole('option', { name: /Done/ }))
-  const target = 'other'
+  const target = surface === 'Cycle' ? expect.objectContaining({ id: 'other' }) : 'other'
   await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledWith(target, { stateId: completed.id }))
 })

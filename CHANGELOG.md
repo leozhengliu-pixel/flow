@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cycle lists redraw fewer rows and closed menus as teammates edit issues on desktop and phone.
 - Assigned keeps unchanged rows in place when teammates edit other issues.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
 - Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
