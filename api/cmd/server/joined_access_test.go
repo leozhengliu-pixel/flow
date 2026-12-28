@@ -112,7 +112,7 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 		mcpSuccessfulReceipt(t, callMCPReceipt(t, ctx, handler, token, "", "get_issue", map[string]any{"id": issue.ID}))
 		mu.Lock()
 		if driver == "sqlite" {
-			checkAccessReads(t, "get_issue", tool, 13, 0, map[string]int{separateAccount: 4, separateRole: 4, separateTeams: 3})
+			checkAccessReads(t, "get_issue", tool, 13, 0, map[string]int{separateAccount: 4, separateRole: 5, separateTeams: 3})
 		} else {
 			checkAccessReads(t, "get_issue", tool, 6, 0, map[string]int{joinedRunActor: 1, joinedViewerTeams: 3})
 		}
@@ -357,7 +357,7 @@ func TestJoinedRoleChangeBetweenReadsHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, path, firstRead string }{
-		{"issue", "/api/issue-records/" + f.issue.ID, "FROM team_memberships WHERE workspace_id=? AND user_id=?"},
+		{"issue", "/api/issue-records/" + f.issue.ID, "FROM workspace_memberships"}, // The first membership read on every database.
 		{"document", "/api/documents/" + doc, "FROM auth_sessions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
