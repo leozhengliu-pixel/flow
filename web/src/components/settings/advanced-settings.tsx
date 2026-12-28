@@ -163,7 +163,9 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
     }
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [activeImports, data.workspace.id, data.viewer.id]);
+  const opening = useRef(0);
   const editMapping = (value: ImportJob) => {
+    opening.current++;
     setJob(value);
     const saved = mappingDrafts.get(draftKey(value.id));
     if (saved) return setDraft(saved);
@@ -206,11 +208,22 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
     setJob(old => old?.id === value.id ? undefined : old);
     refreshAfterConfirmedWrite(onReload);
   };
+  const reopen = async (request: Promise<ImportJob>) => {
+    const order = ++opening.current;
+    const value = await request;
+    if (order === opening.current) {
+      setJob(value);
+      setMapping(value.mapping ?? {});
+    }
+    refreshAfterConfirmedWrite(onReload);
+  };
   const pick = async (file?: File) => {
     if (!file) return;
+    const order = ++opening.current;
     setUploading(true);
     try {
-      editMapping(await previewImport(file));
+      const value = await previewImport(file);
+      if (order === opening.current) editMapping(value);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
@@ -390,26 +403,14 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                 <>
                   <button
                     className="settings-action"
-                    onClick={() =>
-                      void resumeImport(item.id).then((value) => {
-                        setJob(value);
-                        setMapping(value.mapping ?? {});
-                        refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(t(error.message)))
-                    }
+                    onClick={() => void reopen(resumeImport(item.id)).catch(error => toast.error(t(error.message)))}
                   >
                     <RotateCcw size={14} />
                     {t("Resume")}
                   </button>
                   <button
                     className="settings-action"
-                    onClick={() =>
-                      void retryImport(item.id).then((value) => {
-                        setJob(value);
-                        setMapping(value.mapping ?? {});
-                        refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(t(error.message)))
-                    }
+                    onClick={() => void reopen(retryImport(item.id)).catch(error => toast.error(t(error.message)))}
                   >
                     <RotateCcw size={14} />
                     {t("Retry")}

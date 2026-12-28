@@ -98,7 +98,7 @@ export function AgentPage({
   const { t } = useI18n();
   const [sessions, setSessions] = useState(data.agentSessions ?? []),
     [status, setStatus] = useState<AgentStatus>(),
-    [input, setInput] = useState(""),
+    [draftInput, setInput] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<string>(),
     [historyOpen, setHistoryOpen] = useState(false),
@@ -109,7 +109,7 @@ export function AgentPage({
     // The skill chips in the composer: the message runs with these skills.
     [skills, setSkills] = useState<AgentSkillMention[]>([]),
     [renameOpen, setRenameOpen] = useState(false),
-    [editedMessageId, setEditingId] = useState<string>(),
+    [edits, setEdits] = useState<Record<string, { id: string; text: string } | undefined>>({}),
     [activeStreamId, setActiveStreamId] = useState<string>(),
     // The message just sent, shown with a working indicator until the server's stream catches up.
     [pending, setPending] = useState<AgentSession>(),
@@ -218,7 +218,12 @@ export function AgentPage({
   const goneSummary = useMemo(() => (detailGone && currentSummary ? { ...currentSummary, messages: [] } : undefined), [currentSummary, detailGone]);
   const current = live ?? goneSummary ?? currentSummary;
   // An edit belongs to the chat that holds the message. In another chat the composer sends a new message.
-  const editingId = current?.messages.some((item) => item.id === editedMessageId) ? editedMessageId : undefined;
+  const draft = current && edits[current.id];
+  const edit = draft && current?.messages.some((item) => item.id === draft.id) ? draft : undefined;
+  const editingId = edit?.id, input = edit?.text ?? draftInput;
+  const endEdit = () => {
+    if (current && edit) setEdits(old => old[current.id] === edit ? { ...old, [current.id]: undefined } : old);
+  };
   // The reply is still running on the server while this page does not stream it (the page that asked was reloaded or
   // closed, or it was asked from another tab or chat surface): show its saved progress, approvals and questions
   // included, and follow it until it finishes.
@@ -355,6 +360,7 @@ export function AgentPage({
           setSessions((list) => [next, ...list.filter((item) => item.id !== next.id)]);
           if (event.type === "session.started") {
             started = true;
+            if (!retrying) endEdit();
             if (event.messageId) streamReplyRef.current = { id: next.id, messageId: event.messageId };
             // The stream carries the whole chat: no read is needed when it ends.
             setHydratedIds((ids) => (ids.has(next.id) ? ids : new Set(ids).add(next.id)));
@@ -397,10 +403,7 @@ export function AgentPage({
       else if (current) await streamAgentSessionMessage(current.id, message, onEvent, controller.signal, mentioned);
       else await streamNewAgentSession({ message, ...mentioned, location: "page" }, onEvent, controller.signal);
       coalescer.flush();
-      if (!retrying) {
-        if (!current) clearAgentDraft(agentDraftKey);
-        setEditingId((id) => (id === editingId ? undefined : id));
-      }
+      if (!current) clearAgentDraft(agentDraftKey);
     } catch (reason) {
       setPending(undefined);
       // When the server reported the failure it had already saved the question and its error row (shown with Retry),
@@ -408,7 +411,7 @@ export function AgentPage({
       // A stopped reply leaves the message in the chat and the composer empty; only a send that never
       // reached the server (nothing to show yet) puts the text back.
       const stopped = reason instanceof DOMException && reason.name === "AbortError";
-      if (!retrying && !answer && !failedInChat && !started) writeInput(message);
+      if (!editingId && !retrying && !answer && !failedInChat && !started) writeInput(message);
       if (stopped) {
         // Keep the stopped chat (the server already saved the message) in the workspace data too.
         if (started && streamed) saveSession(markAgentSessionStopped(streamed));
@@ -762,8 +765,8 @@ export function AgentPage({
             latestRef={scrollToLatestRef}
             scrollRequest={scrollRequest}
             onEdit={(message) => {
-              setEditingId(message.id);
-              writeInput(message.content);
+              setEdits(old => ({ ...old, [shown.id]: { id: message.id, text: message.content } }));
+              setInput("");
               requestAnimationFrame(() => editorRef.current?.focus());
             }}
           />
@@ -804,10 +807,7 @@ export function AgentPage({
               <FlowTooltip label={t("Cancel editing")} sideOffset={8}>
                 <button
                   aria-label={t("Cancel editing")}
-                  onClick={() => {
-                    setEditingId(undefined);
-                    writeInput("");
-                  }}
+                  onClick={endEdit}
                   type="button"
                 >
                   <FlowGlyph name="closeChat" size={14} />
@@ -845,14 +845,19 @@ export function AgentPage({
           )}
           <div className={styles.editorScroll}>
             <AgentMentionInput
+              key={editingId}
               editorRef={editorRef}
               className={styles.editor}
               ariaLabel={t("Send a message to Flow AI")}
               data={data}
               disabled={replyRunning}
               placeholder={shown ? t(offersChoices(shown, replyRunning) ? "Something else…" : "Reply…") : t("Ask Flow…")}
-              value={input}
-              onChange={(value, next, chips) => { setInput(value); setMentions(next); setSkills(chips); }}
+              value={edit && busy ? "" : input}
+              onChange={(value, next, chips) => {
+                if (edit && current) setEdits(old => ({ ...old, [current.id]: { ...edit, text: value } }));
+                else setInput(value);
+                setMentions(next); setSkills(chips);
+              }}
               onSubmit={() => void send()}
               onUploadFile={file => uploadAgentFile(file)}
               insertFilesRef={insertFilesRef}

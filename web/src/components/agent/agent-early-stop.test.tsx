@@ -34,7 +34,11 @@ function openStream(url: string, workspace: string | null, signal: AbortSignal) 
     const frame = JSON.stringify({ type: 'session.started', session, messageId })
     pipe.enqueue(new TextEncoder().encode(('data: ' + frame + '\n\n').repeat(duplicate ? 2 : 1)))
   })
-  return { response, signal, start, url, workspace, end: () => act(async () => { if (pipe.desiredSize) pipe.close() }) }
+  const complete = (session: AgentSession) => act(async () => {
+    pipe.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ type: 'session.completed', session }) + '\n\n'))
+    pipe.close()
+  })
+  return { response, signal, start, complete, url, workspace, end: () => act(async () => { if (pipe.desiredSize) pipe.close() }) }
 }
 
 beforeEach(() => {
@@ -200,6 +204,51 @@ it('keeps an edit and its Stop in their own chat after another chat is opened', 
   expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
   const next = await send('Beta')
   expect(next.url).toBe('/api/agent/sessions/other/messages/stream')
+})
+
+it('ends an accepted edit even when stopped from another chat', async () => {
+  const { rerender, view } = show('page', true)
+  await userEvent.click(button('Edit message'))
+  const edit = await send(' again')
+  await edit.start({ ...original, messages: [{ ...original.messages[0], content: 'Original question again' }] })
+  expect.soft(screen.queryByText('Editing message')).toBeNull()
+  rerender(view(true, 'other'))
+  await userEvent.click(button('Stop responding'))
+  const next = await send('Beta')
+  expect(next.url).toBe('/api/agent/sessions/other/messages/stream')
+  await next.start(other, 'second')
+  await next.complete(other)
+  rerender(view(true, 'q'))
+  expect.soft(screen.queryByText('Editing message')).toBeNull()
+  expect((await send('New question')).url).toBe('/api/agent/sessions/q/messages/stream')
+})
+
+it.each(['Stop', 'failure'])('restores an unaccepted edit only in its chat after %s', async outcome => {
+  const { rerender, view } = show('page', true)
+  await userEvent.click(button('Edit message'))
+  await userEvent.clear(editor())
+  const edit = await send('Revised question')
+  await userEvent.click(button('Switch agent chat'))
+  await userEvent.click(screen.getByRole('option', { name: /Other/ }))
+  rerender(view(true, 'other'))
+  if (outcome === 'Stop') {
+    await userEvent.click(button('Stop responding'))
+    await edit.start()
+    expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+  } else await edit.end()
+  await frame()
+  expect.soft(text()).toBe('')
+  expect(screen.queryByText('Editing message')).toBeNull()
+  await userEvent.type(editor(), 'Beta')
+  rerender(view(true, 'q'))
+  expect(screen.getByText('Editing message')).toBeVisible()
+  expect.soft(text()).toBe('Revised question')
+  rerender(view(true, 'other'))
+  expect.soft(text()).toBe('Beta')
+  rerender(view(true, 'q'))
+  await userEvent.click(button('Send message'))
+  expect(streams).toHaveLength(2)
+  expect(streams[1].url).toBe('/api/agent/sessions/q/messages/q-question/stream')
 })
 
 it('ends the detached reader on sign-out', async () => {

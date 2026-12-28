@@ -347,6 +347,35 @@ it("opens an older waiting CSV from its saved mapping when the page has no draft
   expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Summary");
 });
 
+it.each(["Resume", "Retry", "upload"])("keeps Edit mapping selected after a late CSV %s", async action => {
+  const other = { ...saved, id: "other", filename: "other.csv", teamId: defaultTeam.id };
+  const { container, reload } = openImports([{ ...saved, status: "failed" }, other], [defaultTeam, secondTeam]);
+  const finish = holdRequest();
+  if (action === "upload") {
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "new.csv")] } });
+  } else fireEvent.click(screen.getByText(action));
+  fireEvent.click(screen.getByText("Edit mapping"));
+  chooseColumn("Title", "Title");
+  await finish({ ...saved, id: action === "upload" ? "new" : saved.id, teamId: secondTeam.id });
+  expect(reload).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Title");
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(request.mock.calls[1][0]).toBe("/api/imports/other/commit");
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body)).teamId).toBe(defaultTeam.id);
+});
+
+it("keeps the latest CSV opening action when replies arrive in reverse order", async () => {
+  const { container, reload } = openImports([{ ...saved, status: "failed" }]);
+  const resume = holdRequest();
+  fireEvent.click(screen.getByText("Resume"));
+  const upload = holdRequest();
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "new.csv")] } });
+  await upload({ ...saved, id: "new", mapping: { title: "Notes" } });
+  await resume(saved);
+  expect(reload).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Notes");
+});
+
 it("keeps the other CSV open when the first job finishes queueing", async () => {
   const other = { ...saved, id: "other", filename: "other.csv", mapping: { title: "Notes" } };
   const { rerender, page } = openImports([saved, other]);
