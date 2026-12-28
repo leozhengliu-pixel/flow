@@ -8,7 +8,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, Layers3, Plus } from 'lucide-react'
-import { memo, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import './virtual-property-options.css'
 import { createPortal } from 'react-dom'
@@ -268,9 +268,9 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const showLabelHeadings = showGroupHeadings && (Boolean(groupHeading) || !command.query)
   const chooseLabel = useStableCallback((option: PropertyOption) => command.choose(option))
   const activateLabel = useStableCallback((id: string) => { setOpenLabelGroupId(undefined); command.setActiveId(id) })
-  const labelEntry = (entry: LabelMenuEntry, checked: boolean) => entry.type === 'group'
+  const labelEntry = (entry: LabelMenuEntry, section: string) => entry.type === 'group'
     ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
-    : <LabelChoice key={entry.option.id} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
+    : <LabelChoice key={`${section}:${entry.option.id}`} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={section === 'selected'} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
   // The popover attaches its ref on mount. Search and live updates must not
@@ -346,6 +346,17 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     }
     gap()
     return visible
+  }
+  // Keep group portals under one keyed parent as they move into and out of the selection.
+  function labelOptions() {
+    const items = rows(labelMenu.selected, entry => labelEntry(entry, 'selected'))
+    if (items.length && !command.query && labelSections.length) items.push(<div key="selected-divider" className="property-command-separator" role="separator"/>)
+    labelSections.forEach((section, index) => {
+      if (index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings) items.push(<div key={`divider:${section.id}`} className="property-command-separator" role="separator"/>)
+      if (showLabelHeadings) items.push(<div key={`heading:${section.id}`} className="property-command-group">{t(section.heading)}</div>)
+      items.push(...rows(section.entries, entry => labelEntry(entry, section.id)))
+    })
+    return items
   }
   // A row's position can change without its memoized contents changing.
   const numberRows = useStableCallback(() => {
@@ -434,7 +445,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
               setFocusId(event.target.id.slice(listboxId.length + 1))
             }}
             onBlurCapture={() => { focusedRow.current = null }} onWheel={event => event.stopPropagation()}>
-            {kind === 'labels' && <>{labelMenu.selected.length > 0 && <>{rows(labelMenu.selected, entry => labelEntry(entry, true))}{!command.query && labelSections.length > 0 && <div className="property-command-separator" role="separator"/>}</>}{labelSections.map((section, index) => <Fragment key={section.id}>{index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings && <div className="property-command-separator" role="separator"/>}{showLabelHeadings && <div className="property-command-group">{t(section.heading)}</div>}{rows(section.entries, entry => labelEntry(entry, false))}</Fragment>)}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
+            {kind === 'labels' && <>{labelOptions()}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
             {kind === 'project' && <>{rows(noProject, optionRow)}{rows(selectedProjects, optionRow)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{rows(otherProjects, optionRow)}{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
             {kind === 'milestone' && <>{rows(command.filteredOptions, optionRow)}{canCreateMilestone&&<><div className="property-command-group">{t('New project milestone')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new milestone…')} onClick={createMilestone}><Plus size={15}/><span>{t('Create new milestone…')}</span></button></>}</>}
             {kind === 'standard' && groupOptionSections(command.filteredOptions).map(section => { const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0)); return <div className="property-command-section" data-unlabelled={!section.label || undefined} key={section.id} style={{ '--property-option-count': section.options.length } as CSSProperties}>{section.label && <div className="property-command-group">{t(section.label)}</div>}{section.options.map((option, index) => <CommandOption rowIndex={index} treeThrough={guides[index]} key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} submenuOpen={openSubmenuId === option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? option.id : undefined)} onSubmenuChosen={() => setOpen(false)} onChoose={() => command.choose(option)} onActive={() => { if (openSubmenuId && openSubmenuId !== option.id) setOpenSubmenuId(undefined); command.setActiveId(option.id) }}/>)}</div> }) }

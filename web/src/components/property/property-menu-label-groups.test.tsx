@@ -371,3 +371,20 @@ it('highlights the surviving group match and waits for Enter before choosing it'
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(choose).toHaveBeenCalledExactlyOnceWith('blue')
 })
+
+it('keeps the focused group query when another user moves it to selected', () => {
+  const draw = (selectedIds: string[]) => <I18nProvider><PropertyMenu multiple label="Labels"
+    options={area} selectedIds={selectedIds}/></I18nProvider>
+  const view = render(draw([]))
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const input = () => screen.getByRole('textbox', { name: 'Area' })
+  act(() => input().focus())
+  fireEvent.change(input(), { target: { value: 're' } })
+  for (const ids of [['blue'], []]) {
+    view.rerender(draw(ids))
+    expect(input()).toHaveValue('re')
+    expect(input()).toHaveFocus()
+    expect(screen.getByRole('option', { name: 'Red' })).toHaveAttribute('aria-selected', 'true')
+  }
+})

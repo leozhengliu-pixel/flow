@@ -165,3 +165,22 @@ it('scrolls and identifies the keyboard target after the assignee list shrinks b
     expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent('Choice ' + index)
   }
 })
+
+it.each([true, false])('keeps the filter draft across an empty update, nested %s', async nested => {
+  const values = (count: number) => {
+    const children = choices.slice(0, count)
+    return nested ? [{ id: 'leads', label: 'Leads', children }] : children
+  }
+  const { list, update } = nested ? await open('projectProperties', 'Project properties', values(1))
+    : await open('assignee', 'Assignee', values(1))
+  if (nested) fireEvent.mouseMove(within(list).getByText('Leads'))
+  const input = nested ? await screen.findByRole('searchbox', { name: 'Filter Leads' }) : screen.getByRole('searchbox')
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Choice' } })
+  update(values(0))
+  expect(input).toHaveFocus()
+  update(values(1))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Choice')
+  expect(screen.getByText('Choice 0')).toBeVisible()
+})
