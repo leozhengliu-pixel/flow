@@ -13,10 +13,10 @@ import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { issueIndex } from './issue-index'
-import { clampPriority, issueToExplorerRow } from './issue-explorer-model'
+import { clampPriority, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
 
-export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts()) {
+export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts(), directory?: () => BootstrapData) {
   const items: IssueQueryPage['items'] = []
   const statusIntervals: NonNullable<IssueQueryPage['statusIntervals']> = Object.create(null)
   const seen = new Set<string>()
@@ -24,7 +24,12 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
   do {
     signal.throwIfAborted()
     if (document.visibilityState === 'hidden') await waitForVisibility(signal)
-    const page = await part(cursor ?? '', () => listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace))
+    const page = await part(cursor ?? '', async () => {
+      const snapshot = directory?.()
+      const page = await listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace)
+      if (snapshot) for (const issue of page.items) noteIssueReply(issue, snapshot)
+      return page
+    })
     signal.throwIfAborted()
     items.push(...page.items)
     Object.assign(statusIntervals, page.statusIntervals)
@@ -122,7 +127,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       void retryRead<InsightRead>(controller.signal, async part => {
         const answer = count && await part('counts', count)
         if (answer) return { answer }
-        return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read)) }
+        return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read), () => queryRef.current.data) }
       }, error => {
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
       }).then(result => {

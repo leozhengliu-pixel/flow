@@ -211,3 +211,15 @@ describe('live insight refreshes', () => {
     expect(read).toHaveBeenCalledTimes(6)
   })
 })
+
+it('keeps the drill reply status until the directory changes after the request starts', async () => {
+  const issue = makeIssue()
+  const data = makeBootstrap({ issueCollectionPaged: true, states: [{ ...issue.state, name: 'Earlier' }] })
+  vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+  const view = renderHook(snapshot => useInsightSource(snapshot, {}, 0, true, undefined, true), { initialProps: data })
+  await act(async () => {})
+  const status = () => view.result.current.detail!(view.result.current.rows[0]).state.name
+  expect(status()).toBe(issue.state.name)
+  view.rerender({ ...data, states: [{ ...issue.state, name: 'Renamed' }] })
+  expect(status()).toBe('Renamed')
+})
