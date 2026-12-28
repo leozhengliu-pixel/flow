@@ -13,7 +13,7 @@ import { NoProjectIcon, PriorityIcon, TeamIcon, WorkflowStatusGlyph } from '@/co
 import type { SubIssueInput } from '@/components/issue/sub-issue-editor'
 import { useI18n } from '@/i18n/i18n'
 import { Button } from '@/components/ui/button'
-import { batchNotifications, updateInboxNotification, updateUserSettings, type AttachmentUploadOptions } from '@/lib/api'
+import { ApiError, batchNotifications, updateInboxNotification, updateUserSettings, type AttachmentUploadOptions } from '@/lib/api'
 import { inboxUnread } from '@/lib/inbox-unread'
 import {
   InitiativeOverviewInboxView,
@@ -174,8 +174,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const [contextReads, setContextReads] = useState(0)
   const contextKey = JSON.stringify([contextScope, selectedIssueId, version, selectedIssueSummary])
   const activeContext = useLatestRef(contextKey)
-  const [failedContext, setFailedContext] = useState<string>()
-  if (failedContext && failedContext !== contextKey) setFailedContext(undefined)
+  const [failedContext, setFailedContext] = useState<{ key: string; missing: boolean }>()
+  if (failedContext && failedContext.key !== contextKey) setFailedContext(undefined)
   useEffect(() => {
     if (context.current.scope !== contextScope) context.current = { scope: contextScope, requests: new Map() }
     if (!paged || !selectedIssueId || !onLoadIssueContext || failedContext) return
@@ -192,9 +192,9 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       // A newer summary can win the merge. Check again after the read, once per version.
       requests.set(selectedIssueId, version)
       setContextReads(count => count + 1)
-    }).catch(() => {
+    }).catch(error => {
       requests.delete(selectedIssueId)
-      if (activeContext.current === contextKey && context.current.requests === requests) setFailedContext(contextKey)
+      if (activeContext.current === contextKey && context.current.requests === requests) setFailedContext({ key: contextKey, missing: error instanceof ApiError && error.status === 404 })
       else setContextReads(count => count + 1)
     })
   }, [activeContext, contextKey, contextReads, contextScope, failedContext, onLoadIssueContext, paged, selectedIssueId, selectedIssueSummary, version])
@@ -566,7 +566,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       }
       // Reminder fallback still uses the compact reminder card when host classification did not claim the row.
       if (projection && project && !issue) return { content: <ProjectReminderDetail overdue={project.health==='noUpdate'} project={project} onOpen={() => onOpenProject?.(project)}/> }
-      if (!projection || !issue) return { content: <InboxMissingIssue /> }
+      if (!projection || !issue || failedContext?.missing) return { content: <InboxMissingIssue /> }
       return {
         content: <DetailPane
           key={issue.id}
