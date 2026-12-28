@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The command menu opens as soon as its code finishes loading.
 - Moving through the Inbox no longer recalculates the styles of the whole page at every step.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.

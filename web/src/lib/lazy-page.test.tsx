@@ -1,5 +1,5 @@
 import { Component, Suspense, type PropsWithChildren } from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lazyPage } from './lazy-page'
 
@@ -17,6 +17,55 @@ afterEach(() => {
 })
 
 describe('lazyPage preloading', () => {
+  it('opens an on-demand overlay with one import and no suspense fallback renders', async () => {
+    const Overlay = vi.fn(({ title }: { title: string }) => <h1>{title}</h1>)
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const load = vi.fn(async () => { await pending; return { Overlay } })
+    const Fallback = vi.fn(() => null)
+    const Page = lazyPage(load, 'Overlay', { emptyWhileLoading: true })
+    const show = (title: string) => <Suspense fallback={<Fallback/>}><Page title={title}/></Suspense>
+    expect(load).not.toHaveBeenCalled()
+    const view = render(show('First'))
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(Overlay).not.toHaveBeenCalled()
+    view.rerender(show('Current'))
+    await act(async () => { finish(); await Page.preload() })
+    expect(screen.getByRole('heading', { name: 'Current' })).toBeInTheDocument()
+    view.rerender(null)
+    view.rerender(show('Again'))
+    expect(screen.getByRole('heading', { name: 'Again' })).toBeInTheDocument()
+    expect(Fallback).toHaveBeenCalledTimes(0)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(Overlay).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a dismissed overlay closed when its shared import finishes', async () => {
+    const Overlay = vi.fn(() => <h1>Commands</h1>)
+    const load = vi.fn(async () => ({ Overlay }))
+    const Page = lazyPage(load, 'Overlay', { emptyWhileLoading: true })
+    const view = render(<Page/>)
+    view.unmount()
+    await act(() => Page.preload())
+    expect(Overlay).not.toHaveBeenCalled()
+    render(<Page/>)
+    expect(screen.getByRole('heading', { name: 'Commands' })).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers a stale overlay import only when opening it', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    const load = vi.fn<() => Promise<{ Overlay: () => React.ReactElement }>>().mockRejectedValue(missingChunk)
+    const Page = lazyPage(load, 'Overlay', { emptyWhileLoading: true })
+    await expect(Page.preload()).rejects.toBe(missingChunk)
+    expect(reload).not.toHaveBeenCalled()
+    render(<LoadBoundary><Page/></LoadBoundary>, { onCaughtError: () => {} })
+    expect(await screen.findByText('Page failed to load')).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('shares one request across preloads and rendering', async () => {
     const loader = vi.fn(async () => ({ Page: ({ title }: { title: string }) => <h1>{title}</h1> }))
     const Page = lazyPage(loader, 'Page')
