@@ -219,11 +219,7 @@ func trashIssue(plan *store.PostCommitPlan, data *domain.Bootstrap, id, deletedW
 	}
 	for i := range data.Issues {
 		data.Issues[i].SubIssueIDs = removeString(data.Issues[i].SubIssueIDs, id)
-		before := len(data.Issues[i].Relations)
 		data.Issues[i].Relations = slices.DeleteFunc(data.Issues[i].Relations, func(rel domain.IssueRelation) bool { return rel.RelatedIssueID == id || rel.IssueID == id })
-		if len(data.Issues[i].Relations) != before {
-			data.Issues[i].Version++
-		}
 		if data.Issues[i].ParentID != nil && *data.Issues[i].ParentID == id {
 			data.Issues[i].ParentID = nil
 		}
@@ -378,7 +374,6 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 		target := issueIndexByID(data, other)
 		if target >= 0 && relationMatchesParent(data, relation) && !slices.ContainsFunc(data.Issues[target].Relations, func(item domain.IssueRelation) bool { return item.ID == relation.ID }) {
 			data.Issues[target].Relations = append(data.Issues[target].Relations, relation)
-			data.Issues[target].Version++
 		}
 	}
 	for i := range data.Releases {

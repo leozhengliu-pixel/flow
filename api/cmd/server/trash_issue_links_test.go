@@ -117,20 +117,45 @@ func TestDeleteRelationPreservesCurrentParent(t *testing.T) {
 	}
 }
 
-func TestTrashRelationEndpointVersion(t *testing.T) {
-	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
-	target := f.issue(t, f.admin, "Target", nil)
-	other := f.issue(t, f.admin, "Other", nil)
-	link := f.relate(t, target, "blocks", other)
-	before := f.stored(t, other)
-	restore := f.trashKeepingChildren(t, target)
-	removed := f.stored(t, other)
-	if removed.Version != before.Version+1 || len(removed.Relations) != 0 {
-		t.Errorf("after deletion: version %d, want %d, links %v", removed.Version, before.Version+1, removed.Relations)
-	}
-	restore()
-	restored := f.stored(t, other)
-	if restored.Version != removed.Version+1 || len(restored.Relations) != 1 || restored.Relations[0].ID != link {
-		t.Errorf("after restore: version %d, want %d, links %v", restored.Version, removed.Version+1, restored.Relations)
+func TestTrashRelationEndpointEdit(t *testing.T) {
+	for _, mode := range []string{"single", "family", "selection"} {
+		t.Run(mode, func(t *testing.T) {
+			f := selectionFixture(t)
+			root := f.issue(t, f.admin, "Root", nil)
+			other := f.issue(t, f.admin, "Other", nil)
+			f.relate(t, root, "blocks", other)
+			ids := []string{root}
+			if mode != "single" {
+				var fields map[string]any
+				if mode == "family" {
+					fields = map[string]any{"parentId": root}
+				}
+				second := f.issue(t, f.admin, "Second", fields)
+				f.relate(t, second, "related", other)
+				ids = append(ids, second)
+			}
+			before := f.stored(t, other)
+			if mode == "selection" {
+				authRequest[any](t, f.admin, http.MethodPost, f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids}, f.key, http.StatusNoContent)
+			} else {
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+root, nil, f.key, http.StatusNoContent)
+			}
+			edit := func(version int64, title string, links int) domain.Issue {
+				t.Helper()
+				got := authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+other,
+					map[string]any{"expectedVersion": version, "title": title}, f.key, http.StatusOK)
+				if got.Title != title || len(got.Relations) != links {
+					t.Fatalf("title %q, links %d", got.Title, len(got.Relations))
+				}
+				return got
+			}
+			changed := edit(before.Version, "During", 0)
+			for _, entry := range f.bootstrap(t).Trash {
+				if entry.ResourceType == "issue" && (entry.ResourceID == root || mode == "selection" && slices.Contains(ids, entry.ResourceID)) {
+					authRequest[any](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry.ID+"/restore", nil, f.key, http.StatusOK)
+				}
+			}
+			edit(changed.Version, "After", len(ids))
+		})
 	}
 }
