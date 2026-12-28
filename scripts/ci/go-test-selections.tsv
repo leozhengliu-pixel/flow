@@ -663,6 +663,8 @@ dialect	./cmd/server	TestDocumentAttachmentUploadIdentity
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBatchCost
+dialect	./cmd/server	TestDocumentBatchDifferential
+dialect	./cmd/server	TestDocumentBatchStatements
 dialect	./cmd/server	TestDocumentBodyDiscardAfterVersionRestore
 dialect	./cmd/server	TestDocumentBodyFoldAfterArchiveAndDeparture
 dialect	./cmd/server	TestDocumentBodyFoldAfterMembershipChange
@@ -1384,6 +1386,7 @@ dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProfileRetriesUsernameRead
+dialect	./cmd/server	TestProjectAddressCandidates
 dialect	./cmd/server	TestProjectChildDirectoryReferences
 dialect	./cmd/server	TestProjectChildFallbackMembership
 dialect	./cmd/server	TestProjectChildMemberCounts
