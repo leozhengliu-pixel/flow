@@ -8,7 +8,8 @@ import { ComposerStatusGlyph } from '@/components/create-issue/composer-status-g
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { AssigneeHoverPreview, PropertyShortcutTooltip, StatusHoverPreview } from '@/components/property/issue-property-hover'
 import { UserAvatar } from '@/components/ui/user-avatar'
-import { useI18n } from '@/i18n/i18n'
+import { workflowStateName } from '@/lib/team-workflow'
+import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import { PersonIdentityDetails } from '@/components/property/person-info'
 import { personDisplayName, personSearchText } from '@/lib/people'
 import { displayUserName, useUserPreferences } from '@/lib/runtime-preferences'
@@ -27,9 +28,10 @@ import './issue-assignee-menu.css'
 /** `triage` shows the reference app's orange "Triage" status for an issue still in the team's triage queue. */
 export function StatusPicker({ value, states, onChange, hoverHistory, triage = false }: { value: WorkflowState; states: WorkflowState[]; onChange: (id: string) => void | Promise<void>; hoverHistory?: { activities: ActivityEvent[]; issueCreatedAt: string; triagedAt?: string | null }; triage?: boolean }) {
   const phone = usePhoneLayout()
-  const displayName = triage ? TRIAGE_STATUS.name : value.name
+  const t = useOptionalTranslate()
+  const displayName = triage ? t(TRIAGE_STATUS.name) : workflowStateName(value, t)
   // The phone sheet lists the reference's static command-menu glyphs, as the composer's status sheet does.
-  const options = [...states].sort((left,right)=>(left.position??0)-(right.position??0)).map((state, index) => ({ id: state.id, label: state.name, icon: phone ? <ComposerStatusGlyph state={state}/> : <StatusIcon state={state}/>, shortcut: String(index + 1) }))
+  const options = [...states].sort((left,right)=>(left.position??0)-(right.position??0)).map((state, index) => ({ id: state.id, label: workflowStateName(state, t), i18nIgnore: true, icon: phone ? <ComposerStatusGlyph state={state}/> : <StatusIcon state={state}/>, shortcut: String(index + 1) }))
   return <div className="core-property-picker"><PropertyMenu
     label="Status"
     value={displayName}
@@ -39,7 +41,7 @@ export function StatusPicker({ value, states, onChange, hoverHistory, triage = f
     searchShortcut="S"
     ariaLabel={`Change status. Current status is ${displayName}`}
     triggerClassName="core-property-trigger"
-    trigger={triage ? <><WorkflowStatusGlyph state={TRIAGE_STATUS}/><span>{displayName}</span></> : <><StatusIcon state={value}/><span>{value.name}</span></>}
+    trigger={triage ? <><WorkflowStatusGlyph state={TRIAGE_STATUS}/><span>{displayName}</span></> : <><StatusIcon state={value}/><span data-i18n-ignore>{displayName}</span></>}
     hoverContent={hoverHistory?<StatusHoverPreview state={value} activities={hoverHistory.activities} issueCreatedAt={hoverHistory.issueCreatedAt} states={states} triagedAt={hoverHistory.triagedAt} inTriage={triage}/>:undefined}
     hoverClassName="property-rich-hover"
     onChange={onChange}
@@ -200,7 +202,7 @@ export function PersonPicker({ deferMenu, menuProps, ariaLabel, closeOnSelect, e
     side={side}
     alignOffset={alignOffset}
     hideSearch={hideSearch}
-    ariaLabel={t(typeof ariaLabel === 'function' ? ariaLabel(selected?.label) : ariaLabel)}
+    ariaLabel={selected && ariaLabel === selected.label ? selected.label : t(typeof ariaLabel === 'function' ? ariaLabel(selected?.label) : ariaLabel)}
     closeOnSelect={closeOnSelect}
     compact
     hoverClassName={hoverClassName}

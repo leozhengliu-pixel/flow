@@ -1,3 +1,4 @@
+import { workflowStateName } from '@/lib/team-workflow'
 import { issueGroupLabel } from './issue-grouping'
 import { RowMenuContext } from '@/components/property/use-property-command'
 import { useLabelPreview } from '@/lib/issue-label-choices'
@@ -461,7 +462,8 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
 }
 
 function BoardStatus({ issue, options, change }: { issue: MyIssuesRowData; options: MyIssuesRowPropertyOptions; change: (key: 'status', value: string) => void }) {
-  return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S" selectedIds={[issue.state.id]} options={useTeamStatusOptions((useContext(BoardPickerOptions) ?? options).status, issue.teamId)} onSelect={value => change('status', value)} triggerClassName={styles.status} trigger={<StatusIcon state={issue.state} size={14}/>}/>
+  const { t } = useI18n()
+  return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${workflowStateName(issue.state, t)}`} searchLabel="Change status..." searchShortcut="S" selectedIds={[issue.state.id]} options={useTeamStatusOptions((useContext(BoardPickerOptions) ?? options).status, issue.teamId)} onSelect={value => change('status', value)} triggerClassName={styles.status} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
 function CardProperties({ issue, properties, propertyOptions, onPropertyChange, onOpenSubIssue }: { issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onOpenSubIssue: (issue: MyIssuesRowData) => void }) {

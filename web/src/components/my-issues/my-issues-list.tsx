@@ -32,6 +32,7 @@ import { useRowDirectory, RowLabelsContext, useIssueRowActions, useIssueRowShort
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
+import { workflowStateName } from '@/lib/team-workflow'
 import { useTeamStatusOptions } from './use-team-status-options'
 import { useIdentifierColumnWidth } from './identifier-column'
 import { teamHasWorkflowState, teamWorkflowStates } from '@/lib/team-workflow'
@@ -602,6 +603,7 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 }
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
+  const t = useOptionalTranslate()
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
   const workflow = useContext(WorkflowContext)
   const scope = JSON.stringify([workflow?.scope, issue.teamId])
@@ -627,7 +629,7 @@ function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect
     pending.current = undefined
   }, [])
   useEffect(() => release, [release, revision])
-  return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
+  return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${workflowStateName(issue.state, t)}`} searchLabel="Change status..." searchShortcut="S"
     key={scope} options={options} selectedIds={[issue.state.id]} onSelect={choose} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
@@ -656,7 +658,14 @@ function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; rev
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
+function rowOptionName(option: MyIssuesContextOption, t: (source: string) => string) {
+  const { id, label, kind, stateType } = option
+  if (kind === 'status' && stateType) return workflowStateName({ id, name: label, type: stateType }, t)
+  return id && kind && ['assignee', 'project', 'cycle', 'labels'].includes(kind) ? label : t(label)
+}
+
 export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  const t = useOptionalTranslate()
   const assignee = propertyLabel === 'Assignee'
   const commandOptions = (present: boolean) => {
     const source = typeof sourceOptions === 'function' ? (present ? sourceOptions() : []) : sourceOptions
@@ -664,7 +673,7 @@ export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect
     const options = present ? source : selected ? [selected] : []
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
-    return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
+    return rows.map((option, index) => ({ ...option, labelContent: option.labelContent ?? rowOptionName(option, t), i18nIgnore: true, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
       ? { dotClassName: styles.optionColor }
       : { icon: option.icon ?? <MyIssuesOptionIcon option={option}/> }), ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
   }
@@ -712,6 +721,7 @@ function ContextLabelsSub({ options: source, selectedIds, onSelect }: { options:
 
 function ContextPropertySub({ label, icon, multi = false, onSelect, options: source, selectedIds, shortcut }: { label: string; icon?: ReactNode; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: () => MyIssuesContextOption[]; selectedIds: string[]; shortcut?: string }) {
   const [open, setOpen] = useState(false)
+  const t = useOptionalTranslate()
   const options = open ? source() : []
   const people = isPeopleProperty(label)
   const assignee = label === 'Assignee'
@@ -723,8 +733,8 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
   const sections = [{ id: 'all', label: undefined as string | undefined, options: people ? command.filteredOptions : items }, ...(assignee && !command.query && viewerCanInvite() ? [{ id: 'invite', label: 'New user', options: [ASSIGNEE_INVITE_OPTION] }] : [])]
   const row = (option: MyIssuesContextOption) => {
     const content = multi
-      ? <ContextMenu.CheckboxItem className={styles.submenuItem} checked={selected.has(option.id)} onSelect={event => event.preventDefault()} onCheckedChange={() => void choose(option.id)}><span className={styles.optionCheckbox}>{selected.has(option.id) && <CheckboxMark/>}</span><MyIssuesOptionIcon option={option}/><span>{option.label}</span></ContextMenu.CheckboxItem>
-      : <ContextMenu.Item className={styles.submenuItem} onSelect={() => void choose(option.id)}><MyIssuesOptionIcon option={option}/><span>{option.label}</span>{selected.has(option.id) && <Check className={styles.optionCheck} size={13}/>}{option.shortcut && <kbd>{option.shortcut}</kbd>}</ContextMenu.Item>
+      ? <ContextMenu.CheckboxItem className={styles.submenuItem} checked={selected.has(option.id)} onSelect={event => event.preventDefault()} onCheckedChange={() => void choose(option.id)}><span className={styles.optionCheckbox}>{selected.has(option.id) && <CheckboxMark/>}</span><MyIssuesOptionIcon option={option}/><span data-i18n-ignore>{rowOptionName(option, t)}</span></ContextMenu.CheckboxItem>
+      : <ContextMenu.Item className={styles.submenuItem} onSelect={() => void choose(option.id)}><MyIssuesOptionIcon option={option}/><span data-i18n-ignore>{rowOptionName(option, t)}</span>{selected.has(option.id) && <Check className={styles.optionCheck} size={13}/>}{option.shortcut && <kbd>{option.shortcut}</kbd>}</ContextMenu.Item>
     if (option.agent) return <AgentHover key={option.id} agent={{ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }}>{content}</AgentHover>
     return <PersonHover key={option.id || 'none'} userId={people && option.id !== ASSIGNEE_INVITE_ID ? option.id : undefined}>{content}</PersonHover>
   }

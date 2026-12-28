@@ -378,3 +378,17 @@ it('uses singular labels for one issue and one point on the board', () => {
   render(<I18nProvider><IssueBoardGroupHeader group={{ id: 'all', label: 'All issues', issues: [row] }} estimateSum={1}/></I18nProvider>)
   expect(document.querySelector('[data-board-column-count]')).toHaveAccessibleName('1 issue, 1 estimate point')
 })
+
+it('uses the workflow name in the board status picker and its accessible name', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const issue = { ...row, state: { ...row.state, name: 'Review' } }
+  const status = [{ ...options.status[0], label: 'Review' }, options.status[1]]
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [issue] }]} properties={new Set(['status'])}
+    propertyOptions={{ ...options, status }} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  const control = screen.getByRole('combobox')
+  expect.soft(control).toHaveAccessibleName('更改状态。当前状态为Review')
+  await userEvent.click(control)
+  expect.soft(screen.queryByRole('option', { name: /Review/ })).toBeVisible()
+  expect(screen.queryByRole('option', { name: /待规划/ })).toBeVisible()
+})
