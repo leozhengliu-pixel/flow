@@ -269,10 +269,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const pageFor = (value: string) => part('page:' + value, () => firstPage(value, part))
       // Start the likely first page alongside counts. Only successful work is reused.
       const initial = haveCounts || firstGroup === undefined ? undefined : pageFor(firstGroup).then(page => ({ page }), error => ({ error }))
+      if (readBaseTotal) void part('base', () => readBaseTotal(request.abort.signal)).catch(() => undefined)
       const [result, totals] = await Promise.all([
         part('groups', () => listIssueRecordGroups(initialQuery, request.abort.signal, workspaceKey).catch(checkRefusal)),
         separateTotal ? part('total', () => listIssueRecordGroups({ ...initialQuery, groupBy: 'none', nested: false }, request.abort.signal, workspaceKey).catch(checkRefusal)) : undefined,
-        readBaseTotal && part('base', () => readBaseTotal(request.abort.signal)),
       ])
       if (request.abort.signal.aborted) return
       haveCounts = true

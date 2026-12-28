@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
 - Filtered lists and boards use the same date cutoff for rows and totals until the next scheduled refresh or view change.
 - A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.

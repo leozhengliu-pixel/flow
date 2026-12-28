@@ -403,3 +403,29 @@ it.each(rollingCases)('settles delayed $completedWindow reads on $layout (saved=
     history.replaceState(null, '', url)
   }
 })
+
+it.each(layouts)('publishes the filtered %s before the optional total and retries a failed page', async layout => {
+  localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([high]))
+  const item = makeIssue({ priority: 2 })
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  let refuse = true
+  const signals: AbortSignal[] = []
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async (query, signal) => {
+    if (query?.includeTotal) {
+      signals.push(signal!)
+      return new Promise(() => {})
+    }
+    if (refuse) throw new api.ApiError('Invalid page', 400)
+    return { items: [item], total: 1, hasMore: false }
+  })
+  showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout, properties: new Set(['id', 'priority']) })
+  await act(async () => {})
+  expect(screen.getByText('Could not load issues')).toBeVisible()
+  refuse = false
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText(item.title)).toBeVisible()
+  expect(signals.map(signal => signal.aborted)).toEqual([true, false])
+  fireEvent.click(document.querySelector('[data-property="priority"]')!)
+  expect(await screen.findByRole('option', { name: /Low/ })).toBeVisible()
+  expect(records).toHaveBeenCalledTimes(4)
+})
