@@ -513,6 +513,11 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			return e.field != "@authz" && (!e.version.Valid || !e.deleted.Valid)
 		})
 		var authz []string
+		var projects *labelCatalogBatch
+		first, end := 0, 0
+		if checkpoint != nil && tx.labelDeletionWorkspace != "" && !batchFullPages && tx.patchedProject == nil && tx.journalCatalogInputs == nil {
+			first, end = tx.labelCatalogRange(batch)
+		}
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
@@ -583,7 +588,17 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					if err := openCollection(dirty); err != nil {
 						return err
 					}
-					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted, checkpoint)
+					// Leave room for a full batch even if every byte needs escaping.
+					if i == first && end-first > 10 &&
+						(tx.maxTransactionBytes <= 0 || 2*metadataCatalogBatchBytes <= tx.maxTransactionBytes-tx.writtenBytes) &&
+						(tx.dialect != "mysql" || tx.readImportPacket(ctx) == nil && 2*metadataCatalogBatchBytes <= tx.importPacket) {
+						projects = &labelCatalogBatch{}
+					}
+					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted, checkpoint, projects)
+					if projects != nil && err == nil && i+1 == end {
+						err = projects.flush(ctx, tx)
+						projects = nil
+					}
 					if err != nil {
 						return fmt.Errorf("journal summary %s/%s/%s: %w", dirty.workspace, dirty.field, dirty.id, err)
 					}
@@ -914,7 +929,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 	}
 	for _, dirty := range streamed {
-		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted, checkpoint)
+		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted, checkpoint, nil)
 		if err != nil {
 			return fmt.Errorf("journal summary %s/%s/%s: %w", workspace, field, dirty.id, err)
 		}
@@ -954,6 +969,47 @@ func (tx *sqlTx) advanceCatalogRevision(ctx context.Context, workspace, field st
 	return err
 }
 
+// Only consecutive live projects in this deletion's ordered page can share writes.
+func (tx *sqlTx) labelCatalogRange(page []recordJournalEntry) (int, int) {
+	first, end := len(page), 0
+	for i, e := range page {
+		if e.field != "projects" {
+			continue
+		}
+		first = min(first, i)
+		if e.workspace != tx.labelDeletionWorkspace || e.source != "workspace_metadata_records" ||
+			!e.version.Valid || e.version.Int64 <= 0 || !e.deleted.Valid || e.deleted.Int64 != 0 ||
+			!issueKeyUsable(RecordKey{e.field, e.id}) || i > first && (i != end || e.id <= page[i-1].id) {
+			return 0, 0
+		}
+		end = i + 1
+	}
+	return first, end
+}
+
+type labelCatalogBatch struct {
+	rows                     []metadataCatalogRow
+	cost, relations, inserts int
+}
+
+func (b *labelCatalogBatch) flush(ctx context.Context, tx *sqlTx) error {
+	if b == nil || len(b.rows) == 0 {
+		return nil
+	}
+	defer func() { *b = labelCatalogBatch{} }()
+	ws := tx.labelDeletionWorkspace
+	// Preserve the single-row bill. Each removed statement saves its fixed
+	// text and common bindings, less one comma between tuples or keys.
+	clearBytes := len(metadataCatalogRelationDelete+"record_key IN ()") + len(ws) + len("projects")
+	extra := (len(b.rows) - 1) * (len(metadataCatalogInsert+metadataCatalogUpsert) + clearBytes - 2)
+	grouped := (b.relations + catalogRelationBatch - 1) / catalogRelationBatch
+	extra += (b.inserts - grouped) * (len(metadataCatalogRelationInsert+metadataCatalogRelationConflict) - 1)
+	if err := tx.admitStatementWriteBytes(extra); err != nil {
+		return err
+	}
+	return writeMetadataCatalogBatch(ctx, tx, ws, "projects", b.rows)
+}
+
 // maintainRecordSummary keeps one record's catalog row, relations and
 // collection omission count in step with its canonical row. When the
 // canonical row of a key this transaction did not write is gone although its
@@ -963,7 +1019,7 @@ func (tx *sqlTx) advanceCatalogRevision(ctx context.Context, workspace, field st
 // repair whose key's version is a tombstone while its canonical row exists,
 // such a writer re-created the record: it is revived (reviveCanonicalRecord)
 // and the returned live delta replaces the tombstone.
-func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool, checkpoint *catalogCollectionKey) (retired *RecordDelta, err error) {
+func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool, checkpoint *catalogCollectionKey, projects *labelCatalogBatch) (retired *RecordDelta, err error) {
 	input, written := tx.journalCatalogInputs[dirty]
 	// The scoped patch owns this canonical row. Its projection, including
 	// the hash of the complete stored bytes, cannot change while another
@@ -987,6 +1043,10 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 	if !deleted && !written && prepared == nil {
 		err := tx.readCanonicalRecordSummaryInput(ctx, dirty, &size, &order, &sample, &oldOmitted)
 		if errors.Is(err, sql.ErrNoRows) {
+			if err := projects.flush(ctx, tx); err != nil {
+				return nil, err
+			}
+			projects = nil
 			retired, err = tx.recordCanonicalDeletion(ctx, dirty, &size, &order, &sample, &oldOmitted)
 			deleted = retired != nil
 		}
@@ -1029,6 +1089,23 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 	row, err := tx.projectJournalRecord(ctx, dirty, size, order, sample)
 	if err != nil {
 		return nil, err
+	}
+	if projects != nil && *checkpoint == (catalogCollectionKey{dirty.workspace, dirty.field}) {
+		cost, relations := metadataCatalogWriteBytes(dirty.workspace, row)
+		if !row.omitted && oldOmitted == 0 && projects.cost+cost <= metadataCatalogBatchBytes &&
+			(tx.maxTransactionBytes <= 0 || 2*metadataCatalogBatchBytes <= tx.maxTransactionBytes-tx.writtenBytes) {
+			projects.rows = append(projects.rows, row)
+			projects.cost += cost
+			projects.relations += relations
+			projects.inserts += (relations + catalogRelationBatch - 1) / catalogRelationBatch
+			if len(projects.rows) == 32 {
+				return nil, projects.flush(ctx, tx)
+			}
+			return nil, nil
+		}
+		if err := projects.flush(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
 	return nil, tx.storeCatalogSummary(ctx, dirty, row, oldOmitted)
 }

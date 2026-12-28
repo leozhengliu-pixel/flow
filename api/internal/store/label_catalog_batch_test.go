@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,95 +69,133 @@ func TestLabelDeletionCatalogDifferential(t *testing.T) {
 		bytes  int
 	}
 	var point result
-	modes := []string{"point", "group", "hook", "repair", "budget"}
+	modes := []string{"group", "hook", "repair", "budget"}
 	if f.dialect == "mysql" {
 		modes = append(modes, "packet")
 	}
-	for _, mode := range modes {
-		t.Run(mode, func(t *testing.T) {
-			var groups, singles, packets, hooks int
-			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-				if q == "SELECT @@SESSION.max_allowed_packet" {
-					packets++
-				}
-				if strings.HasPrefix(q, metadataCatalogInsert) && args[1] == "projects" {
-					if len(args) == 11 {
-						singles++
-					} else {
-						groups++
-					}
-				}
-			})
-			if mode == "point" {
-				ctx = WithPointCascadeForTesting(ctx)
+	run := func(t *testing.T, mode string) {
+		t.Helper()
+		var groups, singles, packets, hooks int
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if q == "SELECT @@SESSION.max_allowed_packet" {
+				packets++
 			}
-			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			event, changes, job, err := f.labelDeletionWrite(ctx, tx, ws.URLKey, "label.deleted", remove, false, removeTestLabel(remove), nil, nil)
-			if err != nil || len(changes["projects"]) != count || job == nil {
-				t.Fatalf("changed %d projects: %v", len(changes["projects"]), err)
-			}
-			if err := insertLabelDeletionEvent(ctx, tx, event, ws.URLKey, ws.ID, job); err != nil {
-				t.Fatal(err)
-			}
-			start := tx.writtenBytes
-			switch mode {
-			case "packet":
-				tx.importPacket = 16 << 10
-			case "hook":
-				f.setRecordJournalCommitHook(func(_ context.Context, _ *sqlTx, _ string, d []RecordDelta) error { hooks += len(d); return nil })
-				defer f.setRecordJournalCommitHook(nil)
-			case "repair":
-				tx.journalRepair = true
-			case "budget":
-				tx.maxTransactionBytes = start + 32<<10
-				if err := tx.flushRecordJournal(); err != nil {
-					t.Fatal(err)
+			if strings.HasPrefix(q, metadataCatalogInsert) && args[1] == "projects" {
+				if len(args) == 11 {
+					singles++
+				} else {
+					groups++
 				}
-				left := noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")
-				if groups != 0 || singles == 0 || len(left) != count+1 || tx.writtenBytes != start {
-					t.Fatalf("budget: groups=%d singles=%d dirty=%d charge=%d", groups, singles, len(left), tx.writtenBytes-start)
-				}
-				return
-			}
-			stop := errors.New("stop after catalog writes")
-			var got result
-			err = tx.commitChecked(nil, func() error {
-				got.rows, got.bytes = snapshot(tx), tx.writtenBytes-start
-				_, revision, omissions, err := f.catalogPageStamp(ctx, tx, ws.URLKey, "projects")
-				if err != nil || revision != tx.journalToken || omissions != 1 {
-					t.Fatalf("project checkpoint: omissions=%d: %v", omissions, err)
-				}
-				var raw []byte
-				if err := tx.QueryRowContext(ctx, "SELECT j.payload FROM record_journal j JOIN record_journal_events e ON e.journal_id=j.id WHERE e.event_id=?", event.ID).Scan(&raw); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(raw, &got.change); err != nil {
-					t.Fatal(err)
-				}
-				got.change.TxID = ""
-				return stop
-			})
-			if !errors.Is(err, stop) || !reflect.DeepEqual(preimage(), before) || head != scaleHead(t, f) {
-				t.Fatalf("rollback changed the preimage or journal: %v", err)
-			}
-			if mode == "group" {
-				if groups == 0 || f.dialect == "mysql" && packets != 1 {
-					t.Fatalf("groups=%d packet reads=%d", groups, packets)
-				}
-			} else if groups != 0 || singles != count || mode == "hook" && hooks != count+1 {
-				t.Fatalf("groups=%d singles=%d hooks=%d", groups, singles, hooks)
-			}
-			if mode == "point" {
-				point = got
-			} else if !reflect.DeepEqual(got.rows, point.rows) ||
-				mode != "repair" && !reflect.DeepEqual(got.change, point.change) ||
-				(mode == "group" || mode == "packet") && got.bytes != point.bytes {
-				t.Fatalf("catalog, journal or charge differs from single writes: bytes=%d want %d", got.bytes, point.bytes)
 			}
 		})
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		event, changes, job, err := f.labelDeletionWrite(ctx, tx, ws.URLKey, "label.deleted", remove, false, removeTestLabel(remove), nil, nil)
+		if err != nil || len(changes["projects"]) != count || job == nil {
+			t.Fatalf("changed %d projects: %v", len(changes["projects"]), err)
+		}
+		if err := insertLabelDeletionEvent(ctx, tx, event, ws.URLKey, ws.ID, job); err != nil {
+			t.Fatal(err)
+		}
+		start := tx.writtenBytes
+		switch mode {
+		case "point":
+			// An empty input map retains the same canonical reads and checkpoint
+			// reuse while selecting the individual catalog writer.
+			tx.journalCatalogInputs = map[recordJournalDirty]recordJournalCatalogInput{}
+		case "packet":
+			tx.importPacket = 16 << 10
+		case "hook":
+			f.setRecordJournalCommitHook(func(_ context.Context, _ *sqlTx, _ string, d []RecordDelta) error { hooks += len(d); return nil })
+			defer f.setRecordJournalCommitHook(nil)
+		case "repair":
+			tx.journalRepair = true
+		case "budget":
+			tx.maxTransactionBytes = start + 32<<10
+			if err := tx.flushRecordJournal(); err != nil {
+				t.Fatal(err)
+			}
+			left := noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")
+			if groups != 0 || singles == 0 || len(left) != count+1 || tx.writtenBytes != start {
+				t.Fatalf("budget: groups=%d singles=%d dirty=%d charge=%d", groups, singles, len(left), tx.writtenBytes-start)
+			}
+			return
+		}
+		stop := errors.New("stop after catalog writes")
+		var got result
+		err = tx.commitChecked(nil, func() error {
+			got.rows, got.bytes = snapshot(tx), tx.writtenBytes-start
+			_, revision, omissions, err := f.catalogPageStamp(ctx, tx, ws.URLKey, "projects")
+			if err != nil || revision != tx.journalToken || omissions != 1 {
+				t.Fatalf("project checkpoint: omissions=%d: %v", omissions, err)
+			}
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, "SELECT j.payload FROM record_journal j JOIN record_journal_events e ON e.journal_id=j.id WHERE e.event_id=?", event.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &got.change); err != nil {
+				t.Fatal(err)
+			}
+			got.change.TxID = ""
+			return stop
+		})
+		if !errors.Is(err, stop) || !reflect.DeepEqual(preimage(), before) || head != scaleHead(t, f) {
+			t.Fatalf("rollback changed the preimage or journal: %v", err)
+		}
+		if mode == "group" {
+			if groups == 0 || f.dialect == "mysql" && packets != 1 {
+				t.Fatalf("groups=%d packet reads=%d", groups, packets)
+			}
+		} else if groups != 0 || singles != count || mode == "hook" && hooks != count+1 {
+			t.Fatalf("groups=%d singles=%d hooks=%d", groups, singles, hooks)
+		}
+		if mode == "point" {
+			point = got
+		} else if !reflect.DeepEqual(got.rows, point.rows) ||
+			mode != "repair" && !reflect.DeepEqual(got.change, point.change) ||
+			(mode == "group" || mode == "packet") && got.bytes != point.bytes {
+			t.Fatalf("catalog, journal or charge differs from single writes: bytes=%d want %d", got.bytes, point.bytes)
+		}
+	}
+	run(t, "point")
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) { run(t, mode) })
+	}
+}
+
+func TestLabelDeletionCatalogRange(t *testing.T) {
+	tx := &sqlTx{labelDeletionWorkspace: "ws"}
+	page := make([]recordJournalEntry, 14)
+	page[0].field, page[13].field = "labels", "savedViews"
+	for i := 1; i <= 12; i++ {
+		page[i] = recordJournalEntry{
+			recordJournalDirty: recordJournalDirty{"ws", "projects", fmt.Sprintf("p%02d", i), "workspace_metadata_records"},
+			version:            sql.NullInt64{Int64: 1, Valid: true}, deleted: sql.NullInt64{Valid: true},
+		}
+	}
+	if start, end := tx.labelCatalogRange(page); start != 1 || end != 13 {
+		t.Fatalf("project interval [%d,%d)", start, end)
+	}
+	for _, change := range []func(*recordJournalEntry){
+		func(e *recordJournalEntry) { e.id = "" },
+		func(e *recordJournalEntry) { e.id = "p05" },
+		func(e *recordJournalEntry) { e.id = "p04" },
+		func(e *recordJournalEntry) { e.id = "p06\x00" },
+		func(e *recordJournalEntry) { e.id = strings.Repeat("x", 192) },
+		func(e *recordJournalEntry) { e.workspace = "elsewhere" },
+		func(e *recordJournalEntry) { e.field = "labels" },
+		func(e *recordJournalEntry) { e.source = "workspace_states" },
+		func(e *recordJournalEntry) { e.version.Valid = false },
+		func(e *recordJournalEntry) { e.deleted.Int64 = 1 },
+	} {
+		original := page[6]
+		change(&page[6])
+		if start, end := tx.labelCatalogRange(page); start != end {
+			t.Errorf("accepted unexpected entry %+v", page[6])
+		}
+		page[6] = original
 	}
 }
