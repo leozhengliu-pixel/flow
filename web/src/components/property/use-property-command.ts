@@ -79,32 +79,33 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     if (closeOnSelect) onOpenChange(false)
     void onSelect(option)
   }
-  const move = (offset: number) => {
-    const enabled = filteredOptions.filter(option => !option.disabled)
+  const move = (offset: number, rows: T[]) => {
+    const enabled = rows.filter(option => !option.disabled)
     if (!enabled.length) return
     const current = enabled.findIndex(option => option.id === activeId)
     const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
     setActiveId(enabled[next].id)
   }
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, visibleRows?: T[]) => {
     if (event.nativeEvent.isComposing) return
+    const rows = visibleRows ?? filteredOptions
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      move(event.key === 'ArrowDown' ? 1 : -1)
+      move(event.key === 'ArrowDown' ? 1 : -1, rows)
       return
     }
     if (event.key === 'PageDown' || event.key === 'PageUp') {
       event.preventDefault()
-      move(event.key === 'PageDown' ? 8 : -8)
+      move(event.key === 'PageDown' ? 8 : -8, rows)
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
-      const enabled = filteredOptions.filter(option => !option.disabled)
+      const enabled = rows.filter(option => !option.disabled)
       if (enabled.length) { event.preventDefault(); setActiveId(enabled[event.key === 'Home' ? 0 : enabled.length - 1].id) }
       return
     }
     if (event.key === 'Enter') {
-      const option = filteredOptions.find(item => activeId === undefined ? !item.disabled : item.id === activeId)
+      const option = rows.find(item => activeId === undefined ? !item.disabled : item.id === activeId)
       if (option) { event.preventDefault(); choose(option) }
       return
     }
@@ -115,7 +116,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     }
     // A digit picks the numbered row only while the search is empty; otherwise it is part of the query ("EMP-1001").
     if (!query && !event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) {
-      const option = options.find(item => item.shortcut === event.key)
+      const option = (visibleRows ?? options).find(item => item.shortcut === event.key)
       if (option) { event.preventDefault(); choose(option) }
     }
   }
