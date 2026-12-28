@@ -1131,6 +1131,7 @@ dialect	./cmd/server	TestLabelDeletionAcrossReferenceBatches
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
 dialect	./cmd/server	TestLabelDeletionCost
 dialect	./cmd/server	TestLabelDeletionEscapedIDs
+dialect	./cmd/server	TestLabelDeletionStatements
 dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
 dialect	./cmd/server	TestLabelRoutes
 dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
