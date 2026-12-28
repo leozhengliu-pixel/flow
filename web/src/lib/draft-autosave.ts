@@ -147,6 +147,10 @@ export class DraftAutosave {
   private readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
+  private readonly posting = new Set<Generation>()
+  readonly restored = new Set<(input: DraftSaveInput) => void>()
+  get hasPendingPost() { return this.posting.size > 0 }
+  postingDraft(id: string, key?: string) { return this.hasPendingPost && [...this.posting].some(item => item.id === id || item.clientKey === key) }
   private debounce?: ReturnType<typeof setTimeout>
   /** Debounced: content to save, or null to discard the draft. */
   private pending?: DraftSaveInput | null
@@ -230,7 +234,9 @@ export class DraftAutosave {
     this.generation = freshGeneration()
     return {
       trackPost: (sentBody, post) => {
+        this.posting.add(generation)
         const cleanup = post.then(sessionWrite(() => this.discardGeneration(generation, sentBody), this.session)).catch(() => false)
+        void cleanup.finally(() => this.posting.delete(generation))
         void cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
         return post
       },
@@ -245,6 +251,7 @@ export class DraftAutosave {
         generation.retries = 0
         this.generation = generation
         this.pump(generation)
+        if (!this.session.aborted && generation.wanted) for (const show of this.restored) show(generation.wanted.input)
         return true
       },
     }
@@ -485,7 +492,8 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       }
     } : undefined,
   }
-  if (persisted && !wasDiscardedDraft(id)) {
+  // A reopened project editor starts a separate draft while the post owns this one.
+  if (persisted && !wasDiscardedDraft(id) && !(resourceType === 'project' && id && current.postingDraft(id, persisted.clientKey))) {
     // A linked mirror's remoteId identifies the draft, but isn't part of the saved content.
     const metadata = { ...persisted.metadata }
     if (persisted.id?.startsWith('local:')) delete metadata.remoteId
