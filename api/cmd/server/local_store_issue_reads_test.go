@@ -16,6 +16,52 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestLocalStoreIssueManifestRefusesExpiredSession(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	workspace := f.data.Workspace.URLKey
+	path := "/api/sync/manifest?surface=local-store&mode=issues&workspaceId=" + f.data.Workspace.ID + "&counts=1&onStale=reset"
+	create := outageRequest{
+		method: http.MethodPost, path: "/api/issue-records",
+		body:    string(mustJSON(t, domain.IssueCreateInput{Title: "Created during count", TeamID: f.data.Teams[0].ID})),
+		headers: outageCookie(workspace, sessionTokenOf(t, f.admin, f.host.URL)),
+	}
+	withSessionClock(t, config, func(t *testing.T, handler http.Handler) {
+		db := (&scaleDatabase{config: config}).sqlDB(t)
+		defer db.Close()
+		expires := time.Now().Add(400 * time.Millisecond)
+		setFixtureSessionExpiry(t, db, config.Driver, workspace, f.data.Viewer.ID, expires)
+		for _, expire := range []bool{false, true} {
+			r := scaleSmallReadRequest(f, path)
+			r.Header.Set(localStoreHeader, f.data.Viewer.ID)
+			wrote := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if !wrote && strings.HasPrefix(query, "SELECT head FROM workspace_record_journal_heads") {
+					wrote = true
+					outageResponse[domain.Issue](t, handler, create, http.StatusCreated)
+					if expire {
+						// Advance only the test clock, keeping the authorization epoch fixed.
+						time.Sleep(time.Until(expires) + time.Millisecond)
+					}
+				}
+			})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r.WithContext(ctx))
+			if !wrote {
+				t.Fatalf("manifest did not reach the journal read: %d", w.Code)
+			}
+			if expire {
+				if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Sync access changed") || strings.Contains(w.Body.String(), "resyncRequired") {
+					t.Fatalf("expired session: %d %s", w.Code, w.Body)
+				}
+			} else if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"resyncRequired":true}` {
+				t.Fatalf("current session: %d %s", w.Code, w.Body)
+			}
+		}
+	})
+}
+
 func TestLocalStoreIssueManifestResetsRacedCount(t *testing.T) {
 	enableLocalStoreShadowTest(t)
 	for driver, repo := range scaleServerTestStores(t) {
