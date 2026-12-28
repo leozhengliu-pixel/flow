@@ -288,12 +288,15 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const measureList = longList && opening.trackList && !treeSurface && !embedded && !phone
   // A live edit can move the focused button to a different section.
   const focusedRow = useRef<HTMLElement | null>(null)
+  const lostMilestoneQuery = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
+    if (!open || command.query !== lostMilestoneQuery.current) lostMilestoneQuery.current = undefined
     const previous = focusedRow.current
     if (!previous || (open && previous.isConnected)) return
     focusedRow.current = null
     if (open && document.activeElement === document.body) {
       const replacement = previous.id ? document.getElementById(previous.id) : null
+      if (kind === 'milestone' && previous.id && !replacement) lostMilestoneQuery.current = command.query
       const target = replacement ?? commandInputRef.current
       target?.focus({ preventScroll: true })
     }
@@ -397,7 +400,11 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     // Losing the last match must not turn Enter into a create or first-row action.
     if (event.key === 'Enter' && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
     if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
-    if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) { event.preventDefault(); createMilestone(); return }
+    if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) {
+      event.preventDefault()
+      if (event.target !== commandInputRef.current || lostMilestoneQuery.current === undefined) createMilestone()
+      return
+    }
     if (event.key === 'Enter' && canCreateStandard && !command.filteredOptions.length) { event.preventDefault(); createStandard(); return }
     if (event.key === 'ArrowRight' && !command.query) {
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
