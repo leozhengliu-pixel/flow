@@ -1349,3 +1349,13 @@ it('renders the title only once per edit with suggestions disabled', async () =>
     expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
   } finally { titleRender.mockRestore() }
 })
+
+it('uses the shared status names when creating an issue', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  mount({ initialTeamId: 'team-custom', initialStateId: 'cus-review' })
+  const trigger = screen.getByRole('combobox', { name: '更改状态' })
+  expect.soft(trigger).toHaveTextContent('Review')
+  await userEvent.click(trigger)
+  expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
+})
