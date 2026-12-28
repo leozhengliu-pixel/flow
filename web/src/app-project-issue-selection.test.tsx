@@ -1213,6 +1213,26 @@ it.each([300, 1000, 1001])('checks the label request limit for %i paged issues',
   expect(batches).toEqual([{ issueIds: issues.map(issue => issue.id), update: add('A') }])
 })
 
+it('keeps only surviving issues selected after a label batch reports a missing issue', async () => {
+  const { issues, pages, patches, reply, cache } = await openProject(false, undefined, undefined, 'loaded')
+  const error = vi.spyOn(toast, 'error')
+  await selectRow(1)
+  await selectRow(2)
+  issues.splice(1, 1)
+  pages.splice(1, 1)
+  reply.mockResolvedValueOnce(Response.json({ error: 'Issue not found' }, { status: 404 }))
+  await pick('A')
+  expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
+  expect(screen.queryByText('2 selected')).toBeNull()
+  expect(screen.getByText('1 selected')).toBeVisible()
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  expect(cache.contains('row-2')).toBe(false)
+  expect(screen.queryByText('Task 2')).toBeNull()
+  await pick('B')
+  expect(patches).toEqual([{ id: 'row-1', change: add('B') }])
+  expect(issues[0].labels.map(item => item.id)).toEqual([label.id, 'B'])
+})
+
 it.each([1, 2])('bounds the whole label retry and reads back the selection for %i issues', async count => {
   const { patches, batches, reply, issues } = await openProject()
   const error = vi.spyOn(toast, 'error')

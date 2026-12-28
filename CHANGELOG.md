@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a label edit reports a missing issue, Flow checks which issues are still available and keeps those selected for retry.
 - Label requests share a 30-second deadline across retries. Flow refreshes affected issues when the deadline expires.
 - Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.
 - Reordering cards within a board column updates only their order.
