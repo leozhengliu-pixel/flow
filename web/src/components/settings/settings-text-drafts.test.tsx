@@ -1,3 +1,5 @@
+import { StrictMode } from 'react'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -123,3 +125,30 @@ for (const [Page, save, label, key] of [
     expect(input).toHaveValue(peer)
   })
 }
+
+it.each(['leave', 'viewer', 'workspace', 'sign out', 'navigate away'])('respects the queued prompt owner on %s', async change => {
+  const data = makeBootstrap()
+  const page = (current = data) => <StrictMode><MemoryRouter><I18nProvider>
+    <CodingToolsSettingsPage data={current} onBack={vi.fn()} onReload={vi.fn()}/>
+  </I18nProvider></MemoryRouter></StrictMode>
+  let finish!: () => void
+  const save = vi.mocked(updateUserSettings)
+  save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({} as UserSettings) }))
+  const view = render(page())
+  const input = screen.getByLabelText('Prompt template')
+  for (const value of ['First', 'Last']) {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    act(() => input.blur())
+  }
+  expect(save).toHaveBeenCalledOnce()
+  if (change === 'viewer') view.rerender(page({ ...data, viewer: { ...data.viewer, id: 'other' } }))
+  if (change === 'workspace') view.rerender(page({ ...data, workspace: { ...data.workspace, id: 'other', urlKey: 'other' } }))
+  view.unmount()
+  const path = location.href
+  if (change === 'sign out') clearSessionCaches()
+  if (change === 'navigate away') history.replaceState(null, '', '/other/settings')
+  try { await act(async () => finish()) } finally { history.replaceState(null, '', path) }
+  const values = change === 'leave' ? ['First', 'Last'] : ['First']
+  expect(save.mock.calls).toEqual(values.map(codingPromptTemplate => [{ codingPromptTemplate }, data.workspace.urlKey]))
+})

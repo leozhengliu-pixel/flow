@@ -1,4 +1,5 @@
-import { useSettingsText } from "./use-settings-text";
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import { SettingsTeamScope, useSettingsText } from "./use-settings-text";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
@@ -90,7 +91,7 @@ import type {
   WorkflowState,
   WorkflowStateType,
 } from "@/types/flow";
-import { newTeamPath, settingsPath, teamHomePath, teamLoopsPath, type SettingsPageId, type TeamSettingsSection } from "@/lib/app-routes";
+import { newTeamPath, parseAppRoute, settingsPath, teamHomePath, teamLoopsPath, type SettingsPageId, type TeamSettingsSection } from "@/lib/app-routes";
 import './desktop-settings.css';
 import './team-hub.css';
 import './mobile-team-settings.css';
@@ -322,6 +323,12 @@ export function TeamWorkflowSettings({
   const { t } = useI18n();
   const chat = useChatPlatform(data);
   const chatCopy = chatTeamNotificationsCopy(chat.platform);
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, team.id]);
+  const latest = useLatestRef({ scope, key: team.key });
+  const sameTeam = () => {
+    const route = parseAppRoute(location.pathname);
+    return latest.current.scope === scope && (!("teamKey" in route) || !route.teamKey || route.teamKey.toLowerCase() === latest.current.key.toLowerCase());
+  };
   if (section === "statuses")
     return (
       <StatusesSettings
@@ -423,14 +430,16 @@ export function TeamWorkflowSettings({
         <TeamAgentConnectorsSettings data={data} team={team} onReload={onReload} />
       )}
       {Content && (
-        <Content
-          key={["general", "ai-updates"].includes(section) ? JSON.stringify([data.workspace.id, data.viewer.id, team.id]) : undefined}
-          data={data}
-          team={team}
-          onReload={onReload}
-          subPath={subPath}
-          onNavigateSubPath={(next) => onNavigate(section, next)}
-        />
+        <SettingsTeamScope.Provider value={sameTeam}>
+          <Content
+            key={["general", "ai-updates"].includes(section) ? scope : undefined}
+            data={data}
+            team={team}
+            onReload={onReload}
+            subPath={subPath}
+            onNavigateSubPath={(next) => onNavigate(section, next)}
+          />
+        </SettingsTeamScope.Provider>
       )}
     </>
   );

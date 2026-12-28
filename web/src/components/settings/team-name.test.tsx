@@ -242,3 +242,31 @@ it('adopts a normalized team prompt and keeps a refused edit without resubmittin
   }
   expect(save.mock.calls.map(([, patch]) => patch.projectUpdatePrompt)).toEqual(['Mine', 'Another'])
 })
+
+it.each(['leave', 'team', 'route'])('keeps a queued team prompt bound to its team on %s', async change => {
+  const data = makeBootstrap()
+  const team = data.teams[0]
+  const original = location.href
+  history.replaceState(null, '', '/workspace/settings/teams/' + team.key + '/ai/updates')
+  onTestFinished(() => history.replaceState(null, '', original))
+  const page = (id: string) => <MentionShell data={data}><TeamWorkflowSettings data={data} team={{ ...team, id }}
+    section="ai-updates" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  let finish!: () => void
+  const save = vi.mocked(updateStructuredTeamSettings).mockReset()
+  save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ projectUpdatePrompt: 'First' } as typeof data.teamSettings[string]) }))
+  const view = render(page(team.id))
+  const input = screen.getByLabelText('Project update prompt')
+  for (const value of ['First', 'Last']) {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    act(() => input.blur())
+  }
+  expect(save).toHaveBeenCalledOnce()
+  if (change === 'team') view.rerender(page('other'))
+  view.unmount()
+  const path = location.href
+  if (change === 'route') history.replaceState(null, '', '/workspace/settings/teams/OTHER/general')
+  try { await act(async () => finish()) } finally { history.replaceState(null, '', path) }
+  const values = change === 'leave' ? ['First', 'Last'] : ['First']
+  expect(save.mock.calls).toEqual(values.map(projectUpdatePrompt => [team.id, { projectUpdatePrompt }]))
+})

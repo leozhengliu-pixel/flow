@@ -2383,6 +2383,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Settings finishes saving edits after you leave a field and navigate to another page in the same workspace.
 - Members checks the selected people and teams again before confirming an action and explains when the selection needs review.
 - Team notification switches stay disabled until the channel name is saved and nonempty.
 - Team status counts and sorting recover after a successful refresh, and older reads no longer undo a rename.
