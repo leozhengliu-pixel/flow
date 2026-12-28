@@ -138,6 +138,112 @@ describe('useWorkspaceRealtime', () => {
     expect(FakeEventSource.all[1].closed).toBe(true)
   })
 
+  it('combines live issue routes without leaving and publishes the final route on return', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const { rerender, unmount } = renderHook(({ slug, remote, id }) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route: '/acme/issue/' + id + '/' + slug, issueId: id,
+      remoteRoute: remote, baselineCursor: 'evt_0', onRemoteSync: vi.fn(),
+    }), { initialProps: { slug: 'initial', remote: false, id: 'i1' } })
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const reads = vi.mocked(updatePresence)
+    reads.mockClear()
+    for (let i = 0; i < 20; i++) {
+      rerender({ slug: String(i), remote: true, id: 'i1' })
+      await advance(500)
+      if (i === 7) expect(reads.mock.calls.length).toBeGreaterThan(1)
+    }
+    await advance(2500)
+    expect(navigator.sendBeacon).not.toHaveBeenCalled()
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(6)
+    expect(reads).toHaveBeenLastCalledWith('tab-self', 'i1', '/acme/issue/i1/19')
+    reads.mockClear()
+    visibility.mockReturnValue('hidden')
+    rerender({ slug: 'hidden', remote: true, id: 'i1' })
+    await advance(3500)
+    expect(reads).not.toHaveBeenCalled()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(50)
+    expect(reads).toHaveBeenLastCalledWith('tab-self', 'i1', '/acme/issue/i1/hidden')
+    rerender({ slug: 'pending', remote: true, id: 'i1' })
+    rerender({ slug: 'mine', remote: false, id: 'i1' })
+    expect(reads).toHaveBeenLastCalledWith('tab-self', 'i1', '/acme/issue/i1/mine')
+    rerender({ slug: 'new', remote: false, id: 'i2' })
+    await advance(3000)
+    expect(reads).toHaveBeenCalledTimes(3)
+    expect(navigator.sendBeacon).toHaveBeenCalledOnce()
+    unmount()
+  })
+
+  it.each(['departure', 'disconnect'])('keeps a %s during queued renames when an earlier heartbeat finishes', async change => {
+    const { result, rerender, unmount } = renderHook((route: string) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: viewer.id, issueId: 'one', route, remoteRoute: true, baselineCursor: '10', onRemoteSync: vi.fn(),
+    }), { initialProps: '/acme/issue/one' })
+    const stream = FakeEventSource.all[0]
+    const rows = [{ clientId: 'other', user: teammate, issueId: 'one', lastSeenAt: new Date().toISOString() }]
+    await act(async () => { stream.onopen?.() })
+    act(() => stream.emit('connected_1', { type: 'connected', payload: { presence: rows } }))
+    expect(result.current.presence).toEqual(rows)
+    let finish!: () => void
+    vi.mocked(updatePresence).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(rows) }))
+    rerender('/acme/issue/first')
+    rerender('/acme/issue/second')
+    act(() => {
+      if (change === 'disconnect') stream.onerror?.()
+      else stream.emit('presence_2', { type: 'presence.updated', payload: { presence: [] } })
+    })
+    expect.soft(result.current.presence).toEqual([])
+    await act(async () => finish())
+    expect(result.current.presence).toEqual([])
+    unmount()
+  })
+
+  it('cancels a hidden route across sleep, workspace changes and sign-out', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const { rerender, unmount } = renderHook(({ workspaceKey, route }) => useWorkspaceRealtime({
+      workspaceKey, route, issueId: 'one', remoteRoute: true, viewerId: workspaceKey && viewer.id, onRemoteSync: vi.fn(),
+    }), { initialProps: { workspaceKey: 'acme' as string | undefined, route: '/acme/issue/one' }, reactStrictMode: true })
+    const reads = vi.mocked(updatePresence).mockClear()
+    visibility.mockReturnValue('hidden')
+    rerender({ workspaceKey: 'acme', route: '/acme/issue/renamed' })
+    vi.setSystemTime(Date.now() + 60_000)
+    rerender({ workspaceKey: 'other', route: '/other/issue/one' })
+    rerender({ workspaceKey: 'other', route: '/other/issue/renamed' })
+    rerender({ workspaceKey: undefined, route: '/login' })
+    visibility.mockReturnValue('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(21_000)
+    })
+    expect(reads.mock.calls).toEqual([['tab-self', 'one', '/other/issue/one']])
+    unmount()
+  })
+
+  it('uses the latest address for a heartbeat and departure during queued renames', async () => {
+    const { rerender, unmount } = renderHook(({ route, issueId }) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route, issueId, remoteRoute: true, onRemoteSync: vi.fn(),
+    }), { initialProps: { route: '/acme/issue/initial', issueId: 'i1' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(19_900) })
+    rerender({ route: '/acme/issue/first', issueId: 'i1' })
+    rerender({ route: '/acme/issue/next', issueId: 'i1' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect.soft(updatePresence).toHaveBeenLastCalledWith('tab-self', 'i1', '/acme/issue/next')
+    rerender({ route: '/acme/issue/last', issueId: 'i1' })
+    rerender({ route: '/acme/issue/other', issueId: 'i2' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(updatePresence).toHaveBeenLastCalledWith('tab-self', 'i2', '/acme/issue/other')
+    const [[, body]] = vi.mocked(navigator.sendBeacon).mock.calls
+    unmount()
+    vi.useRealTimers()
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(body as Blob)
+    })
+    expect(JSON.parse(text)).toEqual({ clientId: 'tab-self', issueId: 'i1', route: '/acme/issue/last', active: false })
+  })
+
   it('refreshes issue presence and sends the inactive presence to the paged endpoint on leave', async () => {
     const route = '/acme/issue/ACME-1'
     const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route, issueId: 'i1', onRemoteSync: vi.fn() }))

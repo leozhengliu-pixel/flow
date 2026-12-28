@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { expireProjectProgress } from '@/components/project-detail/use-project-progress-history'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { projectPath } from '@/lib/app-routes'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { ProjectDetailPage } from '@/lib/route-pages'
@@ -147,6 +148,67 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
     payload: { progressHistory: true, entity: { ...openProject, issueCount: 0 } } })
   return { data, rows, server, complete, counts, history, summary, groups, records, badge, triage, points, deliver, issueEvent, worker, stream }
 }
+
+it('keeps the project removal deadline while hidden', async () => {
+  const { server, counts, summary, deliver, issueEvent } = await openPage('overview')
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await deliver(issueEvent)
+  expect(counts[summary]).toBeUndefined()
+  server.total--
+  await deliver({ ...issueEvent, id: '42', type: 'issue.deleted', payload: { deleted: true } })
+  expect(stats()).toHaveTextContent('Scope1999')
+  expect(counts[summary]).toBe(1)
+})
+
+it('reports only the final project failure when another edit is waiting', async () => {
+  const { deliver, issueEvent, summary } = await openPage('overview')
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+  const original = fetch
+  let finish!: (response: Response) => void
+  const read = vi.fn<() => Promise<Response>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(Response.json({ error: 'Latest' }, { status: 503 }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url === summary ? read() : original(url, init))
+  await deliver(issueEvent)
+  await deliver({ ...issueEvent, id: '42', payload: { entity: { ...issueEvent.payload.entity, version: 3 } } })
+  await act(async () => finish(Response.json({ error: 'Earlier' }, { status: 403 })))
+  await advance(2500)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(error.mock.calls).toEqual([['Could not load project issue totals', { description: 'Latest' }]])
+})
+
+it('combines live project totals, catches up on return and counts own edits immediately', async () => {
+  const { server, counts, summary, deliver, issueEvent } = await openPage('overview')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const change = (version: number, actorId = teammate.id) => {
+    server.done++
+    return deliver({ ...issueEvent, id: String(50 + version), actorId, payload: { entity: { ...issueEvent.payload.entity, version } } })
+  }
+  for (let i = 2; i < 22; i++) {
+    await change(i)
+    await advance(420)
+    if (i === 8) expect(counts[summary]).toBeGreaterThan(1)
+  }
+  await advance(2500)
+  expect(counts[summary]).toBeLessThanOrEqual(6)
+  expect(stats()).toHaveTextContent('Completed120')
+  const before = counts[summary]
+  visibility.mockReturnValue('hidden')
+  await change(22)
+  await advance(3500)
+  await change(23)
+  expect(counts[summary]).toBe(before)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(100)
+  expect(stats()).toHaveTextContent('Completed122')
+  expect(counts[summary]).toBe(before + 1)
+  await change(24)
+  await change(25, viewer.id)
+  expect(stats()).toHaveTextContent('Completed124')
+  await advance(3000)
+  expect(counts[summary]).toBe(before + 2)
+})
 
 it('refreshes inline history when paged status totals change without a worker announcement', async () => {
   const { server, complete, counts, history, deliver, issueEvent } = await openPage('overview')

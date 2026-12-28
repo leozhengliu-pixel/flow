@@ -16,6 +16,11 @@ describe('inbox unread (paged workspaces)', () => {
     expect(inboxRealtimeRelevant({ type: 'presence.updated', actorId: 'other' }, 'me')).toBe(false)
   })
 
+  it('includes issue removals by the viewer', () => {
+    expect(inboxRealtimeRelevant({ type: 'issue.deleted', actorId: 'me' }, 'me')).toBe(true)
+    expect(inboxRealtimeRelevant({ type: 'issue.batch_updated', actorId: 'me', payload: { removedIssueIds: ['one'] } }, 'me')).toBe(true)
+  })
+
   it('knows the events that can take rows away or bring them back', () => {
     expect(inboxAccessChanged({ type: 'workspace_member.erased' }, 'me')).toBe(true)
     expect(inboxAccessChanged({ type: 'workspace_member.removed' }, 'me')).toBe(true)

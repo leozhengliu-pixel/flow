@@ -418,7 +418,7 @@ import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstra
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import { mixedIssueEdits } from '@/lib/realtime-event-queue'
-import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent, linkRemoteIssues } from '@/store/apply-realtime-patch'
+import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent, foreignIssueUpdates, linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
 import { createRealtimeCoalescer } from '@/lib/realtime-bootstrap-coalescer'
@@ -2529,6 +2529,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     onPendingEdits: setPendingEdits,
     issueId: selectedIssue?.id,
     route: location.pathname,
+    remoteRoute: Boolean(selectedIssue && foreignIssueUpdates.has(selectedIssue)),
     onJournalActivity: localStoreShadow.schedule,
     onRemoteSync: async (event) => {
       const workspace = data?.workspace.urlKey;

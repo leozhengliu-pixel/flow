@@ -123,7 +123,7 @@ export const INBOX_ACTIVITY_EVENT = 'flow:inbox-activity'
  */
 export function inboxRealtimeRelevant(event: Pick<RealtimeEvent, 'type' | 'actorId' | 'payload'>, viewerId: string) {
   if (overlay?.viewerId === viewerId) return false
-  if (/^notifications?\./.test(event.type)) return true
+  if (/^notifications?\./.test(event.type) || event.type === 'issue.deleted' || event.payload?.removedIssueIds?.length) return true
   if (event.type === 'presence.updated' || event.type.startsWith('favorite') || event.type.startsWith('subscription.')) return false
   if (event.type === 'project.updated' && event.payload?.progressHistory === true && !event.actorId) return false
   // Loop run progress signals never create notifications.
