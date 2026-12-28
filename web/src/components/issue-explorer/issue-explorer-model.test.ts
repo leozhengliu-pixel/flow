@@ -81,6 +81,24 @@ describe('issue explorer workflow model', () => {
     }
   })
 
+  it.each([false, true])('matches a fresh projection after a directory replacement and a simultaneous move (paged %s)', issueCollectionPaged => {
+    const target = { ...project, id: 'other', name: 'Summer' }
+    const issue = makeIssue({ project, cycleId: 'c' })
+    const data = makeBootstrap({ issues: issueCollectionPaged ? [] : [issue], issueCollectionPaged, projects: [project, target], cycles: [{ id: 'c', name: 'First' }] as never })
+    const rows = createExplorerRowCache()
+    const [first] = rows([issue], data)
+    const replacement = { ...data, projects: [{ ...project, id: 'new' }, target], cycles: [{ ...data.cycles[0], id: 'new' }] }
+    const [removed] = rows([issue], replacement)
+    expect(removed).not.toBe(first)
+    expect(removed.cycleName).toBeUndefined()
+    expect(removed.projectLeadId).toBeUndefined()
+    const moved = { ...issue, project: target, cycleId: 'new' }
+    const next = { ...replacement, issues: issueCollectionPaged ? [] : [moved], projects: [replacement.projects[0], { ...target, name: 'Winter', lead: viewer }] }
+    const [row] = rows([moved], next)
+    expect(row).toEqual(issueToExplorerRow(moved, next.workspace.urlKey, next.issues, next))
+    expect(row).toMatchObject({ project: { name: 'Winter' }, projectLeadId: viewer.id, cycleName: 'First' })
+  })
+
   it('uses an edit response only over unchanged directory entries and keeps its version and label ids', () => {
     const data = makeBootstrap({ issueCollectionPaged: true })
     const reply = makeIssue({ version: 4, labels: [{ ...label, name: 'Berry' }], state: { ...started, type: 'completed' },
