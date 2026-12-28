@@ -89,3 +89,10 @@ describe('issue group header', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('to expand group')
   })
 })
+
+it('names the group estimate in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderHeader({ estimateSum: 8 })
+  expect(screen.getByRole('button', { name: '8 估算点数' })).toBeVisible()
+})

@@ -1,3 +1,4 @@
+import { useOptionalTranslate } from '@/i18n/i18n'
 import { GitPullRequest } from 'lucide-react'
 import { IssueRelationChip } from './issue-relation-chip'
 import styles from './issues-split-view.module.css'
@@ -5,11 +6,11 @@ import type { IssueWidgetAdornmentsModel, PullRequestLifecycle } from './issue-w
 
 function prLabel(lifecycle: PullRequestLifecycle | undefined, count: number) {
   if (!count) return 'No pull requests'
-  if (lifecycle === 'merged') return count === 1 ? 'Merged PR' : `${count} merged PRs`
-  if (lifecycle === 'closed') return count === 1 ? 'Closed PR' : `${count} closed PRs`
-  if (lifecycle === 'draft') return count === 1 ? 'Draft PR' : `${count} draft PRs`
+  if (lifecycle === 'merged') return count === 1 ? 'Merged PR' : '{count} merged PRs'
+  if (lifecycle === 'closed') return count === 1 ? 'Closed PR' : '{count} closed PRs'
+  if (lifecycle === 'draft') return count === 1 ? 'Draft PR' : '{count} draft PRs'
   if (lifecycle === 'approved' || lifecycle === 'inReview') {
-    return count === 1 ? 'Linked PR' : `${count} linked PRs`
+    return count === 1 ? 'Linked PR' : '{count} linked PRs'
   }
   return count === 1 ? 'Linked PR' : `${count} pull requests`
 }
@@ -33,19 +34,21 @@ export function IssueWidgetAdornments({
   showPullRequests = true,
   compact = false,
 }: IssueWidgetAdornmentsModel & { showPullRequests?: boolean; compact?: boolean }) {
+  const t = useOptionalTranslate()
   const showPr = showPullRequests && pullRequestCount > 0
   const showBlocked = blockedByCount > 0
   const showBlocking = blockingCount > 0
   if (!showPr && !showBlocked && !showBlocking) return null
 
+  const label = showPr ? t(prLabel(pullRequestLifecycle, pullRequestCount)).replace('{count}', () => String(pullRequestCount)) : undefined
   return (
     <span className={styles.adornments} data-issue-widget-adornments="">
       {showPr ? (
         <span
           className={styles.adornment}
           data-pr-lifecycle={pullRequestLifecycle ?? 'open'}
-          aria-label={prLabel(pullRequestLifecycle, pullRequestCount)}
-          title={prLabel(pullRequestLifecycle, pullRequestCount)}
+          aria-label={label}
+          title={label}
         >
           <PrIcon lifecycle={pullRequestLifecycle} />
           <span>{pullRequestCount}</span>

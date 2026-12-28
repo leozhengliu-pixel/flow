@@ -294,3 +294,15 @@ describe('issue board cards', () => {
     expect(actions.onOpenIssue).not.toHaveBeenCalled()
   })
 })
+
+it('names card priority, cycle and linked pull requests in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'started', label: row.state.name, state: row.state, issues: [{ ...row, pullRequestCount: 1 }] }]}
+    properties={new Set(['priority', 'cycle', 'pullRequests'])} propertyOptions={options} selectedIds={new Set()}
+    onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()} onPropertyChange={vi.fn()}/></I18nProvider>)
+  expect.soft(screen.queryByText('进行中')).toBeInTheDocument()
+  expect.soft(screen.queryByRole('combobox', { name: '高优先级' })).toBeInTheDocument()
+  expect.soft(screen.queryByLabelText('更改周期。当前周期为 Iteration 1')).toBeInTheDocument()
+  expect(screen.queryByTitle('关联的拉取请求')).toHaveAttribute('aria-label', '关联的拉取请求')
+})
