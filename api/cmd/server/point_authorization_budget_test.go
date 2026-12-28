@@ -49,13 +49,17 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 	type cost struct {
 		statements      int
 		decoded         int64
-		elapsed         time.Duration
 		projectionCalls int
 	}
-	measure := func() []cost {
-		costs := make([]cost, len(requests))
+	const samples = 5
+	type measurement struct {
+		work   [samples]cost
+		median time.Duration
+	}
+	measure := func() []measurement {
+		costs := make([]measurement, len(requests))
 		for index, req := range requests {
-			var elapsed [5]time.Duration
+			var elapsed [samples]time.Duration
 			for sample := range elapsed {
 				repo.ForgetResidentImageForTesting(workspace)
 				r := httptest.NewRequest(req.method, req.path, bytes.NewBufferString(req.body))
@@ -68,7 +72,8 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 					frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
 					for {
 						frame, more := frames.Next()
-						if strings.HasSuffix(frame.Function, ".projectBootstrapForUser") {
+						if strings.HasSuffix(frame.Function, ".projectBootstrapForUser") ||
+							strings.HasSuffix(frame.Function, ".(*IssueWriteAuthorizationRead).loadPolicy") {
 							sampleCost.projectionCalls++
 							break
 						}
@@ -93,15 +98,15 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 					t.Fatalf("%s returned %d or retained work: %.200s", req.name, w.Code, w.Body)
 				}
 				if sampleCost.projectionCalls != 0 {
-					t.Fatalf("%s called projectBootstrapForUser", req.name)
+					t.Fatalf("%s loaded a full projection or issue policy", req.name)
 				}
 				if sampleCost.statements == 0 || sampleCost.statements > 25 || sampleCost.decoded <= 0 || sampleCost.decoded > 8<<10 {
 					t.Fatalf("%s exceeded the point read budget: %+v", req.name, sampleCost)
 				}
-				costs[index] = sampleCost
+				costs[index].work[sample] = sampleCost
 			}
 			slices.Sort(elapsed[:])
-			costs[index].elapsed = elapsed[len(elapsed)/2]
+			costs[index].median = elapsed[len(elapsed)/2]
 		}
 		return costs
 	}
@@ -112,13 +117,16 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 	}
 	large := measure()
 	for index, req := range requests {
-		t.Logf("%s: small %d SQL, %d decoded bytes; large %d SQL, %d decoded bytes, median %s",
-			req.name, small[index].statements, small[index].decoded, large[index].statements, large[index].decoded, large[index].elapsed.Round(time.Microsecond))
-		if large[index].statements != small[index].statements || large[index].decoded != small[index].decoded {
-			t.Errorf("%s grew with workspace size: small=%+v large=%+v", req.name, small[index], large[index])
+		for sample, got := range large[index].work {
+			if want := small[index].work[sample]; got != want {
+				t.Errorf("%s sample %d changed with workspace size: small=%+v large=%+v", req.name, sample+1, want, got)
+			}
 		}
-		if index < 4 && measureServerLatency(t) && large[index].elapsed > 50*time.Millisecond {
-			t.Errorf("%s authorization median %s exceeds the 50 ms budget", req.name, large[index].elapsed)
+		smallCost, largeCost := small[index].work[samples-1], large[index].work[samples-1]
+		t.Logf("%s: small %d SQL, %d decoded bytes; large %d SQL, %d decoded bytes, median %s",
+			req.name, smallCost.statements, smallCost.decoded, largeCost.statements, largeCost.decoded, large[index].median.Round(time.Microsecond))
+		if index < 4 && measureServerLatency(t) && large[index].median > 50*time.Millisecond {
+			t.Errorf("%s authorization median %s exceeds the 50 ms budget", req.name, large[index].median)
 		}
 	}
 }
