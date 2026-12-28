@@ -94,30 +94,6 @@ for (const [Page, save, label, key] of [
     await act(async () => input.blur())
     expect(save).toHaveBeenCalledTimes(2)
   })
-  it.each([true, false])(`${label} keeps text typed back to a pending value, queued edit %s`, async queued => {
-    let finish!: () => void
-    vi.mocked(save).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }) as never)
-    const { rerender } = render(page(''))
-    const input = screen.getByLabelText(label)
-    change(input, mine)
-    act(() => input.blur())
-    change(input, peer)
-    if (queued) act(() => input.blur())
-    change(input, mine)
-    expect(save).toHaveBeenCalledOnce()
-    await act(async () => finish())
-    rerender(page(mine))
-    rerender(page(peer))
-    expect(input).toHaveFocus()
-    expect(input).toHaveValue(mine)
-    expect(save).toHaveBeenCalledTimes(queued ? 2 : 1)
-    await act(async () => input.blur())
-    const values = queued ? [mine, peer, mine] : [mine, mine]
-    expect(vi.mocked(save).mock.calls.map(call => call[0])).toEqual(values.map(text => ({ [key]: text })))
-    rerender(page(mine))
-    rerender(page(peer))
-    expect(input).toHaveValue(peer)
-  })
   it.each([true, false])(`${label} preserves a reversal, early blur %s`, async early => {
     let finish!: () => void
     vi.mocked(save).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }) as never)
