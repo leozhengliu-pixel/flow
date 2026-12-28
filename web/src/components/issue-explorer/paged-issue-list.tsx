@@ -10,6 +10,7 @@ import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@
 import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { useMilestoneOverdue } from '@/components/my-issues/use-milestone-overdue'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
 import { currentIssueDisplay, currentWorkflow, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
@@ -79,6 +80,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
 }) {
   const translate = useOptionalTranslate()
   useIssueRowShortcuts(layout === 'list')
+  const overdue = useMilestoneOverdue(layout === 'list' && !!rowProps.displayProperties?.has('milestone'))
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
   // Nested sub-issues (list layout): the server leaves sub-issues whose parent is in the list out of the groups and
   // returns them with the parent's page, wherever their own group is (like the full list). The board stays flat.
@@ -862,7 +864,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
+        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
     const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList

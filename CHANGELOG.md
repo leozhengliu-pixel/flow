@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
 - Issue lists size the identifier column when rows first appear after loading, an error or an empty result.
 

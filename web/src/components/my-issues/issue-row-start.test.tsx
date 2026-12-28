@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as ContextMenu from '@radix-ui/react-context-menu'
@@ -91,4 +91,24 @@ it.each(['empty', 'loading', 'error', 'return'])('measures the first visible ide
     observed.get(probe)!([{ contentRect: { width: 109.25 } } as ResizeObserverEntry], {} as ResizeObserver)
     expect(screen.getByRole('list').style.getPropertyValue('--issue-identifier-width')).toBe('109px')
   } finally { vi.unstubAllGlobals() }
+})
+
+it('shares one local midnight timer and redraws only the newly overdue row', () => {
+  vi.useFakeTimers({ now: new Date('2026-08-03T23:40:00') })
+  try {
+    const reads = vi.spyOn(actions, 'useTeamEstimateSettings')
+    const issues = ['2026-08-03', '2026-08-04'].map(date => ({ ...row, id: date, milestoneName: date, rawMilestoneDate: date }))
+    const timer = vi.spyOn(window, 'setTimeout')
+    const { container, unmount } = render(<I18nProvider><MyIssuesList hideGroupHeaders displayProperties={new Set(['milestone'])}
+      groups={[{ id: 'all', label: 'All', issues }]}/></I18nProvider>)
+    expect(timer.mock.calls.filter(([, delay]) => delay === 1200000)).toHaveLength(1)
+    reads.mockClear()
+    act(() => vi.advanceTimersByTime(19 * 60000))
+    expect(reads).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(60000))
+    expect(container.querySelectorAll('.is-overdue')).toHaveLength(1)
+    expect(reads).toHaveBeenCalledOnce()
+    unmount()
+    timer.mockRestore()
+  } finally { vi.useRealTimers() }
 })

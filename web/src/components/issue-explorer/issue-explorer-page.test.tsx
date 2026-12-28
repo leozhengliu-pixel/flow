@@ -640,3 +640,25 @@ describe('complete issue grouping', () => {
     vi.unstubAllGlobals()
   })
 })
+
+it.each(['refresh', 'idle', 'status shown'])('updates milestone colour at local midnight (%s)', mode => {
+  localStorage.clear()
+  vi.useFakeTimers({ now: new Date('2026-08-03T23:58:00') })
+  onTestFinished(() => vi.useRealTimers())
+  const item = makeIssue({ project, projectMilestoneId: 'm', state: backlog, statusChangedAt: new Date('2026-08-03T23:50:00').toISOString() })
+  const milestone = { id: 'm', projectId: project.id, name: 'Launch', description: '', targetDate: '2026-08-03', createdAt: item.createdAt, updatedAt: item.updatedAt }
+  const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {}, projects: [{ ...project, milestones: [milestone] }] })
+  const properties = new Set(['milestone', ...mode === 'status shown' ? ['timeInStatus'] as const : []] as const)
+  const view = () => page({ ...data, issues: [item] }, { defaultDisplayOverrides: { grouping: 'none', properties } })
+  const { container, rerender } = render(view())
+  const icon = () => container.querySelector('.milestone-progress-icon.is-progress')
+  expect(icon()).toBeInTheDocument()
+  expect(icon()).not.toHaveClass('is-overdue')
+  if (mode === 'idle') {
+    act(() => vi.advanceTimersByTime(120000))
+  } else {
+    vi.setSystemTime(new Date('2026-08-04T00:01:00'))
+    rerender(view())
+  }
+  expect(icon()).toHaveClass('is-overdue')
+})
