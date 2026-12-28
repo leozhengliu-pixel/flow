@@ -163,8 +163,9 @@ export function ProjectsPageSurface({
   const toggleSurface = (kind: 'filter' | 'display', origin: 'toolbar' | 'editor') => {
     setOpenSurface(current => current?.kind === kind && current.origin === origin ? null : { kind, origin })
   }
+  const toggleFilter = () => toggleSurface('filter', viewEditor ? 'editor' : 'toolbar')
   const editorActions = <>
-    <IconButton active={openSurface?.kind === 'filter' && openSurface.origin === 'editor'} buttonRef={editorFilterTriggerRef} label="Add filter" onClick={() => toggleSurface('filter', 'editor')}><FilterIcon /></IconButton>
+    <IconButton active={openSurface?.kind === 'filter' && openSurface.origin === 'editor'} buttonRef={editorFilterTriggerRef} label="Add filter" onClick={toggleFilter}><FilterIcon /></IconButton>
     <IconButton active={openSurface?.kind === 'display' && openSurface.origin === 'editor'} badge={filterCount > 0} buttonRef={editorDisplayTriggerRef} label="Display options" onClick={() => toggleSurface('display', 'editor')}><DisplayIcon /></IconButton>
   </>
   const surfaceMenu = (origin: 'toolbar' | 'editor') => <>
@@ -221,7 +222,7 @@ export function ProjectsPageSurface({
             active={openSurface?.kind === 'filter' && openSurface.origin === 'toolbar'}
             buttonRef={filterTriggerRef}
             label="Add filter"
-            onClick={() => toggleSurface('filter', 'toolbar')}
+            onClick={toggleFilter}
           ><FilterIcon /></IconButton>
                 <IconButton
             active={openSurface?.kind === 'display' && openSurface.origin === 'toolbar'}
@@ -239,7 +240,7 @@ export function ProjectsPageSurface({
     </div>
     {!creatingView && viewEditor?.(<div className="lp-projects__editor-row"><span/><div className="lp-projects__editor-actions">{editorActions}</div></div>)}
     <div className="lp-projects__editor-surface">{surfaceMenu('editor')}</div>
-    {filterBar?.(() => (editorFilterTriggerRef.current ?? filterTriggerRef.current)?.click())}
+    {filterBar?.(toggleFilter)}
     <section className="lp-projects__content" data-paged={paged || undefined}>{children}</section>
   </div>
 }
