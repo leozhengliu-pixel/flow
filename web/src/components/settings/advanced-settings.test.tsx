@@ -172,8 +172,8 @@ it.each([
 });
 
 it.each([
-  ["en-US", "Upload a smaller file.", "Shorten the row and upload it again.", "Remove duplicate rows"],
-  ["zh-CN", "请上传较小的文件。", "请缩短该行内容后重新上传。", "请删除重复行"],
+  ["en-US", "Upload a smaller file.", "Shorten the row and upload it again.", "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."],
+  ["zh-CN", "请上传较小的文件。", "请缩短该行内容后重新上传。", "此次导入超过了事务大小限制。请删除重复行或更正被跳过的行，并缩短过长的字段或拆分文件。"],
 ])("shows safe size guidance after reopening settings in %s", (locale, batch, single, skipped) => {
   localStorage.setItem("flow:locale", locale);
   try {
@@ -181,14 +181,14 @@ it.each([
     const jobs = [
       { ...failed, suggestedRows: 20 },
       { ...failed, id: "large", error: "This import exceeds the transaction limit. No issues were imported. Upload a smaller file." },
-      { ...failed, id: "warnings", error: "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again." },
+      { ...failed, id: "warnings", error: "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file." },
       { ...failed, id: "single", rowsTotal: 1, error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
       { ...failed, id: "other", error: "private database detail" },
     ];
     openImports(jobs).unmount();
     openImports(jobs);
     expect(screen.queryByText(/20 rows per file|20 行/)).toBeNull();
-    expect(screen.getByText(skipped, { exact: false })).toBeVisible();
+    expect(screen.getByText(skipped)).toBeVisible();
     expect(screen.getByText(batch, { exact: false })).toBeVisible();
     expect(screen.getByText(single, { exact: false })).toBeVisible();
     expect(screen.queryByText(/private database detail/)).toBeNull();
@@ -197,22 +197,28 @@ it.each([
   }
 });
 
-it("reports a refused commit once and keeps the mapping open", async () => {
-  const reason = "This change exceeds the configured transaction limit. Nothing was changed. Upload a smaller file.";
+const mappingRefusal = "This change exceeds the configured transaction limit. Nothing was changed. Simplify the column mapping and try again.";
+it.each([
+  ["en-US", "This change exceeds the configured transaction limit. Nothing was changed. Upload a smaller file.", "This change exceeds the configured transaction limit. Nothing was changed. Upload a smaller file."],
+  ["en-US", mappingRefusal, mappingRefusal],
+  ["zh-CN", mappingRefusal, "此次写入超过了事务大小限制，未保存任何更改。请简化列映射后重试。"],
+])("reports a refused commit once and keeps the mapping open in %s for %s", async (locale, reason, expected) => {
+  localStorage.setItem("flow:locale", locale);
   const show = vi.spyOn(toast, "error").mockReturnValue("size");
   try {
     request.mockResolvedValueOnce(Response.json({ ...running, status: "mapping", headers: ["title"], rows: [{ title: "A" }] }))
       .mockResolvedValueOnce(Response.json({ error: reason, code: "INVALID_INPUT" }, { status: 413 }));
     const { container } = openImports([]);
     await act(async () => { fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "issues.csv")] } }); });
-    const submit = screen.getByRole("button", { name: "Import 1 issue" });
+    const submit = screen.getByRole("button", { name: locale === "zh-CN" ? "导入 1 个事项" : "Import 1 issue" });
     await act(async () => { fireEvent.click(submit); });
     await advance(5000);
-    expect(show).toHaveBeenCalledWith(reason);
+    expect(show).toHaveBeenCalledWith(expected);
     expect(submit).toBeVisible();
     expect(request).toHaveBeenCalledTimes(2);
   } finally {
     show.mockRestore();
+    localStorage.removeItem("flow:locale");
   }
 });
 

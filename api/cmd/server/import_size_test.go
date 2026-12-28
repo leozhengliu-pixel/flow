@@ -149,14 +149,18 @@ func TestImportSizeMapping(t *testing.T) {
 			input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: map[string]string{"title": "title", "description": "notes"}}
 			refusal := authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusRequestEntityTooLarge)
 			checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, refusal, false)
-			if !strings.Contains(refusal.Error, "Shorten") {
+			if refusal.Error != "This change exceeds the configured transaction limit. Nothing was changed. Shorten the row and upload it again." {
 				t.Fatalf("single row: %s", refusal.Error)
 			}
 			if got := authRequest[domain.ImportJob](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK); got.Status != "mapping" {
 				t.Fatalf("status %s", got.Status)
 			}
 			input.Mapping["description"] = strings.Repeat("d", importTestBytes)
-			checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusRequestEntityTooLarge), false)
+			refusal = authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusRequestEntityTooLarge)
+			checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, refusal, false)
+			if refusal.Error != "This change exceeds the configured transaction limit. Nothing was changed. Simplify the column mapping and try again." {
+				t.Fatalf("mapping: %s", refusal.Error)
+			}
 			input.Mapping["description"] = "short"
 			authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
 			if got := waitSizeImport(t, f, job.ID); got.Status != "completed" || got.Imported != 1 {
@@ -342,10 +346,13 @@ func TestImportSizeUncertainRows(t *testing.T) {
 		}
 	}
 	const smaller = "This import exceeds the transaction limit. No issues were imported. Upload a smaller file."
-	const skipped = "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again."
+	const skipped = "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."
 	ids := map[string]string{"title": "title", "sourceId": "id", "description": "notes"}
 	t.Run("uneven descriptions", func(t *testing.T) {
 		check(run("title,id,notes\nA,first,"+strings.Repeat("x", 600000)+"\nA,second,y\n", ids), smaller)
+	})
+	t.Run("long field and skipped duplicate", func(t *testing.T) {
+		check(run("title,id,notes\nA,fresh,"+strings.Repeat("x", 600000)+"\nB,fresh,y\n", ids), skipped)
 	})
 	t.Run("embedded labels", func(t *testing.T) {
 		labels := make([]string, 300)
