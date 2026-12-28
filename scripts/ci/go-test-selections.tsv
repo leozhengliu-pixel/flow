@@ -3294,8 +3294,11 @@ dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
+dialect	./internal/store	TestIssueReferenceCost
+dialect	./internal/store	TestIssueReferenceDifferential
 dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueReferenceMetadataPages
+dialect	./internal/store	TestIssueReferenceListBytes
 dialect	./internal/store	TestIssueReferenceStatementCounts
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
