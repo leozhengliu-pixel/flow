@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
+import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
@@ -52,19 +54,46 @@ describe('editing a saved view', () => {
   })
 
   describe.each(['issues', 'projects'] as const)('%s list', resource => {
-    function editor(overrides: Partial<SavedView> = {}) {
+    function editor(overrides: Partial<SavedView> = {}, labelGroups?: BootstrapData['labelGroups']) {
       const { data, savedView } = setup({ resource, description: 'Old', ...overrides })
+      if (labelGroups) data.labelGroups = labelGroups
       const update = vi.fn().mockResolvedValue(savedView)
       const view = (name: string, description: string, changes?: Partial<SavedView>) => {
         const props = { savedView: { ...savedView, name, description, ...changes }, editingView: true, onUpdateSavedView: update }
         return resource === 'issues' ? page(data, props) : <I18nProvider>
-          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} labelGroups={data.labelGroups} {...props}/>
         </I18nProvider>
       }
-      const { rerender } = render(view(savedView.name, savedView.description))
-      return { update, receive: (changes: Partial<SavedView>) => rerender(view(savedView.name, savedView.description, changes)), refresh: (text: string) => rerender(view(text, text)),
+      const { rerender, unmount } = render(view(savedView.name, savedView.description))
+      return { update, unmount, receive: (changes: Partial<SavedView>) => rerender(view(savedView.name, savedView.description, changes)), refresh: (text: string) => rerender(view(text, text)),
         name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
     }
+
+    it.each(['grouping', 'subGrouping'])('saves the selected label group and its kind for %s', async level => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const id = level === 'grouping' ? 'labelGroupId' : 'subLabelGroupId'
+      const kind = issues ? 'labelGroup' : 'Label group'
+      const groups = ['Stage', 'Type'].map(name => ({ name, id: name, color: '#123456', createdAt: '', resourceType: issues ? 'issue' as const : 'project' as const }))
+      const display = { grouping: issues ? 'priority' : 'Priority', [level]: issues ? 'status' : 'Status', properties: [], showEmptyGroups: true }
+      localStorage.setItem(key, JSON.stringify({ ...display, [level]: kind, [id]: 'Stage', showEmptyGroups: false }))
+      const open = async (display: SavedView['display']) => {
+        const card = editor({ display }, groups)
+        await user.click(within(card.name.closest('section')!).getByRole('button', { name: 'Display options' }))
+        return card
+      }
+      const { update, unmount } = await open(display)
+      await user.click(screen.getByText('Stage').closest<HTMLElement>('[role="combobox"]')!)
+      await user.click(screen.getByRole('option', { name: 'Type' }))
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { display: { ...display, [level]: kind, [id]: 'Type' } })
+      unmount()
+      localStorage.removeItem(key)
+      await open(update.mock.calls[0][1].display)
+      expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
+    })
 
     it('saves the personal sort field when reversing its direction', async () => {
       const user = userEvent.setup()
@@ -84,6 +113,45 @@ describe('editing a saved view', () => {
       expect(update).toHaveBeenCalledExactlyOnceWith('view-1', {
         display: { ordering, [direction]: 'desc', properties, showEmptyGroups: true },
       })
+    })
+
+    it.each(['view-2', 'view-1'])('keeps the new editor on %s focused when a previous save completes', async next => {
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource })
+      const path = resource === 'issues' ? workspaceSavedViewPath : projectsSavedViewPath
+      const url = (id: string) => path(data.workspace.urlKey, id)
+      let release!: (view: SavedView) => void
+      const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+      function RoutedView() {
+        const { pathname } = useLocation()
+        const navigate = useNavigate()
+        const route = parseAppRoute(pathname)
+        if (route.kind !== 'workspace-saved-view' && route.kind !== 'projects-saved-view') throw new Error(pathname)
+        const props = {
+          savedView: { ...savedView, id: route.viewId, slugId: route.viewId }, editingView: route.editing, onUpdateSavedView: update,
+          onFinishEditSavedView: () => void navigate(url(route.viewId)),
+        }
+        return <>
+          <output data-testid="route">{pathname}</output>
+          <Link to={url(next)}>Leave editor</Link>
+          <Link to={url(next) + '/edit'}>Open editor</Link>
+          <div key={pathname}>{resource === 'issues' ? page(data, props) : <I18nProvider>
+            <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+          </I18nProvider>}</div>
+        </>
+      }
+      render(<MemoryRouter initialEntries={[url(savedView.id) + '/edit']}><RoutedView/></MemoryRouter>)
+      await user.type(screen.getByLabelText('View name'), ' saved{Enter}')
+      expect(update).toHaveBeenCalledOnce()
+      await user.click(screen.getByText('Leave editor'))
+      await user.click(screen.getByText('Open editor'))
+      const name = screen.getByLabelText('View name')
+      await user.type(name, ' draft')
+      await act(async () => release({ ...savedView, name: 'Mine saved' }))
+      expect(screen.getByTestId('route')).toHaveTextContent(url(next) + '/edit')
+      expect(name).toHaveValue('Mine draft')
+      expect(name).toHaveFocus()
+      expect(update).toHaveBeenCalledOnce()
     })
 
     it('sends only a rename after a teammate changes filters and display', async () => {
@@ -216,6 +284,39 @@ describe('editing a saved view', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(update).not.toHaveBeenCalled()
     expect(finish).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('keeps only untouched personal display settings after saving Priority, personal board %s', async board => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const display = { layout: 'list', properties: [], showEmptyGroups: false }
+    const { data, savedView } = setup({ display })
+    localStorage.setItem(key, JSON.stringify({ ...display, layout: board ? 'board' : 'list' }))
+    const update = vi.fn().mockResolvedValue(savedView)
+    const edit = (view: SavedView) => page(data, { savedView: view, editingView: true, onUpdateSavedView: update })
+    const { rerender, unmount } = render(edit(savedView))
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    rerender(edit({ ...savedView, display: { ...display, showEmptyGroups: true } }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, {
+      display: { ...display, properties: ['priority'], showEmptyGroups: true },
+    })
+    unmount()
+    const reopen = async (layout: 'Board' | 'List') => {
+      const viewer = render(page(data, { savedView: { ...savedView, ...update.mock.calls[0][1] } }))
+      await open()
+      expect(screen.getByRole('tab', { name: layout })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+      expect(screen.getByRole('checkbox', { name: layout === 'Board' ? 'Show empty columns' : 'Show empty groups' })).toBeChecked()
+      viewer.unmount()
+    }
+    await reopen(board ? 'Board' : 'List')
+    expect(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(board ? { layout: 'board' } : null)
+    localStorage.removeItem(key)
+    await reopen('List')
   })
 
   it('keeps newer display options while changing layout', async () => {
