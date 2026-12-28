@@ -56,8 +56,35 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 	repo.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
 		switch event.Type {
 		case "view.deleted":
-			if deletes.Add(1) != cards.Load() {
-				t.Error("expected a saved warning before each removal")
+			removed := deletes.Add(1)
+			if removed != cards.Load() {
+				t.Error("expected one card write before each removal")
+			}
+			read, err := repo.ReadAgentConversation(t.Context(), ws, session.UserID, session.ID, false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer read.Close()
+			if len(read.Session.Messages) != 1 || len(read.Session.Messages[0].Parts) != len(reply.Parts) {
+				t.Error("missing saved steps during Undo")
+				return
+			}
+			parts := agentChangeParts(read.Session.Messages[0])
+			current := len(reply.Parts) - int(removed)
+			if len(parts) != len(reply.Parts) || current < 0 {
+				t.Errorf("got %d cards after %d removals", len(parts), removed)
+				return
+			}
+			for i, part := range parts {
+				change := part.ToolCall.Change
+				if i == current {
+					if change.EntityID != event.AggregateID || change.Undoable || !strings.Contains(change.Note, "may already be undone") {
+						t.Errorf("expected a saved warning for %q, got %+v", event.AggregateID, change)
+					}
+				} else if !change.Undoable || change.Note != "" || (change.State == "undone") != (i > current) {
+					t.Errorf("unexpected card during removal of %q: %+v", event.AggregateID, change)
+				}
 			}
 		case "agent.message_changes":
 			var payload struct {
