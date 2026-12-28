@@ -2417,6 +2417,7 @@ dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerExpiryContinuesAfterReadError
 dialect	./cmd/server	TestWorkerExpiryContinuesPastUnreadablePage
+dialect	./cmd/server	TestWorkerExpiryRetriesHealedRunWithNewExpirations
 dialect	./cmd/server	TestWorkerGuardStartReads
 dialect	./cmd/server	TestWorkerLoopActivityChecksHeldAttempt
 dialect	./cmd/server	TestWorkerLoopActivityRetriesRecordRead

@@ -130,6 +130,41 @@ func TestWorkerExpiryContinuesPastUnreadablePage(t *testing.T) {
 	}
 }
 
+func TestWorkerExpiryRetriesHealedRunWithNewExpirations(t *testing.T) {
+	db, h, data := workerReadDatabaseWithConfig(t, workerQueueConfig(t))
+	ctx := t.Context()
+	first := claimedWorkerChat(t, h, db.key, data.Viewer.ID)
+	metadataReloadSourceExec(t, db, "UPDATE agent_runs SET lease_until=1,wrote=1 WHERE id=?", first.ID)
+	addPage := func(lease int) {
+		t.Helper()
+		var args []any
+		for i := range 100 {
+			args = append(args, fmt.Sprintf("expiry-%d-%d", lease, i), db.key, lease)
+		}
+		const row = `(?,?,'thread','thread',1,'leased','worker',?,0,1,'{}','{}',0,0)`
+		metadataReloadSourceExec(t, db, `INSERT INTO agent_runs
+			(id,workspace_key,session_id,kind,priority,status,lease_owner,lease_until,next_attempt_at,attempts,principal,payload,created_at,updated_at)
+			VALUES `+strings.Repeat(row+",", 99)+row, args...)
+	}
+	addPage(2)
+	fault := failSettingsRead(ctx, ".agentSessionPoint", store.ErrDatabaseUnavailable)
+	queued, stopped, err := db.repo.ReleaseExpiredAgentRuns(fault, time.UnixMilli(10), 2)
+	if !fault.fired.Load() || !errors.Is(err, store.ErrDatabaseUnavailable) || len(queued) != 99 || len(stopped) != 0 {
+		t.Fatalf("first read failed=%v queued=%d stopped=%d err=%v", fault.fired.Load(), len(queued), len(stopped), err)
+	}
+	// Each sweep has another full page available beyond the initial cutoff.
+	addPage(10)
+	queued, stopped, err = db.repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(20), 2)
+	if err != nil || len(queued) != 1 || len(stopped) != 0 {
+		t.Errorf("end of pass queued=%d stopped=%d err=%v", len(queued), len(stopped), err)
+	}
+	addPage(20)
+	queued, stopped, err = db.repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(30), 2)
+	if err != nil || len(queued) != 99 || len(stopped) != 1 || stopped[0].ID != first.ID || stopped[0].Status != store.AgentRunInterrupted {
+		t.Fatalf("next pass queued=%d stopped=%d err=%v", len(queued), len(stopped), err)
+	}
+}
+
 func TestWorkerClaimEndsUnreadableChat(t *testing.T) {
 	for _, reason := range []string{"decode", "missing"} {
 		t.Run(reason, func(t *testing.T) {

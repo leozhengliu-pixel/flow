@@ -846,6 +846,7 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 const agentRunExpiredMessage = "The worker stopped responding (lease expired)."
 
 type agentRunExpiryCursor struct {
+	cutoff     int64 // New expirations belong to the next pass.
 	leaseUntil int64
 	id         string
 }
@@ -860,8 +861,12 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	}
 	at := millis(now)
 	after := s.agentRunExpiry.Load()
+	cutoff := at
+	if after != nil {
+		cutoff = after.cutoff
+	}
 	query := `SELECT ` + agentRunColumns + ` FROM agent_runs WHERE status IN ('leased','running') AND lease_until<?`
-	args := []any{at}
+	args := []any{cutoff}
 	if after != nil {
 		query += ` AND (lease_until>? OR (lease_until=? AND id>?))`
 		args = append(args, after.leaseUntil, after.leaseUntil, after.id)
@@ -876,7 +881,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	for n := 1; rows.Next(); n++ {
 		run, err := scanAgentRun(rows.Scan)
 		if n == 100 {
-			next = &agentRunExpiryCursor{run.LeaseUntil, run.ID}
+			next = &agentRunExpiryCursor{cutoff, run.LeaseUntil, run.ID}
 		}
 		if err != nil {
 			failures = append(failures, err)
