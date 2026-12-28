@@ -225,6 +225,8 @@ func deletionTeamClause(settings map[string]domain.TeamSettings, teamID string) 
 const deletionIssueMinBytes = 1360
 
 // DeletionTooLarge uses counters only as a hint and checks matching rows in one snapshot.
+// A refusal reflects the committed rows at the time of the check. A retry
+// after another deletion commits can succeed.
 func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) bool {
 	limit := int64(s.db.maxTransactionBytes)
 	where, scope, args := "project_id=?", "scope_type='project' AND scope_id=?", []any{workspace, id}
@@ -243,7 +245,10 @@ func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamI
 		defer release()
 		ctx = read
 		_, data, _ := s.workspaceReadSource(ctx, workspace)
-		// Page only this team's status headers and the links needed to follow inheritance.
+		// Bound both collections across pages, leaving room in the 2 MiB
+		// snapshot reservation for the workspace root and validation copies.
+		const maxHeaders = 128
+		stringBytes := 0
 		data.TeamSettings = make(map[string]domain.TeamSettings)
 		flag := func(name string) string { return "COALESCE(" + s.jsonText("data", name) + ",'false')" }
 		parent, owner := s.writeNameSQL("parentTeamId"), s.writeNameSQL("teamId")
@@ -261,6 +266,11 @@ func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamI
 				var state domain.WorkflowState
 				var settings domain.TeamSettings
 				if rows.Scan(&field, &key, &state.TeamID, &state.Type, &state.Default, &state.Reserved, &settings.ParentTeamID, &settings.InheritWorkflowStatuses) != nil {
+					rows.Close()
+					return false
+				}
+				stringBytes += len(key) + len(state.TeamID) + len(state.Type) + len(settings.ParentTeamID)
+				if offset+n >= maxHeaders || stringBytes > 128<<10 {
 					rows.Close()
 					return false
 				}
